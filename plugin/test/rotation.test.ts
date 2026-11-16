@@ -93,6 +93,21 @@ test("a rotated seat's brief is its first prompt and every mail from above that 
   assert.ok(!brief.includes("The reader holds."), "an ACCEPT, which started no turn, is in the brief");
 });
 
+test("a rotated Supervisor's brief holds what HQ wrote to it, whichever HQ wrote it: the one that opened it, or a fresh one after it", async () => {
+  const id = namesOf("rot-hq", "first", "fresh", "sup");
+  const handles: Record<string, object> = { [id.first]: IDLE, [id.fresh]: IDLE, [id.sup]: IDLE };
+  const engine = engineOver(handles);
+  engine.rememberSeat(seatRecord(id.first, "hq"));
+  engine.rememberSeat(seatRecord(id.fresh, "hq"));
+  engine.rememberSeat(seatRecord(id.sup, "supervisor", id.first));
+  const room = mailRoom(engine, { host: { live: async () => openList(Object.keys(handles))() } });
+  await sendMail(room, id.first, { to: id.sup, subject: "budget", body: "The budget is ten dollars a day." });
+  await sendMail(room, id.fresh, { to: id.sup, subject: "quota", body: "Your Lead waits on the plan's limit." });
+  const { prompt } = await rotated(engine, handles, id.sup, [BRIEF], "the project runs");
+  const brief = prompt.slice(prompt.indexOf("## The brief in force"), prompt.indexOf("## The handoff"));
+  assert.match(brief, /ten dollars a day[\s\S]*plan's limit/, `the brief leaves out an HQ's mail: ${brief}`);
+});
+
 test("a successor rotated again starts from the brief the room built for it, and the handoff before its own is left behind", async () => {
   // in a test project, a Lead rotated three times was briefed on its successor prompt, each handoff piled on the last
   const { id, handles, engine, mails } = leadAndPeer();
