@@ -8,7 +8,7 @@ import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
 import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
-import { type Directory, MailError, mayWrite, ROOM_SENDER, type SeatRecord } from "./address";
+import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
 import { digest, plainDigest, seatLabel } from "./envelope";
 import {
@@ -886,7 +886,7 @@ export class MailEngine implements Directory {
           seat,
           kind: input.kind ?? ("to" as Kind),
           quiet: input.quiet === true,
-          down: this.isAncestor(input.from.agentId, seat),
+          down: over(this, input.from.agentId, seat),
           ...(input.now ? { how: NOW } : {}),
         })),
         ...(input.cc ?? [])

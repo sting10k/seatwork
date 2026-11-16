@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import mailConfig from "../../shared/mail.json";
 import { isAbsolute, join } from "node:path";
 import { note, owns, shownAs, traits, unaware } from "../../shared/workflow";
-import { exactSeat, MailError, namesTeam, reachable, resolve, shown } from "../coordination/address";
+import { exactSeat, MailError, namesTeam, over, reachable, resolve, shown } from "../coordination/address";
 import { refusal, type NextCall } from "../refusal";
 import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordination/engine";
 import { digest } from "../coordination/envelope";
@@ -449,9 +449,9 @@ function judgedGone(
 const taskIn = (room: RoomContext, where: Recipients) => (seat: string) =>
   where.judging?.seat === seat ? where.judging.task : taskOf(room, seat);
 
-/** Where a mail goes from `from` to `to`: down to a seat under it, up to its Owner, else across. */
+/** Where a mail goes from `from` to `to`: down to a seat it stands above, up to its Owner, else across. */
 const directionOf = (eng: MailEngine, from: string, to: string): Direction =>
-  eng.isAncestor(from, to) ? "down" : eng.parentOf(from) === to ? "up" : "across";
+  over(eng, from, to) ? "down" : eng.parentOf(from) === to ? "up" : "across";
 
 /** The signal a mail gives, one its route offers the sender toward each seat it goes to, else refused with the route's words; none for words the reader acts on. */
 function signalOf(eng: MailEngine, sender: SeatRecord, args: Record<string, unknown>, where: Recipients): string {

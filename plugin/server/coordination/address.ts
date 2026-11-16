@@ -1,5 +1,5 @@
 import config from "../../shared/mail.json";
-import { note, ROLES, routeOpen, shownAs } from "../../shared/workflow";
+import { inRoom, note, ROLES, routeOpen, shownAs } from "../../shared/workflow";
 import type { NextCall } from "../refusal";
 import { seatLabel } from "./envelope";
 import type { Brief } from "../orchestration/brief";
@@ -114,14 +114,22 @@ export function seatsNamed<T extends Nameable>(word: string, seats: readonly T[]
 /** Whether a word of `to` names the sender's whole team. */
 export const namesTeam = (word: string) => TEAM.has(word.trim().toLowerCase());
 
-/** The seats a seat may start a mail to: its Owner, where its route up is open, then every seat under it. */
+/** Whether `from` stands above `to` for mail: down its own chain, or the room's own seat over a seat of a role its route reaches, whoever opened that seat. */
+export function over(directory: Directory, from: string, to: string): boolean {
+  if (directory.isAncestor(from, to)) return true;
+  const sender = directory.seat(from)?.role;
+  const recipient = directory.seat(to)?.role;
+  return inRoom(sender) && recipient !== undefined && routeOpen(sender!, recipient);
+}
+
+/** The seats a seat may start a mail to: its Owner, where its route up is open, then every seat it stands above. */
 export function reachable(directory: Directory, from: string): SeatRecord[] {
   const owner = directory.parentOf(from);
   const above = owner ? directory.seat(owner) : undefined;
   const role = directory.seat(from)?.role;
   return [
     ...(above && role && routeOpen(role, above.role) ? [above] : []),
-    ...directory.allSeats().filter((seat) => directory.isAncestor(from, seat.agentId)),
+    ...directory.allSeats().filter((seat) => over(directory, from, seat.agentId)),
   ];
 }
 
@@ -158,7 +166,7 @@ export function resolve(directory: Directory, from: string, word: string, open: 
   throw new MailError("UNKNOWN_RECIPIENT", `\`${word}\` names no seat you can write to`, fix);
 }
 
-/** Two gates: the workflow's route table, and the tree read over effective parents. */
+/** Two gates: the workflow's route table, and the tree read over effective parents, above which the room's own seat stands. */
 export function mayWrite(
   directory: Directory,
   from: string,
@@ -178,7 +186,7 @@ export function mayWrite(
     return { ok: false, reason: `route ${sender.role}>${recipient.role} is off in the room's workflow` };
   }
   if (directory.parentOf(from) === to || directory.parentOf(to) === from) return { ok: true };
-  if (directory.isAncestor(from, to)) return { ok: true };
+  if (over(directory, from, to)) return { ok: true };
   if (viaReply && directory.isAncestor(to, from)) return { ok: true };
   return {
     ok: false,
