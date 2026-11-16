@@ -96,6 +96,32 @@ export function shProgram(file: string, script: string): string {
   return `${file}.cmd`;
 }
 
+/** The fork's rule for an agent's start under an idempotency key (its client's and its daemon's creation/index.ts): the same request under a kept key is the same start, made once; another request under it is refused; a start that failed is made anew when asked again; and a new start under an agent id the app already has is refused. */
+export class StartsByKey<T> {
+  private readonly kept = new Map<string, { print: string; made: T }>();
+
+  /** The start under `key` of `request`: the one kept, else the one `make` makes, kept unless it fails; `taken` says the app already has the agent id asked. */
+  start(key: string | undefined, request: unknown, taken: boolean, make: () => T): T {
+    const print = JSON.stringify(request, (_field, value: unknown) =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+        : value,
+    );
+    const kept = key === undefined ? undefined : this.kept.get(key);
+    if (kept && kept.print !== print) throw new Error("agent_request_key_conflict");
+    if (kept) return kept.made;
+    if (taken) throw new Error("agent_id_conflict");
+    const made = make();
+    if (key === undefined) return made;
+    this.kept.set(key, { print, made });
+    if (made instanceof Promise)
+      made.catch(() => {
+        if (this.kept.get(key)?.made === made) this.kept.delete(key);
+      });
+    return made;
+  }
+}
+
 /** A refusal as the fork's client throws it: `code` names it. */
 export class DeliveryRefused extends Error {
   constructor(
@@ -120,7 +146,8 @@ export class StandInApp {
   private readonly arrivals: Arrival[] = [];
   private readonly waiting = new Map<string, { id: string; text: string }[]>();
   private readonly dispatched = new Map<string, string[]>();
-  private readonly starts = new Map<string, Start & { print: string }>();
+  private readonly starts: Start[] = [];
+  private readonly keyed = new StartsByKey<string>();
   private readonly scheduleList = new Map<string, StandInSchedule>();
   private projectList: { name: string; path: string }[] = [];
   /** The workspaces opened or made, by id: the folder and the name given; a made worktree's project and branch, whether it was archived, and whether it is a background one, which the app's lists hide unless asked. */
@@ -385,15 +412,21 @@ export class StandInApp {
         throw new Error(`Invalid input: an idempotency key is 1 to ${KEY_MOST} characters`);
       const cwd = workspaceId === null ? String(request.cwd) : this.folderOf(workspaceId);
       if (!cwd) throw new Error(`Workspace ${workspaceId} has no available directory`);
-      const print = JSON.stringify({ request, workspaceId });
-      const kept = key ? this.starts.get(key) : undefined;
-      if (kept && kept.print !== print) throw new Error("agent_request_key_conflict");
-      if (kept) return this.handle(kept.id, this.agent(kept.id) ?? null);
-      if (request.agentId !== undefined && this.agent(String(request.agentId))) throw new Error("agent_id_conflict");
-      const id = String(request.agentId ?? `agent-${(this.made += 1)}`);
-      this.put({ id, provider: config.provider, cwd, title, status: "idle", ...(workspaceId && { workspaceId }) });
-      if (key) this.starts.set(key, { key, id, request, cwd, workspaceId, print });
-      return this.handle(id, this.agent(id)!);
+      const taken = request.agentId !== undefined && Boolean(this.agent(String(request.agentId)));
+      const id = this.keyed.start(key, { request, workspaceId }, taken, () => {
+        const made = String(request.agentId ?? `agent-${(this.made += 1)}`);
+        this.put({
+          id: made,
+          provider: config.provider,
+          cwd,
+          title,
+          status: "idle",
+          ...(workspaceId && { workspaceId }),
+        });
+        if (key) this.starts.push({ key, id: made, request, cwd, workspaceId });
+        return made;
+      });
+      return this.handle(id, this.agent(id) ?? null);
     });
   }
 
@@ -509,7 +542,7 @@ export class StandInApp {
 
   /** Each start the app made, in order: its key, the agent, the options as given, and where it started. */
   started(): Start[] {
-    return [...this.starts.values()].map(({ print: _print, ...start }) => start);
+    return [...this.starts];
   }
 }
 

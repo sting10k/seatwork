@@ -12,7 +12,7 @@ import { startsNoted } from "./support/start";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { linkTo } from "../server/files";
 
-const { call, agents, context, seat, endTurn, turnEnds, handsIn } = pluginRoom(
+const { call, agents, context, seat, endTurn, turnEnds, handsIn, startsSeats } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"],
   { policy: decisionsOn },
 );
@@ -38,14 +38,7 @@ test("a report still goes up when the room cannot add its own lines under it", a
 test("a rotation whose successor stands is not reported as failed when a later step of it does not work", async () => {
   const supervisor = await seat("sup-late", "claude-supervisor", null, "[Supervisor] late");
   const lead = await seat("lead-late", "claude-lead", supervisor.agent.id, "[Lead] late");
-  let started = 0;
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string }) => {
-      started += 1;
-      const next = await seat("lead-late-2", "claude-lead", options.parent ?? null, options.title ?? "");
-      return { id: next.agent.id };
-    },
-  });
+  const starts = startsSeats();
   Object.assign(agents[lead.agent.id], {
     current: () => ({ status: "idle", provider: "claude-lead", model: "claude-opus-5-5", cwd: PROJECT }),
     archive: async () => {},
@@ -61,7 +54,7 @@ test("a rotation whose successor stands is not reported as failed when a later s
   } finally {
     MailEngine.prototype.move = real;
   }
-  assert.equal(started, 1);
+  assert.equal(starts.length, 1);
   assert.doesNotMatch(
     supervisor.inbox.join("\n"),
     /ROTATION FAILED/,
@@ -220,29 +213,17 @@ async function rotated(
   handoff: string,
   on = { provider: "claude-lead", model: "claude-opus-5-5" },
 ): Promise<{ successor: TestSeat; prompt: string; archived: string[] }> {
-  let made: { successor: TestSeat; prompt: string; archived: string[] } | undefined;
   const archived: string[] = [];
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string; prompt?: string }) => {
-      const successor = await seat(
-        `${old.agent.id}-2`,
-        on.provider,
-        options.parent ?? null,
-        options.title ?? "",
-        project,
-      );
-      made = { successor, prompt: options.prompt ?? "", archived };
-      return { id: successor.agent.id };
-    },
-  });
+  const starts = startsSeats();
   Object.assign(agents[old.agent.id], {
     current: () => ({ status: "idle", ...on, cwd: project }),
     archive: async () => void archived.push(old.agent.id),
   });
   await owner.call("seatwork_rotate", { agent_id: old.agent.id });
   await turnEnds(old, handoff);
-  assert.ok(made, "the room started no successor");
-  return made;
+  const [made] = starts;
+  assert.ok(made?.seat, "the room started no successor");
+  return { successor: made.seat, prompt: made.request.prompt, archived };
 }
 
 const HANDOFF = "HANDOFF\nCURRENT TASK: the store\nPROGRESS: done 2ea3368\nBLOCKERS: none";

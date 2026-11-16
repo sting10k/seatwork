@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
-import { parserRepo, turnOf, type TestSeat } from "./support/seats";
+import { parserRepo, turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { TimelineStore } from "../server/timeline/store";
 import { deliveryId } from "../server/paseo/timeline";
@@ -12,7 +12,7 @@ import { deliveredRow } from "./support/stand-in-app";
 /** A Lead's turn that ends as progress, through the room's own turn end, its narrator and its minute's pass. */
 
 let home = "";
-const { agents, call, context, endTurn, restart, seat, turnEnds } = pluginRoom(
+const { agents, call, context, endTurn, restart, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 0 }),
@@ -29,35 +29,31 @@ const settle = async (until: () => boolean, ms = 5_000) => {
     await new Promise((resolve) => setImmediate(resolve));
 };
 
-/** The narrator, once the room started it in the project's timeline folder. */
-let scribe: TestSeat | null = null;
+/** The starts the app made since a test first let the narrator start, the narrators of every test among them, each in its workspace; and where the running test's own begin. */
+let starts: SeatStart[] | null = null;
+let from = 0;
 
-/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the timeline folder of the project whose home is `at`. */
-function narratorStarts(at = home): void {
-  context.paseo.workspaces.ref = () => ({
-    agents: {
-      create: async (options: { agentId: string; config: { provider: string }; title: string }) => {
-        const started = await seat(
-          options.agentId,
-          options.config.provider.split("/")[0],
-          null,
-          options.title,
-          join(at, "timeline"),
-        );
-        scribe = started;
-        return { id: started.agent.id };
-      },
-    },
-  });
+/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the workspace the room opens on the project's timeline folder, and any other seat the room starts. */
+function narratorStarts(): void {
+  starts ??= startsSeats();
+  from = starts.length;
 }
+
+/** The narrator the room started last, once it stands: a start on the narrator's provider. */
+const scribe = (): TestSeat | null =>
+  starts?.findLast((one) => one.request.config.provider.startsWith("codex-scribe/") && one.seat)?.seat ?? null;
+
+/** The seat the room started in the running test outside a workspace, once it stands. */
+const successor = (): TestSeat | null =>
+  starts?.slice(from).find((one) => one.workspaceId === null && one.seat)?.seat ?? null;
 
 /** The narrator's answer to the Lead's turn that ended last, its course `now` after `dropped`: the narrator the room starts for it, or the one standing, given it next. */
 async function narrated(now: string, dropped: string | null): Promise<void> {
-  const standing = scribe;
+  const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
-  await settle(() => scribe !== standing || (scribe?.inbox.length ?? 0) > seen);
-  assert.ok(scribe, "the narrator was not started");
-  const narrator: TestSeat = scribe;
+  await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
+  const narrator = scribe();
+  assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
     lines: [],
     courses: [{ episode: 1, same: false, now, dropped, reason_quote: null, asked: null }],
@@ -67,11 +63,11 @@ async function narrated(now: string, dropped: string | null): Promise<void> {
 
 /** The narrator's answer to the Lead's turn that ended last: its course stands. */
 async function narratedSame(): Promise<void> {
-  const standing = scribe;
+  const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
-  await settle(() => scribe !== standing || (scribe?.inbox.length ?? 0) > seen);
-  await scribe!.call("seatwork_narrate", { lines: [], courses: [{ episode: 1, same: true }] });
-  await turnEnds(scribe!, "Narrated.");
+  await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
+  await scribe()!.call("seatwork_narrate", { lines: [], courses: [{ episode: 1, same: true }] });
+  await turnEnds(scribe()!, "Narrated.");
 }
 
 /** A turn of `who` begins. */
@@ -180,7 +176,7 @@ test("a turn of another of the room's texts the standing narrator ends while the
   mock.timers.tick(1000);
   await progressTurn(lead, "r1", "We stream the parser instead.");
   await narrated("a streaming parser", "two passes");
-  const narrator = scribe!;
+  const narrator = scribe()!;
   const seen = narrator.inbox.length;
   mock.timers.tick(1000);
   await progressTurn(lead, "r2", "The streaming parser reads the first file.");
@@ -192,7 +188,7 @@ test("a turn of another of the room's texts the standing narrator ends while the
   ]);
   await narrator.call("seatwork_narrate", { lines: [], courses: [{ episode: 1, same: true }] });
   await turnEnds(narrator, "Narrated.");
-  assert.equal(scribe, narrator, "the narrator was let go");
+  assert.equal(scribe(), narrator, "the narrator was let go");
 });
 
 /** The Supervisor sets itself a wake-up; once it falls due, it opens the Supervisor's turn, and the mail waiting for it, quiet reports among it, rides along. */
@@ -267,20 +263,7 @@ test("a report re-addressed to the Supervisor that took its rotated predecessor'
   const known = new TimelineStore(join(at, "knowledge"), 1000);
   known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
   known.close();
-  narratorStarts(at);
-  let successor: TestSeat | null = null;
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string }) => {
-      successor = await seat(
-        `${old.agent.id}-2`,
-        "claude-supervisor",
-        options.parent ?? null,
-        options.title ?? "",
-        dir,
-      );
-      return { id: successor.agent.id };
-    },
-  });
+  narratorStarts();
   Object.assign(agents[old.agent.id], {
     current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
     archive: async () => {},
@@ -297,8 +280,8 @@ test("a report re-addressed to the Supervisor that took its rotated predecessor'
     [{ type: "assistant_message", text: "HANDOFF\nCURRENT TASK: watch the parser\nPROGRESS: none\nBLOCKERS: none" }],
     "h1",
   );
-  assert.ok(successor, "the room started no successor");
-  const next: TestSeat = successor;
+  const next = successor();
+  assert.ok(next, "the room started no successor");
   await turnEnds(next, "Took over.");
   assert.match(await opensItsTurn(next), /We drop the two passes/, "the report rode into the successor's turn");
   assert.equal(await wokenIn5(next, at), false, "the successor was woken for a report it had been given");
@@ -312,7 +295,7 @@ test("a report its Supervisor, archived since, never read goes to the Supervisor
   const known = new TimelineStore(join(at, "knowledge"), 1000);
   known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
   known.close();
-  narratorStarts(at);
+  narratorStarts();
   await closesWork(lead, "done");
   await caughtUp(old);
   mock.timers.tick(1000);
@@ -337,20 +320,7 @@ test("a course a Lead sets after its DONE on work the Supervisor gave just befor
   const known = new TimelineStore(join(at, "knowledge"), 1000);
   known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
   known.close();
-  narratorStarts(at);
-  let successor: TestSeat | null = null;
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string }) => {
-      successor = await seat(
-        `${old.agent.id}-2`,
-        "claude-supervisor",
-        options.parent ?? null,
-        options.title ?? "",
-        dir,
-      );
-      return { id: successor.agent.id };
-    },
-  });
+  narratorStarts();
   Object.assign(agents[old.agent.id], {
     current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
     archive: async () => {},
@@ -369,8 +339,8 @@ test("a course a Lead sets after its DONE on work the Supervisor gave just befor
     [{ type: "assistant_message", text: "HANDOFF\nCURRENT TASK: watch the parser\nPROGRESS: none\nBLOCKERS: none" }],
     "h1",
   );
-  assert.ok(successor, "the room started no successor");
-  const next: TestSeat = successor;
+  const next = successor();
+  assert.ok(next, "the room started no successor");
   await turnEnds(next, "Took over.");
   mock.timers.tick(1000);
   await startTurn(lead, "g1");

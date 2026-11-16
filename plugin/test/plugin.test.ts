@@ -50,37 +50,50 @@ function dropsRoomHandoffs(t: TestContext): void {
   });
 }
 
-const { call, agents, context, history, seat, endTurn, cutTurn, interrupted, rotatable, inBackground, stops, restart } =
-  pluginRoom(
-    [
-      "claude-hq",
-      "claude-supervisor",
-      "claude-lead",
-      "claude-peer",
-      "pi-peer",
-      "codex-peer",
-      "opencode-peer",
-      "codex-scribe",
-    ],
-    {
-      before: () => {
-        chmodSync(ROOM_HOME, 0o755); // as a room home made under the usual umask
-        // this room's owner gave the Peer a second family on Codex, and one more model on Pi and OpenCode
-        secondFamily();
-        const table = join(ROOM_HOME, "room", "models.json");
-        const models = JSON.parse(readFileSync(table, "utf8"));
-        models.peer.tiers.long = {
-          providers: ["pi-peer/m-one", "opencode-peer/m-one"],
-          thinking: "default",
-          use: "the long jobs",
-          never: "—",
-        };
-        writeFileSync(table, JSON.stringify(models));
-        mkdirSync(runtimes);
-        writeFileSync(join(runtimes, "pi"), ""); // no Pi runtime can be built while this file is in the way
-      },
+const {
+  call,
+  agents,
+  context,
+  history,
+  seat,
+  endTurn,
+  cutTurn,
+  interrupted,
+  startsSeats,
+  rotatable,
+  inBackground,
+  stops,
+  restart,
+} = pluginRoom(
+  [
+    "claude-hq",
+    "claude-supervisor",
+    "claude-lead",
+    "claude-peer",
+    "pi-peer",
+    "codex-peer",
+    "opencode-peer",
+    "codex-scribe",
+  ],
+  {
+    before: () => {
+      chmodSync(ROOM_HOME, 0o755); // as a room home made under the usual umask
+      // this room's owner gave the Peer a second family on Codex, and one more model on Pi and OpenCode
+      secondFamily();
+      const table = join(ROOM_HOME, "room", "models.json");
+      const models = JSON.parse(readFileSync(table, "utf8"));
+      models.peer.tiers.long = {
+        providers: ["pi-peer/m-one", "opencode-peer/m-one"],
+        thinking: "default",
+        use: "the long jobs",
+        never: "—",
+      };
+      writeFileSync(table, JSON.stringify(models));
+      mkdirSync(runtimes);
+      writeFileSync(join(runtimes, "pi"), ""); // no Pi runtime can be built while this file is in the way
     },
-  );
+  },
+);
 
 function createRequest(provider: string) {
   return agentCreate({ provider, cwd: PROJECT, title: "[Peer] task" });
@@ -724,7 +737,7 @@ test("a rotated Lead's successor owes the hand-in its predecessor left unanswere
   await turnEnds(reviewer, "abc1 holds; one low finding.");
   assert.match(lead.inbox.at(-1)!, /subject="REVIEW from peer/);
 
-  const successor = rotatable(lead, "lead-handin-successor-2", repo);
+  const successor = rotatable(lead, repo);
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
   await turnEnds(lead, "HANDOFF\nCURRENT TASK: the store\nPROGRESS: abc1 handed in, reviewed\nBLOCKERS: none");
   const next = successor();
@@ -929,7 +942,7 @@ test("a Lead rotated after its DONE: the successor's first turn starts no Superv
   dropsRoomHandoffs(t);
   const supervisor = await seat("supervisor-rotated", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-rotated", "claude-lead", supervisor.agent.id, "[Lead] stream", PROJECT);
-  const successor = rotatable(lead, "lead-rotated-2", PROJECT);
+  const successor = rotatable(lead, PROJECT);
   await reportsUp(lead, "DONE", "outcome accepted on the integrated state");
   assert.equal(supervisor.inbox.length, 1);
 
@@ -1216,7 +1229,7 @@ test("a successor keeps the project its predecessor was fixed in, though its fol
   registeredFor(t, zeta, "kept-zeta");
   const outside = /seatwork_followups: .*kept-zeta lies in no project of the room/;
   await assert.rejects(lead.call("seatwork_followups", { do: "list" }), outside);
-  const successor = rotatable(lead, "lead-kept-zeta-2", zeta);
+  const successor = rotatable(lead, zeta);
   dropsRoomHandoffs(t);
 
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
@@ -1243,16 +1256,18 @@ test("two same-titled seats of one Owner in different projects rotating at once:
       current: () => ({ status: "idle", provider: old.agent.provider, model: "claude-sonnet-5-5", cwd }),
       archive: async () => {},
     });
-  // the app starts the alpha successor slowly, and is heard of the beta successor only once it stands
+  // the app starts the alpha successor slowly, and says the beta successor was created only after it answered its start
   const aEntered = deferred();
   const aGoes = deferred();
-  Object.assign(context.paseo.agents, {
-    create: async (options: { cwd: string; title?: string }) => {
-      if (options.cwd === beta) return { id: "sup-cross-b-2" };
+  const bHeard = deferred();
+  const starts = startsSeats({
+    before: async (request) => {
+      if (request.cwd === beta) return;
       aEntered.resolve();
       await aGoes.promise;
-      await seat("sup-cross-a-2", "claude-supervisor", hq.agent.id, options.title ?? "", PROJECT);
-      return { id: "sup-cross-a-2" };
+    },
+    heard: async (request) => {
+      if (request.cwd === beta) await bHeard.promise;
     },
   });
   const handoff = "HANDOFF\nCURRENT TASK: the law\nPROGRESS: half of it\nBLOCKERS: none";
@@ -1261,11 +1276,13 @@ test("two same-titled seats of one Owner in different projects rotating at once:
   const aRotates = turnEnds(a, handoff);
   await aEntered.promise;
   await turnEnds(b, handoff);
-  const b2 = await seat("sup-cross-b-2", "claude-supervisor", hq.agent.id, "[Supervisor] law (2)", beta);
+  const b2 = starts.find((one) => one.cwd === beta)!;
+  bHeard.resolve();
+  await b2.created;
   aGoes.resolve();
   await aRotates;
 
-  await seat("lead-cross-b", "claude-lead", b2.agent.id, "[Lead] law", beta);
+  await seat("lead-cross-b", "claude-lead", b2.seat!.agent.id, "[Lead] law", beta);
 });
 
 test("a seat that is gone is not handed over", async () => {
@@ -1939,16 +1956,8 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   const supervisor = await seat("sup-rot", "claude-supervisor", null, "[Supervisor] law");
   const lead = await seat("lead-rot", "claude-lead", supervisor.agent.id, "[Lead] stream");
   const peer = await seat("peer-rot", "claude-peer", lead.agent.id, "[Peer] store");
-  const created: { config: object; parent?: string; title?: string; prompt?: string; cwd: string }[] = [];
-  let successor: TestSeat | undefined;
+  const starts = startsSeats();
   let archived = false;
-  Object.assign(context.paseo.agents, {
-    create: async (options: (typeof created)[number]) => {
-      created.push(options);
-      successor = await seat("lead-rot-2", "claude-lead", options.parent ?? null, options.title ?? "");
-      return { id: successor.agent.id };
-    },
-  });
   const state = { status: "idle", provider: "claude-lead", model: "claude-opus-5-5", cwd: PROJECT };
   Object.assign(agents[lead.agent.id], {
     current: () => ({
@@ -1982,7 +1991,9 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
     lead,
     "HANDOFF\n**CURRENT TASK:** the store's fourth round\nPROGRESS: done 2ea3368; to do: mixed-state reads\nKEY DECISIONS: a log with offset indexes\nACTIVE FILES: src/store.js, uncommitted\nBLOCKERS: none",
   );
-  assert.equal(created.length, 1);
+  assert.equal(starts.length, 1);
+  const created = starts.map((one) => one.request);
+  const successor = starts[0].seat;
   assert.deepEqual(created[0].config, {
     provider: "claude-lead/claude-opus-5-5",
     thinkingOptionId: "medium",
@@ -2006,7 +2017,10 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   // the old seat's reply is in the handoff file, not in its Owner's mail; the notice waits for the next mail
   assert.equal(supervisor.inbox.length, 0);
   const rotated = await supervisor.held();
-  assert.match(rotated, /ROTATED: lead \[Lead\] stream continues in a fresh seat[\s\S]*\(lead-rot-2\)/);
+  assert.match(
+    rotated,
+    new RegExp(`ROTATED: lead \\[Lead\\] stream continues in a fresh seat[\\s\\S]*\\(${successor!.agent.id}\\)`),
+  );
   assert.ok(!rotated.includes(join(ROOM_HOME, "handoffs")), "the seat above was pointed into the handoffs");
   assert.deepEqual(peer.inbox, [], "a Peer that knows no Owner was told of a new one");
   await turnEnds(peer, "Seconds or minutes?");
@@ -2018,13 +2032,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
 test("a Peer replaced for its context is asked for its handoff, and its successor started, in its Owner's voice", async () => {
   const lead = await seat("lead-rot-p", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-rot-p", "claude-peer", lead.agent.id, "[Peer] store");
-  const created: { prompt?: string }[] = [];
-  Object.assign(context.paseo.agents, {
-    create: async (options: { prompt?: string; parent?: string; title?: string }) => {
-      created.push(options);
-      return { id: (await seat("peer-rot-p2", "claude-peer", options.parent ?? null, options.title ?? "")).agent.id };
-    },
-  });
+  const starts = startsSeats();
   Object.assign(agents[peer.agent.id], {
     current: () => ({ status: "idle", provider: "claude-peer", model: "claude-sonnet-5-5", cwd: PROJECT }),
     archive: async () => {},
@@ -2039,7 +2047,8 @@ test("a Peer replaced for its context is asked for its handoff, and its successo
     peer,
     "HANDOFF\nCURRENT TASK: the store\nPROGRESS: done 2ea3368; to do: reads\nKEY DECISIONS: a log\nACTIVE FILES: src/store.js\nBLOCKERS: none",
   );
-  assert.equal(created.length, 1);
+  assert.equal(starts.length, 1);
+  const created = starts.map((one) => one.request);
   assert.match(
     created[0].prompt!,
     /^You continue work begun in an earlier session[\s\S]*## My request\nProject: [\s\S]*## The handoff/,
@@ -2052,13 +2061,8 @@ test("a seat's reply to a handoff request is its handoff in its own words, headi
   const supervisor = await seat("sup-rot2", "claude-supervisor", null, "[Supervisor] law");
   const lead = await seat("lead-rot2", "claude-lead", supervisor.agent.id, "[Lead] stream");
   const stays = await seat("lead-rot3", "claude-lead", supervisor.agent.id, "[Lead] other");
-  const prompts: string[] = [];
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string; prompt?: string }) => {
-      prompts.push(options.prompt ?? "");
-      return { id: (await seat("lead-rot2-2", "claude-lead", options.parent ?? null, options.title ?? "")).agent.id };
-    },
-  });
+  const starts = startsSeats();
+  const prompts = () => starts.map((one) => one.request.prompt);
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
   assert.match(
     await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id }),
@@ -2067,12 +2071,12 @@ test("a seat's reply to a handoff request is its handoff in its own words, headi
   const words =
     "I am in the middle of the review of the store: rounds one to three are done, the fourth reads mixed states.";
   await turnEnds(lead, words);
-  assert.equal(prompts.length, 1);
-  assert.ok(prompts[0].includes(`## The handoff\n${words}\n`), "the successor reads the reply as the seat wrote it");
+  assert.equal(prompts().length, 1);
+  assert.ok(prompts()[0].includes(`## The handoff\n${words}\n`), "the successor reads the reply as the seat wrote it");
 
   await supervisor.call("seatwork_rotate", { agent_id: stays.agent.id });
   await turnEnds(stays, "", { kind: "failed", error: { message: "socket hang up" } });
-  assert.equal(prompts.length, 1);
+  assert.equal(prompts().length, 1);
   assert.match(
     supervisor.inbox.join("\n"),
     /subject="ROTATION FAILED: lead \[Lead\] other stays as it is[\s\S]*its turn failed before it wrote a handoff/,
@@ -2885,13 +2889,12 @@ test("a seat being replaced takes no mail: what comes in while its successor sta
   const supervisor = await seat("sup-window", "claude-supervisor", null, "[Supervisor] law");
   const lead = await seat("lead-window", "claude-lead", supervisor.agent.id, "[Lead] stream");
   const peer = await seat("peer-window", "claude-peer", lead.agent.id, "[Peer] store");
+  const entered = deferred();
   const starting = deferred();
-  let successor: TestSeat | undefined;
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string }) => {
-      await starting.promise;
-      successor = await seat("lead-window-2", "claude-lead", options.parent ?? null, options.title ?? "");
-      return { id: successor.agent.id };
+  const starts = startsSeats({
+    before: () => {
+      entered.resolve();
+      return starting.promise;
     },
   });
   Object.assign(agents[lead.agent.id], {
@@ -2901,13 +2904,13 @@ test("a seat being replaced takes no mail: what comes in while its successor sta
   hasTimeline(lead, [prompt(BRIEF)]);
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
   const ended = turnEnds(lead, "HANDOFF\nCURRENT TASK: the store\nPROGRESS: done 2ea3368\nBLOCKERS: none");
-  await new Promise((done) => setTimeout(done, 20));
+  await entered.promise;
   const before = lead.inbox.length;
   await turnEnds(peer, "Seconds or minutes?");
   assert.equal(lead.inbox.length, before, "the old seat is woken by nothing while it is replaced");
   starting.resolve();
   await ended;
-  assert.match(successor!.inbox.join("\n"), /subject="reply: peer[\s\S]*Seconds or minutes\?/);
+  assert.match(starts[0].seat!.inbox.join("\n"), /subject="reply: peer[\s\S]*Seconds or minutes\?/);
 });
 
 test("a STOP goes to one seat and is sent every time; the team is no target for it", async () => {
@@ -2944,11 +2947,7 @@ test("the seat asked for its handoff is archived first: whoever asked is told, a
 test("a rotation that archives the old seat itself tells whoever asked it was rotated, not that it failed", async () => {
   const supervisor = await seat("sup-own-archive", "claude-supervisor", null, "[Supervisor] law");
   const lead = await seat("lead-own-archive", "claude-lead", supervisor.agent.id, "[Lead] stream");
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string }) => ({
-      id: (await seat("lead-own-archive-2", "claude-lead", options.parent ?? null, options.title ?? "")).agent.id,
-    }),
-  });
+  startsSeats();
   Object.assign(agents[lead.agent.id], {
     current: () => ({ status: "idle", provider: "claude-lead", model: "claude-opus-5-5", cwd: PROJECT }),
     // the app says a seat is archived while the archive is under way

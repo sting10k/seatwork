@@ -64,12 +64,12 @@ test("a reviewer the app shows by its name and task alone still reports as a rev
 test("a rotated Lead's successor keeps its name", async () => {
   const supervisor = await seat("sup-turn", "claude-supervisor", null, "[Supervisor] turn");
   const lead = await seat("lead-turn", "claude-lead", supervisor.agent.id, "[Lead] Port the store", PROJECT);
-  const successor = rotatable(lead, "lead-turn-2", PROJECT);
+  const successor = rotatable(lead, PROJECT);
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
   await turnEnds(lead, "HANDOFF\nCURRENT TASK: the store\nPROGRESS: half of it\nBLOCKERS: none");
   assert.ok(successor(), "the successor started");
   const name = nameIn(shown("lead-turn").title);
-  assert.equal(shown("lead-turn-2").title, `${name} - Port the store (2)`);
+  assert.equal(shown(successor()!.agent.id).title, `${name} - Port the store (2)`);
 });
 
 test("a name a closed seat of the project held is not drawn again (livewin213 Noether c75336c0 / 6d0c46e9)", async (t) => {

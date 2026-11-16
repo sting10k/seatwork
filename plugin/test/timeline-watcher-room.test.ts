@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
-import { turnOf, type TestSeat } from "./support/seats";
+import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { TimelineStore } from "../server/timeline/store";
 
 /** The seat a project's timeline wakes, through the room's own clock, when the app has archived a seat that watches it. */
 
-const { agents, call, context, seat, turnEnds } = pluginRoom(
+const { agents, call, context, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "codex-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 0 }),
@@ -34,34 +34,25 @@ const settle = async (until: () => boolean, ms = 5_000) => {
     await new Promise((resolve) => setImmediate(resolve));
 };
 
-/** The narrator, once the room started it in a project's timeline folder. */
-let scribe: TestSeat | null = null;
+/** The starts the app made since a test first let the narrator start, the narrators of every test among them. */
+let starts: SeatStart[] | null = null;
 
-/** Has the app start the narrator as a seat of the room in the timeline folder of the project whose home is `home`. */
-function narratorStarts(home: string): void {
-  context.paseo.workspaces.ref = () => ({
-    agents: {
-      create: async (options: { agentId: string; config: { provider: string }; title: string }) => {
-        scribe = await seat(
-          options.agentId,
-          options.config.provider.split("/")[0],
-          null,
-          options.title,
-          join(home, "timeline"),
-        );
-        return { id: scribe.agent.id };
-      },
-    },
-  });
+/** Has the app start the narrator as a seat of the room, in the workspace the room opens on the project's timeline folder. */
+function narratorStarts(): void {
+  starts ??= startsSeats();
 }
+
+/** The narrator the room started last, once it stands: a start on the narrator's provider. */
+const scribe = (): TestSeat | null =>
+  starts?.findLast((one) => one.request.config.provider.startsWith("codex-scribe/") && one.seat)?.seat ?? null;
 
 /** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or the same with the line `told`. */
 async function narrated(course: { now: string } | null, told = "The Lead went on with its work."): Promise<void> {
-  const standing = scribe;
+  const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
-  await settle(() => scribe !== standing || (scribe?.inbox.length ?? 0) > seen);
-  assert.ok(scribe, "the narrator was not started");
-  const narrator: TestSeat = scribe;
+  await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
+  const narrator = scribe();
+  assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
     lines: course ? [] : [{ text: told, sources: [1], reason_quote: null }],
     courses: [
@@ -93,7 +84,7 @@ async function startsOwnWork(
   const known = new TimelineStore(join(home, "knowledge"), 1000);
   known.setCourse(lead.agent.id, course, new Date().toISOString(), null);
   known.close();
-  narratorStarts(home);
+  narratorStarts();
   mock.timers.tick(1000);
   const turnId = `${lead.agent.id}-${(turns += 1)}`;
   await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);

@@ -239,7 +239,7 @@ test("a Lead's verdict on the hand-in of a Peer it archived, sent to the short i
 test("a verdict to the successor of a Peer replaced after its hand-in judges the hand-ins of both", async () => {
   const { dir, lead, peer } = await handedIn("done-rotated-unjudged");
   const first = mailId(candidates(lead).at(-1)!);
-  const successor = rotatable(peer, "peer-done-rotated-unjudged-2", dir);
+  const successor = rotatable(peer, dir);
   await lead.call("seatwork_rotate", { agent_id: peer.agent.id });
   await turnEnds(peer, "HANDOFF\nCURRENT TASK: one more constant\nPROGRESS: handed in\nBLOCKERS: none");
   const next = successor()!;
@@ -348,7 +348,7 @@ test("a Lead's successor is told at its DONE of the worktree the Lead it replace
   const made = worktreesMade(name);
   await lead.call("seatwork_worktree", { do: "make", name: "store" });
   const [tree] = made;
-  const successor = rotatable(lead, `lead-${name}-2`, dir);
+  const successor = rotatable(lead, dir);
   await sup.call("seatwork_rotate", { agent_id: lead.agent.id });
   await turnEnds(lead, "HANDOFF\nCURRENT TASK: the store\nPROGRESS: a worktree made\nBLOCKERS: none");
   await doneTurn(successor()!, "s1", [], "DONE: the store");
@@ -362,7 +362,7 @@ test("a Lead's successor is told at its DONE of the worktree the Lead it replace
 test("a verdict whose reply_to is the hand-in of the Peer a successor replaced reaches the successor", async () => {
   const { dir, lead, peer } = await handedIn("reply-to-successor");
   const report = Number(mailId(candidates(lead).at(-1)!));
-  const successor = rotatable(peer, "peer-reply-to-successor-2", dir);
+  const successor = rotatable(peer, dir);
   await lead.call("seatwork_rotate", { agent_id: peer.agent.id });
   await turnEnds(peer, "HANDOFF\nCURRENT TASK: one more constant\nPROGRESS: handed in\nBLOCKERS: none");
   const next = successor()!;
@@ -487,7 +487,7 @@ test("an ACCEPT to the successor of a Peer handed over after its hand-in reads t
   const { dir, lead, peer } = await briefed("accept-rotated", {}, BRIEF, t);
   await handIn(peer, "p1");
   const taken = headOf(dir);
-  const successor = rotatable(peer, "peer-accept-rotated-2", dir);
+  const successor = rotatable(peer, dir);
   await lead.call("seatwork_rotate", { agent_id: peer.agent.id });
   await turnEnds(peer, "HANDOFF\nCURRENT TASK: one more constant\nPROGRESS: handed in\nBLOCKERS: none");
   const next = successor()!;

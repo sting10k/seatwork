@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { projectFolder } from "./support/seats";
 
-const { agents, context, seat, turnEnds } = pluginRoom(
+const { agents, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"],
   {
     before: () => registerProject(PROJECT, "demo"),
@@ -36,32 +36,13 @@ test("a task sent back twice: its Lead is told the tier a new Peer starts on, an
     receipts[1],
     /"note":"Sent back twice: a new peer for the repair starts a tier up, on claude-peer\/claude-sonnet-5-5\. Name that model when you create it\."/,
   );
-  const made: { config: { provider: string } }[] = [];
-  Object.assign(context.paseo.agents, {
-    create: async (options: {
-      config: { provider: string };
-      title?: string;
-      parent?: string;
-      labels?: Record<string, string>;
-    }) => {
-      made.push(options);
-      const next = await seat(
-        "peer-raise-2",
-        "claude-peer",
-        options.parent ?? null,
-        options.title ?? "",
-        project,
-        options.labels,
-      );
-      return { id: next.agent.id };
-    },
-  });
+  const starts = startsSeats();
   Object.assign(agents[peer.agent.id], {
     archive: async () => {},
   });
   await lead.call("seatwork_rotate", { agent_id: peer.agent.id });
   await turnEnds(peer, "HANDOFF\nCURRENT TASK: the store\nPROGRESS: half\nBLOCKERS: none");
-  assert.equal(made[0].config.provider, "claude-peer/claude-sonnet-5-5");
+  assert.equal(starts[0].request.config.provider, "claude-peer/claude-sonnet-5-5");
   assert.match(
     await lead.call("seatwork_inbox", {}),
     /on claude-sonnet-5-5 \(a tier up: its task was sent back twice\)/,

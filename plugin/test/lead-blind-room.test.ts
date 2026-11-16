@@ -9,7 +9,7 @@ import { turnOf, type TestSeat } from "./support/seats";
 
 /** A seat knows its Owner only as its Owner: what the room hands a seat names no role, label or title of the seat above it. */
 
-const { agents, call, context, seat, turnEnds } = pluginRoom(
+const { agents, call, context, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"],
   { timers: "minute" },
 );
@@ -166,20 +166,14 @@ test("what the room points a Lead at to read a long mail whole, or its threads a
   assert.equal(revealsAbove(whole), null, whole);
 
   // its successor is told the threads it was in
-  let prompt = "";
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string; prompt?: string }) => {
-      prompt = options.prompt ?? "";
-      const next = await seat("lead-files-2", "claude-lead", options.parent ?? null, options.title ?? "", PROJECT);
-      return { id: next.agent.id };
-    },
-  });
+  const starts = startsSeats();
   Object.assign(agents[led.agent.id], {
     current: () => ({ status: "idle", provider: "claude-lead", model: "claude-opus-5-5", cwd: PROJECT }),
     archive: async () => {},
   });
   await owner.call("seatwork_rotate", { agent_id: led.agent.id });
   await turnEnds(led, "HANDOFF\nCURRENT TASK: the parser\nPROGRESS: planned\nBLOCKERS: none");
+  const prompt = starts[0]?.request.prompt ?? "";
   assert.match(prompt, /parser-files/);
   assert.equal(revealsAbove(prompt), null, prompt);
   for (const file of filesNamed(prompt)) assert.equal(revealsAbove(readFileSync(file, "utf8")), null, file);
@@ -190,19 +184,14 @@ test("a Lead's answer to an ask of an Owner since replaced reaches the Owner it 
   const { owner, led } = await lead("answer", top.agent.id);
   const ask = JSON.parse(await owner.mail({ to: led.agent.id, subject: "q", body: "Which format?", needs: "reply" }));
   await turnEnds(owner, "Asked the Lead.");
-  let next: TestSeat | undefined;
-  Object.assign(context.paseo.agents, {
-    create: async (options: { parent?: string; title?: string }) => {
-      next = await seat("sup-answer-2", "claude-supervisor", options.parent ?? null, options.title ?? "", PROJECT);
-      return { id: next.agent.id };
-    },
-  });
+  const starts = startsSeats();
   Object.assign(agents[owner.agent.id], {
     current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: PROJECT }),
     archive: async () => {},
   });
   await top.call("seatwork_rotate", { agent_id: owner.agent.id });
   await turnEnds(owner, "HANDOFF\nCURRENT TASK: the project\nPROGRESS: a Lead at work\nBLOCKERS: none");
+  const next = starts[0]?.seat;
   assert.ok(next, "the room started no successor");
   assert.match(await led.call("seatwork_inbox", { id: ask.sent }), /from="owner"/);
 

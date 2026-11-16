@@ -15,7 +15,7 @@ import { FORK_SEAMS } from "./support/server";
 
 /** The run cards a room keeps of each Lead run, read from its operations store, over every path a Lead run takes. */
 
-const { call, agents, context, seat, endTurn, turnEnds, rotatable, stops, restart, history } = pluginRoom([
+const { call, agents, context, seat, endTurn, turnEnds, startsSeats, rotatable, stops, restart, history } = pluginRoom([
   "claude-supervisor",
   "claude-lead",
   "claude-peer",
@@ -135,7 +135,7 @@ test("a Lead archived closes its open card archived, and no later work under it 
 
 test("a Lead rotated before its DONE keeps one card: its successor's turns go on it, and its DONE closes it", async () => {
   const { dir, sup, lead } = await chain("rotated");
-  const successor = rotatable(lead, "lead-rotated-2", dir);
+  const successor = rotatable(lead, dir);
   await sup.call("seatwork_rotate", { agent_id: lead.agent.id });
   await turnEnds(lead, "HANDOFF\nCURRENT TASK: the parser\nPROGRESS: done 2ea3368\nBLOCKERS: none");
   const next = successor();
@@ -148,10 +148,13 @@ test("a Lead rotated before its DONE keeps one card: its successor's turns go on
     { lead: card.lead, rotations: card.rotations, closed_by: card.closed_by },
     { lead: next.agent.id, rotations: 1, closed_by: "done" },
   );
-  assert.deepEqual(card.seats.map((one) => [one.seat, one.turns]).sort(), [
-    [lead.agent.id, 1],
-    [next.agent.id, 1],
-  ]);
+  assert.deepEqual(
+    card.seats.map((one) => [one.seat, one.turns]).sort(),
+    [
+      [lead.agent.id, 1],
+      [next.agent.id, 1],
+    ].sort(),
+  );
 });
 
 test("a run the plugin restarts under keeps its card: the turns after count on it, and its DONE closes it once", async (t) => {
@@ -282,8 +285,8 @@ test("a text the app refuses counts once on its run's card by its code, however 
 
 test("a notice the room sends about a Lead counts on its card", async () => {
   const { sup, lead } = await chain("stuck");
-  Object.assign(context.paseo.agents, {
-    create: async () => {
+  startsSeats({
+    before: () => {
       throw new Error("no capacity");
     },
   });

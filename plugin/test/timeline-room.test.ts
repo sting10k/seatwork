@@ -134,6 +134,12 @@ test("HQ sees each project's Scribe among its seats, and a project leaving the r
     scribes.filter((id) => listed.includes(id)),
     scribes,
   );
+  // the Supervisors and Leads the earlier tests left open in the project are archived first, as the room asks before a project leaves
+  for (const handle of Object.values(agents) as { current(): { cwd?: string } | null }[]) {
+    const now = handle.current();
+    if (now?.cwd === PROJECT)
+      Object.assign(handle, { current: () => ({ ...now, archivedAt: new Date().toISOString() }) });
+  }
   await hq.call("seatwork_unregister_project", { project: "demo" });
   assert.deepEqual(archived.sort(), [...scribes].sort());
 });

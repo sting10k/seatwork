@@ -9,6 +9,7 @@ import { PROJECT, registerProject } from "./room";
 import { parseSeat } from "../../server/orchestration/seats";
 import { SPEC_LABEL } from "../../shared/workflow";
 import { agentCreate, serialized, type AgentTool, type fakeServer } from "./server";
+import { StartsByKey } from "./stand-in-app";
 
 /** A seat made through the plugin's hooks: its inbox and the system prompt it runs on now, a caller of the tools its opening attached, as Paseo calls them for it, the tools it is listed by name and as it is shown them, what seatwork_inbox hands it, and its hook's question to the room, as Claude asks it unless `cli` names another agent CLI. */
 export interface TestSeat {
@@ -22,6 +23,35 @@ export interface TestSeat {
   held(): Promise<string>;
   adopt(agentId: string): Promise<string>;
   hook(tool: string, input: object, cwd?: string, cli?: string): Promise<string>;
+}
+
+/** What the room asks the app to start a seat with, as `PaseoHost.create` asks it: no folder of its own in a workspace. */
+export interface StartRequest {
+  idempotencyKey: string;
+  agentId: string;
+  config: { provider: string; thinkingOptionId?: string };
+  cwd?: string;
+  parent?: string;
+  title: string;
+  labels?: Record<string, string>;
+  prompt: string;
+}
+
+/** A start the app took: its key, the room's request, the workspace it was made in (null for none), the folder its seat works in, the seat once it stands or the error it failed with (both null while it is under way), and the app's word that it was created, once given. */
+export interface SeatStart {
+  key: string;
+  request: StartRequest;
+  workspaceId: string | null;
+  cwd: string;
+  seat: TestSeat | null;
+  error: Error | null;
+  created: Promise<void>;
+}
+
+/** A test's say in the app's starts: `before` runs first at each new start, and may hold it or fail it by throwing; `heard`, where given, holds the app's word that the seat was created (`agent.create.after`) past the start's answer until it ends, as the fork may give its answer first. */
+export interface StartSteps {
+  before?(request: StartRequest): unknown;
+  heard?(request: StartRequest): Promise<unknown>;
 }
 
 const MESSAGE_RULE = "\n\n---\n\n";
@@ -81,12 +111,30 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   /** Whether the app shows the seat running: in a turn, or held by its work. */
   const busy = (id: string) => turns.has(id) || holding.has(id);
 
+  /** A seat made and opened through the plugin's hooks, and the app's word that it was created, as one. */
   async function seat(
     id: string,
     provider: string,
     parent: string | null,
     title: string,
     cwd = PROJECT,
+    spec?: string | Record<string, string>,
+  ): Promise<TestSeat> {
+    const made = await openedSeat(id, provider, parent, title, cwd, spec);
+    await created(made);
+    return made;
+  }
+
+  /** The app's word that a seat was created, as it fires `agent.create.after`. */
+  const created = async (made: TestSeat) => void (await call("agent.create.after", { agent: made.agent }, context));
+
+  /** A seat the app made and opened through the plugin's hooks, not yet said to be created. */
+  async function openedSeat(
+    id: string,
+    provider: string,
+    parent: string | null,
+    title: string,
+    cwd: string,
     spec?: string | Record<string, string>,
   ): Promise<TestSeat> {
     const labels = typeof spec === "string" ? { [SPEC_LABEL]: spec } : (spec ?? {});
@@ -115,7 +163,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     looks.set(id, { title, labels: {} });
     agents[id] = {
       refresh: async () => {},
-      current: () => ({ status: busy(id) ? "running" : "idle", provider, ...looks.get(id) }),
+      current: () => ({ status: busy(id) ? "running" : "idle", provider, cwd, ...looks.get(id) }),
       deliver: async (text: string, options: { when?: string; messageId?: string }) => {
         const messageId = options.messageId ?? randomUUID();
         const ids = answered.get(id) ?? new Map<string, "queued" | "dispatched">();
@@ -150,7 +198,6 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       },
     };
     const agent = { id, parentAgentId: parent, provider, cwd, title, workspaceId: null };
-    await call("agent.create.after", { agent }, context);
     const post = (to: string, body: object, headers: Record<string, string> = {}) =>
       fetch(to, {
         method: "POST",
@@ -380,17 +427,53 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const fails = (who: TestSeat, message: string, code?: string) =>
     endTurn(who, [], null, { kind: "failed", error: { message, ...(code ? { code } : {}) } });
 
-  /** Lets the app start `next` as the successor of `who`, and read and archive `who`, as a rotation needs; the successor, once started. */
-  const rotatable = (who: TestSeat, next: string, cwd: string) => {
-    let successor: TestSeat | undefined;
-    Object.assign(context.paseo.agents, {
-      create: async (options: { parent?: string; title?: string; labels?: Record<string, string> }) => {
-        successor = await seat(next, who.agent.provider, options.parent ?? null, options.title ?? "", cwd, {
-          ...options.labels,
-        });
-        return { id: successor.agent.id };
+  const keyed = new StartsByKey<Promise<{ id: string }>>();
+  /** The folder of each workspace the app opened, by id. */
+  const folders = new Map<string, string>();
+
+  /** The app starts the seats the room asks for, as the fork's agent create starts an agent: kept by its key (`StartsByKey`), a seat of the room made and opened through the plugin's hooks before the start answers, under the id, provider, parent, title and labels asked, in the folder asked or its workspace's, with the test's `steps`. A start's prompt is kept on the start, not run: a test runs the seat's turns. The starts this call answers, in order, until a later call takes over. */
+  const startsSeats = ({ before = () => {}, heard }: StartSteps = {}): SeatStart[] => {
+    const starts: SeatStart[] = [];
+    const start = (request: StartRequest, workspaceId: string | null): Promise<{ id: string }> => {
+      const { idempotencyKey: key, ...asked } = request;
+      return keyed.start(key, { asked, workspaceId }, Object.hasOwn(agents, request.agentId), async () => {
+        const cwd = workspaceId === null ? String(request.cwd) : folders.get(workspaceId);
+        if (!cwd) throw new Error(`Workspace ${workspaceId} has no available directory`);
+        const one: SeatStart = { key, request, workspaceId, cwd, seat: null, error: null, created: Promise.resolve() };
+        starts.push(one);
+        try {
+          await before(request);
+          const provider = request.config.provider.split("/")[0];
+          const made = await openedSeat(request.agentId, provider, request.parent ?? null, request.title, cwd, {
+            ...request.labels,
+          });
+          one.created = heard ? heard(request).then(() => created(made)) : created(made);
+          if (!heard) await one.created;
+          one.seat = made;
+          return { id: made.agent.id };
+        } catch (error) {
+          one.error = error as Error;
+          throw error;
+        }
+      });
+    };
+    client.agents = { ...client.agents, create: (request: StartRequest) => start(request, null) };
+    client.workspaces = {
+      ...client.workspaces,
+      open: async ({ cwd }: { cwd: string }) => {
+        const id = [...folders].find(([, folder]) => folder === cwd)?.[0] ?? `ws-${folders.size + 1}`;
+        folders.set(id, cwd);
+        return { id, setTitle: async () => ({ title: null }) };
       },
-    });
+      ref: (id: string) => ({ id, agents: { create: (request: StartRequest) => start(request, id) } }),
+    };
+    return starts;
+  };
+
+  /** Lets the app start the successor of `who` (`startsSeats`), and read and archive `who`, as a rotation needs; the successor, once started. */
+  const rotatable = (who: TestSeat, cwd: string) => {
+    const starts = startsSeats();
+    const successor = () => starts.find((one) => one.seat)?.seat ?? undefined;
     Object.assign(agents[who.agent.id], {
       current: () => ({
         status: "idle",
@@ -401,7 +484,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       }),
       archive: async () => {},
     });
-    return () => successor;
+    return successor;
   };
 
   /** What the app shows of a seat. */
@@ -438,6 +521,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     moves,
     handsIn,
     fails,
+    startsSeats,
     rotatable,
     shownAs,
     restarted,

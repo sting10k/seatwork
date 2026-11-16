@@ -65,7 +65,7 @@ test("a follow-up a Supervisor files from its Lead is under that Lead's task and
   const dir = projectFolder("followups-from");
   const sup = await seat("sup-followups", "claude-supervisor", null, "[Supervisor] followups", dir);
   const first = await seat("lead-followups", "claude-lead", sup.agent.id, "[Lead] import", dir);
-  const successor = rotatable(first, "lead-followups-2", dir);
+  const successor = rotatable(first, dir);
   await sup.call("seatwork_rotate", { agent_id: first.agent.id });
   await turnEnds(first, HANDOFF);
   const lead = successor()!;

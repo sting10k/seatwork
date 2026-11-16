@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
-import { turnOf, type TestSeat } from "./support/seats";
+import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { TimelineStore } from "../server/timeline/store";
 
 /** What the narrator is given of a Lead's work, through the room's turn end and its minute's pass, with episodes gathered for batchSeconds: a Lead's turns as it comes to rest, whatever their outcome, and a report from below as it comes. */
 
 const LIMIT = "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)";
 
-const { call, context, endTurn, fails, inBackground, interrupted, restart, seat, turnEnds } = pluginRoom(
+const { call, context, endTurn, fails, inBackground, interrupted, restart, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 60 }),
@@ -34,61 +34,29 @@ async function turned(): Promise<void> {
   for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** One test's project: the folder its narrators work in, and each narrator the room started there with the prompt it started on. */
+/** One test's project: the folder its narrators work in. */
 interface Desk {
   folder: string;
-  narrators: { seat: TestSeat; first: string }[];
 }
 
-const desks = new Map<string, Desk>();
-const starts = new Map<string, Promise<{ id: string }>>();
-let starting = 0;
+/** The starts the app made since a test first let the narrator start, every test's narrators among them. */
+let starts: SeatStart[] | null = null;
 
-/** Has the app open a workspace on a folder and start the narrator in it as a seat of the room when the timeline asks for one; a start is kept by its key, as the fork keeps it, so a start asked again under its key is the same start. */
+/** Has the app start the narrator as a seat of the room when the timeline asks for one (`startsSeats`): a start is kept by its key, as the fork keeps it, so a start asked again under its key is the same start. */
 function narratorStarts(): void {
-  context.paseo.workspaces.open = async ({ cwd }: { cwd: string }) => ({
-    id: cwd,
-    setTitle: async () => ({ title: null }),
-  });
-  context.paseo.workspaces.ref = (folder: string) => ({
-    agents: {
-      create: (options: {
-        idempotencyKey: string;
-        agentId: string;
-        config: { provider: string };
-        title: string;
-        prompt: string;
-      }) => {
-        const kept = starts.get(options.idempotencyKey);
-        if (kept) return kept;
-        const made = (async () => {
-          starting += 1;
-          try {
-            const started = await seat(
-              options.agentId,
-              options.config.provider.split("/")[0],
-              null,
-              options.title,
-              folder,
-            );
-            desks.get(folder)!.narrators.push({ seat: started, first: options.prompt });
-            return { id: started.agent.id };
-          } finally {
-            starting -= 1;
-          }
-        })();
-        starts.set(options.idempotencyKey, made);
-        return made;
-      },
-    },
-  });
+  starts ??= startsSeats();
 }
+
+/** Each narrator the room started in the desk's folder, oldest first, once it stands. */
+const narrators = (desk: Desk): TestSeat[] =>
+  (starts ?? []).flatMap((one) => (one.cwd === desk.folder && one.seat ? [one.seat] : []));
 
 /** Waits for every narrator start under way to end, its prompt given. */
-const startsEnded = () => until("the end of a narrator's start", () => starting === 0);
+const startsEnded = () => until("the end of a narrator's start", () => !starts?.some((one) => !one.seat && !one.error));
 
 /** Every prompt the desk's narrators were given, oldest first. */
-const given = (desk: Desk): string[] => desk.narrators.flatMap((one) => [one.first, ...one.seat.inbox]);
+const given = (desk: Desk): string[] =>
+  (starts ?? []).flatMap((one) => (one.cwd === desk.folder && one.seat ? [one.request.prompt, ...one.seat.inbox] : []));
 
 /** The prompts the desk was given since `seen` of them, once the room's clock moved on minute by minute, at most `minutes`; the clock moves only while no narrator start is under way, as a start ends on the app's answer, not on the room's clock. */
 async function promptsAfter(desk: Desk, seen: number, minutes = 3): Promise<string[]> {
@@ -111,7 +79,7 @@ async function minutePasses(): Promise<void> {
 
 /** The desk's narrator answers the prompt it was given last with `lines` and ends its turn. */
 async function answered(desk: Desk, lines: object[] = []): Promise<void> {
-  const narrator = desk.narrators.at(-1)!.seat;
+  const narrator = narrators(desk).at(-1)!;
   await narrator.call("seatwork_narrate", { lines, courses: [] });
   await turnEnds(narrator, "Narrated.");
 }
@@ -163,8 +131,7 @@ const itemNumber = (prompt: string, text: string): number => {
 async function team(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat; peer: TestSeat; desk: Desk }> {
   const root = `${PROJECT}-${name}`;
   const home = registerProject(root, name);
-  const desk: Desk = { folder: join(home, "timeline"), narrators: [] };
-  desks.set(desk.folder, desk);
+  const desk: Desk = { folder: join(home, "timeline") };
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
   const peer = await seat(`peer-${name}`, "claude-peer", lead.agent.id, "[Peer] pages", root);
