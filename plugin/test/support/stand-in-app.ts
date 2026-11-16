@@ -1,0 +1,519 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { PaseoApi } from "../../server/paseo/api";
+import { PASEO_HOME } from "../../server/paths";
+import { gitShell } from "../../server/programs";
+import { History, type HistoryRead } from "./history";
+
+/** A stand-in of the Seatwork fork of Paseo as a plugin's client sees it, on the SDK's own types, each agent kept as a file: it takes the forms the fork takes and refuses those it refuses, keeps a plugin's texts for an agent in a turn until `settle` ends it and then hands them on in one turn, records each text that reaches a turn in the agent's history as the daemon does, and starts by key as the app does; a call can hang or answer late. */
+
+type Api = PaseoApi;
+type Agents = Api["agents"];
+type Handle = ReturnType<Agents["ref"]>;
+type Agent = NonNullable<ReturnType<Handle["current"]>>;
+type WorkspaceHandle = ReturnType<Api["workspaces"]["ref"]>;
+type ListResult = Awaited<ReturnType<Agents["list"]>>;
+type TimelinePage = Awaited<ReturnType<Handle["timeline"]["refetch"]>>;
+
+/** Some members of an SDK type, each with the SDK's own type, so a member the SDK renames or retypes fails to compile here. */
+type Part<T> = { [K in keyof T]?: T[K] };
+
+/** The SDK's answer of type T made of the members the room reads. */
+const answerOf = <T>(part: Part<T>): T => part as T;
+
+/** An agent as the stand-in keeps it: any of the SDK's fields. */
+export type StandInAgent = Partial<Agent> & { id: string };
+
+/** A call of the SDK the stand-in can make hang or answer late. */
+export type Call =
+  | "refresh"
+  | "deliver"
+  | "update"
+  | "list"
+  | "create"
+  | "archive"
+  | "timeline"
+  | "projects"
+  | "workspace"
+  | "schedules"
+  | "reload"
+  | "delete";
+
+/** The prompt of a turn a plugin's texts started: the texts as one, `now` when it ended the turn running, and the id of the first. */
+export interface Arrival {
+  agentId: string;
+  text: string;
+  when: Delivery["when"];
+  id: string;
+}
+
+/** What `deliver` is asked. */
+type Delivery = Parameters<Handle["deliver"]>[1];
+
+/** A schedule in the app's store; `stuck` is one whose delete the app fails. */
+export interface StandInSchedule {
+  id: string;
+  agentId: string | null;
+  status: string;
+  stuck?: boolean;
+}
+
+/** A start as the app took it: the options as given, the folder and workspace it started in. */
+export interface Start {
+  key: string;
+  id: string;
+  request: Record<string, unknown>;
+  cwd: string;
+  workspaceId: string | null;
+}
+
+const WAITING_MOST = 50;
+const DISPATCHED_KEPT = 50;
+const TEXT_MOST = 32_000;
+const BUSY = new Set(["running", "initializing"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const TITLE_MOST = 200;
+const KEY_MOST = 512;
+const PAGE_MOST = 200;
+
+const never = () => new Promise<never>(() => {});
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** A path as a sh script names it: on Windows with forward slashes, which Git for Windows' sh reads as they are. */
+export const shPath = (path: string) => (process.platform === "win32" ? path.replace(/\\/g, "/") : path);
+
+/** Writes a sh script as a program to run at `file`, and returns its path: the script itself, or on Windows, which runs no file without an extension, `<file>.sh` behind a `<file>.cmd` that hands it to Git for Windows' sh. */
+export function shProgram(file: string, script: string): string {
+  if (process.platform !== "win32") {
+    writeFileSync(file, script, { mode: 0o755 });
+    return file;
+  }
+  const sh = gitShell();
+  if (!sh) throw new Error("the tests need Git for Windows' sh.exe to run a stand-in program");
+  writeFileSync(`${file}.sh`, script);
+  writeFileSync(`${file}.cmd`, `@"${sh}" "${file}.sh" %*\r\n`);
+  return `${file}.cmd`;
+}
+
+/** A refusal as the fork's client throws it: `code` names it. */
+export class DeliveryRefused extends Error {
+  constructor(
+    readonly agentId: string,
+    readonly code: string,
+  ) {
+    super(`Plugin delivery to ${agentId} refused: ${code}`);
+    this.name = "PaseoAgentDeliveryError";
+  }
+}
+
+export class StandInApp {
+  readonly hang = new Set<Call>();
+  readonly late = new Map<Call, number[]>();
+  /** Each prompt the app reloaded a seat on, in order. */
+  readonly reloads: { agentId: string; systemPrompt: string }[] = [];
+  /** Every text a plugin asked to deliver, as asked, also those the app refused or kept as one it holds. */
+  readonly deliveries: { agentId: string; text: string; options: Delivery }[] = [];
+  endless = false;
+  private readonly ids = new Set<string>();
+  private readonly history = new Map<string, History>();
+  private readonly arrivals: Arrival[] = [];
+  private readonly waiting = new Map<string, { id: string; text: string }[]>();
+  private readonly dispatched = new Map<string, string[]>();
+  private readonly starts = new Map<string, Start & { print: string }>();
+  private readonly scheduleList = new Map<string, StandInSchedule>();
+  private projectList: { name: string; path: string }[] = [];
+  /** The workspaces opened or made, by id: the folder and the name given; a made worktree's project and branch, whether it was archived, and whether it is a background one, which the app's lists hide unless asked. */
+  readonly workspaces = new Map<
+    string,
+    {
+      directory: string;
+      title: string | null;
+      worktree?: { project: string; branch: string };
+      archived?: true;
+      background?: true;
+    }
+  >();
+  private pages = 0;
+  private made = 0;
+
+  constructor(readonly dir: string) {
+    mkdirSync(join(dir, "agents"), { recursive: true });
+  }
+
+  /** Puts an agent in the app, or changes the one there; a field set to undefined is removed. */
+  put(agent: StandInAgent): this {
+    const now = { ...this.agent(agent.id), ...agent };
+    this.ids.add(agent.id);
+    writeFileSync(this.fileOf(agent.id), JSON.stringify(now));
+    return this;
+  }
+
+  /** An agent as the app has it now, after what the SDK and the CLI did to it. */
+  agent(id: string): StandInAgent | undefined {
+    const file = this.fileOf(id);
+    return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as StandInAgent) : undefined;
+  }
+
+  private fileOf(id: string): string {
+    return join(this.dir, "agents", `${id}.json`);
+  }
+
+  /** Sets the entries of an agent's history, oldest first. */
+  timeline(id: string, entries: { item: unknown; timestamp?: string; turnId?: string }[]): this {
+    this.historyOf(id).reset(entries);
+    return this;
+  }
+
+  /** An agent's history, as the app pages it. */
+  historyOf(id: string): History {
+    if (!this.history.has(id)) this.history.set(id, new History());
+    return this.history.get(id)!;
+  }
+
+  /** A person types into an agent: the app records the prompt with the id its client made up. */
+  type(agentId: string, text: string): this {
+    this.historyOf(agentId).append([{ type: "user_message", text, clientMessageId: randomUUID() }]);
+    return this;
+  }
+
+  /** The agent's turn ends and it is at rest, unless the texts the app kept for it start the next one. */
+  settle(agentId: string): this {
+    this.put({ id: agentId, status: "idle" });
+    this.flush(agentId);
+    return this;
+  }
+
+  /** The texts kept for an agent at rest go in one turn, as the fork's flush sends them: the first, then each while their length stays within its limit; the rest wait for that turn's end. */
+  private flush(agentId: string): void {
+    const kept = this.waiting.get(agentId) ?? [];
+    const batch: typeof kept = [];
+    let chars = 0;
+    for (const one of kept) {
+      if (batch.length > 0 && chars + one.text.length > TEXT_MOST) break;
+      batch.push(one);
+      chars += one.text.length;
+    }
+    if (batch.length === 0) return;
+    if (batch.length < kept.length) this.waiting.set(agentId, kept.slice(batch.length));
+    else this.waiting.delete(agentId);
+    this.start(agentId, batch, "idle");
+  }
+
+  /** A closed agent the app opens to hand it the texts it kept: at rest once open, and then they go. */
+  private load(agentId: string): void {
+    const agent = this.agent(agentId);
+    if (agent && !agent.archivedAt && agent.status === "closed") this.settle(agentId);
+  }
+
+  projects(list: { name: string; path: string }[]): this {
+    this.projectList = list;
+    return this;
+  }
+
+  /** Puts schedules in the app's store. */
+  schedules(list: StandInSchedule[]): this {
+    for (const one of list) this.scheduleList.set(one.id, one);
+    return this;
+  }
+
+  /** The schedules still in the app's store. */
+  scheduled(ids: readonly string[]): string[] {
+    return ids.filter((id) => this.scheduleList.has(id));
+  }
+
+  /** What reached each agent's turns, in order. */
+  received(): Arrival[] {
+    return [...this.arrivals];
+  }
+
+  /** The time a call takes: forever when it hangs, else the next of its late answers. */
+  private async answer<T>(call: Call, effect: () => T): Promise<T> {
+    if (this.hang.has(call)) return never();
+    const done = effect();
+    const delay = this.late.get(call)?.shift();
+    if (delay) await wait(delay);
+    return done;
+  }
+
+  /** The handle of one agent: a snapshot read by `refresh`, as the SDK keeps one, `made` when the handle comes of a start; a reload never cuts a turn, so one in a turn or asking a permission is refused, an update keeps a name trimmed and sets the labels given beside the app's own, and an archive drops the texts kept for the agent and the ids it had. */
+  private handle(id: string, made: StandInAgent | null = null): Handle {
+    let seen = made && { ...made };
+    const timeline: Part<Handle["timeline"]> = {
+      refetch: (options) =>
+        this.answer("timeline", () => {
+          if (!this.agent(id)) throw new Error(`Agent not found: ${id}`);
+          return this.historyOf(id).read(options as HistoryRead) as unknown as TimelinePage;
+        }),
+    };
+    return answerOf<Handle>({
+      id,
+      current: () => (seen ? ({ ...seen } as Agent) : null),
+      refresh: () =>
+        this.answer("refresh", () => {
+          seen = this.agent(id) ?? null;
+          return seen && { agent: { ...seen } as Agent, project: null };
+        }),
+      deliver: (text, options) => this.answer("deliver", () => this.deliver(id, text, options)),
+      // the fork's S2 reload, which the room calls with a prompt; upstream's refresh overload the room never calls
+      reload: (({ systemPrompt }: { systemPrompt: string }) =>
+        this.answer("reload", () => {
+          const agent = this.agent(id);
+          if (!agent) throw new Error(`Agent not found: ${id}`);
+          const stored = agent.status === "closed" || Boolean(agent.archivedAt);
+          if (!stored && (BUSY.has(String(agent.status)) || agent.pendingPermissions?.length))
+            throw Object.assign(new Error(`Agent ${id} is running`), {
+              name: "PaseoAgentReloadError",
+              agentId: id,
+              code: "agent_running",
+            });
+          this.reloads.push({ agentId: id, systemPrompt });
+          return { appliedTo: stored ? "stored_agent" : "live_session" };
+        })) as never,
+      update: (options) =>
+        this.answer("update", () => {
+          const agent = this.agent(id);
+          if (!agent || agent.archivedAt) throw new Error(`Agent not found: ${id}`);
+          const title = options.name?.trim();
+          this.put({
+            id,
+            ...(title ? { title } : {}),
+            ...(options.labels ? { labels: { ...agent.labels, ...options.labels } } : {}),
+          });
+        }),
+      archive: () =>
+        this.answer("archive", () => {
+          const agent = this.agent(id);
+          if (!agent) throw new Error(`Request failed: Agent not found: ${id}`);
+          if (!agent.archivedAt) this.put({ id, archivedAt: new Date().toISOString() });
+          this.waiting.delete(id);
+          this.dispatched.delete(id);
+          return { archivedAt: this.agent(id)!.archivedAt! };
+        }),
+      delete: () =>
+        this.answer("delete", () => {
+          rmSync(this.fileOf(id), { force: true });
+          this.ids.delete(id);
+          this.history.delete(id);
+          this.waiting.delete(id);
+          this.dispatched.delete(id);
+          seen = null;
+        }),
+      timeline: timeline as Handle["timeline"],
+    });
+  }
+
+  /** A plugin's text the fork takes: an id it has had answered as it was first, and never taken again; refused for a missing or archived agent, past its length or a full queue; `now` starts a turn at once, ending one running; `idle` starts one on an agent at rest, waits for a running turn's end, and on a closed agent waits while the app opens it after it answers. */
+  private deliver(agentId: string, text: string, options: Delivery) {
+    this.deliveries.push({ agentId, text, options });
+    const id = options.messageId;
+    if (id && this.dispatched.get(agentId)?.includes(id)) return { messageId: id, status: "dispatched" as const };
+    if (id && this.waiting.get(agentId)?.some((one) => one.id === id))
+      return { messageId: id, status: "queued" as const };
+    if (text.length > TEXT_MOST) throw new DeliveryRefused(agentId, "text_too_long");
+    const agent = this.agent(agentId);
+    if (!agent) throw new DeliveryRefused(agentId, "agent_not_found");
+    if (agent.archivedAt) throw new DeliveryRefused(agentId, "agent_archived");
+    const messageId = options.messageId ?? randomUUID();
+    if (options.when === "now") {
+      this.start(agentId, [{ id: messageId, text }], "now");
+      return { messageId, status: "dispatched" as const };
+    }
+    const kept = this.waiting.get(agentId) ?? [];
+    if (kept.length >= WAITING_MOST) throw new DeliveryRefused(agentId, "queue_full");
+    this.waiting.set(agentId, [...kept, { id: messageId, text }]);
+    if (agent.status === "closed") setImmediate(() => this.load(agentId));
+    else if (!BUSY.has(String(agent.status))) this.flush(agentId);
+    const queued = this.waiting.get(agentId)?.some((one) => one.id === messageId) ?? false;
+    return { messageId, status: queued ? ("queued" as const) : ("dispatched" as const) };
+  }
+
+  /** A turn starts on these texts, as the fork starts it: they are one prompt joined by a blank line under the first one's id, shown in the history as a plain user message, and the agent is in the turn. */
+  private start(agentId: string, texts: readonly { id: string; text: string }[], when: Delivery["when"]): void {
+    const id = texts[0].id;
+    const text = texts.map((one) => one.text).join("\n\n");
+    this.arrivals.push({ agentId, text, when, id });
+    const ids = [...(this.dispatched.get(agentId) ?? []), ...texts.map((one) => one.id)];
+    this.dispatched.set(agentId, ids.slice(-DISPATCHED_KEPT));
+    this.historyOf(agentId).append([deliveredRow(id, text)]);
+    this.put({ id: agentId, status: "running" });
+  }
+
+  /** The open agents a page at a time, as `agents.list` gives them, those of a background workspace only when asked; an endless list never says it is done. */
+  private list(options?: Parameters<Agents["list"]>[0]): Promise<ListResult> {
+    return this.answer("list", () => {
+      const limit = options?.page?.limit ?? PAGE_MOST;
+      if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_MOST)
+        throw new Error(`Invalid input: page.limit is a whole number from 1 to ${PAGE_MOST}`);
+      if (this.endless) {
+        this.pages += 1;
+        return answerOf<ListResult>({
+          entries: [{ agent: { id: `endless-${this.pages}`, provider: "claude-peer" } }] as ListResult["entries"],
+          pageInfo: { hasMore: true, nextCursor: `page-${this.pages}`, prevCursor: null },
+        });
+      }
+      const shown = (agent: StandInAgent) =>
+        options?.filter?.includeBackground === true ||
+        !(agent.workspaceId && this.workspaces.get(agent.workspaceId)?.background);
+      const open = [...this.ids].map((id) => this.agent(id)!).filter((agent) => !agent.archivedAt && shown(agent));
+      const from = Number(options?.page?.cursor ?? 0);
+      const next = from + limit;
+      return answerOf<ListResult>({
+        entries: open.slice(from, next).map((agent) => ({ agent: { ...agent } })) as ListResult["entries"],
+        pageInfo: {
+          hasMore: next < open.length,
+          nextCursor: next < open.length ? String(next) : null,
+          prevCursor: from > 0 ? String(from) : null,
+        },
+      });
+    });
+  }
+
+  /** A start, kept by its key, checked as the SDK checks it: the same request again is the same agent, another request under the key is refused, and so is an agent id the app has; in a workspace the agent works in the workspace's folder, whatever folder it was given. */
+  private create(options: Parameters<Agents["create"]>[0] | Record<string, unknown>, workspaceId: string | null) {
+    return this.answer("create", () => {
+      const { idempotencyKey: key, ...request } = options as { idempotencyKey?: string } & Record<string, unknown>;
+      const config = (request.config ?? {}) as { provider?: string };
+      const title = typeof request.title === "string" ? request.title.trim() : undefined;
+      if (!/^[^/]+\/.+$/.test(config.provider ?? ""))
+        throw new Error('Expected config.provider in "provider/model" format');
+      if (request.agentId !== undefined && !UUID.test(String(request.agentId)))
+        throw new Error("Invalid input: agentId is a UUID");
+      if (title !== undefined && (title.length === 0 || title.length > TITLE_MOST))
+        throw new Error(`Invalid input: a title is 1 to ${TITLE_MOST} characters`);
+      if (key !== undefined && (key.length === 0 || key.length > KEY_MOST))
+        throw new Error(`Invalid input: an idempotency key is 1 to ${KEY_MOST} characters`);
+      const cwd = workspaceId === null ? String(request.cwd) : this.folderOf(workspaceId);
+      if (!cwd) throw new Error(`Workspace ${workspaceId} has no available directory`);
+      const print = JSON.stringify({ request, workspaceId });
+      const kept = key ? this.starts.get(key) : undefined;
+      if (kept && kept.print !== print) throw new Error("agent_request_key_conflict");
+      if (kept) return this.handle(kept.id, this.agent(kept.id) ?? null);
+      if (request.agentId !== undefined && this.agent(String(request.agentId))) throw new Error("agent_id_conflict");
+      const id = String(request.agentId ?? `agent-${(this.made += 1)}`);
+      this.put({ id, provider: config.provider, cwd, title, status: "idle", ...(workspaceId && { workspaceId }) });
+      if (key) this.starts.set(key, { key, id, request, cwd, workspaceId, print });
+      return this.handle(id, this.agent(id)!);
+    });
+  }
+
+  /** The folder of a workspace the app has and has not archived, else null. */
+  private folderOf(id: string): string | null {
+    const kept = this.workspaces.get(id);
+    return kept && !kept.archived ? kept.directory : null;
+  }
+
+  /** A workspace's handle, with its folder as the app knows it; a name is kept trimmed, a blank one as none. */
+  private workspace(id: string): WorkspaceHandle {
+    return answerOf<WorkspaceHandle>({
+      id,
+      directory: this.folderOf(id),
+      agents: { create: (options) => this.create(options, id) },
+      setTitle: async (title) => {
+        const kept = this.workspaces.get(id);
+        if (!kept) throw new Error(`Workspace not found: ${id}`);
+        kept.title = title?.trim() || null;
+        return { title: kept.title };
+      },
+    });
+  }
+
+  /** The SDK as Paseo hands it to a plugin, over these agents. */
+  client(): PaseoApi {
+    const agents: Part<Agents> = {
+      ref: (agent) => this.handle(typeof agent === "string" ? agent : agent.id),
+      list: ((options?: Parameters<Agents["list"]>[0]) => this.list(options)) as Agents["list"],
+      create: (options) => this.create(options, null),
+    };
+    const workspaces: Part<Api["workspaces"]> = {
+      ref: (workspace) => this.workspace(typeof workspace === "string" ? workspace : workspace.id),
+      open: (input) =>
+        this.answer("workspace", () => {
+          const directory = typeof input === "string" ? input : input.cwd;
+          const standing = [...this.workspaces.keys()].find((id) => this.folderOf(id) === directory);
+          if (standing) return this.workspace(standing);
+          const id = `ws-${this.workspaces.size + 1}`;
+          this.workspaces.set(id, { directory, title: null });
+          return this.workspace(id);
+        }),
+      create: ({ title, source }) =>
+        this.answer("workspace", () => {
+          if (source.kind !== "worktree") throw new Error("stand-in: a workspace made on a folder is not modeled");
+          if (!source.cwd) throw new Error("cwd or projectId is required for a worktree-backed workspace");
+          const id = `ws-${this.workspaces.size + 1}`;
+          const branch = source.branchName ?? `worktree-${id}`;
+          // where Paseo 0.13 makes it: in its worktrees root, in the folder named for the project
+          const named = createHash("sha256").update(source.cwd).digest("hex").slice(0, 8);
+          const directory = join(PASEO_HOME, "worktrees", named, branch.replace(/\//g, "-"));
+          mkdirSync(directory, { recursive: true });
+          const worktree = { project: source.cwd, branch };
+          this.workspaces.set(id, { directory, title: title ?? null, worktree });
+          return this.workspace(id);
+        }),
+      archive: (workspace) =>
+        this.answer("workspace", () => {
+          const id = typeof workspace === "string" ? workspace : workspace.id;
+          const one = this.workspaces.get(id);
+          if (one) one.archived = true;
+          // Paseo removes a worktree it made before it answers, and keeps its folder for the project
+          if (one?.worktree) rmSync(one.directory, { recursive: true, force: true });
+          return {
+            requestId: "r",
+            workspaceId: id,
+            archivedAt: one ? new Date().toISOString() : null,
+            error: one ? null : `Workspace not found: ${id}`,
+          };
+        }),
+    };
+    const projects: Part<Api["projects"]> = {
+      list: () =>
+        this.answer("projects", () =>
+          answerOf<Awaited<ReturnType<Api["projects"]["list"]>>>({
+            projects: this.projectList.map((one) => ({
+              projectId: one.path,
+              projectDisplayName: one.name,
+              projectRootPath: one.path,
+            })) as Awaited<ReturnType<Api["projects"]["list"]>>["projects"],
+          }),
+        ),
+      remove: (projectId) =>
+        this.answer("projects", () => {
+          this.projectList = this.projectList.filter((one) => one.path !== projectId);
+          return { removedWorkspaceIds: [] };
+        }),
+    };
+    const schedules: Part<Api["schedules"]> = {
+      list: () =>
+        this.answer("schedules", () =>
+          [...this.scheduleList.values()].map((one) =>
+            answerOf<Awaited<ReturnType<Api["schedules"]["list"]>>[number]>({
+              id: one.id,
+              status: one.status as never,
+              target: (one.agentId ? { type: "agent", agentId: one.agentId } : { type: "new-agent" }) as never,
+            }),
+          ),
+        ),
+      delete: (id) =>
+        this.answer("schedules", () => {
+          if (this.scheduleList.get(id)?.stuck) throw new Error("Connection lost");
+          this.scheduleList.delete(id);
+        }),
+    };
+    return answerOf<PaseoApi>({
+      agents: agents as Agents,
+      workspaces: workspaces as Api["workspaces"],
+      projects: projects as Api["projects"],
+      schedules: schedules as Api["schedules"],
+    });
+  }
+
+  /** Each start the app made, in order: its key, the agent, the options as given, and where it started. */
+  started(): Start[] {
+    return [...this.starts.values()].map(({ print: _print, ...start }) => start);
+  }
+}
+
+/** A plugin's delivered text as the fork's timeline shows it: the text as it was given, in a plain user message under the delivery's id. */
+export function deliveredRow(id: string, text: string) {
+  return { type: "user_message", text, clientMessageId: id };
+}

@@ -1,0 +1,49 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { Lifecycle } from "./server/paseo/lifecycle";
+import { roomClean, roomDecisions, roomFollowupClose, roomFollowups, roomStatus, roomWaiting } from "./shared/room";
+import { roomSettings, setupInit, setupProject, setupRemove, setupState } from "./shared/setup";
+
+const VERSION = "2.10.8";
+
+/** Seatwork on Paseo: the setup screen first; the room once it is set up, hooked to Paseo's events only while it runs; a seat's create and its sessions' openings are hooked from the start, so a session Paseo opens again after a reload gets the room's tools. */
+export default function contribute(server: PluginServerContext) {
+  server.registerSettings(roomSettings);
+  const life = new Lifecycle(server, VERSION);
+  const offCreate = server.addHook("agent.create.before", ({ request }, { paseo }) => life.seatCreated(paseo, request));
+  const offOpen = server.addHook("agent.open.before", ({ request }, { paseo }) => life.sessionOpened(paseo, request));
+
+  server.handle(roomWaiting, async (_input, { paseo }) => {
+    const room = await life.current(paseo);
+    return room ? room.waiting() : { chime: false, waiting: [], seats: [] };
+  });
+  server.handle(roomDecisions, async ({ folder, earlier }, { paseo }) => {
+    const room = await life.current(paseo);
+    return room ? room.decisions(folder, earlier) : { project: null, off: false, inForce: [], earlier: 0, closed: [] };
+  });
+  server.handle(roomFollowups, async ({ folder, closed }, { paseo }) => {
+    const room = await life.current(paseo);
+    return room
+      ? room.followups(folder, closed)
+      : { project: null, open: [], openTotal: 0, closedTotal: 0, closed: [] };
+  });
+  server.handle(roomFollowupClose, async ({ folder, id, reason }, { paseo }) => {
+    const room = await life.current(paseo);
+    if (!room) throw new Error("the room is not running: a follow-up is closed while it runs");
+    return room.closeFollowup(folder, id, reason);
+  });
+  server.handle(roomStatus, async () => {
+    const room = life.standing;
+    return room ? room.status() : { waiting: [], projects: [] };
+  });
+  server.handle(roomClean, () => life.clean());
+  server.handle(setupState, (_input, { paseo }) => life.state(paseo));
+  server.handle(setupInit, (choices, { paseo }) => life.init(paseo, choices));
+  server.handle(setupRemove, (_input, { paseo }) => life.remove(paseo));
+  server.handle(setupProject, ({ name, models }, { paseo }) => life.project(paseo, name, models));
+
+  return async () => {
+    offCreate();
+    offOpen();
+    await life.close();
+  };
+}

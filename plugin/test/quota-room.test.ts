@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { mock, test } from "node:test";
+import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import { toolNamesOf } from "../server/room/tool-table";
+import { ROLES } from "../shared/workflow";
+import { pluginRoom } from "./support/plugin";
+import { ROOM_HOME } from "./support/room";
+import { turnOf } from "./support/seats";
+
+const { call, context, seat, cutTurn, turnEnds, fails, moves } = pluginRoom(
+  ["claude-lead", "claude-peer", "codex-peer"],
+  {
+    // a cut-off turn is resumed at the next minute's sweep
+    policy: (policy) => void (policy.room.recovery.delaysSeconds = [0, 0, 0]),
+    timers: "clock",
+  },
+);
+
+const settle = async (until: () => boolean) => {
+  for (let waited = 0; !until() && waited < 100; waited += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+const minutes = async (count: number, until: () => boolean = () => false) => {
+  for (let minute = 0; minute < count; minute += 1) mock.timers.tick(60_000);
+  await settle(until);
+};
+const waiting = async () =>
+  ((await call("rpc room.waiting", {}, context)) as { waiting: { agentId: string; what: string }[] }).waiting;
+
+/** What each harness ends a turn with when its plan's limit is spent, as the fork hands it over: a failed turn whose error is the harness's own words, and Claude's kind of error as its code. */
+const LIMITS = [
+  ["claude-peer", "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit"],
+  [
+    "codex-peer",
+    "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:59 PM.",
+    undefined,
+  ],
+] as const;
+
+for (const [provider, limit, code] of LIMITS)
+  test(`a ${provider} seat out of quota takes no mail until a turn of it works: the room knocks alone every few minutes, the person sees it wait, and the mail follows the first turn that works`, async () => {
+    const lead = await seat(`lead-quota-${provider}`, "claude-lead", null, "[Lead] stream");
+    const peer = await seat(`peer-quota-${provider}`, provider, lead.agent.id, "[Peer] store");
+
+    await fails(peer, limit, code);
+    assert.match(
+      (await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "",
+      /^out of quota; the room tries it again at \d\d:\d\d, the service names \d\d:\d\d$/,
+    );
+    await lead.mail({
+      to: peer.agent.id,
+      subject: "seconds",
+      body: "Seconds, please.",
+      needs: "nothing",
+    });
+    assert.deepEqual(peer.inbox, [], "mail went to a seat whose turn would fail and spend it");
+    assert.deepEqual(lead.inbox, [], "the seat above was told of a quota the room waits out");
+
+    // still out of quota at the first knock: only the knock is spent
+    await minutes(10, () => peer.inbox.length > 0);
+    assert.equal(peer.inbox.length, 1);
+    assert.match(peer.inbox[0], /^Your last turn stopped because the model service was out of quota/);
+    assert.doesNotMatch(peer.inbox[0], /Seconds/);
+    await fails(peer, limit, code);
+    assert.equal(peer.inbox.length, 1);
+
+    // the person restored the quota by hand: the next knock works, and the mail follows that turn
+    await minutes(10, () => peer.inbox.length > 1);
+    assert.equal(peer.inbox.length, 2);
+    assert.doesNotMatch(peer.inbox[1], /Seconds/);
+    await turnEnds(peer, "Back on it.");
+    await settle(() => peer.inbox.length > 2);
+    assert.equal(peer.inbox.length, 3);
+    assert.match(peer.inbox[2], /Seconds, please\./);
+    // the seat above reads only the turn that worked
+    assert.equal(lead.inbox.length, 1);
+    assert.match(lead.inbox[0], /^<mail [^>]*needs="reply"[^>]*>\nBack on it\.\n<\/mail>/);
+  });
+
+test("a seat out of quota reads no mail for now at a tool call in the room's knock: it takes it as any mail once a turn of it works", async () => {
+  const lead = await seat("lead-quota-now", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-quota-now", "claude-peer", lead.agent.id, "[Peer] store");
+  await fails(peer, LIMITS[0][1], LIMITS[0][2]);
+  const sent = JSON.parse(
+    await lead.mail({ to: peer.agent.id, now: true, subject: "port", body: "Use port 9876.", needs: "nothing" }),
+  );
+  assert.equal(sent.state, "held until the recipient can take it");
+  await minutes(10, () => peer.inbox.length > 0);
+  assert.equal(peer.inbox.length, 1, "the room's knock");
+  assert.equal(await peer.hook("Bash", { command: "ls" }), "", "a seat out of quota read the mail inside the knock");
+  await turnEnds(peer, "Back on it.");
+  await settle(() => peer.inbox.length > 1);
+  assert.equal(peer.inbox.length, 2);
+  assert.match(peer.inbox[1], /Use port 9876\./);
+});
+
+test("a Claude seat's failed turn is read by the kind of error Claude Code names, its words only for when a quota lifts: a model it may not use is given up at once", async () => {
+  const lead = await seat("lead-code-room", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-code-room", "claude-peer", lead.agent.id, "[Peer] store");
+  const words =
+    "There's an issue with the selected model (claude-astra). It may not exist or you may not have access to it. Run /model to pick a different model.";
+  await fails(peer, words, "model_not_found");
+  await minutes(10, () => peer.inbox.length > 0);
+  assert.deepEqual(peer.inbox, [], "a seat whose model is refused was resumed into the same refusal");
+  assert.equal(lead.inbox.length, 1);
+  assert.match(lead.inbox[0], /FAILED: There's an issue with the selected model/);
+});
+
+test("a Claude seat's failed turn whose kind Claude Code leaves unknown is read by its words: a quota they name is waited out, not resumed as a passing fault", async () => {
+  const lead = await seat("lead-unknown-room", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-unknown-room", "claude-peer", lead.agent.id, "[Peer] store");
+  await fails(peer, LIMITS[0][1], "unknown");
+  assert.match((await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "", /^out of quota/);
+});
+
+test("a turn cut off when its seat's session closed is resumed, in words the seat can follow", async () => {
+  const lead = await seat("lead-cut-room", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-cut-room", "claude-peer", lead.agent.id, "[Peer] store");
+  await call("agent.turn.before", { agent: peer.agent, turnId: "t1", turn: turnOf("t1") }, context);
+  await cutTurn(peer, "agent_closed");
+  await minutes(1, () => peer.inbox.length > 0);
+  assert.equal(peer.inbox.length, 1);
+  assert.match(peer.inbox[0], /^Your last turn was cut off when its session closed, not by your work\./);
+  assert.deepEqual(lead.inbox, [], "nobody above is told of a turn the room mends");
+});
+
+test("a seat whose turn keeps streaming is never named, however long its turn", async () => {
+  const lead = await seat("lead-busy", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-busy", "claude-peer", lead.agent.id, "[Peer] build");
+  const startedAt = new Date().toISOString();
+  const turn = { id: `t1@${startedAt}`, startedAt };
+  await call("agent.turn.before", { agent: peer.agent, turnId: "t1", turn }, context);
+  for (let step = 0; step < 8; step += 1) {
+    await minutes(5);
+    moves(peer);
+  }
+  await minutes(1);
+  assert.deepEqual(lead.inbox, [], "a seat at work for 40 minutes was named");
+});
+
+test("a seat whose turn streams nothing for silentMinutes is named to the seat above once a silence", async () => {
+  const lead = await seat("lead-long", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-long", "claude-peer", lead.agent.id, "[Peer] store");
+  const startedAt = new Date().toISOString();
+  const turn = { id: `t1@${startedAt}`, startedAt };
+  await call("agent.turn.before", { agent: peer.agent, turnId: "t1", turn }, context);
+  await minutes(8);
+  moves(peer);
+  await minutes(19);
+  assert.deepEqual(lead.inbox, [], "named before 20 minutes of silence");
+  await minutes(2, () => lead.inbox.length > 0);
+  assert.equal(lead.inbox.length, 1);
+  assert.match(lead.inbox[0], /subject="QUIET: [^"]*peer-lon[^"]*\b2[01] min/);
+  await minutes(10);
+  assert.equal(lead.inbox.length, 1, "named twice for one silence");
+  // it moved, then fell silent again: a new silence is named again
+  moves(peer);
+  await minutes(19);
+  assert.equal(lead.inbox.length, 1);
+  await minutes(2, () => lead.inbox.length > 1);
+  assert.equal(lead.inbox.length, 2);
+  // the way to look it names is one its reader has: the room's tools for its role, and the Paseo tools the policy gives it
+  const allow = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8")).paseoTools.allow.lead as string[];
+  const tools = [...new Set([...ROLES.flatMap((role) => toolNamesOf(role)), ...PASEO_TOOL_NAMES])];
+  const named = tools.filter((name) => new RegExp(`\\b${name}\\b`).test(lead.inbox[0]));
+  assert.ok(named.length > 0, lead.inbox[0]);
+  assert.deepEqual(
+    named.filter((name) => !toolNamesOf("lead").includes(name) && !allow.includes(name)),
+    [],
+  );
+});

@@ -1,0 +1,463 @@
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { repoWith } from "./git";
+import room from "../../shared/host.json";
+import { harnessAsks } from "./harness-hooks";
+import { History } from "./history";
+import { PROJECT, registerProject } from "./room";
+import { parseSeat } from "../../server/orchestration/seats";
+import { SPEC_LABEL } from "../../shared/workflow";
+import { agentCreate, serialized, type AgentTool, type fakeServer } from "./server";
+
+/** A seat made through the plugin's hooks: its inbox and the system prompt it runs on now, a caller of the tools its opening attached, as Paseo calls them for it, the tools it is listed by name and as it is shown them, what seatwork_inbox hands it, and its hook's question to the room, as Claude asks it unless `cli` names another agent CLI. */
+export interface TestSeat {
+  agent: { id: string; parentAgentId: string | null; provider: string; cwd: string; title: string; workspaceId: null };
+  inbox: string[];
+  prompt: string;
+  call(name: string, args: Record<string, unknown>): Promise<string>;
+  listed(): Promise<string[]>;
+  shown(): Promise<{ name: string; description: string; alwaysLoad?: boolean; inputSchema: any }[]>;
+  mail(args: Record<string, unknown>): Promise<string>;
+  held(): Promise<string>;
+  adopt(agentId: string): Promise<string>;
+  hook(tool: string, input: object, cwd?: string, cli?: string): Promise<string>;
+}
+
+const MESSAGE_RULE = "\n\n---\n\n";
+const DELIVERY_CHARS = 32_000;
+
+/** An item as the fork's turn result gives it (plugins/lifecycle/turns.ts normalizeItem): a message without Codex's rule, a failed shell call with the exit code its error names. */
+function normalized(item: any): any {
+  if (item?.type === "assistant_message" && typeof item.text === "string" && item.text.startsWith(MESSAGE_RULE))
+    return { ...item, text: item.text.slice(MESSAGE_RULE.length) };
+  if (item?.type !== "tool_call" || item.detail?.type !== "shell" || typeof item.detail.exitCode === "number")
+    return item;
+  const named = item.status === "failed" ? /^Exit code (\d+)\b/.exec(String(item.error?.content ?? "")) : null;
+  return named ? { ...item, detail: { ...item.detail, exitCode: Number(named[1]) } } : item;
+}
+
+/** A turn as the fork's events name it, begun now: the provider's turn id with the time it began, unique for the seat's life. */
+export function turnOf(providerTurnId: string) {
+  const startedAt = new Date().toISOString();
+  return { id: `${providerTurnId}@${startedAt}`, startedAt };
+}
+
+/** The seats of a room served through a stand-in Paseo: the app's handles of them, the context the hooks are given, and the verbs a test needs; a handle's reload, as the fork's, never cuts a turn under way, a pending permission included, and its refusal carries its code. As the fork's S6, a seat whose turn ends with work still running in the background stays running, its idle texts kept, until a turn ends with none or a person stops it; then it finishes once. */
+export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeServer>, "call" | "client" | "turns">) {
+  const agents: Record<string, object> = {};
+  const histories = new Map<string, History>();
+  /** A seat's history in the app, made at its first use. */
+  const history = (id: string): History => {
+    if (!histories.has(id)) histories.set(id, new History());
+    return histories.get(id)!;
+  };
+  /** When the daemon last touched each seat, as it does at a turn's start and end and at each event a running turn streams: a tool call, a message or a thought. */
+  const touched = new Map<string, string>();
+  /** What the daemon lists of the stand-in agents: every one not archived, touched last at its turn's start or later, and at its finish. */
+  const listed = async () => ({
+    entries: Object.entries(agents).flatMap(([id, handle]) => {
+      const now = (handle as { current?: () => { archivedAt?: string } | null }).current?.();
+      const updatedAt = [touched.get(id) ?? "", turns.get(id)?.startedAt ?? ""].sort().at(-1);
+      return now && !now.archivedAt ? [{ agent: { id, updatedAt, ...now } }] : [];
+    }),
+  });
+  client.agents = { ...client.agents, ref: (id: string) => agents[id], list: listed };
+  client.projects ??= { list: async () => ({ projects: [] }) };
+  const context = { paseo: client };
+  /** What the app shows of each seat: its title and labels, as the room's updates leave them. */
+  const looks = new Map<string, { title: string; labels: Record<string, string> }>();
+  /** The texts each seat was handed, the texts the app keeps for its turn end, the answer it gave each id it took, and the plugin of each prompt a delivery started, by seat and id. */
+  const inboxes = new Map<string, string[]>();
+  const waiting = new Map<string, { id: string; text: string }[]>();
+  const answered = new Map<string, Map<string, "queued" | "dispatched">>();
+  const plugins = new Map<string, string>();
+  const background = new Set<string>();
+  const holding = new Set<string>();
+  /** Each seat's opening as Paseo keeps it to open the seat again, and where its new tools go; the seats a plugin start left on a stopped instance's tools. */
+  const openings = new Map<string, { request: Record<string, unknown>; attach(tools: AgentTool[]): void }>();
+  const stale = new Set<string>();
+  let made = 0;
+  /** Whether the app shows the seat running: in a turn, or held by its work. */
+  const busy = (id: string) => turns.has(id) || holding.has(id);
+
+  async function seat(
+    id: string,
+    provider: string,
+    parent: string | null,
+    title: string,
+    cwd = PROJECT,
+    spec?: string | Record<string, string>,
+  ): Promise<TestSeat> {
+    const labels = typeof spec === "string" ? { [SPEC_LABEL]: spec } : (spec ?? {});
+    const made = (await call("agent.create.before", agentCreate({ provider, cwd, title }, parent, id, labels))) as {
+      env: Record<string, string>;
+      config: { systemPrompt: string };
+    };
+    const opening = {
+      agentId: id,
+      workspaceId: null,
+      provider,
+      cwd,
+      reason: "create",
+      purpose: "interactive",
+      env: made.env,
+    };
+    const opened = (await call("agent.open.before", { request: opening }, context)) as {
+      env: Record<string, string>;
+      tools: AgentTool[];
+    };
+    let attached = opened.tools;
+    openings.set(id, { request: opening, attach: (tools) => void (attached = tools) });
+    const inbox: string[] = [];
+    inboxes.set(id, inbox);
+    let systemPrompt = made.config.systemPrompt;
+    looks.set(id, { title, labels: {} });
+    agents[id] = {
+      refresh: async () => {},
+      current: () => ({ status: busy(id) ? "running" : "idle", provider, ...looks.get(id) }),
+      deliver: async (text: string, options: { when?: string; messageId?: string }) => {
+        const messageId = options.messageId ?? randomUUID();
+        const ids = answered.get(id) ?? new Map<string, "queued" | "dispatched">();
+        answered.set(id, ids);
+        const first = ids.get(messageId);
+        if (first) return { messageId, status: first };
+        const status = options.when !== "now" && busy(id) ? "queued" : "dispatched";
+        if (status === "queued") waiting.set(id, [...(waiting.get(id) ?? []), { id: messageId, text }]);
+        else {
+          plugins.set(`${id}\n${messageId}`, room.pluginId);
+          inbox.push(text);
+        }
+        ids.set(messageId, status);
+        return { messageId, status };
+      },
+      update: async (options: { name?: string; labels?: Record<string, string> }) => {
+        const look = looks.get(id)!;
+        if (options.name) look.title = options.name;
+        if (options.labels) look.labels = { ...look.labels, ...options.labels };
+      },
+      timeline: { refetch: async (options?: object) => history(id).read(options) },
+      reload: async (options: { systemPrompt: string }) => {
+        const now = (agents[id] as { current(): { status?: string; pendingPermissions?: unknown[] } | null }).current();
+        if (now?.status === "running" || now?.pendingPermissions?.length)
+          throw Object.assign(new Error(`Agent ${id} is running a turn; reload it once the turn ends`), {
+            name: "PaseoAgentReloadError",
+            agentId: id,
+            code: "agent_running",
+          });
+        systemPrompt = options.systemPrompt;
+        return { appliedTo: "live_session" };
+      },
+    };
+    const agent = { id, parentAgentId: parent, provider, cwd, title, workspaceId: null };
+    await call("agent.create.after", { agent }, context);
+    const post = (to: string, body: object, headers: Record<string, string> = {}) =>
+      fetch(to, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+    // as the plugin's process runs a call: the tool attached to this seat, its input parsed by its schema, a throw its error text
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const one = attached.find((each) => each.name === name);
+      if (!one) throw new Error(`Agent tool not attached: ${name}`);
+      const result = await one
+        .execute(await one.input.parseAsync(args), { agent, paseo: client, signal: new AbortController().signal })
+        .catch((error: Error) => ({ isError: true, text: error.message }));
+      if (result.isError) throw new Error(result.text);
+      return result.text ?? "";
+    };
+    const gate = opened.env.SEATWORK_GATE_URL;
+    return {
+      agent,
+      inbox,
+      get prompt() {
+        return systemPrompt;
+      },
+      call: tool,
+      listed: async () => attached.map((one) => one.name),
+      shown: async () => attached.map(serialized),
+      mail: (args) => tool("seatwork_mail", args),
+      held: () => tool("seatwork_inbox", {}),
+      adopt: (agentId) => tool("seatwork_adopt", { agent_id: agentId }),
+      // the harness asks the room only where the hook the room laid in the seat's home names the tool
+      hook: async (tool_name, tool_input, at = cwd, cli = "claude") =>
+        harnessAsks(cli, parseSeat(provider)?.role ?? "", tool_name)
+          ? (await post(`${gate}?cli=${cli}`, { tool_name, tool_input, cwd: at }, { "x-seat": id })).text()
+          : "",
+    };
+  }
+
+  /** The texts the app kept for a seat's turn end go once it ends, as the fork's flush sends them: in turns of as many as fit its length, each joined by a blank line. */
+  const flush = (who: { agent: { id: string } }) => {
+    const kept = waiting.get(who.agent.id) ?? [];
+    waiting.delete(who.agent.id);
+    const send = (batch: { id: string; text: string }[]) => {
+      plugins.set(`${who.agent.id}\n${batch[0].id}`, room.pluginId);
+      inboxes.get(who.agent.id)?.push(batch.map((one) => one.text).join("\n\n"));
+    };
+    let batch: { id: string; text: string }[] = [];
+    for (const one of kept) {
+      if (batch.length > 0 && [...batch, one].map((each) => each.text).join("").length > DELIVERY_CHARS) {
+        send(batch);
+        batch = [];
+      }
+      batch.push(one);
+    }
+    if (batch.length > 0) send(batch);
+  };
+
+  /** A turn's prompts as the fork's result lists them (plugins/lifecycle/turns.ts summarize): a user message is a plugin's where a delivery of that plugin started it under its id, else a person's, and another agent's message is that agent's. */
+  const promptsOf = (agentId: string, entries: readonly { item: any; timestamp: string }[]) =>
+    entries.flatMap(({ item, timestamp }) => {
+      if (item?.type === "user_message") {
+        const pluginId = item.clientMessageId ? plugins.get(`${agentId}\n${item.clientMessageId}`) : undefined;
+        const source = pluginId ? { kind: "plugin", pluginId } : { kind: "person" };
+        return [{ text: item.text, messageId: item.clientMessageId ?? null, source, timestamp }];
+      }
+      if (item?.type !== "tool_call" || !item.agentMessage) return [];
+      const { text, sender, event } = item.agentMessage;
+      return [{ text, messageId: null, source: { kind: "agent", agentId: sender.id, event }, timestamp }];
+    });
+
+  /** A turn's result as the fork's S1 gives it at the end of a live turn, whatever its outcome: its items go into the seat's history. */
+  const resultOf = (who: { agent: { id: string } }, items: object[], turnId: string) => {
+    const kept = history(who.agent.id).append(items, turnId);
+    const page = kept.read({ limit: Math.max(items.length, 1) });
+    const entries = (items.length ? page.entries : []).map((entry) => ({ ...entry, item: normalized(entry.item) }));
+    const said = [...entries].reverse().find((entry) => entry.item?.type === "assistant_message")?.item as
+      { text?: string } | undefined;
+    return {
+      finalText: said?.text ?? null,
+      prompts: promptsOf(who.agent.id, entries),
+      items: entries,
+      omittedItems: 0,
+      rows: entries.length
+        ? { epoch: page.epoch, startSeq: entries[0].seqStart, endSeq: entries.at(-1)!.seqEnd }
+        : null,
+    };
+  };
+
+  /** A turn the app runs and ends as the fork does: a turn the test began goes on, else one begins now; its items go into the seat's history, and its end carries them in its result. */
+  const endTurn = async (
+    who: { agent: { id: string } },
+    items: object[],
+    turnId: string | null = null,
+    outcome: object = { kind: "completed" },
+  ) => {
+    let turn = turns.get(who.agent.id);
+    if (!turn || (turnId && !turn.id.startsWith(`${turnId}@`))) {
+      turn = turnOf(turnId ?? `turn-${(made += 1)}`);
+      await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
+    }
+    const result = resultOf(who, items, turn.id);
+    const ended = await call(
+      "agent.turn.after",
+      {
+        agent: who.agent,
+        turnId: turn.id,
+        outcome,
+        timeline: [],
+        turn: { ...turn, endedAt: new Date().toISOString() },
+        result,
+      },
+      context,
+    );
+    const failed = (outcome as { kind: string; error?: { message: string } }).kind === "failed";
+    if (!failed && background.has(who.agent.id)) holding.add(who.agent.id);
+    else
+      await finish(
+        who,
+        failed ? { kind: "error", error: (outcome as { error: { message: string } }).error } : { kind: "idle" },
+      );
+    return ended;
+  };
+
+  /** The seat leaves running, as the fork reports it once and touches it, then the texts kept for it, the first of which Paseo opens a seat a plugin start left stale for. */
+  const finish = async (who: { agent: { id: string } }, outcome: object) => {
+    holding.delete(who.agent.id);
+    touched.set(who.agent.id, new Date().toISOString());
+    await call("agent.finish.after", { agent: who.agent, outcome }, context);
+    if (stale.has(who.agent.id)) await reopen(who.agent.id);
+    flush(who);
+  };
+
+  /** The seat starts work that runs in the background past its turns, as a Claude shell or Monitor does; `settled` ends it, so the turn it wakes is the last. */
+  const inBackground = (who: { agent: { id: string } }, running = true) => {
+    if (running) background.add(who.agent.id);
+    else background.delete(who.agent.id);
+  };
+
+  /** The daemon restarts under a seat its background work held: the work and the hold die with it, and no finish is reported, as the fork keeps neither across a restart. */
+  const holdLost = (who: { agent: { id: string } }) => {
+    background.delete(who.agent.id);
+    holding.delete(who.agent.id);
+  };
+
+  /** The seat is stopped, as the fork reports a person's Stop and a seat's cancel alike: a running turn ends canceled, and a held seat is let go at once, its finish stopped. */
+  const stops = async (who: { agent: { id: string } }) => {
+    const turn = turns.get(who.agent.id);
+    if (turn) {
+      await call(
+        "agent.turn.after",
+        {
+          agent: who.agent,
+          turnId: turn.id,
+          outcome: { kind: "canceled", reason: "stopped by the user" },
+          timeline: [],
+          turn: { ...turn, endedAt: new Date().toISOString() },
+          result: null,
+        },
+        context,
+      );
+    }
+    if (turn || holding.has(who.agent.id)) await finish(who, { kind: "stopped" });
+  };
+
+  /** The app cuts the seat's running turn, as the fork does when its runtime closes under it, the daemon restarts, or a reload takes it: the turn ends canceled with its typed cause and no result, and a reload, a Stop to the fork, finishes the seat stopped; a seat in no turn hears nothing. */
+  const cutTurn = async (who: { agent: { id: string } }, cause: string) => {
+    const turn = turns.get(who.agent.id);
+    if (!turn) return;
+    await call(
+      "agent.turn.after",
+      {
+        agent: who.agent,
+        turnId: turn.id,
+        outcome: { kind: "canceled", reason: cause, cause },
+        timeline: [],
+        turn: { ...turn, endedAt: new Date().toISOString() },
+        result: null,
+      },
+      context,
+    );
+    holding.delete(who.agent.id);
+    if (cause === "agent_reloaded") await finish(who, { kind: "stopped" });
+    else flush(who);
+  };
+
+  /** The seat's running turn is canceled as the fork reports a provider's or a person's cancel, with no cause, as when a delivery for now takes its place, with the result of what it did: no finish comes, and the text that took its place opens the next turn. */
+  const interrupted = async (who: { agent: { id: string } }, items: object[] = []) => {
+    const turn = turns.get(who.agent.id);
+    if (!turn) return;
+    await call(
+      "agent.turn.after",
+      {
+        agent: who.agent,
+        turnId: turn.id,
+        outcome: { kind: "canceled", reason: "interrupted" },
+        timeline: [],
+        turn: { ...turn, endedAt: new Date().toISOString() },
+        result: resultOf(who, items, turn.id),
+      },
+      context,
+    );
+  };
+
+  /** The seat's running turn streams an event now: the daemon touches it. */
+  const moves = (who: { agent: { id: string } }) => void touched.set(who.agent.id, new Date().toISOString());
+
+  const turnEnds = (who: TestSeat, text: string) => endTurn(who, [{ type: "assistant_message", text }]);
+
+  let changes = 0;
+  /** A turn that ends with `text` after its seat's work in `dir` changed: what a Peer hands in. */
+  const handsIn = async (who: TestSeat, text: string, dir: string) => {
+    const file = join(dir, `work-${(changes += 1)}.js`);
+    writeFileSync(file, `export const change = ${changes};\n`);
+    await endTurn(who, [
+      {
+        type: "tool_call",
+        callId: `edit-${changes}`,
+        name: "Edit",
+        status: "completed",
+        error: null,
+        detail: { type: "edit", filePath: file },
+      },
+      { type: "assistant_message", text },
+    ]);
+  };
+
+  /** Ends `who`'s turn failed with `message`, and the error's kind as `code` where its harness names one (Claude's, by the fork's S9). */
+  const fails = (who: TestSeat, message: string, code?: string) =>
+    endTurn(who, [], null, { kind: "failed", error: { message, ...(code ? { code } : {}) } });
+
+  /** Lets the app start `next` as the successor of `who`, and read and archive `who`, as a rotation needs; the successor, once started. */
+  const rotatable = (who: TestSeat, next: string, cwd: string) => {
+    let successor: TestSeat | undefined;
+    Object.assign(context.paseo.agents, {
+      create: async (options: { parent?: string; title?: string; labels?: Record<string, string> }) => {
+        successor = await seat(next, who.agent.provider, options.parent ?? null, options.title ?? "", cwd, {
+          ...options.labels,
+        });
+        return { id: successor.agent.id };
+      },
+    });
+    Object.assign(agents[who.agent.id], {
+      current: () => ({
+        status: "idle",
+        provider: who.agent.provider,
+        model: "claude-sonnet-5-5",
+        cwd,
+        ...looks.get(who.agent.id),
+      }),
+      archive: async () => {},
+    });
+    return () => successor;
+  };
+
+  /** What the app shows of a seat. */
+  const shownAs = (id: string) => looks.get(id) ?? { title: "", labels: {} };
+
+  /** Paseo opens the seat's session again, as it does one a plugin start left stale at its next prompt: its opening goes to the hook again, and its tools are the ones that answers. */
+  const reopen = async (id: string) => {
+    const { request, attach } = openings.get(id)!;
+    stale.delete(id);
+    const result = (await call("agent.open.before", { request: { ...request, reason: "refresh" } }, context)) as {
+      tools: AgentTool[];
+    };
+    attach(result.tools);
+  };
+
+  /** The plugin started again: a seat at rest is opened again on the new instance, as at its next prompt; a seat at work has none of the room's tools until it leaves running, as Paseo drops a stopped instance's tools and opens a session again only between turns. */
+  const restarted = async () => {
+    for (const [id, { attach }] of openings)
+      if (busy(id)) {
+        attach([]);
+        stale.add(id);
+      } else await reopen(id);
+  };
+
+  return {
+    agents,
+    context,
+    history,
+    seat,
+    endTurn,
+    cutTurn,
+    interrupted,
+    turnEnds,
+    moves,
+    handsIn,
+    fails,
+    rotatable,
+    shownAs,
+    restarted,
+    inBackground,
+    holdLost,
+    stops,
+  };
+}
+
+/** A folder registered as a project of its own, so its seats share one work store. */
+export function projectFolder(name: string): string {
+  const folder = join(PROJECT, "..", name);
+  registerProject(folder, name);
+  return folder;
+}
+
+/** A git repository beside the project with a nine-line source file and a test, committed: where the seats start. */
+export function parserRepo(name: string): string {
+  return repoWith(join(PROJECT, "..", name), {
+    "src/parse.js": Array.from({ length: 9 }, (_, i) => `const n${i} = ${i};`).join("\n") + "\n",
+    "test/a.test.ts": 'test("a", () => expect(1).toBe(1));\n',
+  });
+}

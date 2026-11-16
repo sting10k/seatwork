@@ -1,0 +1,42 @@
+import { realpathSync, statSync, symlinkSync } from "node:fs";
+import path from "node:path";
+
+/** How the room compares paths and links files on the platform it runs on. */
+
+/** A path as platform `p` compares it: on Windows case aside, drive letter included, as its file systems do. */
+const folded = (name: string, p: path.PlatformPath): string => (p.sep === "\\" ? name.toLowerCase() : name);
+
+/** A path's real path: on Windows as the disk spells it, so a path in another case is the same path; elsewhere as given, as before. */
+export function realPath(name: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? realpathSync.native(name) : realpathSync(name);
+}
+
+/** Whether `child` is `parent` or lies inside it, on platform `p`. */
+export function isInside(child: string, parent: string, p: path.PlatformPath = path): boolean {
+  const rel = p.relative(folded(parent, p), folded(child, p));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
+}
+
+/** Whether two paths name one place on platform `p`, a closing separator aside; links are not resolved. */
+export function samePath(a: string, b: string, p: path.PlatformPath = path): boolean {
+  return p.relative(folded(a, p), folded(b, p)) === "";
+}
+
+/** Whether two names in a folder are one name on platform `p`. */
+export function sameName(a: string, b: string, p: path.PlatformPath = path): boolean {
+  return folded(a, p) === folded(b, p);
+}
+
+/** Makes `link` a symbolic link to `target`; on Windows typed as a folder's or a file's, and refused there it says to turn on Developer Mode, which lets a user make links without elevation. */
+export function linkTo(target: string, link: string): void {
+  if (process.platform !== "win32") return symlinkSync(target, link);
+  try {
+    symlinkSync(target, link, statSync(target).isDirectory() ? "dir" : "file");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    throw new Error(
+      `Windows refused to link ${link} to ${target}: it lets a program make symbolic links only with Developer Mode on; turn on Windows Developer Mode (Settings > System > For developers), then try again`,
+      { cause: error },
+    );
+  }
+}

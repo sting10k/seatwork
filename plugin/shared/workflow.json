@@ -1,0 +1,108 @@
+{
+  "$comment": "The orchestration in force: its roles, their traits, who may create and mail whom. Code reads traits, never role names; another way of working is another copy of this file.",
+  "$comment_roomProject": "Where the seats at home in the room sit: a folder in the room home, a project in the app.",
+  "roomProject": "hq-seatwork",
+  "$comment_roles": "label, profile, icon, count, job: how the setup screen names and describes the role. home \"room\": above every project, reads all mail, keeps the registry; its seat sits in the room project's folder of the room home and writes there, the one part of the room home outside its scratch that it writes. models: one, or named tiers. progress: its turn-end reports replace one another unread. briefs: plans a request and briefs the seats under it: its turns are the run the timeline narrates and a run card counts, its DONE is gated, and the room's lines on a task's rounds go to it. judges: gives the verdicts on the work of a seat it created itself. briefed: works from a brief. writes: changes the tree. reviews: reads and reports; the reviewers an Owner launches in one turn are one round. named: its seat draws a name from shared/names.json, shown before its task in the app, and its successor keeps it. tableNote: the line under its table in prompts. decides: the scopes whose decisions its seat records from a person's words; a call of a role with one need not name it. told: of the room's and its project's, the scopes whose decisions its seat reads: its prompt carries those in force when it starts, within the room's bound, and its knowledge list shows them; after a change, an open seat that reads other ones is given the block in force where its next turn opens, with no mail or wake, and its prompt is laid again only where its cache is cold or small: at the room's start, at rest past shared/settings.json cacheColdMinutes, or after its compaction. The room's go only to seats that know the room above a project; a seat that does not works from the brief of the seat above it. unaware: told nothing of the room, so its seat answers the seat above as it would a person: its agent CLI's own prompt with its role page, the project's context and the owner's instruction files, but no room law and no room or Paseo tools, mail shown as plain words, room notices sent to its Owner instead, and each of its turns sent up as a reply its Owner reads and judges. narrates: the room starts it, one per project in its timeline folder, and takes its answer through the room's tools for narrators (shared/tools.json), never from its words: it has no Owner, writes nothing, and its turns reach no record or report; its prompt is its role page alone. watches: the seat a project's timeline wakes, which sets how closely each Lead wakes it. toolless: its seat starts with no tool but the room's tools its role answers through, as it reads words others wrote; shared/toolless.json says how on each harness, and on one that cannot be held to it, or holds it by refusing every call, the room does not start it.",
+  "roles": {
+    "hq": {
+      "label": "HQ",
+      "profile": "HQ Supervisor",
+      "icon": "Building2",
+      "count": "sees every project",
+      "job": "Runs the room itself: watches every district, tunes the policy from what it measures, traces what goes wrong. It runs on one model.",
+      "home": "room",
+      "models": "one",
+      "decides": ["room", "project"],
+      "told": ["room"]
+    },
+    "supervisor": {
+      "label": "Supervisor",
+      "profile": "Supervisor",
+      "icon": "Compass",
+      "count": "one per project",
+      "watches": true,
+      "job": "Your counterpart in a project: it hands your requests to Leads, or to a Peer when you ask for one, watches how the room works and proposes the smallest correction. It runs on one model.",
+      "models": "one",
+      "judges": true,
+      "decides": ["project"],
+      "told": ["room", "project"]
+    },
+    "lead": {
+      "label": "Lead",
+      "profile": "Lead",
+      "icon": "Flag",
+      "count": "one per workstream",
+      "job": "Owns one request's outcome: plans it, briefs Peers, accepts or rejects their results. It runs on one model.",
+      "models": "one",
+      "told": ["project"],
+      "progress": true,
+      "briefs": true,
+      "judges": true,
+      "named": true
+    },
+    "peer": {
+      "label": "Peer",
+      "profile": "Peer",
+      "icon": "Hammer",
+      "count": "one per task",
+      "job": "One role, several models, and a spec for the kind of work (search, scout, review, arch). The Lead picks the model and spec per task.",
+      "models": "tiers",
+      "briefed": true,
+      "writes": true,
+      "named": true,
+      "unaware": true
+    },
+    "scribe": {
+      "label": "Scribe",
+      "profile": "Scribe",
+      "icon": "BookOpen",
+      "count": "one per project, started by the room",
+      "job": "Tells the project's timeline: reads each Lead's turn and the mail around it, writes what happened in a few checked lines and answers fixed questions of each turn. It runs on one model, a small one does.",
+      "models": "one",
+      "unaware": true,
+      "narrates": true,
+      "toolless": true
+    }
+  },
+  "$comment_specLabel": "The label of a create request that names the seat's spec: a typed argument, checked at the create, so no title is read for it.",
+  "specLabel": "seatwork.spec",
+  "$comment_reviewers": "A seat of another role reviews too when its spec is one of `specs`. stall: the params entry for how long a review round waits for its last reviewer.",
+  "reviewers": {
+    "specs": ["search", "scout", "review"],
+    "stall": "reviewStallMinutes"
+  },
+  "$comment_notes": "The room's own lines. {{rejected}}: rejections since the task's last ACCEPT; {{candidate}}: this candidate's number; {{role}}: the sender's role.",
+  "notes": {
+    "secondCandidate": "Second candidate of this task, after one rejection. If it fails too, the repair goes to a new Peer (its brief: the defects as failing tests, this candidate's sha, what was tried), and a defect of a kind the first review missed puts the design in question: `dual-seat` on it, or DECISION_NEEDED, before a writer continues.",
+    "lastCandidate": "Candidate {{candidate}} of this task: {{rejected}} rejections since its last ACCEPT. One more rejection is your Owner's call: DECISION_NEEDED with what each round found and what one more costs.",
+    "upClosed": "nothing travels up from a {{role}}: the Owner reads your final message, and seatwork_owner ask puts what they must answer on their list",
+    "pastLastRound": "Rejection {{rejected}} of this task since its last ACCEPT: a round past the second is your Owner's call. Unless your Owner gave you this round, report DECISION_NEEDED with what each round found and what one more costs; the task holds meanwhile."
+  },
+  "$comment_routes": "Who may mail whom, \"<sender>><recipient>\": a check against mistakes, no security boundary. Off from a seat to its parent: nothing travels up that way, the parent looks.",
+  "routes": {
+    "hq>supervisor": true,
+    "supervisor>hq": false,
+    "supervisor>lead": true,
+    "lead>supervisor": true,
+    "lead>peer": true,
+    "peer>lead": true,
+    "supervisor>peer": true,
+    "peer>supervisor": true,
+    "hq>lead": false,
+    "hq>peer": false,
+    "lead>lead": false,
+    "peer>peer": false,
+    "supervisor>supervisor": false,
+    "hq>hq": false
+  },
+  "$comment_retired": "Roles the room had and no longer has: their seats' providers are taken out of Paseo when the room is set up again.",
+  "retired": ["lens"],
+  "$comment_spawn": "Who may create whom. A create outside it is refused before the agent exists, and its creator gets the error; the room starts a narrating role itself. A role that creates seats owns them.",
+  "spawn": {
+    "hq": ["supervisor"],
+    "supervisor": ["lead", "peer"],
+    "lead": ["peer"],
+    "peer": [],
+    "scribe": []
+  }
+}

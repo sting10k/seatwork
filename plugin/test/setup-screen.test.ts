@@ -1,0 +1,948 @@
+import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
+import assert from "node:assert/strict";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { afterEach, mock, test } from "node:test";
+import { editPolicy, pluginRoom } from "./support/plugin";
+import { agentCreate, FORK_SEAMS, fakeServer } from "./support/server";
+import contribute from "../index.server";
+import { PASEO_HOME } from "../server/paths";
+import { SafetyStore } from "../server/safety/store";
+import { storeStats } from "../server/sqlite";
+import { git, repoWith } from "./support/git";
+import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
+
+const { call, names, restart, stop, client } = pluginRoom(null, {
+  before: () => {
+    // this machine keeps the room's mail server off the port the policy names
+    writeFileSync(join(ROOM_HOME, "setup.json"), JSON.stringify({ mailPort: 0 }));
+    // a folder Remove set aside long ago: the plugin deletes it as it starts, room or no room
+    mkdirSync(`${ROOM_HOME}.removed-20260101-000000`);
+  },
+});
+
+const daemon = {
+  config: {
+    providers: { "my-own": { extends: "claude" }, claude: { enabled: true } } as Record<string, unknown>,
+    agentProfiles: [{ id: "mine", name: "Mine", provider: "claude" }] as {
+      id: string;
+      name?: string;
+      provider?: string;
+    }[],
+    // the owner's own switches, before the room sets its own
+    mcp: { enabled: true, injectIntoAgents: false } as Record<string, boolean>,
+    browserTools: { enabled: true },
+    enableTerminalAgentHooks: false,
+    skills: {} as { selection?: unknown },
+    features: { dictation: { enabled: true }, voiceMode: { enabled: true } },
+    plugins: { seatwork: { path: PLUGIN_DIR } } as Record<string, { path: string }>,
+  },
+  workspaces: [] as string[],
+  open: [] as { id: string; provider: string; title: string }[],
+  archived: [] as Record<string, unknown>[],
+  archivedIds: [] as string[],
+  patches: [] as object[],
+  refuses: "",
+  refusesPatch: 0,
+  removing: null as Promise<void> | null,
+  homeless: [] as string[],
+  reread: [] as string[][],
+};
+/** A config as the fork's daemon-config-store patches it: the patch checked by its schema, only the fields the daemon applies kept, the skill selection not among them, merged in key by key with plugins replaced whole, then the providers named removed taken out; dictation and voice mode read back as configured. */
+function patched<T extends { providers: Record<string, unknown> }>(config: T, raw: unknown): T {
+  const patch = MutableDaemonConfigPatchSchema.parse(raw);
+  /** The fields given, or nothing when none is. */
+  const some = (fields: Record<string, unknown>) => {
+    const given = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+    return Object.keys(given).length ? given : undefined;
+  };
+  const applied = {
+    relay: some({ enabled: patch.relay?.enabled, requireProtectedSecurity: patch.relay?.requireProtectedSecurity }),
+    mcp: some({ injectIntoAgents: patch.mcp?.injectIntoAgents }),
+    browserTools: some({ enabled: patch.browserTools?.enabled }),
+    providers: patch.providers,
+    metadataGeneration: some({ providers: patch.metadataGeneration?.providers }),
+    autoArchiveAfterMerge: patch.autoArchiveAfterMerge,
+    enableTerminalAgentHooks: patch.enableTerminalAgentHooks,
+    appendSystemPrompt: patch.appendSystemPrompt,
+    terminalProfiles: patch.terminalProfiles,
+    agentProfiles: patch.agentProfiles,
+    features: patch.features && {
+      ...(patch.features.dictation && { dictation: { enabled: patch.features.dictation.enabled } }),
+      ...(patch.features.voiceMode && { voiceMode: { enabled: patch.features.voiceMode.enabled } }),
+    },
+    pluginsEnabled: patch.pluginsEnabled,
+    plugins: patch.plugins,
+  };
+  const merged = merge(config, applied) as T;
+  if (patch.plugins !== undefined) (merged as Record<string, unknown>).plugins = patch.plugins;
+  for (const id of patch.removeProviders ?? []) delete merged.providers[id];
+  return merged;
+}
+
+/** The seats' homes a patch's providers name that are not there: Paseo reads a provider's catalog as it arrives, and Codex, Pi and OpenCode start on the folder or file their env names, before any hook of the room. */
+function homeless(raw: unknown): string[] {
+  const providers = (raw as { providers?: Record<string, { env?: Record<string, string> } | null> }).providers ?? {};
+  const runtimes = join(ROOM_HOME, "runtimes");
+  return Object.entries(providers).flatMap(([id, entry]) =>
+    Object.values(entry?.env ?? {})
+      .filter((value) => value.startsWith(runtimes) && !existsSync(value))
+      .map((value) => `${id}: ${value}`),
+  );
+}
+
+/** Paseo's merge of a config patch: objects key by key, anything else replaced. */
+function merge(current: unknown, patch: unknown): unknown {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isRecord(current) || !isRecord(patch)) return patch;
+  const next: Record<string, unknown> = { ...current };
+  for (const [key, value] of Object.entries(patch)) if (value !== undefined) next[key] = merge(next[key], value);
+  return next;
+}
+
+const VERSION = JSON.parse(readFileSync(join(PLUGIN_DIR, "package.json"), "utf8")).version as string;
+const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8")) as {
+  peer: { tiers: Record<string, unknown> };
+};
+const paseo = {
+  config: {
+    get: async () => ({ config: structuredClone(daemon.config) }),
+    patch: async (raw: unknown) => {
+      daemon.patches.push(raw as object);
+      daemon.homeless.push(...homeless(raw));
+      if (daemon.refuses) throw new Error(daemon.refuses);
+      if (daemon.patches.length === daemon.refusesPatch) {
+        daemon.refusesPatch = 0;
+        throw new Error("the daemon stopped");
+      }
+      Object.assign(daemon.config, patched(daemon.config, raw));
+    },
+  },
+  providers: {
+    refresh: async ({ providers }: { providers?: string[] }) => void daemon.reread.push(providers ?? []),
+    waitForReady: async () => ({
+      entries: [
+        {
+          provider: "claude",
+          status: "ready",
+          label: "Claude",
+          models: [
+            {
+              id: "claude-opus-5-5",
+              label: "Opus 5.5",
+              thinkingOptions: [{ id: "medium" }, { id: "high" }],
+              defaultThinkingOptionId: "high",
+            },
+          ],
+        },
+        { provider: "codex", status: "unavailable", label: "Codex", error: "codex is not installed" },
+      ],
+    }),
+  },
+  projects: {
+    list: async () => ({
+      projects: [...new Set(daemon.workspaces)].map((path) => ({ projectId: path, projectRootPath: path })),
+    }),
+    remove: async (projectId: string) => {
+      await daemon.removing;
+      const removedWorkspaceIds = daemon.workspaces.filter((dir) => dir === projectId);
+      daemon.workspaces = daemon.workspaces.filter((dir) => dir !== projectId);
+      return { removedWorkspaceIds };
+    },
+  },
+  workspaces: {
+    list: async () => ({
+      entries: daemon.workspaces.map((projectRootPath) => ({ id: projectRootPath, projectRootPath })),
+    }),
+    open: async ({ cwd }: { cwd: string }) => (daemon.workspaces.push(cwd), { setTitle: async () => {} }),
+    archive: async (id: string) => void (daemon.workspaces = daemon.workspaces.filter((dir) => dir !== id)),
+  },
+  agents: {
+    list: async ({ filter }: { filter?: { includeArchived?: boolean } } = {}) => ({
+      entries: [...daemon.open, ...(filter?.includeArchived ? daemon.archived : [])].map((agent) => ({ agent })),
+    }),
+    ref: (id: string) => ({
+      refresh: async () => {},
+      current: () => daemon.open.find((agent) => agent.id === id) ?? null,
+      reload: async () => {
+        throw Object.assign(new Error(`the provider could not resume ${id}`), { code: null });
+      },
+      archive: async () => {
+        daemon.open = daemon.open.filter((agent) => agent.id !== id);
+        daemon.archivedIds.push(id);
+        return { archivedAt: new Date().toISOString() };
+      },
+      delete: async () => void (daemon.archived = daemon.archived.filter((agent) => agent.id !== id)),
+    }),
+  },
+};
+Object.assign(client, paseo);
+const context = { paseo: client };
+const init = (choices: object = {}) =>
+  call("rpc setup.init", { models: {}, chime: true, ...choices }, context) as Promise<{
+    seats: string[];
+    removed: string[];
+  }>;
+const state = () =>
+  call("rpc setup.state", {}, context) as Promise<{
+    applied: { models: unknown; version: string; seats: string[] } | null;
+    harnesses: { id: string; available: boolean; why: string }[];
+    checks: { id: string; ok: boolean | null; detail: string }[];
+    table: unknown;
+  }>;
+const createPeer = () =>
+  call(
+    "agent.create.before",
+    agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" }),
+    context,
+  ) as Promise<{ config: { systemPrompt: string; mcpServers?: object } }>;
+/** Paseo's removal of a project answers nothing until it is released, as a daemon busy with its watchers is slow to. */
+function slowProjectRemoval(): { release(): void } {
+  let release = () => {};
+  daemon.removing = new Promise((done) => (release = done));
+  return {
+    release() {
+      release();
+      daemon.removing = null;
+    },
+  };
+}
+const setupFile = join(ROOM_HOME, "setup.json");
+const stamp = () => JSON.parse(readFileSync(setupFile, "utf8")).version as string;
+/** The plugin as it starts after an update: the room's files are still an earlier version's. */
+async function updated(): Promise<void> {
+  writeFileSync(setupFile, JSON.stringify({ ...JSON.parse(readFileSync(setupFile, "utf8")), version: "0.1.0" }));
+  daemon.patches.length = 0;
+  await restart();
+}
+/** Waits until `done` holds, as the plugin's own work after its start ends. */
+async function until(done: () => boolean): Promise<void> {
+  for (let tries = 0; !done(); tries++) {
+    assert.ok(tries < 500, "the plugin's own work after its start did not end");
+    await new Promise((settled) => setTimeout(settled, 10));
+  }
+}
+
+afterEach(() => {
+  const missing = daemon.homeless.splice(0);
+  assert.deepEqual(missing, [], "Paseo was given a seat's provider before the seat's home was laid");
+});
+
+const OWN_CLIS = ["claude", "codex", "pi", "opencode"];
+/** The Paseo tools an earlier version gave the owner's agents: today's list without its last tool, as one Paseo added since. */
+function olderOwnTools(): { enabled: boolean; disabledTools: string[] } {
+  const today = (daemon.config.providers.claude as { paseoTools: { disabledTools: string[] } }).paseoTools;
+  return { enabled: true, disabledTools: today.disabledTools.slice(0, -1) };
+}
+
+test("a daemon that only downloaded the plugin: nothing is created, a room seat is refused, the app is told there is no room", async () => {
+  assert.equal(existsSync(`${ROOM_HOME}.removed-20260101-000000`), false);
+  assert.deepEqual(readdirSync(ROOM_HOME), ["setup.json"]);
+  await assert.rejects(createPeer(), /no room is set up on this daemon.*the Seatwork screen/);
+  const own = agentCreate({ provider: "claude", cwd: PROJECT });
+  assert.deepEqual(await call("agent.create.before", own), own.request, "an agent that is not a room seat");
+  assert.deepEqual(await call("rpc room.waiting", {}, context), { chime: false, waiting: [], seats: [] });
+  assert.deepEqual(await call("rpc room.status", {}, context), { waiting: [], projects: [] });
+
+  const screen = await state();
+  assert.equal(screen.applied, null);
+  assert.deepEqual(
+    screen.harnesses.map((h) => [h.id, h.available]),
+    [
+      ["claude", true],
+      ["codex", false],
+      ["pi", false],
+      ["opencode", false],
+    ],
+  );
+  assert.equal(screen.harnesses[1].why, "codex is not installed");
+});
+
+test("the clean-up runs when the screen asks, room or no room, and says what it cleared", async () => {
+  const aside = `${ROOM_HOME}.removed-20260102-000000`;
+  mkdirSync(aside);
+  const { lines, running } = (await call("rpc room.clean", {}, context)) as { lines: string[]; running: boolean };
+  assert.equal(existsSync(aside), false);
+  assert.equal(running, false);
+  assert.deepEqual(lines.filter((line) => line.includes("removed-20260102-000000")).length, 1, lines.join("\n"));
+  assert.deepEqual(((await call("rpc room.clean", {}, context)) as { lines: string[] }).lines, []);
+});
+
+test("Init sets the room up and starts it without a reload; Apply restarts it on the new choices with its hooks registered once", async () => {
+  const first = await init({ chime: false });
+
+  assert.ok(
+    first.seats.includes("claude-hq") && "claude-hq" in daemon.config.providers && "my-own" in daemon.config.providers,
+  );
+  assert.deepEqual(daemon.config.agentProfiles.map((p) => p.id).slice(0, 2), ["mine", "agent_profile_seatwork_hq"]);
+  assert.deepEqual(daemon.workspaces, [realpathSync(join(ROOM_HOME, "hq-seatwork"))]);
+  const policy = () => JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8"));
+  assert.deepEqual([policy().owner.chime, policy().mail.port], [false, 0]);
+  // the daemon as the room's policy has it: browser tools and terminal hooks on, and the owner's own agents keep
+  // the Paseo tools the room's roles use and no other
+  assert.deepEqual([daemon.config.browserTools.enabled, daemon.config.enableTerminalAgentHooks], [true, true]);
+  const own = daemon.config.providers.claude as { enabled: boolean; paseoTools: { disabledTools: string[] } };
+  assert.equal(own.enabled, true, "the owner's own entry keeps what it had");
+  assert.ok(own.paseoTools.disabledTools.includes("send_agent_prompt"));
+  assert.ok(!own.paseoTools.disabledTools.includes("create_agent"));
+  for (const harness of ["codex", "pi", "opencode"])
+    assert.deepEqual(daemon.config.providers[harness], { paseoTools: own.paseoTools }, harness);
+  assert.deepEqual(daemon.config.features, { dictation: { enabled: false }, voiceMode: { enabled: false } });
+  // the room runs: a seat created now gets its role, and a Peer none of the room's tools
+  const seat = await createPeer();
+  assert.match(seat.config.systemPrompt, /^# How you work\n/);
+  assert.ok(!("seatwork" in (seat.config.mcpServers ?? {})));
+
+  // the Lead moved to a harness of its own: its seat is set up, and nothing is registered twice
+  await init({ models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true });
+  assert.ok("pi-lead" in daemon.config.providers);
+  assert.equal(policy().owner.chime, true);
+  const hooks = names();
+  assert.deepEqual(hooks.filter((name) => name === "agent.turn.after").length, 1);
+  assert.deepEqual(daemon.workspaces.length, 1, "the HQ project was opened a second time");
+
+  const screen = await state();
+  assert.deepEqual(screen.applied?.models, { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } });
+  assert.ok(screen.applied?.seats.includes("pi-lead"));
+});
+
+test("a seat Paseo holds without its home, as one added before the room laid homes first, gets its home when the plugin starts again, and Paseo reads it again", async () => {
+  const home = join(ROOM_HOME, "runtimes", "codex", "peer");
+  assert.ok(existsSync(home) && "codex-peer" in daemon.config.providers);
+  rmSync(home, { recursive: true });
+  daemon.reread.length = 0;
+  await restart();
+  assert.ok(existsSync(join(home, "config.toml")));
+  assert.deepEqual(daemon.reread, [["codex-peer"]]);
+  await restart();
+  assert.deepEqual(daemon.reread, [["codex-peer"]], "a start that laid no home anew has Paseo read nothing again");
+
+  // an update brings the room up on the next version's files and lays the home before Paseo is given anything
+  rmSync(home, { recursive: true });
+  daemon.reread.length = 0;
+  await updated();
+  await state();
+  assert.ok(existsSync(join(home, "config.toml")));
+  assert.deepEqual(daemon.reread, [["codex-peer"]]);
+});
+
+test("on a Paseo without a seam the room calls, the set-up room does not start: its seats and Init are refused, and the screen names the seam", async () => {
+  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S3"));
+  const output = { log: console.log, error: console.error };
+  console.log = console.error = () => {};
+  const dispose = contribute(lacking.server);
+  try {
+    const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
+    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS3\b/);
+    await assert.rejects(lacking.call("rpc setup.init", { models: {}, chime: true }, context), /\bS3\b/);
+    const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
+    assert.deepEqual(
+      screen.checks.filter((check) => check.ok === false && /\bS3\b/.test(check.detail)).map((check) => check.id),
+      ["paseo-fork"],
+    );
+  } finally {
+    await dispose();
+    Object.assign(console, output);
+  }
+});
+
+test("the screen names the room's seats and profiles Paseo lacks, as an uninstall cut off midway left them, and Apply puts them back", async () => {
+  delete daemon.config.providers["claude-hq"];
+  daemon.config.agentProfiles = daemon.config.agentProfiles.filter((p) => p.id !== "agent_profile_seatwork_hq");
+
+  const screen = await state();
+  const row = screen.checks.find((check) => check.id === "paseo-seats") as {
+    ok: boolean;
+    detail: string;
+    applies?: boolean;
+  };
+  assert.deepEqual([row?.ok, row?.applies], [false, true]);
+  assert.match(row.detail, /claude-hq, the HQ Supervisor profile\. Apply puts them back\./);
+  await init({ models: screen.applied!.models, chime: true });
+  assert.ok("claude-hq" in daemon.config.providers);
+  assert.ok(!(await state()).checks.some((check) => check.id === "paseo-seats"));
+});
+
+test("a project's own models are written into its home from the screen and taken out again; a table the room cannot run on changes nothing", async () => {
+  writeFileSync(join(ROOM_HOME, "projects.json"), JSON.stringify({ projects: [{ name: "shop", cwd: PROJECT }] }));
+  const file = join(ROOM_HOME, "projects", "shop", "project.json");
+  const project = async () => ((await state()) as unknown as { projects: object[] }).projects[0];
+  const marker = () => JSON.parse(readFileSync(file, "utf8")) as { models?: object };
+  const write = (name: string, models: object | null) => call("rpc setup.project", { name, models }, context);
+  const shop = { name: "shop", root: realpathSync(PROJECT), file, error: null };
+  assert.deepEqual(await project(), { ...shop, own: false, models: {} });
+
+  // its Supervisor moves to an agent CLI the room has no seat for: the seat is set up first
+  const own = { seats: { supervisor: { provider: "opencode-supervisor/m", thinking: "default" } } };
+  assert.deepEqual(await write("shop", own), { own: true, seats: ["opencode-supervisor"] });
+  assert.ok("opencode-supervisor" in daemon.config.providers);
+  assert.deepEqual(marker().models, own);
+  assert.deepEqual(await project(), { ...shop, own: true, models: own });
+
+  await assert.rejects(
+    write("shop", {
+      peer: { tiers: Object.fromEntries(Object.keys(shipped.peer.tiers).map((tier) => [tier, null])) },
+    }),
+    /leaves the peer role without a model/,
+  );
+  assert.deepEqual(marker().models, own, "a table the room refused was written");
+  await assert.rejects(write("elsewhere", own), /elsewhere is not a registered project/);
+
+  // edited by hand to name a seat the room lacks: the screen says why, and saving sets the seat up
+  const byHand = { seats: { lead: { provider: "opencode-lead/m", thinking: "default" } } };
+  writeFileSync(file, JSON.stringify({ models: byHand }));
+  assert.match(((await project()) as { error: string }).error, /names opencode-lead, which the room has not enabled/);
+  assert.deepEqual(await write("shop", byHand), { own: true, seats: ["opencode-lead"] });
+  assert.deepEqual(await project(), { ...shop, own: true, models: byHand });
+
+  assert.deepEqual(await write("shop", {}), { own: false, seats: [] });
+  assert.deepEqual(marker(), {});
+  rmSync(join(ROOM_HOME, "projects.json"));
+});
+
+test("an update of the plugin finishes itself: the next seat starts on this version's files, on the choices the room had, sets the room's values where Paseo still holds what the room set before and leaves what the owner changed by hand since, which Apply sets; a start on its own version's files changes nothing", async () => {
+  const choices = JSON.parse(readFileSync(setupFile, "utf8"));
+  const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
+  // the room set other values before: its policy then let the owner's agents keep one more tool, and browser tools off
+  const kept = (daemon.config.providers.claude as { paseoTools: { disabledTools: string[] } }).paseoTools.disabledTools;
+  const extra = kept[kept.length - 1];
+  editPolicy((policy) => {
+    policy.paseoTools.allow.hq.push(extra);
+    policy.daemon.browserTools = false;
+  });
+  await init({ models: choices.models, chime: choices.chime });
+  editPolicy((policy) => {
+    policy.paseoTools.allow.hq = policy.paseoTools.allow.hq.filter((tool: string) => tool !== extra);
+    policy.daemon.browserTools = true;
+  });
+  writeFileSync(join(ROOM_HOME, "room", "roles", "peer.md"), "the prompt of 0.1.0");
+  delete daemon.config.providers["claude-peer"];
+  // and the owner changed some of what the room set by hand since
+  daemon.config.providers.codex = { paseoTools: { enabled: false } };
+  daemon.config.enableTerminalAgentHooks = false;
+  daemon.config.features.dictation.enabled = true;
+  /** The parts of Paseo's config the room sets at a setup. */
+  const parts = () => ({
+    ownTools: Object.fromEntries(
+      OWN_CLIS.map((cli) => [cli, (daemon.config.providers[cli] as { paseoTools?: unknown }).paseoTools]),
+    ),
+    browserTools: daemon.config.browserTools.enabled,
+    terminalHooks: daemon.config.enableTerminalAgentHooks,
+    features: daemon.config.features,
+  });
+  const byHand = {
+    ownTools: { claude: today, codex: { enabled: false }, pi: today, opencode: today },
+    browserTools: true,
+    terminalHooks: false,
+    features: { dictation: { enabled: true }, voiceMode: { enabled: false } },
+  };
+  await updated();
+
+  const seat = await createPeer();
+
+  assert.match(seat.config.systemPrompt, /^# How you work\n/);
+  assert.doesNotMatch(seat.config.systemPrompt, /the prompt of 0\.1\.0/);
+  assert.deepEqual(JSON.parse(readFileSync(setupFile, "utf8")), { ...choices, version: VERSION });
+  assert.ok("claude-peer" in daemon.config.providers && "pi-lead" in daemon.config.providers);
+  assert.ok(!(await state()).checks.some((check) => check.id === "version"));
+  assert.deepEqual(names().filter((name) => name === "agent.turn.after").length, 1);
+  assert.deepEqual(parts(), byHand);
+  // the next update still leaves them: the room's note of what it set is not moved by them
+  await updated();
+  await createPeer();
+  assert.deepEqual(parts(), byHand);
+  const relaid = structuredClone(daemon.config);
+  await init({ models: choices.models, chime: choices.chime });
+  assert.deepEqual(daemon.config, {
+    ...relaid,
+    providers: { ...relaid.providers, codex: { paseoTools: today } },
+    enableTerminalAgentHooks: true,
+    features: { dictation: { enabled: false }, voiceMode: { enabled: false } },
+  });
+
+  daemon.patches.length = 0;
+  await restart();
+  await createPeer();
+  assert.deepEqual(daemon.patches, [], "a start on the room's own version's files changed Paseo's config");
+
+  // with the app open its own question is enough: no seat has to be created first
+  await updated();
+  await call("rpc room.waiting", {}, context);
+  assert.equal(stamp(), VERSION);
+});
+
+test("the plugin started on an earlier version's files brings them to this version before the room opens: no hook, tool, timer or store runs on the old ones", async () => {
+  await updated();
+  assert.ok(!names().includes("agent.turn.after"), "the room opened on the files of 0.1.0");
+
+  await until(() => names().includes("agent.turn.after"));
+  assert.equal(stamp(), VERSION);
+});
+
+test("an update the room cannot finish keeps new seats out and says why; it is tried again when a seat is created or the screen opens, not at every question of the app", async () => {
+  daemon.refuses = "the daemon is busy";
+  await updated();
+
+  await assert.rejects(
+    createPeer(),
+    /set up by version 0\.1\.0 .*could not bring them to .*: the daemon is busy.*Press Apply on the Seatwork screen/,
+  );
+  assert.equal(stamp(), "0.1.0", "a room whose seats Paseo refused was marked as brought up");
+  const tried = daemon.patches.length;
+  await call("rpc room.waiting", {}, context);
+  assert.equal(daemon.patches.length, tried, "the app's question tried again within the minute");
+  const row = (await state()).checks.find((check) => check.id === "version");
+  assert.deepEqual([row?.ok, /the daemon is busy/.test(row?.detail ?? "")], [false, true]);
+
+  daemon.refuses = "";
+  assert.ok(!(await state()).checks.some((check) => check.id === "version"));
+  assert.equal(stamp(), VERSION);
+});
+
+test("while Paseo still lists the folder of the version before, the room is not brought up from it", async () => {
+  const older = join(ROOM_HOME, "..", "the-checkout-before");
+  for (const [file, text] of [
+    ["package.json", '{"version":"0.1.0"}'],
+    ["room/models.json", '{"seats":{"hq":{"provider":"claude-hq/an-old-model"}}}'],
+    ["paseo/policy.json", "{}"],
+  ]) {
+    mkdirSync(join(older, file, ".."), { recursive: true });
+    writeFileSync(join(older, file), text);
+  }
+  daemon.config.plugins = { seatwork: { path: older } };
+  await updated();
+
+  await assert.rejects(createPeer(), new RegExp(`folder holds version 0\\.1\\.0 and the plugin running is ${VERSION}`));
+  assert.deepEqual([stamp(), daemon.patches.length], ["0.1.0", 0]);
+
+  daemon.config.plugins = { seatwork: { path: PLUGIN_DIR } };
+  await createPeer();
+  assert.equal(stamp(), VERSION);
+  rmSync(older, { recursive: true });
+});
+
+test("an agent created while an update brings the room up waits for it: a seat's own helper the room refuses is refused, and a person's agent gets the room's mode", async () => {
+  appendFileSync(
+    join(ROOM_HOME, "registry-log.jsonl"),
+    `${JSON.stringify({ agentId: "peer-at-update", parentAgentId: null, provider: "claude-peer", role: "peer", title: null, cwd: PROJECT })}\n`,
+  );
+  await updated();
+  const own = (parent: string | null) =>
+    call("agent.create.before", agentCreate({ provider: "claude", cwd: PROJECT, title: "a helper" }, parent), context);
+
+  await assert.rejects(own("peer-at-update"), /no seat of the room \(provider claude\) refused/);
+  const mode = JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).modes.claude as string;
+  assert.equal(((await own(null)) as { config: { modeId?: string } } | undefined)?.config.modeId, mode);
+  assert.equal(stamp(), VERSION);
+});
+
+test("a seat the room could not give the prompt its kind has now is named on the screen until it is archived; one the room is still to reload, or one with no mark of its prompt, is not", async () => {
+  const opened = (agentId: string, prompt?: string) =>
+    `${JSON.stringify({ agentId, parentAgentId: null, provider: "claude-lead", role: "lead", title: null, cwd: PROJECT, prompt })}\n`;
+  appendFileSync(join(ROOM_HOME, "registry-log.jsonl"), opened("before-1", "0123456789abcdef") + opened("before-2"));
+  daemon.open = [
+    { id: "before-1", provider: "claude-lead", title: "[Lead] billing" },
+    { id: "before-2", provider: "claude-lead", title: "[Lead] search" },
+    { id: "a2", provider: "claude", title: "not a seat" },
+  ];
+  await stop();
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    await restart();
+    const older = async () => (await state()).checks.find((check) => check.id === "older-seats")?.detail ?? "";
+    await call("rpc room.waiting", {}, context);
+    assert.equal(await older(), "", "the room reloads its open seats in its first minute with the app");
+
+    mock.timers.tick(60_000);
+    let detail = "";
+    for (let waited = 0; !detail && waited < 50; waited += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      detail = await older();
+    }
+    assert.match(
+      detail,
+      /^1 open seat started on a prompt the room has since changed, and keeps it: \[Lead\] billing\./,
+    );
+    daemon.open = [daemon.open[1]];
+    assert.equal(await older(), "", "an archived seat is not named");
+  } finally {
+    daemon.open = [];
+    await stop();
+    mock.timers.reset();
+    await restart();
+  }
+});
+
+test("a seat's start commit is noted before the app hears the seat is set up, and a start noted with none takes the commit git gives later", async () => {
+  const repo = repoWith(join(dirname(ROOM_HOME), "start-repo"), { "a.txt": "a" });
+  const agent = { id: "start-1", provider: "claude-peer", cwd: repo, title: "[Peer] start", parentAgentId: null };
+  await call("agent.create.after", { agent }, context);
+
+  const store = new SafetyStore(join(ROOM_HOME, "safety"), 1000);
+  try {
+    assert.equal(store.startOf("start-1")?.start_head, git(repo, "rev-parse", "HEAD"));
+    store.noteStart("start-2", repo, null);
+    store.noteStart("start-2", repo, "abc");
+    store.noteStart("start-2", repo, "def");
+    assert.equal(store.startOf("start-2")?.start_head, "abc", "the first commit noted for a seat stands");
+  } finally {
+    store.close();
+  }
+});
+
+test("the screen says when the room's own seat is not running, so the sidebar needs the Owner; an open one clears it", async () => {
+  daemon.open = [];
+  const missing = (await state()).checks.find((check) => check.id === "own-seat");
+  assert.equal(missing?.ok, false);
+  assert.match(missing?.detail ?? "", /not running/);
+  daemon.open = [{ id: "hq-1", provider: "claude-hq", title: "[HQ] the room's operator" }];
+  const open = (await state()).checks.find((check) => check.id === "own-seat");
+  assert.deepEqual([open?.ok, open?.detail], [true, "[HQ] the room's operator runs the room."]);
+  daemon.open = [];
+});
+
+test("the screen says when Paseo's orchestration skills are on for this host, Paseo's default, and says nothing once the owner turned every one off in Paseo", async () => {
+  const line = async () => (await state()).checks.find((check) => check.id === "paseo-skills");
+  try {
+    for (const selection of [undefined, { mode: "all" }, { mode: "custom", skills: ["paseo-handoff"] }]) {
+      daemon.config.skills = { selection };
+      assert.equal((await line())?.ok, false, JSON.stringify(selection));
+    }
+    daemon.config.skills = { selection: { mode: "custom", skills: [] } };
+    assert.equal(await line(), undefined);
+  } finally {
+    daemon.config.skills = {};
+  }
+});
+
+test("removing the room waits for its seats, then takes it out of Paseo, keeps all of it beside its home with each project's home, and leaves the plugin asleep", async () => {
+  // a registered project with its home
+  const shopHome = join(ROOM_HOME, "projects", "shop");
+  mkdirSync(shopHome, { recursive: true });
+  for (const file of ["project.json", "law.md"]) writeFileSync(join(shopHome, file), file);
+  writeFileSync(join(PROJECT, "code.ts"), "the user's");
+  const before = readdirSync(PROJECT, { recursive: true });
+  writeFileSync(join(ROOM_HOME, "projects.json"), JSON.stringify({ projects: [{ name: "shop", cwd: PROJECT }] }));
+
+  // the room's own seat is no work of a project's: the removal archives it itself
+  daemon.open = [
+    { id: "a1", provider: "claude-lead", title: "[Lead] billing" },
+    { id: "a2", provider: "claude", title: "not a seat" },
+    { id: "hq-1", provider: "claude-hq", title: "[HQ] the room's operator" },
+  ];
+  await assert.rejects(
+    Promise.resolve(call("rpc setup.remove", {}, context)),
+    /1 room seat is still open \(\[Lead\] billing\); archive them first/,
+  );
+  assert.ok("claude-hq" in daemon.config.providers && existsSync(join(shopHome, "law.md")));
+
+  daemon.open = [daemon.open[1], daemon.open[2]];
+  // a room home that cannot move (here its folder refuses a rename) stops the removal before Paseo is changed
+  if (process.platform !== "win32") {
+    const patched = daemon.patches.length;
+    chmodSync(dirname(ROOM_HOME), 0o555);
+    try {
+      await assert.rejects(Promise.resolve(call("rpc setup.remove", {}, context)), /EACCES|EPERM/);
+    } finally {
+      chmodSync(dirname(ROOM_HOME), 0o755);
+    }
+    assert.equal(daemon.patches.length, patched, "Paseo was changed for a removal that could not finish");
+    assert.ok("claude-hq" in daemon.config.providers && existsSync(join(ROOM_HOME, "seats.json")));
+    assert.ok(names().includes("agent.turn.after"), "the room the removal stopped does not run again");
+  }
+  // the room's archived HQ seat and its Claude session, beside an agent of the owner's in the same folder
+  const hqDir = join(ROOM_HOME, "hq-seatwork");
+  const sessions = join(process.env.CLAUDE_CONFIG_DIR!, "projects", hqDir.replace(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(sessions, { recursive: true });
+  for (const id of ["hq-session", "own-session"]) writeFileSync(join(sessions, `${id}.jsonl`), "{}\n");
+  daemon.archived = [
+    { id: "z1", provider: "claude-hq", cwd: hqDir, archivedAt: "2026-10-17", persistence: { sessionId: "hq-session" } },
+    { id: "z2", provider: "claude", cwd: hqDir, archivedAt: "2026-10-17", persistence: { sessionId: "own-session" } },
+  ];
+  // a seat the app created a moment before: the room still notes where it starts as the room stops
+  const late = { id: "late-1", provider: "claude-peer", cwd: PROJECT, title: "[Peer] late", parentAgentId: null };
+  const creating = call("agent.create.after", { agent: late }, context);
+  const { removed, movedTo, notes } = (await call("rpc setup.remove", {}, context)) as {
+    removed: string[];
+    movedTo: string;
+    notes: string[];
+  };
+  await creating;
+  assert.deepEqual([daemon.open.map((agent) => agent.id), daemon.archivedIds], [["a2"], ["hq-1"]]);
+  assert.deepEqual(
+    storeStats()
+      .map((store) => store.file)
+      .filter((file) => file.startsWith(ROOM_HOME)),
+    [],
+    "a store of the room is open after its removal: on Windows it keeps the room home from moving",
+  );
+
+  assert.deepEqual(
+    [Object.keys(daemon.config.providers), daemon.config.agentProfiles],
+    [["my-own", "claude"], [{ id: "mine", name: "Mine", provider: "claude" }]],
+  );
+  assert.ok(removed.includes("claude-hq") && !removed.includes("my-own"));
+  assert.deepEqual(
+    [existsSync(ROOM_HOME), dirname(movedTo), existsSync(join(movedTo, "room", "models.json"))],
+    [false, dirname(ROOM_HOME), true],
+  );
+  // the daemon-wide switches the room set are the owner's again
+  assert.deepEqual(
+    [daemon.config.mcp.injectIntoAgents, daemon.config.browserTools.enabled, daemon.config.enableTerminalAgentHooks],
+    [false, true, false],
+  );
+  // the owner's agents have Paseo's whole set again, and an entry the room added for one goes
+  assert.deepEqual(daemon.config.providers.claude, { enabled: true, paseoTools: { enabled: true, disabledTools: [] } });
+  assert.deepEqual(daemon.config.features, { dictation: { enabled: true }, voiceMode: { enabled: true } });
+  assert.deepEqual(readdirSync(sessions), ["own-session.jsonl"]);
+  assert.ok(existsSync(join(movedTo, "claude-sessions", hqDir.replace(/[^A-Za-z0-9]/g, "-"), "hq-session.jsonl")));
+  assert.deepEqual(
+    [daemon.archived.map((agent) => agent.id), notes.filter((note) => /archived seat/.test(note))],
+    [["z2"], []],
+  );
+  assert.deepEqual(daemon.workspaces, [], "the HQ workspace is still listed in Paseo");
+
+  // every project's home leaves with the room home
+  assert.equal(readFileSync(join(movedTo, "projects", "shop", "law.md"), "utf8"), "law.md");
+  assert.deepEqual(readdirSync(PROJECT, { recursive: true }), before, "the room changed the project's repository");
+  await assert.rejects(createPeer(), /no room is set up on this daemon/);
+  assert.deepEqual(
+    names().filter((name) => name.startsWith("agent.") && !["agent.create.before", "agent.open.before"].includes(name)),
+    [],
+  );
+});
+
+test("what the room set and sets no more it gives back at that setup, and Remove the rest of what it last set, by an update too, whatever the room's policy says by then; what the owner changed since stays theirs", async () => {
+  daemon.open = [];
+  // the owner's own entry names its keys in another order, which Paseo keeps as it merges the room's in
+  daemon.config.providers.claude = { enabled: true, paseoTools: { disabledTools: [], enabled: true } };
+  await init();
+  const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
+  // a home an earlier version set up, which noted nothing of what it set, that version's list of tools, and hooks the owner turned off by hand since
+  rmSync(join(ROOM_HOME, "daemon-set.json"), { force: true });
+  const older = olderOwnTools();
+  for (const cli of OWN_CLIS)
+    (daemon.config.providers[cli] as { paseoTools: { disabledTools: string[] } }).paseoTools.disabledTools =
+      older.disabledTools;
+  daemon.config.enableTerminalAgentHooks = false;
+  await updated();
+  await state();
+  assert.deepEqual(
+    [(daemon.config.providers.codex as { paseoTools: unknown }).paseoTools, daemon.config.enableTerminalAgentHooks],
+    [today, true],
+  );
+  // the owner turns browser tools off by hand; the room's policy now leaves the owner's agents, dictation and voice mode as the owner has them
+  daemon.config.browserTools.enabled = false;
+  editPolicy((policy) => Object.assign(policy.daemon, { ownAgentTools: "owner", voice: true }));
+  await updated();
+  const { checks } = await state();
+  assert.deepEqual(
+    checks.filter((check) => check.id === "dictation" || check.id === "voice"),
+    [],
+    "the screen says the room keeps dictation and voice mode off",
+  );
+  assert.deepEqual(
+    Object.fromEntries(
+      OWN_CLIS.filter((cli) => cli in daemon.config.providers).map((cli) => [cli, daemon.config.providers[cli]]),
+    ),
+    { claude: { enabled: true, paseoTools: { disabledTools: [], enabled: true } } },
+  );
+  assert.deepEqual(
+    [daemon.config.features, daemon.config.browserTools.enabled],
+    [{ dictation: { enabled: true }, voiceMode: { enabled: true } }, false],
+  );
+  // then terminal hooks are turned off in the room's policy, and the owner gives Codex agents no Paseo tool by hand
+  editPolicy((policy) => (policy.daemon.enableTerminalAgentHooks = false));
+  daemon.config.providers.codex = { paseoTools: { enabled: false } };
+
+  await call("rpc setup.remove", {}, context);
+
+  assert.deepEqual(
+    { ...daemon.config.providers },
+    {
+      "my-own": { extends: "claude" },
+      claude: { enabled: true, paseoTools: { disabledTools: [], enabled: true } },
+      codex: { paseoTools: { enabled: false } },
+    },
+  );
+  assert.deepEqual([daemon.config.enableTerminalAgentHooks, daemon.config.browserTools.enabled], [false, false]);
+  // the owner takes their Codex entry out again and turns browser tools on
+  delete daemon.config.providers.codex;
+  daemon.config.browserTools.enabled = true;
+});
+
+test("what the owner changed by hand to what the room sets now stays theirs at Remove after an update: the room notes it never set it", async () => {
+  await init();
+  // the room's policy kept terminal hooks off and let the owner's agents keep one more tool, and Apply set that
+  const kept = (daemon.config.providers.claude as { paseoTools: { disabledTools: string[] } }).paseoTools.disabledTools;
+  const today = { enabled: true, disabledTools: [...kept] };
+  editPolicy((policy) => {
+    policy.daemon.enableTerminalAgentHooks = false;
+    policy.paseoTools.allow.hq.push(kept[kept.length - 1]);
+  });
+  await init();
+  // this version's room turns them back, and the owner had already done so by hand
+  editPolicy((policy) => {
+    policy.daemon.enableTerminalAgentHooks = true;
+    policy.paseoTools.allow.hq.pop();
+  });
+  daemon.config.enableTerminalAgentHooks = true;
+  (daemon.config.providers.claude as { paseoTools: object }).paseoTools = today;
+  await updated();
+  await state();
+
+  await call("rpc setup.remove", {}, context);
+
+  assert.deepEqual(
+    [daemon.config.enableTerminalAgentHooks, (daemon.config.providers.claude as { paseoTools: object }).paseoTools],
+    [true, today],
+  );
+  daemon.config.enableTerminalAgentHooks = false;
+  daemon.config.providers.claude = { enabled: true };
+});
+
+test("Paseo tools an agent of the owner's holds as the room set them, listed in another order or twice, are the room's: an update sets this version's and Remove gives them back", async () => {
+  await init();
+  const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
+  // an earlier version let the owner's agents keep one more tool
+  const extra = (today as { disabledTools: string[] }).disabledTools.at(-1)!;
+  editPolicy((policy) => policy.paseoTools.allow.hq.push(extra));
+  await init();
+  editPolicy((policy) => policy.paseoTools.allow.hq.pop());
+  // the owner's config names Codex's the other way round, one twice, and leaves Paseo's tools on by default
+  const older = (daemon.config.providers.codex as { paseoTools: { disabledTools: string[] } }).paseoTools.disabledTools;
+  daemon.config.providers.codex = { paseoTools: { disabledTools: [...older].reverse().concat(older[0]) } };
+  await updated();
+  await state();
+  assert.deepEqual((daemon.config.providers.codex as { paseoTools: object }).paseoTools, today);
+
+  await call("rpc setup.remove", {}, context);
+
+  assert.ok(!("codex" in daemon.config.providers), "Codex agents kept the room's Paseo tools");
+  daemon.config.providers.claude = { enabled: true };
+});
+
+test("an update Paseo took only part of, as a daemon that stopped between its patches, is finished by the next try: the room's notes match what Paseo holds, and Remove gives all of it back", async () => {
+  for (const refused of [1, 2]) {
+    await init();
+    const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
+    const extra = (today as { disabledTools: string[] }).disabledTools.at(-1)!;
+    editPolicy((policy) => policy.paseoTools.allow.hq.push(extra));
+    await init();
+    // this version lets the owner's agents keep one tool fewer, and leaves dictation and voice mode as the owner has them
+    editPolicy((policy) => {
+      policy.paseoTools.allow.hq.pop();
+      policy.daemon.voice = true;
+    });
+    writeFileSync(setupFile, JSON.stringify({ ...JSON.parse(readFileSync(setupFile, "utf8")), version: "0.1.0" }));
+    daemon.patches.length = 0;
+    daemon.refusesPatch = refused;
+    await restart();
+    await state();
+    assert.equal(stamp(), VERSION, `refused patch ${refused}`);
+    assert.deepEqual(
+      (daemon.config.providers.codex as { paseoTools: object }).paseoTools,
+      today,
+      `refused patch ${refused}`,
+    );
+
+    await call("rpc setup.remove", {}, context);
+
+    assert.deepEqual(
+      [
+        OWN_CLIS.map((cli) => (daemon.config.providers[cli] as { paseoTools?: unknown } | undefined)?.paseoTools),
+        daemon.config.features,
+      ],
+      [
+        [{ enabled: true, disabledTools: [] }, undefined, undefined, undefined],
+        { dictation: { enabled: true }, voiceMode: { enabled: true } },
+      ],
+      `refused patch ${refused}`,
+    );
+    daemon.config.providers.claude = { enabled: true };
+  }
+});
+
+test("an update names as changed by hand only what the room still sets: a part its policy no longer sets is the owner's whatever it holds", async () => {
+  await init();
+  daemon.config.providers.codex = { paseoTools: { enabled: false } };
+  daemon.config.features.dictation.enabled = true;
+  editPolicy((policy) => Object.assign(policy.daemon, { ownAgentTools: "owner", voice: true }));
+  const logged: string[] = [];
+  const quiet = console.log;
+  console.log = (...line: unknown[]) => void logged.push(line.join(" "));
+  try {
+    await updated();
+    await state();
+  } finally {
+    console.log = quiet;
+  }
+  assert.equal(stamp(), VERSION);
+  assert.deepEqual(
+    logged.filter((line) => /by hand/.test(line)),
+    [],
+  );
+
+  await call("rpc setup.remove", {}, context);
+  delete daemon.config.providers.codex;
+  daemon.config.providers.claude = { enabled: true };
+  daemon.config.features.dictation.enabled = true;
+});
+
+test("removing the plugin takes the room out of Paseo by itself, and puts its home, what was set aside and an earlier version's backups of Paseo's config in the Trash", async () => {
+  const trash =
+    process.platform === "darwin"
+      ? join(process.env.HOME!, ".Trash")
+      : join(process.env.HOME!, ".local", "share", "Trash", "files");
+  mkdirSync(trash, { recursive: true });
+  daemon.archived = [];
+  await init();
+  assert.ok("claude-hq" in daemon.config.providers);
+  mkdirSync(PASEO_HOME, { recursive: true });
+  const backup = "config.json.bak-20260901-120000";
+  writeFileSync(join(PASEO_HOME, backup), "{}");
+  const setAside = readdirSync(dirname(ROOM_HOME)).filter((name) =>
+    name.startsWith(`${basename(ROOM_HOME)}.removed-`),
+  ).length;
+  const removal = slowProjectRemoval();
+  daemon.config.plugins = {};
+  const stopping = stop();
+
+  for (let waited = 0; existsSync(ROOM_HOME) && waited < 150; waited += 1)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  const trashed = () => readdirSync(trash).filter((name) => name.startsWith(`${basename(ROOM_HOME)}.removed-`));
+  assert.deepEqual(
+    [existsSync(ROOM_HOME), trashed().length],
+    [false, setAside + 1],
+    "the room waited on Paseo's removal of its project",
+  );
+  removal.release();
+  await stopping;
+
+  assert.deepEqual(
+    [Object.keys(daemon.config.providers), daemon.config.agentProfiles],
+    [["my-own", "claude"], [{ id: "mine", name: "Mine", provider: "claude" }]],
+  );
+  assert.deepEqual(
+    [daemon.config.mcp.injectIntoAgents, daemon.config.browserTools.enabled, daemon.config.enableTerminalAgentHooks],
+    [false, true, false],
+  );
+  assert.equal(existsSync(ROOM_HOME), false);
+  assert.equal(trashed().length, setAside + 1, "the home this removal set aside and those Remove set aside before");
+  assert.deepEqual(
+    readdirSync(dirname(ROOM_HOME)).filter((name) => name.startsWith(`${basename(ROOM_HOME)}.removed-`)),
+    [],
+  );
+  assert.deepEqual([existsSync(join(PASEO_HOME, backup)), readdirSync(trash).includes(backup)], [false, true]);
+});

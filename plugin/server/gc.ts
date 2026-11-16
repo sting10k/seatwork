@@ -1,0 +1,432 @@
+import settings from "../shared/settings.json";
+import {
+  existsSync,
+  lstatSync,
+  opendirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import type { Host, LiveSeat } from "./host";
+import type { MailEngine } from "./coordination/engine";
+import { timed } from "./operations/vitals";
+import { PASEO_HOME, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
+import type { GcPolicy, RuntimeLeftovers } from "./policy";
+import { routeOpen } from "../shared/workflow";
+import { ROOM_SENDER } from "./coordination/address";
+
+/** Garbage collection: idle seats, what gone seats left behind, and old files, each with a short keep. */
+
+export const KEEP_LOG_DAYS: number = settings.keepLogDays;
+export const KEEP_CLOSED_FOLLOWUPS_DAYS: number = settings.keepClosedFollowupsDays;
+const KEEP_REMOVED_DAYS: number = settings.keepRemovedDays;
+const CONTROLS_MOST: number = settings.controlsMost;
+const DAY_MS = 86_400_000;
+export const REVIEWS_SWEPT_MOST = 200;
+export const PASEO_BACKUP = "config.json.bak-";
+const EARLIER_PROMPTS = "prompts";
+
+/** How long a seat has been at rest, in ms; 0 while it works, starts, or waits on someone. */
+function restMs(seat: LiveSeat): number {
+  if (seat.status === "running" || seat.status === "initializing" || seat.waiting) return 0;
+  return Date.now() - Date.parse(seat.updatedAt);
+}
+
+const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** A district's records that age out with the room's logs (keepLogDays), or after `keepDays` of their own, or with `went` its leftovers that go once they can: `what` is how GC names them in its log, and `went` what it says of those gone. */
+export interface DistrictRecords {
+  what: string;
+  went?: string;
+  keepDays?: number;
+  expire(before: Date): number | Promise<number>;
+}
+
+/** The room's garbage collection, a pass on a timer and a clean-up on each archive; a step that fails is logged and the others still run. */
+export class Collector {
+  private running = false;
+  private heard: string[] | null = null;
+
+  constructor(
+    private readonly host: Host,
+    private readonly engine: MailEngine,
+    private readonly policy: GcPolicy,
+    private readonly log: (message: string) => void,
+    private readonly forgetAgent: (agentId: string) => void,
+    private readonly keepMailDays: number = KEEP_LOG_DAYS,
+    private readonly expireUnreadDays?: number,
+    private readonly districts: readonly DistrictRecords[] = [],
+  ) {}
+
+  /** One full pass: idle seats, orphan heartbeats, seat leftovers, finished mail past the mail's days, seats long gone and the districts' records past the logs' days, old handoffs and review reports; what it did, line by line, or null when a pass was already running. */
+  async run(): Promise<string[] | null> {
+    if (this.running) return null;
+    this.running = true;
+    const heard: string[] = [];
+    this.heard = heard;
+    try {
+      const live = await this.attempt("listing the open seats", () => this.host.live());
+      if (live) {
+        await this.attempt("archiving idle seats", () => this.archiveIdleSeats(live));
+        if (this.policy.deleteOrphanHeartbeats)
+          await this.attempt("deleting heartbeats", () => this.dropWakers((agentId) => !live.has(agentId)));
+        await this.attempt("clearing what closed seats left", () => this.clearLeftovers(live));
+      }
+      const cutoff = new Date(Date.now() - this.keepMailDays * DAY_MS);
+      await this.attempt("pruning mail", () => {
+        const mails = this.engine.prune(cutoff.toISOString());
+        if (mails > 0)
+          this.say(`gc: ${mails} mails finished more than ${this.keepMailDays} days ago left the mail stores`);
+        if (this.expireUnreadDays === undefined) return;
+        const unread = this.engine.expire(new Date(Date.now() - this.expireUnreadDays * DAY_MS).toISOString());
+        if (unread > 0) this.say(`gc: ${unread} mails sent only to be read went unread ${this.expireUnreadDays} days`);
+      });
+      if (live)
+        await this.attempt("forgetting the seats long gone", () => {
+          const gone = this.engine.forgetGone(new Set(live.keys()), KEEP_LOG_DAYS * DAY_MS);
+          if (gone > 0) this.say(`gc: ${gone} seats gone more than ${KEEP_LOG_DAYS} days left the mail engine`);
+        });
+      const logCutoff = new Date(Date.now() - KEEP_LOG_DAYS * DAY_MS);
+      for (const district of this.districts)
+        await this.attempt(`expiring ${district.what}`, async () => {
+          const gone = await district.expire(
+            district.keepDays === undefined ? logCutoff : new Date(Date.now() - district.keepDays * DAY_MS),
+          );
+          if (gone > 0) this.say(`gc: ${gone} ${district.what} ${district.went ?? "past their keep left the room"}`);
+        });
+      await this.attempt("deleting old handoffs and review reports", () => this.dropCopies());
+    } finally {
+      this.running = false;
+      this.heard = null;
+    }
+    return heard;
+  }
+
+  /** Logs a line of the pass, and keeps it for whoever asked for the pass. */
+  private say(line: string): void {
+    this.log(line);
+    this.heard?.push(line);
+  }
+
+  /** A seat was archived: bounce its mail, forget what the room holds of it, delete its heartbeats. */
+  async onArchived(agentId: string): Promise<void> {
+    if (!this.engine.seat(agentId)) return;
+    this.forgetAgent(agentId);
+    await this.attempt(`bouncing the mail of ${agentId}`, () => this.engine.deliver(agentId));
+    if (this.policy.deleteOrphanHeartbeats)
+      await this.attempt(`deleting the heartbeats of ${agentId}`, () =>
+        this.dropWakers((target) => target === agentId),
+      );
+  }
+
+  /** Runs one step of a pass; a failure is logged by name and ends that step only. */
+  private async attempt<T>(step: string, work: () => T | Promise<T>): Promise<T | undefined> {
+    try {
+      return await timed("gc", step, (line) => this.say(line), work);
+    } catch (error) {
+      this.say(`gc: ${step} failed: ${reason(error)}`);
+      return undefined;
+    }
+  }
+
+  /** Archives each seat at rest past its role's hours, judged again on a fresh read because the list is old by the time a long pass gets here; its parent is told unless the route up is off. */
+  private async archiveIdleSeats(live: Map<string, LiveSeat>): Promise<void> {
+    const seats = this.engine.allSeats();
+    const hasLiveDescendant = (id: string) =>
+      seats.some((s) => s.agentId !== id && live.has(s.agentId) && this.engine.isAncestor(id, s.agentId));
+    for (const seat of seats) {
+      const agent = live.get(seat.agentId);
+      if (!agent) continue;
+      const hours = this.policy.idleHoursBeforeArchive[seat.role] ?? 0;
+      if (hours <= 0) continue;
+      if (!(restMs(agent) > hours * 3_600_000)) continue;
+      if (hasLiveDescendant(seat.agentId)) continue;
+      let fresh: LiveSeat | null;
+      try {
+        fresh = await this.host.seat(seat.agentId);
+      } catch (error) {
+        this.say(`gc: cannot read ${seat.agentId}, left alone: ${reason(error)}`);
+        continue;
+      }
+      if (!fresh || !(restMs(fresh) > hours * 3_600_000)) continue;
+      const idleHours = Math.round(restMs(fresh) / 3_600_000);
+      try {
+        await this.host.archive(seat.agentId);
+      } catch (error) {
+        this.say(`gc: archive ${seat.agentId} failed: ${reason(error)}`);
+        continue;
+      }
+      live.delete(seat.agentId);
+      this.say(`gc: archived ${seat.role} ${seat.agentId} (${seat.title ?? ""}) idle ${idleHours}h`);
+      const parent = this.engine.parentOf(seat.agentId);
+      const above = parent ? this.engine.seat(parent) : undefined;
+      if (this.policy.tellParent && above && live.has(above.agentId) && routeOpen(seat.role, above.role)) {
+        await this.attempt(`telling ${above.agentId} that ${seat.agentId} was archived`, () =>
+          this.engine.post({
+            from: ROOM_SENDER,
+            to: above.agentId,
+            priority: "fyi",
+            signal: "GC",
+            subject: `GC: archived ${seat.role} ${seat.title ?? seat.agentId} after ${idleHours}h idle`,
+            body: `The room archived ${seat.role} ${seat.agentId} ("${seat.title ?? ""}"): idle for ${idleHours} hours with nothing alive below it. Nothing was waiting on it. If its work still matters, launch a new seat with the brief and what was tried.`,
+            needs: "nothing",
+            quiet: true,
+          }),
+        );
+      }
+    }
+  }
+
+  /** Deletes the app's timers that wake seats `orphaned` says are gone, or that the app finished. */
+  private async dropWakers(orphaned: (agentId: string) => boolean): Promise<void> {
+    const { deleted, failed } = await this.host.dropWakers((agentId) =>
+      !this.engine.seat(agentId) ? null : orphaned(agentId) ? "gone" : "live",
+    );
+    for (const line of deleted) this.say(`gc: deleted ${line}`);
+    for (const line of failed) this.say(`gc: could not delete ${line}`);
+  }
+
+  /** The files the open seats do not need: temporary directories and agent CLI leftovers of seats that are closed. */
+  private clearLeftovers(live: ReadonlyMap<string, LiveSeat>): void {
+    for (const dir of dropSeatTmp(SEAT_TMP_DIR, [...live.keys()])) this.say(`gc: deleted ${dir}, a closed seat's`);
+    const open = new Set([...live.values()].flatMap((seat) => seat.provider || []));
+    for (const line of sweepRuntimes(RUNTIMES_DIR, open, this.policy.runtimes)) this.say(`gc: ${line}`);
+  }
+
+  /** A successor holds its handoff in its prompt, and a reviewer's long report is read when its review comes in: the files are copies for people. */
+  private dropCopies(): void {
+    const before = Date.now() - KEEP_LOG_DAYS * DAY_MS;
+    const homes = this.engine.swept().flatMap((root) => this.engine.homeOf(root) ?? []);
+    const folders = [ROOM_HANDOFFS, ...homes.map((home) => join(home, PROJECT_FILES.handoffs))];
+    for (const folder of folders)
+      for (const file of dropOld(folder, ".md", before))
+        this.say(`gc: deleted ${file}, a handoff older than ${KEEP_LOG_DAYS} days`);
+    for (const reviews of homes.map((home) => join(home, PROJECT_FILES.reviews))) {
+      try {
+        const gone = existsSync(reviews) ? dropUnwrittenAtTop(reviews, before) : 0;
+        if (gone > 0) this.say(`gc: deleted ${gone} review files not written for ${KEEP_LOG_DAYS} days in ${reviews}`);
+      } catch (error) {
+        this.say(`gc: could not sweep ${reviews}: ${reason(error)}`);
+      }
+    }
+  }
+}
+
+type Line = Record<string, unknown>;
+
+const SEAT_RECORDS = "registry-log.jsonl";
+/** Rewrites a log without the lines `keep` refuses, given its parsed lines in order (null where one is not JSON); returns how many went. */
+function trimLog(file: string, keep: (lines: readonly (Line | null)[]) => boolean[]): number {
+  if (!existsSync(file)) return 0;
+  const texts = readFileSync(file, "utf8")
+    .split("\n")
+    .filter((text) => text.trim());
+  const parsed = texts.map((text): Line | null => {
+    try {
+      return JSON.parse(text) as Line;
+    } catch {
+      return null;
+    }
+  });
+  const kept = keep(parsed);
+  const lines = texts.filter((_, index) => kept[index]);
+  if (lines.length === texts.length) return 0;
+  if (lines.length === 0) rmSync(file, { force: true });
+  else {
+    writeFileSync(`${file}.tmp`, `${lines.join("\n")}\n`, { mode: statSync(file).mode & 0o777 });
+    renameSync(`${file}.tmp`, file);
+  }
+  return texts.length - lines.length;
+}
+
+/** The seat records still needed: recent or undated ones, those of open seats and the seats above them, the newest of each folder. */
+function seatRecordsNeeded(since: number, open: ReadonlySet<string>) {
+  return (lines: readonly (Line | null)[]): boolean[] => {
+    const byId = new Map<string, Line>();
+    const newest = new Map<string, Line>();
+    for (const line of lines) {
+      if (!line) continue;
+      if (typeof line.agentId === "string") byId.set(line.agentId, line);
+      if (typeof line.cwd === "string") newest.set(line.cwd, line);
+    }
+    const needed = new Set<string>();
+    for (const id of open) {
+      let at: string | undefined = id;
+      while (at && !needed.has(at)) {
+        needed.add(at);
+        const parent: unknown = byId.get(at)?.parentAgentId;
+        at = typeof parent === "string" ? parent : undefined;
+      }
+    }
+    return lines.map(
+      (line) =>
+        line !== null &&
+        (!(Date.parse(String(line.at)) < since) ||
+          needed.has(String(line.agentId)) ||
+          (typeof line.cwd === "string" && newest.get(line.cwd) === line)),
+    );
+  };
+}
+
+/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts, and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `open` names the open seats. */
+export function collectFiles(roomHome: string, now: Date, open?: ReadonlySet<string>): string[] {
+  const done: string[] = [];
+  const since = now.getTime() - KEEP_LOG_DAYS * DAY_MS;
+  if (open) {
+    const gone = trimLog(join(roomHome, SEAT_RECORDS), seatRecordsNeeded(since, open));
+    if (gone > 0) done.push(`${gone} seat records that no recent or open seat or folder needs left ${SEAT_RECORDS}`);
+  }
+  for (const folder of sweepRemoved(roomHome, KEEP_REMOVED_DAYS, now))
+    done.push(`deleted ${folder}, set aside more than ${KEEP_REMOVED_DAYS} days ago`);
+  for (const folder of dropStamped(join(roomHome, "controls"), "", KEEP_LOG_DAYS, now, CONTROLS_MOST))
+    done.push(
+      `deleted ${folder}, an acceptance copy older than ${KEEP_LOG_DAYS} days or past the newest ${CONTROLS_MOST}`,
+    );
+  for (const folder of dropStamped(join(roomHome, "skills-local", "removed"), "", KEEP_REMOVED_DAYS, now))
+    done.push(`deleted ${folder}, local skills taken out more than ${KEEP_REMOVED_DAYS} days ago`);
+  for (const file of dropStamped(PASEO_HOME, PASEO_BACKUP, KEEP_LOG_DAYS, now, Infinity, true))
+    done.push(`deleted ${file}, a backup older than ${KEEP_LOG_DAYS} days`);
+  const prompts = join(roomHome, EARLIER_PROMPTS);
+  if (existsSync(prompts)) {
+    rmSync(prompts, { recursive: true, force: true });
+    done.push(`deleted ${prompts}, the prompt texts an earlier version kept`);
+  }
+  return done;
+}
+
+const STAMP = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/;
+
+/** A local date and time for a file name, the one GC reads back: 20261012-145625. */
+export function stamp(now = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+}
+
+/** Deletes entries named `<prefix><stamp>` older than `days` or past the `most` newest; with `ends`, never the newest or the oldest. */
+function dropStamped(dir: string, prefix: string, days: number, now: Date, most = Infinity, ends = false): string[] {
+  if (!existsSync(dir)) return [];
+  const dated: { path: string; at: number }[] = [];
+  for (const entry of readdirSync(dir)) {
+    const at = entry.startsWith(prefix) ? STAMP.exec(entry.slice(prefix.length)) : null;
+    if (at)
+      dated.push({
+        path: join(dir, entry),
+        at: new Date(+at[1], +at[2] - 1, +at[3], +at[4], +at[5], +at[6]).getTime(),
+      });
+  }
+  dated.sort((a, b) => b.at - a.at);
+  const gone = dated
+    .filter((entry, index) => !ends || (index > 0 && index < dated.length - 1))
+    .filter((entry, index) => index >= most || now.getTime() - entry.at >= days * DAY_MS)
+    .map((entry) => entry.path);
+  for (const path of gone) rmSync(path, { recursive: true, force: true });
+  return gone;
+}
+
+/** Deletes closed seats' temporary directories once untouched for the keep. */
+export function dropSeatTmp(dir: string, open: readonly string[]): string[] {
+  if (!existsSync(dir)) return [];
+  const before = Date.now() - KEEP_LOG_DAYS * DAY_MS;
+  const gone = readdirSync(dir)
+    .filter((name) => !open.some((agentId) => agentId.startsWith(name)))
+    .map((name) => join(dir, name))
+    .filter((path) => statSync(path).mtimeMs <= before);
+  for (const path of gone) rmSync(path, { recursive: true, force: true });
+  return gone;
+}
+
+/** Deletes the `suffix` files of a folder not written since `before`; returns them. */
+function dropOld(dir: string, suffix: string, before: number): string[] {
+  if (!existsSync(dir)) return [];
+  const gone = readdirSync(dir)
+    .filter((name) => name.endsWith(suffix))
+    .map((name) => join(dir, name))
+    .filter((path) => statSync(path).mtimeMs < before);
+  for (const path of gone) rmSync(path, { force: true });
+  return gone;
+}
+
+/** Deletes the plain files at the top of `dir` unwritten since `before`, of its first REVIEWS_SWEPT_MOST entries; returns how many went. */
+function dropUnwrittenAtTop(dir: string, before: number): number {
+  const names: string[] = [];
+  const folder = opendirSync(dir);
+  try {
+    for (let seen = 0, entry; seen < REVIEWS_SWEPT_MOST && (entry = folder.readSync()); seen += 1)
+      if (entry.isFile()) names.push(entry.name);
+  } finally {
+    folder.closeSync();
+  }
+  const gone = names.map((name) => join(dir, name)).filter((path) => statSync(path).mtimeMs < before);
+  for (const path of gone) rmSync(path, { force: true });
+  return gone.length;
+}
+
+/** Drops the files under `dir` unwritten since `before`, and emptied folders, each folder read once; follows no link. */
+function dropUnwritten(dir: string, before: number): { gone: number; empty: boolean } {
+  let gone = 0;
+  let kept = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const inner = dropUnwritten(path, before);
+      gone += inner.gone;
+      if (inner.empty) rmSync(path, { recursive: true, force: true });
+      else kept += 1;
+    } else if (entry.isFile() && statSync(path).mtimeMs < before) {
+      rmSync(path, { force: true });
+      gone += 1;
+    } else kept += 1;
+  }
+  return { gone, empty: kept === 0 };
+}
+
+/** Clears what agent CLIs left in seats' homes, one home at a time, so a home that cannot be cleared is named and the rest still are; `open` are the providers that have a seat. */
+export function sweepRuntimes(
+  dir: string,
+  open: ReadonlySet<string>,
+  leftovers: Partial<Record<string, RuntimeLeftovers>>,
+): string[] {
+  const done: string[] = [];
+  const before = Date.now() - KEEP_LOG_DAYS * DAY_MS;
+  /** An entry at the top of the home itself, by a plain name: nothing above it or under a folder of it, which may be a link, and nothing reached through a link. */
+  const own = (home: string, name: string) => {
+    if (!name || /[\\/]/.test(name) || name === "." || name === "..") return null;
+    const path = join(home, name);
+    const found = lstatSync(path, { throwIfNoEntry: false });
+    return found && !found.isSymbolicLink() ? { path, folder: found.isDirectory() } : null;
+  };
+  for (const [harness, left] of Object.entries(leftovers)) {
+    const homes = join(dir, harness);
+    if (!left || !existsSync(homes)) continue;
+    for (const role of readdirSync(homes).sort()) {
+      if (open.has(`${harness}-${role}`)) continue;
+      const home = join(homes, role);
+      try {
+        for (const name of left.rebuilt) {
+          const entry = own(home, name);
+          if (!entry) continue;
+          rmSync(entry.path, { recursive: true, force: true });
+          done.push(`deleted ${entry.path}, which ${harness} makes again`);
+        }
+        for (const name of left.sessions) {
+          const entry = own(home, name);
+          const gone = entry?.folder ? dropUnwritten(entry.path, before).gone : 0;
+          if (gone > 0)
+            done.push(`deleted ${gone} session files not written for ${KEEP_LOG_DAYS} days in ${entry!.path}`);
+        }
+      } catch (error) {
+        done.push(`could not clear ${home}: ${reason(error)}`);
+      }
+    }
+  }
+  return done;
+}
+
+/** Deletes the folders set aside beside a room home after `days`. */
+export function sweepRemoved(roomHome: string, days: number, now: Date): string[] {
+  return dropStamped(dirname(roomHome), `${basename(roomHome)}.removed-`, days, now);
+}

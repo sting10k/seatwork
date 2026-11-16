@@ -1,0 +1,618 @@
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import path, { join } from "node:path";
+import PROJECT_CONFIG from "../../shared/project-config.json";
+import TOOLLESS from "../../shared/toolless.json";
+import { toolless } from "../../shared/workflow";
+import { answerTools } from "../room/tool-table";
+import {
+  CODEX_HOME,
+  OPENCODE_CONFIG_HOME,
+  PI_HOME,
+  ROLE_SKILLS_DIR,
+  ROOM_DIR,
+  RUNTIMES_DIR,
+  SAFETY_DIR,
+  USER_AGENTS_SKILLS,
+} from "../paths";
+import { loadPolicy, type RuntimePolicy } from "../policy";
+import { codexHooks, codexTrust, codexWindowsCommand, gateScript, openCodePlugin, piExtension } from "../safety/hooks";
+import { gitShell } from "../programs";
+import { localSkills, localSkillsOf, skillsIn } from "./local-skills";
+import { codexProjectHookTrust, projectSkillFiles, readHead } from "./project-config";
+import { realOrSelf } from "./registry";
+import { linkTo } from "../files";
+import { parseJson, renameRetrying } from "../persisted";
+import type { TurnEvent } from "../host";
+import type { Harness, Seat } from "./seats";
+import { formatToml, keyText, parseToml, type TomlTable } from "../toml";
+
+/** Keeps a seat apart from the user's setup: a home under runtimes/, or launch flags for Claude. */
+
+const RUNTIME_VERSION = 18;
+const ROOM_RULES = "seatwork-room.rules";
+const SHELL_PREFIX = /^Bash\((.+?):\*\)$/;
+const MARKER = ".seatwork-runtime.json";
+const SKILL_DEPTH = 4;
+const SKILL_FILES_MOST = 500;
+const SKILL_FILE = /([\w.-]+)[\\/]SKILL\.md\b/g;
+const PLUGIN_PREFIX = /^[\w.-]+:/;
+const SKILL_ABOUT_MOST = 1024;
+const CLAUDE_ROOM_PLUGIN = "room";
+const CLAUDE_HOOK_PLUGIN = "room-guard";
+const SKILLS_LIST = "skills.txt";
+
+function ensureDir(path: string): void {
+  mkdirSync(path, { recursive: true });
+}
+
+/** Links `name` of the user's home into the runtime as `as`, `name` unless given, if it exists there; what is already there stays, symlink or not. */
+function share(runtime: string, home: string, name: string, as = name): void {
+  const target = join(home, name);
+  const link = join(runtime, as);
+  if (!existsSync(target)) return;
+  if (lstatSync(link, { throwIfNoEntry: false })) return;
+  linkTo(target, link);
+}
+
+/** The Pi `skills` entry that leaves a folder's skills out: a glob, written with forward slashes on platform `p` as well. */
+export const skillsExcluded = (dir: string, p: path.PlatformPath = path): string => `!${dir.split(p.sep).join("/")}/**`;
+
+/** Drops the symlinks a previous build created (top level, skills/ and rules/); session state is kept. */
+function pruneLinks(runtime: string): void {
+  for (const sub of ["", "skills", "rules"]) {
+    const dir = join(runtime, sub);
+    if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) continue;
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (lstatSync(path).isSymbolicLink()) unlinkSync(path);
+    }
+  }
+}
+
+/** A JSON object read from a file; empty where the file is absent or holds anything else. */
+function readJsonObject(path: string): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  try {
+    const parsed = parseJson(readFileSync(path, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeJson(path: string, value: unknown): void {
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Writes one file of a seat's home, folders made, by a rename and only when it changed: a running seat reads the old file or the new one. */
+function lay(runtime: string, path: string, text: string): void {
+  const file = join(runtime, path);
+  if (existsSync(file) && readFileSync(file, "utf8") === text) return;
+  ensureDir(join(runtime, path, ".."));
+  writeFileSync(`${file}.tmp`, text);
+  renameRetrying(`${file}.tmp`, file);
+}
+
+/** The SKILL.md files under a folder, nested ones included; a skill's own folder is not searched. */
+function skillFiles(dir: string, depth = 0, found: string[] = []): string[] {
+  if (depth > SKILL_DEPTH || found.length >= SKILL_FILES_MOST) return found;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return found;
+  }
+  if (names.includes("SKILL.md")) {
+    found.push(join(dir, "SKILL.md"));
+    return found;
+  }
+  for (const name of names.sort()) {
+    const path = join(dir, name);
+    if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) skillFiles(path, depth + 1, found);
+  }
+  return found;
+}
+
+/** The line Codex runs for the room's hook: the script inline, or on Windows, where the line runs in PowerShell, Git's sh.exe on the script laid in the seat's home. */
+function codexHookCommand(runtime: string): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  const sh = gitShell();
+  if (!sh) throw new Error("a Codex seat on Windows needs Git for Windows on PATH: its sh.exe runs the room's hook");
+  lay(runtime, "room-guard.sh", gateScript());
+  return codexWindowsCommand(sh, join(runtime, "room-guard.sh").replaceAll("\\", "/"));
+}
+
+/** The Codex rules that forbid what a role is denied on Claude: each `Bash(<prefix>:*)` of its sets as a prefix rule, so a seat runs no other agent CLI, as on Claude; empty when it is denied none. */
+export function codexRules(role: string, denied: RuntimePolicy["claude"]["disallowedTools"]): string {
+  const rules = (denied?.roles[role] ?? []).flatMap((set) =>
+    (denied?.sets[set] ?? []).flatMap((entry) => {
+      const prefix = SHELL_PREFIX.exec(entry)?.[1].trim().split(/\s+/);
+      if (!prefix) return [];
+      const justification = `the room denies a ${role} seat this command (${set}): it is the room's to run`;
+      return [
+        `prefix_rule(pattern = ${JSON.stringify(prefix).replaceAll(",", ", ")}, decision = "forbidden", justification = ${JSON.stringify(justification)})`,
+      ];
+    }),
+  );
+  return rules.length
+    ? [`# The room's rules for a ${role} seat, from its denied tool sets.`, ...rules, ""].join("\n")
+    : "";
+}
+
+/** A Codex seat's rules folder, its own: the user's rule files linked when the policy shares `rules`, and the room's beside them, so nothing is written into the user's folder. */
+function layRules(runtime: string, shared: boolean, rules: string): void {
+  const dir = join(runtime, "rules");
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(dir);
+  const own = join(CODEX_HOME, "rules");
+  const user = shared && existsSync(own) ? readdirSync(own).filter((name) => name !== ROOM_RULES) : [];
+  if (!rules && !user.length) return;
+  ensureDir(dir);
+  for (const name of user) share(dir, own, name);
+  if (rules) writeFileSync(join(dir, ROOM_RULES), rules);
+  else if (existsSync(join(dir, ROOM_RULES))) unlinkSync(join(dir, ROOM_RULES));
+}
+
+/** A Codex seat's home: the user's config without MCP servers, plugins and hooks, with the policy's switches and shares, the user's skills and Codex's bundled ones off, and Codex's own list of skills off where the policy says (`listSkills`); a seat of a toolless role gets the read-only sandbox and its tools' features off, over any profile the user chose; its rules forbid what its role is denied (`rules`). */
+function buildCodex(
+  runtime: string,
+  role: string,
+  policy: RuntimePolicy["codex"],
+  hooked: boolean,
+  rules: string,
+): void {
+  const file = join(CODEX_HOME, "config.toml");
+  let config: TomlTable;
+  try {
+    config = parseToml(existsSync(file) ? readFileSync(file, "utf8") : "");
+  } catch (error) {
+    throw new Error(
+      `${file} is not TOML the room can read (${error instanceof Error ? error.message : String(error)})`,
+    );
+  }
+  for (const name of [...policy.stripTables, ...policy.stripKeys]) config.delete(name);
+  /** The top-level table `name`, replacing anything there that is not a table. */
+  const table = (name: string): TomlTable => {
+    const found = config.get(name);
+    if (found instanceof Map) return found;
+    const made: TomlTable = new Map();
+    config.set(name, made);
+    return made;
+  };
+  if (policy.agentsOff) table("agents").set("enabled", "false");
+  for (const feature of policy.featuresOff) table("features").set(feature, "false");
+  for (const tool of policy.toolsOff ?? []) table("tools").set(tool, new Map([["enabled", "false"]]));
+  if (toolless(role)) {
+    config.delete("profile");
+    for (const [key, value] of Object.entries(TOOLLESS.codex.config)) config.set(key, JSON.stringify(value));
+    for (const feature of TOOLLESS.codex.featuresOff) table("features").set(feature, "false");
+  }
+  if (policy.multiAgentV2Off) {
+    const v2 = table("features").get("multi_agent_v2");
+    if (v2 instanceof Map) v2.set("enabled", "false");
+    else table("features").set("multi_agent_v2", "false");
+  }
+  const skills: TomlTable = new Map([["bundled", new Map([["enabled", "false"]])]]);
+  if (policy.listSkills === false) skills.set("include_instructions", "false");
+  config.delete("skills");
+  config.set("skills", skills);
+  const off = skillFiles(USER_AGENTS_SKILLS).map(
+    (file): TomlTable =>
+      new Map([
+        ["path", JSON.stringify(file)],
+        ["enabled", "false"],
+      ]),
+  );
+  if (off.length) skills.set("config", off);
+  // the room's hook, trusted here or Codex holds it for review, and the project hooks this home trusted before
+  const state: TomlTable = projectTrust(runtime);
+  if (hooked) {
+    const command = codexHookCommand(runtime);
+    lay(runtime, "hooks.json", codexHooks(command));
+    const trust = codexTrust(join(runtime, "hooks.json"), command);
+    state.set(JSON.stringify(trust.key), new Map([["trusted_hash", JSON.stringify(trust.hash)]]));
+  }
+  if (state.size) table("hooks").set("state", state);
+  writeFileSync(join(runtime, "config.toml"), formatToml(config));
+  layRules(runtime, policy.shareFiles.includes("rules"), rules);
+  for (const name of policy.shareFiles.filter((name) => name !== "rules")) share(runtime, CODEX_HOME, name);
+  if (policy.sharePlugins) share(runtime, CODEX_HOME, "plugins");
+  if (policy.shareHooks) share(runtime, CODEX_HOME, "hooks.json");
+  ensureDir(join(runtime, "skills"));
+  for (const name of policy.shareSkills) share(join(runtime, "skills"), join(CODEX_HOME, "skills"), name);
+}
+
+/** The hooks file a Codex hooks.state key names, or null for a key the room cannot read. */
+function trustSource(quoted: string): string | null {
+  try {
+    const key = quoted.startsWith('"') ? (JSON.parse(quoted) as string) : quoted;
+    return key.replace(/:[a-z_]+:\d+:\d+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+/** A Codex seat home's hooks.state, empty where its config is missing or not TOML the room reads. */
+function trustState(runtime: string): TomlTable {
+  try {
+    const state = (
+      parseToml(readFileSync(join(runtime, "config.toml"), "utf8")).get("hooks") as TomlTable | undefined
+    )?.get("state");
+    return state instanceof Map ? state : new Map();
+  } catch {
+    return new Map();
+  }
+}
+
+/** The project hooks a Codex seat's home trusts: its hooks.state but for its own hooks.json's, an entry whose file is gone dropped. */
+function projectTrust(runtime: string): TomlTable {
+  const own = join(runtime, "hooks.json");
+  return new Map(
+    [...trustState(runtime)].filter(([quoted]) => {
+      const source = trustSource(quoted);
+      return source !== null && source !== own && existsSync(source);
+    }),
+  );
+}
+
+/** The key Codex looks a folder's trust up by first, given its real path: on Windows without a `\\?\` prefix and in lower case, as Codex compares keys there in lower case. */
+export function codexTrustKey(real: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? real.replace(/^\\\\\?\\/, "").toLowerCase() : real;
+}
+
+/** Trusts, in a Codex seat's home, the folder `cwd` at the policy's `projectTrust`, so Codex reads that folder's own .codex/ and AGENTS.md or keeps them out, and never trusts the folder itself, as it does at a full-access start in a folder its config names nowhere; and the hooks its project gives a seat there (codexProjectHookTrust), so Codex runs them as Claude Code runs a project's own. The room's hook stays, and other folders' and projects' too, the oldest past mostTrusted dropped. */
+export function trustSeatFolder(seat: Pick<Seat, "harness" | "role">, cwd: string, level: string): void {
+  if (seat.harness !== "codex") return;
+  // Codex refuses its whole config over a level it does not know
+  if (level !== "trusted" && level !== "untrusted")
+    throw new Error(`policy.json: codex.runtime.projectTrust is "${level}"; Codex takes "trusted" or "untrusted"`);
+  const runtime = runtimeDir(seat);
+  const file = join(runtime, "config.toml");
+  if (!existsSync(file)) return;
+  const own = join(runtime, "hooks.json");
+  const projects = projectTrust(runtime);
+  for (const { key, hash } of codexProjectHookTrust(cwd)) {
+    projects.delete(JSON.stringify(key));
+    projects.set(JSON.stringify(key), new Map([["trusted_hash", JSON.stringify(hash)]]));
+  }
+  const state: TomlTable = new Map([
+    ...[...trustState(runtime)].filter(([quoted]) => trustSource(quoted) === own),
+    ...[...projects].slice(-PROJECT_CONFIG.mostTrusted),
+  ]);
+  const config = parseToml(readFileSync(file, "utf8"));
+  const hooks = config.get("hooks");
+  if (state.size) config.set("hooks", new Map([...(hooks instanceof Map ? hooks : []), ["state", state]]));
+  const key = codexTrustKey(realOrSelf(cwd));
+  const found = config.get("projects");
+  const folders: TomlTable = new Map(
+    [...(found instanceof Map ? found : [])].filter(([quoted]) => keyText(quoted) !== key),
+  );
+  folders.set(JSON.stringify(key), new Map([["trust_level", JSON.stringify(level)]]));
+  config.set("projects", new Map([...folders].slice(-PROJECT_CONFIG.mostTrusted)));
+  lay(runtime, "config.toml", formatToml(config));
+}
+
+/** A Pi seat's home: the user's settings with the policy's laid over them, and what the policy shares; the user's ~/.agents/skills is left out, the room's skills sitting in this home's skills/. */
+function buildPi(runtime: string, role: string, policy: RuntimePolicy["pi"], hooked: boolean): void {
+  writeJson(join(runtime, "settings.json"), {
+    ...readJsonObject(join(PI_HOME, "settings.json")),
+    ...policy.settings,
+    skills: [skillsExcluded(USER_AGENTS_SKILLS)],
+  });
+  if (hooked) lay(runtime, "extensions/room-guard.ts", piExtension());
+  if (toolless(role) && TOOLLESS.pi.refuseCalls) lay(runtime, "extensions/room-toolless.ts", piToolless());
+  for (const name of policy.shareFiles) share(runtime, PI_HOME, name);
+  for (const name of policy.shareDirs) share(runtime, PI_HOME, name);
+  ensureDir(join(runtime, "sessions"));
+}
+
+/** An OpenCode seat's home: the policy's config, only the role's skills allowed, and the user's shares. */
+function buildOpenCode(runtime: string, role: string, policy: RuntimePolicy["opencode"], hooked: boolean): void {
+  writeJson(join(runtime, "opencode.json"), { ...policy.config, permission: openCodePermission(role, policy) });
+  if (hooked) lay(runtime, "plugins/room-guard.ts", openCodePlugin());
+  if (!existsSync(OPENCODE_CONFIG_HOME)) return;
+  for (const name of policy.shareEntries) share(runtime, OPENCODE_CONFIG_HOME, name);
+}
+
+/** Links a role's skills where its harness reads them; a link to a skill the room renamed or dropped is removed. */
+function installRoleSkills(runtime: string, seat: Pick<Seat, "harness" | "role">): void {
+  const role = seat.role;
+  const target = seat.harness === "claude" ? claudeSkillsDir(role) : join(runtime, "skills");
+  ensureDir(target);
+  for (const name of readdirSync(target)) {
+    const link = join(target, name);
+    if (lstatSync(link).isSymbolicLink() && !existsSync(link)) unlinkSync(link);
+  }
+  for (const [name, dir] of roleSkillDirs(role)) share(target, dir, name);
+  if (seat.harness === "claude")
+    lay(claudeRoleDir(role), join(CLAUDE_ROOM_PLUGIN, SKILLS_LIST), `${skillLines(role).join("\n")}\n`);
+}
+
+/** A role's skills, each with the folder it is linked from: its own first, then the shared ones it is given, then the ones its room seat added; a name already taken keeps its first folder. */
+function roleSkillDirs(role: string): Map<string, string> {
+  const dirs = new Map<string, string>();
+  const add = (names: string[], dir: string) => {
+    for (const name of names) if (!dirs.has(name)) dirs.set(name, dir);
+  };
+  add(ownSkills(role), join(ROOM_DIR, "skills", role));
+  add(sharedSkills(role), join(ROOM_DIR, "skills", "shared"));
+  add(localSkills(role), localSkillsOf(role));
+  return dirs;
+}
+
+/** A role's own skills, in its folder. */
+const ownSkills = (role: string): string[] => skillsIn(join(ROOM_DIR, "skills", role));
+
+/** The skills of `skills/shared` that `skills/shared.json` gives a role. */
+function sharedSkills(role: string): string[] {
+  const map = join(ROOM_DIR, "skills", "shared.json");
+  if (!existsSync(map)) return [];
+  const roles = readJsonObject(map);
+  return skillsIn(join(ROOM_DIR, "skills", "shared")).filter((name) => {
+    const given = roles[name];
+    return Array.isArray(given) && given.includes(role);
+  });
+}
+
+/** An OpenCode seat's permissions: the policy's, and only its role's skills; its home's config, its provider and its start all carry them, since OpenCode 2 reads them from the session. */
+export function openCodePermission(role: string, policy: RuntimePolicy["opencode"]): Record<string, unknown> {
+  return {
+    ...(policy.config.permission as Record<string, unknown> | undefined),
+    skill: { "*": "deny", ...Object.fromEntries(roleSkillNames(role).map((name) => [name, "allow"])) },
+  };
+}
+
+/** The names of the skills the room gives a role: its own, the shared ones it is given, and the ones its room seat added. */
+export function roleSkillNames(role: string): string[] {
+  return [...roleSkillDirs(role).keys()].sort();
+}
+
+/** A skill's description as Codex lists it from its SKILL.md's front matter: a plain, quoted, folded or literal value, its lines joined by spaces, cut to Codex's length; empty where it gives none. */
+function skillAbout(file: string): string {
+  const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readHead(file) ?? "")?.[1] ?? "";
+  const lines = head.split(/\r?\n/);
+  const at = lines.findIndex((line) => line.startsWith("description:"));
+  if (at < 0) return "";
+  const first = lines[at].slice("description:".length).trim();
+  const more: string[] = [];
+  for (const line of lines.slice(at + 1)) {
+    if (line.trim() && !/^\s/.test(line)) break;
+    more.push(line.trim());
+  }
+  let text = [...(/^[>|][+-]?\d*$/.test(first) ? [] : [first]), ...more].filter(Boolean).join(" ");
+  if (first.startsWith('"')) text = text.slice(1, text.endsWith('"') ? -1 : undefined).replace(/\\(.)/g, "$1");
+  else if (first.startsWith("'")) text = text.slice(1, text.endsWith("'") ? -1 : undefined).replaceAll("''", "'");
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > SKILL_ABOUT_MOST ? `${text.slice(0, SKILL_ABOUT_MOST - 3)}...` : text;
+}
+
+/** A line for each of a role's skills, by name: its name and description, and the SKILL.md `file` gives it, if any. */
+function skillLines(role: string, file?: (name: string) => string): string[] {
+  const dirs = roleSkillDirs(role);
+  return [...dirs.keys()]
+    .sort()
+    .map(
+      (name) =>
+        `- ${name}: ${skillAbout(join(dirs.get(name)!, name, "SKILL.md"))}${file ? ` (file: ${file(name)})` : ""}`,
+    );
+}
+
+/** The project skills the room lists a seat on `harness` in `cwd`: those of the folders its agent CLI does not list itself (shared/project-config.json, Codex's own none where policy `codex.listSkills` is false), each by its SKILL.md, a name its CLI lists from another folder left out; at most mostSkills, none on a harness whose project skills the room does not know. */
+function projectSkillsFor(harness: string, cwd: string, policy: RuntimePolicy): Map<string, string> {
+  const own = (PROJECT_CONFIG.skills.lists as Record<string, string[]>)[harness];
+  if (!own) return new Map();
+  const lists = harness === "codex" && policy.codex.listSkills === false ? [] : own;
+  const listed = projectSkillFiles(cwd, lists);
+  const rest = PROJECT_CONFIG.skills.folders.filter((folder) => !lists.includes(folder));
+  return new Map(
+    [...projectSkillFiles(cwd, rest)].filter(([name]) => !listed.has(name)).slice(0, PROJECT_CONFIG.mostSkills),
+  );
+}
+
+/** The part of a seat's prompt that lists the skills its agent CLI does not list it: its role's where it lists it none (policy `codex.listSkills` false), each at its SKILL.md in the seat's home, so a skill of its project with the same name is not taken for it; then its project's from folders its CLI does not read (projectSkillsFor); null where nothing is left to list. */
+export function skillsPrompt(
+  seat: Pick<Seat, "harness" | "role">,
+  cwd: string | null,
+  policy: RuntimePolicy,
+): string | null {
+  const home = join(runtimeDir(seat), "skills");
+  const room =
+    seat.harness === "codex" && policy.codex.listSkills === false
+      ? skillLines(seat.role, (name) => join(home, name, "SKILL.md"))
+      : [];
+  const project = cwd
+    ? [...projectSkillsFor(seat.harness, cwd, policy)]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([name, file]) => `- ${name}: ${skillAbout(file)} (file: ${file})`)
+    : [];
+  const lines = [...room, ...project];
+  if (!lines.length) return null;
+  return ["# Skills", "Read a skill's SKILL.md in full before the work its description names.", ...lines].join("\n");
+}
+
+/** The home of a Codex, Pi or OpenCode seat; a Claude seat has none. */
+export function runtimeDir(seat: Pick<Seat, "harness" | "role">): string {
+  return join(RUNTIMES_DIR, seat.harness, seat.role);
+}
+
+/** The room's plugins a Claude seat loads from its role's folder, by the name Claude Code's enabledPlugins gives a plugin loaded with --plugin-dir: the room's, and its hook's while safety is on, kept on in the seat's flag settings over a project's that turn them off. */
+export function claudeRoomPlugins(hooked: boolean): Record<string, boolean> {
+  return Object.fromEntries(
+    [CLAUDE_ROOM_PLUGIN, ...(hooked ? [CLAUDE_HOOK_PLUGIN] : [])].map((name) => [`${name}@inline`, true]),
+  );
+}
+
+/** The folder of plugins a Claude seat of this role loads with --plugin-dir: the room's, holding the role's skills, and the room's hook while safety is on. */
+export function claudeRoleDir(role: string): string {
+  return join(ROLE_SKILLS_DIR, "claude", role);
+}
+
+/** The skills folder of the room's plugin for a Claude seat of this role. */
+export function claudeSkillsDir(role: string): string {
+  return join(claudeRoleDir(role), CLAUDE_ROOM_PLUGIN, "skills");
+}
+
+/** The list of a Claude role's skills, a line each with its description, that its seat is told again after a compaction. */
+export function claudeSkillsList(role: string): string {
+  return join(claudeRoleDir(role), CLAUDE_ROOM_PLUGIN, SKILLS_LIST);
+}
+
+/** Lays a Claude role's folder of plugins: the room's plugin manifest, and the room's hook plugin linked in while safety is on. */
+function layClaudePlugins(role: string, hooked: boolean): void {
+  const dir = claudeRoleDir(role);
+  const manifest = { name: CLAUDE_ROOM_PLUGIN, description: "The room's skills for this role." };
+  lay(dir, join(CLAUDE_ROOM_PLUGIN, ".claude-plugin", "plugin.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  const hook = join(dir, CLAUDE_HOOK_PLUGIN);
+  if (hooked) share(dir, SAFETY_DIR, "claude", CLAUDE_HOOK_PLUGIN);
+  else if (lstatSync(hook, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(hook);
+}
+
+/** Why a seat of `role` may not start on `harness`: the role starts with no tool and shared/toolless.json gives the harness no way to hold it there, or holds it there by refusing every call, its answer's too; null when it may. */
+export function toollessRefusal(role: string, harness: Harness): string | null {
+  if (!toolless(role)) return null;
+  if (!Object.hasOwn(TOOLLESS, harness))
+    return `a ${role} seat starts with no tool, and the room knows no way to hold ${harness} to that`;
+  const answers = answerTools(role);
+  if (harness === "pi" && TOOLLESS.pi.refuseCalls && answers.length)
+    return `a ${role} seat answers through ${answers.join(", ")}, and pi refuses every call it makes`;
+  return null;
+}
+
+/** The Paseo mode a seat of `role` starts in on `harness` when its role starts with no tool; undefined leaves the table's. */
+export function toollessMode(role: string, harness: Harness): string | undefined {
+  return toolless(role) && harness === "codex" ? TOOLLESS.codex.mode : undefined;
+}
+
+/** The Pi extension of a seat that starts with no tool: every call is refused before it runs. */
+function piToolless(): string {
+  return `// The room's refusal: this seat answers in words and runs no tool.
+export default function (pi: any) {
+  pi.on("tool_call", async () => ({ block: true, reason: "This seat has no tools: answer in words only." }));
+}
+`;
+}
+
+/** Lays out a seat's home for its harness. */
+function build(seat: { harness: Exclude<Harness, "claude">; role: string }, dir: string, policy: RuntimePolicy): void {
+  const hooked = policy.safety.mode !== "off";
+  switch (seat.harness) {
+    case "codex":
+      return buildCodex(dir, seat.role, policy.codex, hooked, codexRules(seat.role, policy.claude?.disallowedTools));
+    case "pi":
+      return buildPi(dir, seat.role, policy.pi, hooked);
+    case "opencode":
+      return buildOpenCode(dir, seat.role, policy.opencode, hooked);
+  }
+}
+
+/** What a build is made from: RUNTIME_VERSION, the harness's policy, the user file it copies, the skills it names, whether its role starts with no tool, and a Codex seat's rules. */
+function fingerprint(
+  seat: Pick<Seat, "role"> & { harness: Exclude<Harness, "claude"> },
+  policy: RuntimePolicy,
+): string {
+  const { harness, role } = seat;
+  const copied =
+    harness === "codex" ? join(CODEX_HOME, "config.toml") : harness === "pi" ? join(PI_HOME, "settings.json") : null;
+  const text = copied && existsSync(copied) ? readFileSync(copied, "utf8") : "";
+  const skills =
+    harness === "codex" ? skillFiles(USER_AGENTS_SKILLS) : harness === "opencode" ? roleSkillNames(role) : [];
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        RUNTIME_VERSION,
+        policy[harness],
+        policy.safety.mode ?? "on",
+        text,
+        skills,
+        toolless(role),
+        harness === "codex" ? codexRules(role, policy.claude?.disallowedTools) : "",
+      ]),
+    )
+    .digest("hex");
+}
+
+/** Lays out a seat's home and its role's skills, rebuilding the home when its fingerprint changes; null for Claude, which has none. */
+export function ensureRuntime(seat: Pick<Seat, "harness" | "role">, policy: RuntimePolicy): string | null {
+  if (seat.harness === "claude") {
+    layClaudePlugins(seat.role, policy.safety.mode !== "off");
+    installRoleSkills("", seat);
+    return null;
+  }
+  const dir = runtimeDir(seat);
+  const marker = join(dir, MARKER);
+  const own = { harness: seat.harness, role: seat.role };
+  const print = fingerprint(own, policy);
+  if (readJsonObject(marker).fingerprint !== print) {
+    ensureDir(dir);
+    pruneLinks(dir);
+    build(own, dir, policy);
+    writeJson(marker, {
+      fingerprint: print,
+      harness: seat.harness,
+      role: seat.role,
+      builtAt: new Date().toISOString(),
+    });
+  }
+  installRoleSkills(dir, seat);
+  return dir;
+}
+
+/** What laying the seats' homes did: the providers of seats whose home was not there before, and a line for each seat whose home could not be laid. */
+export interface HomesLaid {
+  made: string[];
+  failed: string[];
+}
+
+/** Lays the home of each seat on its own, so one that fails leaves the others laid. */
+export function layHomes(seats: readonly Seat[], policy: RuntimePolicy): HomesLaid {
+  const laid: HomesLaid = { made: [], failed: [] };
+  for (const seat of seats) {
+    const fresh = seat.harness !== "claude" && !existsSync(runtimeDir(seat));
+    try {
+      ensureRuntime(seat, policy);
+      if (fresh) laid.made.push(seat.provider);
+    } catch (error) {
+      laid.failed.push(`${seat.provider}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return laid;
+}
+
+/** The environment every session of a seat opens with (policy `launch.env`), `{runtime}` filled with the seat's home. */
+export function envFor(seat: Pick<Seat, "harness" | "role">, policy: RuntimePolicy): Record<string, string> {
+  const home = seat.harness === "claude" ? "" : runtimeDir(seat);
+  return Object.fromEntries(
+    Object.entries(policy.launch[seat.harness].env).map(([name, value]) => [name, value.replaceAll("{runtime}", home)]),
+  );
+}
+
+/** A line for the logs: what each harness's runtime leaves out of the user's setup. */
+export function describeIsolation(policy: RuntimePolicy = loadPolicy()): string {
+  return [
+    `claude: user home, the project's settings files read, not the user's; denied skills ${policy.claude.deniedSkills.length}`,
+    `codex: strips [${policy.codex.stripTables.join(",")}], features off ${policy.codex.featuresOff.length}, user and bundled skills off${policy.codex.listSkills === false ? ", no skill listed by Codex: the room lists the role's and the project's" : ""}`,
+    `pi: shares ${policy.pi.shareFiles.join(",")}; no user package, extension or skill`,
+    `opencode: task denied, built-in subagents disabled, only the role's skills`,
+  ].join(" | ");
+}
+
+/** The skills a turn loaded, each agent CLI's way: a skill tool's label without the plugin a Claude seat's list names it by, or a SKILL.md read in a shell or by file. */
+export function skillsLoaded(events: readonly TurnEvent[]): string[] {
+  const names = new Set<string>();
+  for (const event of events) {
+    if (event.kind === "tool" && (event.name === "Skill" || event.name === "skill") && event.label)
+      names.add(event.label.trim().split(/\s+/)[0].replace(PLUGIN_PREFIX, ""));
+    else if (event.kind === "shell") for (const [, name] of event.command.matchAll(SKILL_FILE)) names.add(name);
+    else if (event.kind === "read") for (const [, name] of event.path.matchAll(SKILL_FILE)) names.add(name);
+  }
+  return [...names].filter(Boolean).sort();
+}

@@ -1,0 +1,682 @@
+import { delivered } from "./support/mail";
+import { hostOf, MAIL_POLICY, PROJECT, ROOM_HOME, shipSql } from "./support/room";
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { join, sep } from "node:path";
+import { test } from "node:test";
+import settings from "../shared/settings.json";
+import operations from "../shared/operations.json";
+import { incidentOf } from "../server/operations/lines";
+import {
+  collectFiles,
+  Collector,
+  dropSeatTmp,
+  KEEP_LOG_DAYS,
+  REVIEWS_SWEPT_MOST,
+  sweepRuntimes,
+  type DistrictRecords,
+} from "../server/gc";
+import { MailEngine } from "../server/coordination/engine";
+import { MailStore } from "../server/coordination/store";
+import { PASEO_HOME, PROJECT_FILES } from "../server/paths";
+
+shipSql();
+
+/** One GC pass over the seats `paseo` lists. */
+const pass = (
+  paseo: object,
+  engine: MailEngine,
+  policy: object,
+  log: (line: string) => void = () => {},
+  districts: readonly DistrictRecords[] = [],
+) => new Collector(hostOf(paseo), engine, policy as never, log, () => {}, undefined, undefined, districts).run();
+
+test("GC archives a seat that is at rest, never one that waits on someone or went back to work", async () => {
+  const longAgo = new Date(Date.now() - 72 * 3_600_000).toISOString();
+  // what agents.list reported, and (when it differs) what the agent is by the time GC reaches it
+  const seats: Record<string, { listed: object; now?: object }> = {
+    idle: { listed: { status: "idle" } },
+    closed: { listed: { status: "closed" } },
+    error: { listed: { status: "error" } },
+    "pending-permission": { listed: { status: "idle", pendingPermissions: [{ id: "p1" }] } },
+    "woke-up": { listed: { status: "idle" }, now: { status: "running" } },
+  };
+  const archived: string[] = [];
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: Object.entries(seats).map(([id, seat]) => ({ agent: { id, updatedAt: longAgo, ...seat.listed } })),
+      }),
+      ref: (id: string) => ({
+        refresh: async () => {},
+        current: () => ({ id, updatedAt: longAgo, ...(seats[id].now ?? seats[id].listed) }),
+        archive: async () => void archived.push(id),
+      }),
+    },
+  };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  for (const agentId of Object.keys(seats))
+    engine.rememberSeat({
+      agentId,
+      parentAgentId: null,
+      role: "peer",
+      provider: "claude-peer",
+      title: null,
+      project: null,
+    });
+  const policy = {
+    everyMinutes: 10,
+    idleHoursBeforeArchive: { peer: 48 },
+    deleteOrphanHeartbeats: false,
+    tellParent: false,
+    runtimes: {},
+  };
+
+  await pass(paseo, engine, policy);
+
+  assert.deepEqual(archived, ["idle", "closed", "error"]);
+});
+
+const NOW = new Date(2026, 9, 20, 12, 0, 0);
+const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
+const lines = (file: string) =>
+  existsSync(file)
+    ? readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { subject?: string; kind: string })
+    : [];
+
+test("GC keeps the newest acceptance copies up to the most it holds, however recent the rest", () => {
+  const controls = join(ROOM_HOME, "controls");
+  rmSync(controls, { recursive: true, force: true });
+  const stamps = Array.from(
+    { length: settings.controlsMost + 2 },
+    (_, i) => `20261020-1100${String(i).padStart(2, "0")}`,
+  );
+  for (const at of stamps) mkdirSync(join(controls, at, "peer-abc"), { recursive: true });
+  const done = collectFiles(ROOM_HOME, NOW);
+  assert.deepEqual(readdirSync(controls).sort(), stamps.slice(2));
+  assert.equal(done.length, 2);
+  rmSync(controls, { recursive: true, force: true });
+});
+
+test("GC's file sweep clears what the room left longer ago than it keeps it, and what an earlier version left that this one never writes", () => {
+  mkdirSync(PASEO_HOME, { recursive: true });
+  const backups = ["20260901-120000", "20261001-120000", "20261019-120000"].map((at) => `config.json.bak-${at}`);
+  for (const name of [...backups, "config.json.bak-mine"]) writeFileSync(join(PASEO_HOME, name), "{}");
+  const prompts = join(ROOM_HOME, "prompts");
+  mkdirSync(prompts, { recursive: true });
+  writeFileSync(join(prompts, "aaaa.md"), "a prompt");
+
+  // local skills taken out: kept as long as a folder set aside by Remove
+  const removed = join(ROOM_HOME, "skills-local", "removed");
+  for (const at of ["20260901-120000", "20261015-120000"])
+    mkdirSync(join(removed, at, "peer", "flaky"), { recursive: true });
+  // acceptance copies: kept as long as logs
+  const controls = join(ROOM_HOME, "controls");
+  for (const at of ["20261016-120000", "20261019-120000"])
+    mkdirSync(join(controls, at, "peer-abc"), { recursive: true });
+
+  const done = collectFiles(ROOM_HOME, NOW);
+
+  assert.deepEqual(readdirSync(removed), ["20261015-120000"]);
+  assert.deepEqual(readdirSync(controls), ["20261019-120000"]);
+  // the oldest backup is the owner's config.json from before the room, and stays with the newest
+  assert.deepEqual(
+    readdirSync(PASEO_HOME)
+      .filter((name) => name.startsWith("config.json.bak-"))
+      .sort(),
+    [backups[0], backups[2], "config.json.bak-mine"],
+  );
+  assert.equal(existsSync(prompts), false);
+  assert.equal(done.length, 4);
+  assert.deepEqual(collectFiles(ROOM_HOME, NOW), [], "a second sweep found something to clear");
+  assert.deepEqual(
+    collectFiles(ROOM_HOME, new Date(2027, 0, 1)).filter((line) => line.includes("config.json.bak-")),
+    [],
+    "the newest backup stays, however old",
+  );
+  for (const name of [backups[0], backups[2], "config.json.bak-mine"]) rmSync(join(PASEO_HOME, name));
+});
+
+test("GC deletes a closed seat's temporary directory once its keep has passed, and leaves an open seat's", () => {
+  const tmp = join(ROOM_HOME, "tmp");
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS * 86_400_000 + 60_000));
+  const within = new Date(Date.now() - (KEEP_LOG_DAYS * 86_400_000 - 60_000));
+  for (const name of ["aaaaaaaa", "bbbbbbbb", "cccccccc"]) {
+    mkdirSync(join(tmp, name), { recursive: true });
+    writeFileSync(join(tmp, name, "scratch.txt"), "x");
+  }
+  utimesSync(join(tmp, "aaaaaaaa"), old, old);
+  utimesSync(join(tmp, "bbbbbbbb"), old, old);
+  utimesSync(join(tmp, "cccccccc"), within, within);
+  // aaaaaaaa is closed and past its keep, bbbbbbbb is past it and still open, cccccccc closed a minute short of it
+  assert.deepEqual(dropSeatTmp(tmp, ["bbbbbbbb-1111-2222"]), [join(tmp, "aaaaaaaa")]);
+  assert.deepEqual(readdirSync(tmp).sort(), ["bbbbbbbb", "cccccccc"]);
+});
+
+test("GC clears what agent CLIs left in a seat's home once no seat of it is open, and only what the table names", async () => {
+  const runtimes = join(ROOM_HOME, "runtimes-swept");
+  const old = new Date(Date.now() - 8 * 86_400_000);
+  const put = (path: string, aged = false) => {
+    mkdirSync(join(runtimes, path, ".."), { recursive: true });
+    writeFileSync(join(runtimes, path), "x");
+    if (aged) utimesSync(join(runtimes, path), old, old);
+  };
+  for (const home of ["codex/lens", "codex/peer"]) {
+    put(`${home}/.tmp/plugins/pack`);
+    put(`${home}/tmp/scratch`);
+    put(`${home}/config.toml`, true);
+    put(`${home}/state_5.sqlite`, true);
+    put(`${home}/sessions/2026/10/01/old.jsonl`, true);
+    put(`${home}/sessions/2026/10/13/new.jsonl`);
+    put(`${home}/archived_sessions/old.jsonl`, true);
+  }
+  // the owner's own sessions, shared into a seat's home by a link, are not the room's
+  put("owner/kept.jsonl", true);
+  mkdirSync(join(runtimes, "pi", "peer"), { recursive: true });
+  symlinkSync(join(runtimes, "owner"), join(runtimes, "pi", "peer", "sessions"));
+  const table = {
+    codex: {
+      rebuilt: [".tmp", "tmp", "../../owner", "/etc"],
+      sessions: ["sessions", "archived_sessions", "config.toml"],
+    },
+    pi: { rebuilt: [], sessions: ["sessions"] },
+  };
+
+  const done = sweepRuntimes(runtimes, new Set(["codex-peer"]), table);
+  const left = (home: string) =>
+    (readdirSync(join(runtimes, home), { recursive: true }) as string[])
+      .filter((path) => statSync(join(runtimes, home, path)).isFile())
+      .map((path) => path.split(sep).join("/"))
+      .sort();
+  // a home with no open seat: what the CLI makes again is gone, old session files are gone, the rest stays
+  assert.deepEqual(left("codex/lens"), ["config.toml", "sessions/2026/10/13/new.jsonl", "state_5.sqlite"]);
+  assert.ok(!existsSync(join(runtimes, "codex/lens/sessions/2026/10/01")));
+  // a home with an open seat is left whole
+  assert.equal(left("codex/peer").length, 7);
+  assert.ok(existsSync(join(runtimes, "owner", "kept.jsonl")));
+  assert.equal(done.length, 4);
+  assert.deepEqual(sweepRuntimes(runtimes, new Set(["codex-peer"]), table), []);
+
+  // inside a GC pass, Paseo says which seats are open
+  const scratch = (home: string) => join(ROOM_HOME, "runtimes", home, ".tmp");
+  for (const home of ["codex/lens", "codex/peer"]) mkdirSync(scratch(home), { recursive: true });
+  const seat = { id: "a1", status: "running", updatedAt: new Date().toISOString(), provider: "codex-peer" };
+  const paseo = { agents: { list: async () => ({ entries: [{ agent: seat }] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: table };
+  await pass(paseo, engine, policy);
+  assert.deepEqual([existsSync(scratch("codex/lens")), existsSync(scratch("codex/peer"))], [false, true]);
+});
+
+test("GC deletes the handoffs of a project's home and of the room, and the review reports at the top of a project's home's reviews, once older than the logs are kept, a bounded number a pass and past a home it cannot sweep, and leaves newer ones and what keeps them out of git", async () => {
+  const project = join(ROOM_HOME, "handoff-project");
+  const home = join(ROOM_HOME, "projects", "handoff-project");
+  const unswept = join(ROOM_HOME, "unswept-project");
+  const unsweptHome = join(ROOM_HOME, "projects", "unswept-project");
+  mkdirSync(unsweptHome, { recursive: true });
+  writeFileSync(join(unsweptHome, "reviews"), "a file where a folder belongs");
+  const folders = [join(home, "handoffs"), join(ROOM_HOME, "handoffs")];
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  const reviews = join(home, "reviews");
+  mkdirSync(join(reviews, "round-1"), { recursive: true });
+  for (const [name, aged] of [
+    ["abc123.md", true],
+    ["round-1/def456.txt", true],
+    ["fed789.md", false],
+    ...Array.from({ length: REVIEWS_SWEPT_MOST }, (_, i) => [`aged-${i}.md`, true] as const),
+  ] as const) {
+    writeFileSync(join(reviews, name), name);
+    if (aged) utimesSync(join(reviews, name), old, old);
+  }
+  for (const handoffs of folders) {
+    mkdirSync(handoffs, { recursive: true });
+    for (const [name, aged] of [
+      ["2026-10-01-10-00_aaaaaaaa.md", true],
+      ["2026-10-14-10-00_bbbbbbbb.md", false],
+      [".gitignore", true],
+    ] as const) {
+      writeFileSync(join(handoffs, name), name);
+      if (aged) utimesSync(join(handoffs, name), old, old);
+    }
+  }
+  const paseo = { agents: { list: async () => ({ entries: [] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    homeOf: (root: string) => (root === project ? home : root === unswept ? unsweptHome : null),
+    rootOf: (cwd) => (cwd.startsWith(project) ? project : cwd.startsWith(unswept) ? unswept : null),
+  });
+  engine.rememberSeat({
+    agentId: "lead-u",
+    parentAgentId: null,
+    role: "lead",
+    provider: "claude-lead",
+    title: null,
+    cwd: unswept,
+    project: unswept,
+  });
+  engine.rememberSeat({
+    agentId: "lead-h",
+    parentAgentId: null,
+    role: "lead",
+    provider: "claude-lead",
+    title: null,
+    cwd: project,
+    project,
+  });
+  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  await pass(paseo, engine, policy);
+  for (const handoffs of folders)
+    assert.deepEqual(readdirSync(handoffs).sort(), [".gitignore", "2026-10-14-10-00_bbbbbbbb.md"], handoffs);
+  // more entries than a pass looks at, and only two of them not aged: one aged file at least waits for the next pass
+  assert.ok(readdirSync(reviews).length > 2, "a pass looked at more entries than its bound");
+  await pass(paseo, engine, policy);
+  assert.deepEqual(readdirSync(reviews).sort(), ["fed789.md", "round-1"]);
+  assert.deepEqual(readdirSync(join(reviews, "round-1")), ["def456.txt"], "a pass went below the top of reviews");
+});
+
+test("a registered project with no seat open is swept as one with seats: its old handoffs go, and its finished mail past the line", async () => {
+  const project = join(ROOM_HOME, "dormant-project");
+  const home = join(ROOM_HOME, "projects", "dormant-project");
+  const handoffs = join(home, "handoffs");
+  mkdirSync(handoffs, { recursive: true });
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  writeFileSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), "old");
+  utimesSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), old, old);
+  const store = new MailStore(join(home, PROJECT_FILES.mail), 2000);
+  const done = store.insert(
+    {
+      sender: "lead-d",
+      senderRole: "lead",
+      signal: "",
+      subject: "done",
+      body: "done",
+      needs: "nothing",
+      fingerprint: "d",
+    },
+    [{ seat: "peer-d", kind: "to", priority: "action" }],
+  );
+  store.mark("peer-d", [done.id], "delivered", "idle");
+  store.close();
+  const paseo = { agents: { list: async () => ({ entries: [] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    homeOf: (root: string) => (root === project ? home : null),
+    projectsAt: (word: string) => (word === "all" ? [project] : []),
+  });
+  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  await pass(paseo, engine, policy);
+  assert.deepEqual(readdirSync(handoffs), []);
+  assert.equal(engine.prune(new Date(Date.now() + 86_400_000).toISOString()), 1);
+});
+
+test("one step of a GC pass that fails is logged and the others still run", async () => {
+  const project = join(ROOM_HOME, "isolated-project");
+  const handoffs = join(project, "handoffs");
+  mkdirSync(handoffs, { recursive: true });
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  writeFileSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), "old");
+  utimesSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), old, old);
+  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const rooted = {
+    homeOf: (root: string) => root,
+    rootOf: (cwd: string) => (cwd.startsWith(project) ? project : null),
+  };
+  const seat = {
+    agentId: "lead-i",
+    parentAgentId: null,
+    role: "lead",
+    provider: "claude-lead",
+    title: null,
+    cwd: project,
+    project,
+  };
+
+  for (const list of [
+    async () => ({ entries: [] }),
+    async () => {
+      throw new Error("the daemon does not answer");
+    },
+  ]) {
+    writeFileSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), "old");
+    utimesSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), old, old);
+    const paseo = { agents: { list } };
+    const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, rooted);
+    engine.rememberSeat(seat);
+    const log: string[] = [];
+    const ran: string[] = [];
+    await pass(paseo, engine, policy, (message) => void log.push(message), [
+      {
+        what: "seat starts",
+        expire: () => {
+          throw new Error("disk full");
+        },
+      },
+      { what: "decision states", expire: () => (ran.push("ran"), 0) },
+    ]);
+
+    assert.deepEqual(ran, ["ran"], "a district after the failing one was skipped");
+    assert.deepEqual(readdirSync(handoffs), [], "the step after the failing ones did not run");
+    assert.ok(
+      log.some((line) => /seat starts.*failed.*disk full/.test(line)),
+      log.join("\n"),
+    );
+  }
+});
+
+test("GC trims the seat records to what the room can still need: recent seats, open seats and the seats above them, the newest seat of each folder", () => {
+  const file = join(ROOM_HOME, "registry-log.jsonl");
+  const seat = (agentId: string, cwd: string | undefined, days: number, parentAgentId: string | null = null) =>
+    JSON.stringify({
+      at: daysAgo(days),
+      agentId,
+      parentAgentId,
+      role: "peer",
+      provider: "claude-peer",
+      title: null,
+      cwd,
+    });
+  writeFileSync(
+    file,
+    [
+      seat("a-old", "/p/a", 20),
+      seat("a-newer", "/p/a", 10),
+      seat("b-only", "/p/b", 15),
+      seat("c-boss", "/p/c", 14),
+      seat("c-dead", "/p/c", 13),
+      seat("c-open", "/p/c", 12, "c-boss"),
+      seat("nowhere", undefined, 11),
+      "a torn li",
+      seat("d-recent", "/p/d", 1),
+      JSON.stringify({ agentId: "undated", cwd: "/p/e" }),
+      seat("e-newest", "/p/e", 9),
+    ].join("\n") + "\n",
+  );
+  const ids = () => lines(file).map((line) => (line as unknown as { agentId: string }).agentId);
+  try {
+    // without a daemon there is no telling which seats are open: the records stay
+    const before = readFileSync(file, "utf8");
+    collectFiles(ROOM_HOME, NOW);
+    assert.equal(readFileSync(file, "utf8"), before);
+
+    collectFiles(ROOM_HOME, NOW, new Set(["c-open"]));
+
+    assert.deepEqual(ids(), ["a-newer", "b-only", "c-boss", "c-open", "d-recent", "undated", "e-newest"]);
+    assert.deepEqual(collectFiles(ROOM_HOME, NOW, new Set(["c-open"])), [], "a second sweep found something");
+  } finally {
+    rmSync(file, { force: true });
+  }
+});
+
+test("GC keeps the record of the seat that adopted an open seat, though another seat is newer in its folder: after a restart the open seat's Owner is still known", async () => {
+  const file = join(ROOM_HOME, "registry-log.jsonl");
+  const [first, adopter, child, later] = ["lead-first", "lead-adopter", "peer-adopted", "lead-later"];
+  const live = {
+    refresh: async () => {},
+    current: () => ({ status: "idle" }),
+    deliver: delivered(),
+    update: async () => {},
+  };
+  const handles: Record<string, object> = { [adopter]: live, [child]: live, [later]: live };
+  const paseo = { agents: { ref: (id: string) => handles[id] ?? { refresh: async () => null, current: () => null } } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { now: () => new Date(daysAgo(20)) });
+  const record = (agentId: string, role: string, parentAgentId: string | null, cwd: string) => ({
+    agentId,
+    parentAgentId,
+    role,
+    provider: `claude-${role}`,
+    title: null,
+    cwd,
+    project: null,
+  });
+  try {
+    engine.rememberSeat(record(first, "lead", null, "/p/first"));
+    engine.rememberSeat(record(adopter, "lead", null, "/p/shared"));
+    engine.rememberSeat(record(child, "peer", first, "/p/child"));
+    assert.deepEqual(await engine.adopt(adopter, child), { ok: true, previous: first, linkMoved: true, handed: [] });
+    engine.rememberSeat(record(later, "lead", null, "/p/shared"));
+    engine.close();
+
+    collectFiles(ROOM_HOME, NOW, new Set([child]));
+
+    const again = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+    assert.equal(again.parentOf(child), adopter);
+    assert.equal(again.seat(adopter)?.agentId, adopter, "the adopter's record went");
+    again.close();
+  } finally {
+    rmSync(file, { force: true });
+    rmSync(join(ROOM_HOME, "mail", "adoptions.json"), { force: true });
+  }
+});
+
+test(
+  "a seat home GC cannot clear is named, and the homes after it are still cleared",
+  {
+    skip:
+      process.getuid?.() === 0 || (process.platform === "win32" && "Windows keeps no mode bits to lock a folder by"),
+  },
+  () => {
+    const runtimes = join(ROOM_HOME, "runtimes-locked");
+    const scratch = (role: string) => join(runtimes, "codex", role, ".tmp");
+    for (const role of ["lens", "peer"]) {
+      mkdirSync(scratch(role), { recursive: true });
+      writeFileSync(join(scratch(role), "scratch"), "x");
+    }
+    chmodSync(scratch("lens"), 0o500);
+    try {
+      const done = sweepRuntimes(runtimes, new Set(), { codex: { rebuilt: [".tmp"], sessions: [] } });
+
+      assert.ok(!existsSync(scratch("peer")), "the home after the locked one was not cleared");
+      assert.ok(
+        done.some((line) => line.startsWith("could not clear") && line.includes("lens")),
+        done.join("\n"),
+      );
+    } finally {
+      chmodSync(scratch("lens"), 0o700);
+    }
+  },
+);
+
+test("GC lets the room forget a seat the app has not listed for the keep, but not one the room still needs", async () => {
+  const day = 86_400_000;
+  let at = Date.now();
+  const listed = new Set(["boss-f", "lead-f", "peer-f-live"]);
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: [...listed].map((id) => ({ agent: { id, status: "idle", updatedAt: new Date(at).toISOString() } })),
+      }),
+      // an app that does not say what a seat is: its mail waits
+      ref: () => ({
+        refresh: async () => {
+          throw new Error("no answer");
+        },
+      }),
+    },
+  };
+  const [one, other] = [join(PROJECT, "forget-one"), join(PROJECT, "forget-other")];
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    now: () => new Date(at),
+    homeOf: (root: string) => root,
+    rootOf: (cwd) => cwd,
+  });
+  const seat = (agentId: string, role: string, parentAgentId: string | null, cwd = one) =>
+    engine.rememberSeat({ agentId, parentAgentId, role, provider: `claude-${role}`, title: null, cwd, project: cwd });
+  // the newest seat of a folder stays, so the one that goes is registered before the others
+  seat("peer-f-gone", "peer", "lead-f");
+  seat("peer-f-waiting", "peer", "lead-f");
+  seat("lead-f-gone", "lead", "boss-f");
+  seat("peer-f-live", "peer", "lead-f-gone");
+  seat("lead-f", "lead", "boss-f");
+  seat("boss-f", "supervisor", null);
+  seat("boss-f-other", "supervisor", null, other);
+  await engine.post({
+    from: { agentId: "lead-f", role: "lead" },
+    to: "peer-f-waiting",
+    priority: "action",
+    signal: "",
+    subject: "go on",
+    body: "Go on.",
+    needs: "nothing",
+  });
+  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const known = () => engine.allSeats().map((one) => one.agentId);
+  const all = known();
+
+  await pass(paseo, engine, policy);
+  at += (KEEP_LOG_DAYS - 1) * day;
+  await pass(paseo, engine, policy);
+  assert.deepEqual(known(), all, "a seat gone for less than the keep stays");
+
+  at += 2 * day;
+  await pass(paseo, engine, policy);
+  assert.deepEqual(
+    known(),
+    all.filter((id) => id !== "peer-f-gone"),
+    "gone past the keep and needed by none, it leaves; a seat with mail waiting, one with a live seat below it, and the last of a folder, stay",
+  );
+  assert.equal(engine.projectOf("peer-f-gone"), null, "nothing of it is remembered");
+  assert.equal(engine.canWrite("lead-f", "peer-f-gone").ok, false);
+});
+
+test("an archived seat whose parent could not be told does not keep the other idle seats from being archived", async () => {
+  const longAgo = new Date(Date.now() - 72 * 3_600_000).toISOString();
+  const archived: string[] = [];
+  const seats: Record<string, { status: string; updatedAt: string }> = {
+    "lead-t": { status: "running", updatedAt: new Date().toISOString() },
+    "peer-t1": { status: "idle", updatedAt: longAgo },
+    "peer-t2": { status: "idle", updatedAt: longAgo },
+  };
+  const paseo = {
+    agents: {
+      list: async () => ({ entries: Object.entries(seats).map(([id, seat]) => ({ agent: { id, ...seat } })) }),
+      ref: (id: string) => ({
+        refresh: async () => {},
+        current: () => ({ id, ...seats[id] }),
+        archive: async () => void archived.push(id),
+      }),
+    },
+  };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  engine.rememberSeat({
+    agentId: "lead-t",
+    parentAgentId: null,
+    role: "lead",
+    provider: "claude-lead",
+    title: null,
+    project: null,
+  });
+  for (const agentId of ["peer-t1", "peer-t2"])
+    engine.rememberSeat({
+      agentId,
+      parentAgentId: "lead-t",
+      role: "peer",
+      provider: "claude-peer",
+      title: null,
+      project: null,
+    });
+  engine.post = async () => {
+    throw new Error("the mail store is locked");
+  };
+  const log: string[] = [];
+  const policy = {
+    idleHoursBeforeArchive: { peer: 48 },
+    deleteOrphanHeartbeats: false,
+    tellParent: true,
+    runtimes: {},
+  };
+
+  await pass(paseo, engine, policy, (line) => void log.push(line));
+
+  assert.deepEqual(archived.sort(), ["peer-t1", "peer-t2"]);
+  assert.ok(
+    log.some((line) => /lead-t.*mail store is locked/.test(line)),
+    log.join("\n"),
+  );
+});
+
+test("the room's notice of a seat it archived idle starts no turn of the seat above: it is read with that seat's next mail", async () => {
+  // w/du-an-demo#32: a Supervisor at rest for 93 hours was started to read that a Peer under it had been archived
+  const longAgo = new Date(Date.now() - 72 * 3_600_000).toISOString();
+  const archived: string[] = [];
+  const handed: string[] = [];
+  const seats: Record<string, { status: string; updatedAt: string }> = {
+    "lead-q": { status: "idle", updatedAt: new Date().toISOString() },
+    "peer-q": { status: "idle", updatedAt: longAgo },
+  };
+  const paseo = {
+    agents: {
+      list: async () => ({ entries: Object.entries(seats).map(([id, seat]) => ({ agent: { id, ...seat } })) }),
+      ref: (id: string) => ({
+        refresh: async () => {},
+        current: () => ({
+          id,
+          ...seats[id],
+          ...(archived.includes(id) ? { archivedAt: new Date().toISOString() } : {}),
+        }),
+        archive: async () => void archived.push(id),
+        deliver: async (text: string, options: { messageId?: string } = {}) => {
+          handed.push(`${id}: ${text}`);
+          return { messageId: options.messageId ?? "m", status: "dispatched" as const };
+        },
+      }),
+    },
+  };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  engine.rememberSeat({
+    agentId: "lead-q",
+    parentAgentId: null,
+    role: "lead",
+    provider: "claude-lead",
+    title: null,
+    project: null,
+  });
+  engine.rememberSeat({
+    agentId: "peer-q",
+    parentAgentId: "lead-q",
+    role: "peer",
+    provider: "claude-peer",
+    title: null,
+    project: null,
+  });
+  await pass(paseo, engine, {
+    idleHoursBeforeArchive: { peer: 48 },
+    deleteOrphanHeartbeats: false,
+    tellParent: true,
+    runtimes: {},
+  });
+
+  assert.deepEqual(archived, ["peer-q"]);
+  assert.deepEqual(handed, [], "the notice started the turn of the seat above");
+  assert.equal(engine.holding("lead-q")?.mails, 1, "the notice waits for the seat's next mail");
+});
+
+test("a GC step of the room's own that holds the event loop past its bound is said as a fault of the gc district, which wakes the room's operator, while a quick step says nothing", async () => {
+  const paseo = { agents: { list: async () => ({ entries: [] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const hold = (ms: number) => () => {
+    const until = Date.now() + ms;
+    while (Date.now() < until);
+    return 0;
+  };
+  const lines: string[] = [];
+  await pass(paseo, engine, policy, (line) => lines.push(line), [
+    { what: "quick rows", expire: hold(1) },
+    { what: "slow rows", expire: hold(operations.vitals.ownHeldMs + 100) },
+  ]);
+  const faults = lines.filter((line) => incidentOf(line)?.startsWith("gc|"));
+  assert.equal(faults.length, 1, lines.join("\n"));
+  assert.match(faults[0], /slow rows/);
+});

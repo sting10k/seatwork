@@ -1,0 +1,826 @@
+import { handsIn, narrates, reviews, REVIEW_STALL, routeOpen, traits, unaware } from "../../shared/workflow";
+import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination/engine";
+import type { SeatUsage, TurnEvent, TurnOutcome } from "../host";
+import { contextFell } from "../orchestration/compaction";
+
+import { retryNote } from "../orchestration/recovery";
+import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
+import { familyOf } from "../orchestration/models";
+import { skillsLoaded } from "../orchestration/runtimes";
+import { ownerNote } from "../orchestration/rounds";
+import { parseSeat } from "../orchestration/seats";
+import { CANDIDATE, CLOSES_WORK, DONE, QUIET, REVIEW, STOP, verdictOf } from "../signals";
+import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
+import { fitAt, promptMarks, stepUpAt } from "./launch";
+import { ROOM_SENDER } from "../coordination/address";
+import { worktreesLine } from "./worktrees";
+import type { Run, TurnRecord } from "./finishes";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { isInside } from "../files";
+import { realOrSelf } from "../orchestration/registry";
+
+/** The end of a seat's turn: its report goes up, a hand-in may be sent back, a review round is held, a rotation is answered. */
+
+/** A seat as an event of the app names it. */
+export interface SeatEvent {
+  id: string;
+  provider: string;
+  title: string | null;
+  cwd: string;
+  parentId: string | null;
+}
+
+/** A turn that ended: its seat, how it ended, and the seat's final message. */
+export interface TurnEnd {
+  seat: SeatEvent;
+  turnId: string | null;
+  outcome: TurnOutcome;
+  text: string;
+  events: TurnEvent[];
+}
+
+/** A room seat's turn as the room read it before it decides what goes up: its task key, who reads it by mail, the mail it ended with, a failure being mended, the context it filled, for a writer told nothing of the room whether it changed its work in this turn, beyond what the room last checked, where the record keeps each turn since the seat's last finish or the timeline was last handed them, the final words of each turn since the seat's last finish, when the first of them began (ISO, null where unknown), whether one of them no mail started, whether mail marked for now came inside one, and whether the finish before them left work of the seat's going. */
+interface Gathered {
+  end: TurnEnd;
+  role: string;
+  task: string;
+  reportsTo: string | null;
+  wake: readonly Mail[];
+  mailed: ReadonlySet<string>;
+  kept: NewMail | null;
+  failure: Failure | null;
+  changed: boolean;
+  records: readonly TurnRecord[];
+  reviewer: boolean;
+  texts: readonly string[];
+  since: string | null;
+  bare: boolean;
+  cutIn: boolean;
+  atWorkBefore: boolean;
+}
+
+type Failure = ReturnType<RoomContext["recovery"]["failed"]>;
+
+/** What a turn's end sends: the report the seat kept and the one the room wrote; `handedIn`: the report going up hands work in. */
+interface Outgoing {
+  kept: NewMail | null;
+  report: NewMail | null;
+  handedIn: boolean;
+  closes: boolean;
+}
+
+/** The kinds of report a turn's end sends up. */
+type ReportKind = "failed" | "review" | "again" | "stands" | "progress" | "rests" | "said" | "reply";
+
+/** How each kind of report reads to the seat above: how loud it is, what it asks, and why it came after `tries` of the room's. */
+const REPORTS: Record<
+  ReportKind,
+  {
+    priority: Priority;
+    needs: Needs;
+    quiet?: true;
+    progress?: true;
+    why(tries: number): string;
+  }
+> = {
+  failed: {
+    priority: "blocking",
+    needs: "decision",
+    why: (tries) =>
+      `the seat's turn failed${tries > 0 ? `, and again after the room's ${tries} tries` : ""}; its work is stopped: a mail to it starts it again, or archive it and brief a new seat`,
+  },
+  review: { priority: "action", needs: "nothing", why: () => "" },
+  again: {
+    priority: "fyi",
+    needs: "nothing",
+    quiet: true,
+    why: () => "nothing new: DONE again, after mail that asked nothing",
+  },
+  stands: {
+    priority: "fyi",
+    needs: "nothing",
+    quiet: true,
+    why: () => "nothing new: the report that closed its work stands, and this turn sent no signal",
+  },
+  progress: {
+    priority: "fyi",
+    needs: "nothing",
+    quiet: true,
+    progress: true,
+    why: () => "progress only; it asks nothing of you",
+  },
+  rests: {
+    priority: "fyi",
+    needs: "nothing",
+    why: () =>
+      "the seat is at rest: no seat under it at work, and no mail or wake-up set to start it; it sent you no signal",
+  },
+  said: { priority: "fyi", needs: "nothing", why: () => "" },
+  reply: { priority: "action", needs: "reply", why: () => "" },
+};
+
+/** The signal of a turn of a seat told nothing of the room: a REVIEW from a seat its creator made a reviewer, else none; what any other turn means is its Owner's to read. */
+function readSignal(turn: Pick<Gathered, "end" | "reviewer">): string | undefined {
+  return turn.end.outcome.kind === "completed" && turn.reviewer ? REVIEW : undefined;
+}
+
+/** The signal a turn ended with: its kept report's, else the last one the seat mailed the seat above in it, or, for a seat told nothing of the room, what it is. */
+const signalOfTurn = (turn: Gathered): string | undefined =>
+  unaware(turn.role) ? readSignal(turn) : (turn.kept?.signal ?? [...turn.mailed].at(-1));
+
+const TREE_DEPTH = 64;
+const WAKES_READ = 200;
+
+/** True when a turn was started by mail and none of it asked the seat for anything: the room's asked for nothing, and a seat's was a word that starts no turn. */
+function askedNothing(wake: readonly Mail[]): boolean {
+  return (
+    wake.length > 0 &&
+    wake.every((mail) => (mail.senderRole === ROOM_SENDER.role ? mail.needs === "nothing" : QUIET.has(mail.signal)))
+  );
+}
+
+/** Whether a mail answers an ask of seat `id`'s own: it replies to a mail of the seat's that asked a reply or a decision. */
+function answersAsk(room: RoomContext, id: string, mail: Mail): boolean {
+  const ask = mail.replyTo ? room.engine.lookupMail(mail.replyTo, id) : null;
+  return ask !== null && ask.from === id && ask.needs !== "nothing";
+}
+
+/** Whether only a receipt moved seat `id`: it was at rest, as its last finish told the seat above, no mail marked for now came inside its turns, and every turn since was started by a seat's mail that asked nothing of it, none a stop order, none an answer to its own ask, and none a report from a seat under it, which is work to judge. */
+const receiptOnly = (room: RoomContext, id: string, turn: Gathered): boolean =>
+  !turn.bare &&
+  !turn.cutIn &&
+  !turn.atWorkBefore &&
+  turn.wake.length > 0 &&
+  turn.wake.every(
+    (mail) =>
+      mail.needs === "nothing" &&
+      mail.signal !== STOP &&
+      mail.senderRole !== ROOM_SENDER.role &&
+      !room.engine.isAncestor(id, mail.sender) &&
+      !answersAsk(room, id, mail),
+  );
+
+/** The seat above that reads this seat's turns by mail; null where the route up is off. */
+function readerOf(room: RoomContext, seat: SeatEvent, role: string): string | null {
+  const parentId = room.engine.parentOf(seat.id) ?? seat.parentId;
+  const parent = parentId ? room.engine.seat(parentId) : undefined;
+  return parent && routeOpen(role, parent.role) ? parent.agentId : null;
+}
+
+/** Which kind of report a turn sends up; `retried` and `carried` send none, a report the seat kept carrying its turn, and the words of a seat that mailed no signal go up as said, unless its last signal closed its work and `stands`. */
+async function kindOf(
+  room: RoomContext,
+  turn: Gathered,
+  signal: string | undefined,
+  stands: boolean,
+): Promise<ReportKind | "retried" | "carried"> {
+  const { end, role, wake, mailed, kept, failure } = turn;
+  if (end.outcome.kind === "failed") return failure && "retry" in failure ? "retried" : "failed";
+  if (kept || (signal && mailed.has(signal))) return "carried";
+  if (unaware(role)) return signal ? "review" : "reply";
+  if (stands) return "stands";
+  // a seat that will not move again until someone writes to it is the seat above's to look at, whatever it said, unless it was at rest already and only a receipt moved it
+  const atRest = await rests(room, end.seat.id);
+  room.finishes.left(end.seat.id, !atRest);
+  if (atRest && !receiptOnly(room, end.seat.id, turn)) return "rests";
+  // a report of a turn no mail started (its brief, a person's words) carries the plan; any other asks nothing of the seat above, nor any while the timeline tells it
+  if (traits(role).progress === true && (wake.length > 0 || room.timeline.silencesStatus())) return "progress";
+  return "said";
+}
+
+/** Whether a seat is at rest for good: no seat under it at work, no wake-up set by it or for it, and no mail waiting that starts its next turn. */
+async function rests(room: RoomContext, id: string): Promise<boolean> {
+  const eng = room.engine;
+  if (eng.wakeUpsOf(id, 1).length > 0 || eng.startsTurn(id)) return false;
+  const below = eng.allSeats().filter((seat) => eng.isAncestor(id, seat.agentId));
+  if (below.length === 0) return true;
+  const live = await room.host.live().catch(() => null);
+  if (!live) return false;
+  return !below.some((seat) => {
+    const now = live.get(seat.agentId);
+    return now !== undefined && (now.status === "running" || now.waiting);
+  });
+}
+
+/** The mail of `reader` that started a turn a seat of `role` told nothing of the room answers in its report: the newest ask, else the newest that starts a turn, as a quiet ACCEPT read beside a REJECT does not, else the newest; none for any other seat. */
+function answeredBy(role: string, wake: readonly Mail[], reader: string | null): Mail | undefined {
+  const fromReader = unaware(role) ? wake.filter((mail) => mail.sender === reader) : [];
+  return (
+    fromReader.findLast((mail) => mail.needs !== "nothing") ??
+    fromReader.findLast((mail) => !QUIET.has(mail.signal)) ??
+    fromReader.at(-1)
+  );
+}
+
+/** The report a turn's end sends up to `to`; null when the room tries the turn again, or the seat's own mail already carried it. A seat told nothing of the room says its words to its reader in every turn, so its reply carries them all since its last. */
+async function reportOf(
+  room: RoomContext,
+  turn: Gathered,
+  to: string,
+  signal: string | undefined,
+  stands: boolean,
+): Promise<NewMail | null> {
+  const { end, role, failure } = turn;
+  const { seat, outcome, text } = end;
+  const kind = await kindOf(room, turn, signal, stands);
+  if (kind === "retried") return null;
+  if (kind === "carried") {
+    room.log(
+      `turn end of ${seat.id}: the seat mailed ${signal ?? "its report"} to its parent itself, so nothing more goes up`,
+    );
+    return null;
+  }
+  const shape = REPORTS[kind];
+  const name = `${role} ${seat.title ?? seat.id}`;
+  const answered = answeredBy(role, turn.wake, to);
+  return {
+    from: { agentId: seat.id, role },
+    to,
+    priority: shape.priority,
+    signal: outcome.kind === "failed" ? "FAILED" : kind === "review" ? signal! : unaware(role) ? "REPLY" : "TURN ENDED",
+    subject:
+      outcome.kind === "failed"
+        ? `FAILED: ${outcome.error.slice(0, 120)}`
+        : kind === "review"
+          ? `${signal} from ${name}`
+          : unaware(role)
+            ? `reply: ${name}`
+            : `turn ended: ${name}`,
+    body:
+      (unaware(role) ? wordsSince(turn.texts, room.policy.room.params.mailChars) : text) ||
+      `(no final message; outcome ${outcome.kind})`,
+    needs: shape.needs,
+    why: shape.why(failure && "gaveUpAfter" in failure ? failure.gaveUpAfter : 0),
+    ...(shape.quiet ? { quiet: true as const } : {}),
+    ...(shape.progress ? { progress: true as const } : {}),
+    ...(answered ? { replyTo: answered.id, thread: answered.thread } : {}),
+  };
+}
+
+/** A seat's words since its last reply, oldest first: as many of the newest as `chars` holds, the last always, and how many were left out. */
+function wordsSince(texts: readonly string[], chars: number): string {
+  const kept: string[] = [];
+  let used = 0;
+  for (const text of [...texts].reverse()) {
+    if (kept.length > 0 && used + text.length > chars) break;
+    kept.unshift(text);
+    used += text.length;
+  }
+  const left = texts.length - kept.length;
+  const note = left > 0 ? `(the words of ${left} earlier turn${left === 1 ? "" : "s"} are left out for length)` : null;
+  return [note, ...kept].filter(Boolean).join("\n\n");
+}
+
+/** The reply to a handoff request: the room starts the successor and says so; false when it did not. */
+async function answerRotation(
+  room: RoomContext,
+  end: TurnEnd,
+  record: SeatRecord,
+  kept: NewMail | null,
+  reportsTo: string | null,
+): Promise<boolean> {
+  const id = end.seat.id;
+  const asked = room.rotations.get(id)!;
+  const eng = room.engine;
+  const handoff = end.outcome.kind === "completed" ? handoffOf(end.text) : null;
+  let problem =
+    end.outcome.kind === "completed"
+      ? "its reply was empty"
+      : `its turn ${end.outcome.kind === "failed" ? "failed" : "was canceled"} before it wrote a handoff`;
+  if (handoff) {
+    room.rotations.starting(id);
+    eng.pause(id);
+    let next: Awaited<ReturnType<typeof rotate>> | undefined;
+    const given = room.knowledge.forSuccessor(id, unaware(record.role));
+    try {
+      next = await rotate(
+        {
+          host: room.host,
+          engine: eng,
+          mark: (seat) => promptMarks(seat, room.policy, (cwd, role) => room.knowledge.promptFor(cwd, role)),
+          fit: fitAt,
+          up: stepUpAt,
+          handOver: (from, to) => {
+            room.knowledge.briefed(to);
+            room.taskKeys.succeed(from, to);
+            room.engine.inheritHandIns(from, to);
+            room.operations.cards.moved(from, to);
+            room.safety.inherit(from, to);
+            const last = room.lastSignal.get(from);
+            if (last) room.lastSignal.set(to, last);
+          },
+        },
+        record,
+        handoff,
+        given ?? [],
+        room.rounds.rejected(taskOf(room, id)),
+      );
+    } catch (error) {
+      eng.unpause(id);
+      await eng.deliver(id);
+      problem = `its successor could not be started (${errorText(error)})`;
+    }
+    if (next) {
+      room.rotations.done(id);
+      try {
+        // mail that came in while the successor started is the successor's
+        await eng.move(id, next.id);
+      } catch (error) {
+        room.log(`rotation: mail held for ${id} did not move to ${next.id}: ${errorText(error)}`);
+      } finally {
+        eng.unpause(id);
+      }
+      if (kept && reportsTo) await eng.postReport({ ...kept, to: reportsTo });
+      for (const told of new Set([asked.by, ...(reportsTo ? [reportsTo] : [])]))
+        await eng.post({
+          from: fromRoom,
+          to: told,
+          priority: "fyi",
+          signal: "ROTATED",
+          subject: `ROTATED: ${record.role} ${record.title ?? id} continues in a fresh seat`,
+          body: `The room started ${nextTitle(record.title)} (${next.id}) on ${next.model}${next.raised ? " (a tier up: its task was sent back twice)" : ""}, with the brief in force and the handoff the old seat wrote. The seats the old one launched report to it now. ${next.left.length === 0 ? `The old seat ${id} is archived` : `The old seat ${id} is not archived, because these did not move to the successor: ${next.left.join("; ")}. Move them, then archive it`}: write to ${next.id} from here on.`,
+          needs: "nothing",
+          quiet: true,
+        });
+      return true;
+    }
+  }
+  room.rotations.done(id);
+  await rotationFailed(room, asked.by, record, problem);
+  return false;
+}
+
+/** The asker of a rotation hears that it did not happen, and why. */
+export async function rotationFailed(room: RoomContext, by: string, seat: SeatRecord, problem: string): Promise<void> {
+  if (!room.engine.seat(by)) return;
+  await room.engine.post({
+    from: fromRoom,
+    to: by,
+    priority: "action",
+    signal: "ROTATION FAILED",
+    about: seat.agentId,
+    subject: `ROTATION FAILED: ${seat.role} ${seat.title ?? seat.agentId} stays as it is`,
+    body: `The room did not replace this seat: ${problem}. Ask again with seatwork_rotate, or brief a new seat yourself and archive this one.`,
+    needs: "nothing",
+  });
+}
+
+/** Puts the room's lines under what goes up. */
+function addRoomLines(room: RoomContext, up: NewMail, turn: Gathered): void {
+  const { task } = turn;
+  try {
+    const candidate = up.signal === CANDIDATE || turn.changed;
+    const rejected = candidate ? room.rounds.handedIn(task) : 0;
+    // the lines on a task's rounds are for a seat that runs the work, which a seat that only judges does not
+    const runs = traits(room.engine.seat(turn.reportsTo ?? "")?.role).briefs === true;
+    const line = runs ? ownerNote({ candidate, rejected }) : null;
+    if (line) up.why = [up.why, line.replace(/\s*\n\s*/g, " ")].filter(Boolean).join("; ");
+    const seat = turn.end.seat.id;
+    const store = up.signal === DONE ? room.works.existing(room.engine.projectOf(seat)) : null;
+    const left = store ? worktreesLine(store, task) : null;
+    if (left) up.why = [up.why, left].filter(Boolean).join("; ");
+  } catch (error) {
+    room.log(`the room's own lines under the report of ${turn.end.seat.id} were not all added: ${errorText(error)}`);
+  }
+}
+
+/** A reviewer's report waits for its round; the last one says which model families the round's answers came from. */
+async function holdForRound(room: RoomContext, up: NewMail, id: string): Promise<void> {
+  const round = room.gate.reported(id);
+  if (round) up.round = round.round;
+  if (round && round.awaited > 0) {
+    const minutes = Number(room.policy.room.params[REVIEW_STALL]) || 0;
+    up.heldUntil = new Date(Date.now() + minutes * 60_000).toISOString();
+    up.why = [up.why, `held for the ${round.awaited} other${round.awaited === 1 ? "" : "s"} of its review round`]
+      .filter(Boolean)
+      .join("; ");
+  }
+  const members = round?.members ?? [];
+  if (members.length > 1)
+    up.why = [
+      up.why,
+      `this round's ${members.length} answers came from these model families: ${await familySpread(room, members)}`,
+    ]
+      .filter(Boolean)
+      .join("; ");
+}
+
+/** How many of `members` run on each model family, most first; a seat whose family the room cannot tell counts as unknown. */
+async function familySpread(room: RoomContext, members: readonly string[]): Promise<string> {
+  const families = await Promise.all(
+    members.map(async (id) => {
+      const provider = room.engine.seat(id)?.provider ?? "";
+      const model = await room.host
+        .seat(id)
+        .then((seat) => seat?.model ?? null)
+        .catch(() => null);
+      return familyOf(model, provider.split("-")[0]) ?? "unknown";
+    }),
+  );
+  const counts = new Map<string, number>();
+  for (const family of families) counts.set(family, (counts.get(family) ?? 0) + 1);
+  return [...counts]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([family, count]) => `${family} ${count}`)
+    .join(", ");
+}
+
+/** A turn of a seat ended: what each turn owes is done now, its spend counted and, for a seat that is no narrator, its record kept and the skills it loaded counted; the turn, the task its seat holds and the mail that started it, read before any wait, as a delivery in that gap would be taken for this turn's, are kept toward the seat's finish. */
+export async function turnEnded(room: RoomContext, end: TurnEnd, startedAt: string): Promise<void> {
+  const id = end.seat.id;
+  const role = parseSeat(end.seat.provider)?.role;
+  const wake = room.engine.takeWake(id);
+  let record: TurnRecord | null = null;
+  let task = "";
+  if (role && narrates(role)) {
+    const usage = (await room.host.seat(id).catch(() => null))?.usage ?? null;
+    room.operations.spent(id, usage?.totalCostUsd, role, usage?.outputTokens);
+  } else if (role) {
+    task = taskOf(room, id);
+    record = noteTurn(room, end, role, task, startedAt);
+    await spent(room, end, role);
+  }
+  room.finishes.ended(id, {
+    turnId: end.turnId,
+    text: end.text,
+    outcome: end.outcome,
+    task,
+    record,
+    wake,
+    cutIn: room.engine.takeCutIn(id).length > 0,
+    events: end.events,
+  });
+}
+
+/** How a seat came to rest, in the words of a turn's end: a Stop, a person's or a seat's cancel alike, as a turn canceled, an error as a failed turn, and a rest as its last turn ended. */
+export type Finish = { kind: "idle" } | { kind: "stopped" } | { kind: "error"; error: string };
+
+/** A seat finished, as the app reports once its turns and the work they left running are over: what its turns since the last finish owe is set going once, the report up, a hand-in sent back once, a review round, a rotation, built from the mail that started them and the last one's words. */
+export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: Finish): Promise<void> {
+  const role = parseSeat(seat.provider)?.role;
+  const run = room.finishes.take(seat.id);
+  if (role && finish.kind === "stopped") room.operations.cards.stopped(seat.id);
+  // only the room's own seats are read
+  if (!role || !run) return passOn(room, seat.id);
+  const failed = run.outcome.kind === "failed" ? run.outcome : undefined;
+  const end: TurnEnd = {
+    seat,
+    turnId: run.turnId,
+    outcome:
+      finish.kind === "stopped"
+        ? { kind: "canceled" }
+        : finish.kind === "error"
+          ? {
+              kind: "failed",
+              error: finish.error || (failed?.error ?? ""),
+              ...(failed?.code ? { code: failed.code } : {}),
+            }
+          : run.outcome,
+    text: run.text,
+    events: run.events,
+  };
+  if (narrates(role)) return narratorEnded(room, end);
+  const endedAt = Date.now();
+  const turn = await gather(room, end, role, run);
+  if (!turn.reportsTo) oweOwner(room, turn);
+  const out = await outgoing(room, turn);
+  if (await rotationAnswered(room, turn, out)) return;
+  if (out.closes) closeOwnWakes(room, turn);
+  const report = await sendOut(room, turn, out);
+  if (out.closes) room.operations.cards.done(seat.id);
+  tellTimeline(room, turn, out, endedAt, report);
+}
+
+/** A seat's report that closes its work goes up: the wake-ups it set for itself before the turns that sent it watched that work, and are canceled, one that fired while its WAKE waits unread with that mail; one set in those turns, a promise the report may name, stays. */
+function closeOwnWakes(room: RoomContext, turn: Gathered): void {
+  const id = turn.end.seat.id;
+  const { since } = turn;
+  if (!since) return;
+  try {
+    const closed = [...room.engine.wakeUpsOf(id, WAKES_READ), ...room.engine.firedFor(id)]
+      .filter((wake) => wake.seat === id && wake.by === id && wake.at < since)
+      .flatMap((wake) => (room.engine.cancelWakeUp(id, wake.id, id) ? [`#${wake.id}`] : []));
+    if (closed.length)
+      room.log(`${id} closed its work: the wake-ups it set for itself before, ${closed.join(", ")}, are canceled`);
+  } catch (error) {
+    room.log(`the wake-ups ${id} set for itself were not canceled with its work: ${errorText(error)}`);
+  }
+}
+
+/** The timeline is told of a turn once its mail is out: a Lead's turn narrated with `report` the mail the room sent up from its final message, a watching seat's marking the wakes it answered. */
+function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt: number, report: number | null): void {
+  const { end, role, wake } = turn;
+  try {
+    if (traits(role).briefs === true)
+      room.timeline.leadTurnEnded({
+        seat: end.seat.id,
+        turns: turn.records,
+        startedAt: turn.records[0]?.startedAt ?? turn.since ?? new Date(endedAt).toISOString(),
+        endedAt: new Date(endedAt).toISOString(),
+        report,
+        up:
+          turn.reportsTo && (out.kept ?? out.report)
+            ? { to: [turn.reportsTo], quiet: !out.kept && out.report?.quiet === true, closes: out.closes }
+            : null,
+      });
+    if (traits(role).watches === true)
+      room.timeline.watcherEnded(end.seat.id, wake, room.owed.askedInTurn(end.seat.id));
+  } catch (error) {
+    room.log(`timeline: the turn of ${end.seat.id} was not told: ${errorText(error)}`);
+  }
+}
+
+/** A seat began a turn with as many turns kept as the room holds toward its finish: the timeline is given them now, a Lead's as its turns so far, the mail it got until this turn began among them, with no report up, no course closed and nothing marked as told to a report's readers, and its finish tells the turns after; another seat's turns no narrator reads. */
+export function handOver(room: RoomContext, seat: string, records: readonly TurnRecord[], startedAt: string): void {
+  try {
+    room.timeline.leadTurnEnded({
+      seat,
+      turns: records,
+      startedAt: records[0].startedAt,
+      endedAt: startedAt,
+      report: null,
+      up: null,
+      goesOn: true,
+    });
+  } catch (error) {
+    room.log(`timeline: the turns of ${seat} so far were not told: ${errorText(error)}`);
+  }
+}
+
+/** The narrator finished: the timeline is told, with what the room handed the prompts that opened the turn under, its answer having come through its tool; it reaches no record, check or report. */
+async function narratorEnded(room: RoomContext, end: TurnEnd): Promise<void> {
+  const id = end.seat.id;
+  room.engine.takeReport(id);
+  room.mailedUp.delete(id);
+  room.recovery.forget(id);
+  const usage = (await room.host.seat(id).catch(() => null))?.usage ?? null;
+  const { outcome } = end;
+  const failure =
+    outcome.kind === "failed" ? outcome.error : outcome.kind === "canceled" ? "its turn was canceled" : null;
+  try {
+    const prompts = end.events.flatMap((event) => (event.kind === "prompt" && event.id ? [event.id] : []));
+    await room.timeline.scribeEnded(id, failure, usage?.contextWindowUsedTokens ?? null, prompts);
+  } catch (error) {
+    room.log(`timeline: the narrator's turn end was not handled: ${errorText(error)}`);
+  }
+  await room.engine.deliver(id);
+}
+
+/** The finish of an agent the room did not set up, or of a seat whose turns the room kept none of: what it left with the room is dropped, and mail held for it goes on. */
+async function passOn(room: RoomContext, id: string): Promise<void> {
+  room.engine.takeReport(id);
+  room.mailedUp.delete(id);
+  await room.engine.deliver(id);
+}
+
+/** Reads a room seat's work since its last finish: its task as its last turn ended, read once so every part of the finish speaks of the same one, the mail its turns ended with taken, a failure mended, and its last usage read; a seat that hands work in has the HEAD its turn ended on kept, and its turn changed the work where that HEAD moved in the turn or the turn's own steps changed a file in its tree. */
+async function gather(
+  room: RoomContext,
+  end: TurnEnd,
+  role: string,
+  run: Run & { atWorkBefore: boolean },
+): Promise<Gathered> {
+  const id = end.seat.id;
+  const task = run.turns > 0 ? run.task : taskOf(room, id);
+  const kept = room.engine.takeReport(id);
+  const mailed = room.mailedUp.get(id) ?? new Set<string>();
+  room.mailedUp.delete(id);
+  const reportsTo = readerOf(room, end.seat, role);
+  const failure = await mend(room, end);
+  // the app shows a named seat by its name and task: what it is was kept with its record
+  const kind = room.engine.seat(id) ?? { role };
+  const reviewer = reviews(kind);
+  const completed = end.outcome.kind === "completed";
+  const moved = handsIn(kind) && (await room.safety.turnEnded(id, completed).catch(() => false));
+  const changed = handsIn(kind) && room.safety.on && completed && (moved || editedIn(room, end));
+  return {
+    end,
+    role,
+    task,
+    reportsTo,
+    wake: run.wake,
+    mailed,
+    kept,
+    failure,
+    changed,
+    reviewer,
+    records: run.records,
+    texts: run.texts,
+    since: run.startedAt,
+    bare: run.bare === true,
+    cutIn: run.cutIn === true,
+    atWorkBefore: run.atWorkBefore,
+  };
+}
+
+/** Whether the turn's own steps changed a file, by a file tool, in the work tree the room keeps the seat's start in; a removed file is placed by its folder. */
+function editedIn(room: RoomContext, end: TurnEnd): boolean {
+  const cwd = room.safety.startOf(end.seat.id)?.cwd ?? end.seat.cwd;
+  const tree = treeOf(cwd);
+  if (!tree) return false;
+  return end.events.some((event) => {
+    if (event.kind !== "change" || event.status === "failed") return false;
+    const path = resolve(cwd, event.path);
+    return isInside(realOrSelf(path), tree) || isInside(realOrSelf(dirname(path)), tree);
+  });
+}
+
+/** The work tree a folder lies in: the nearest folder holding a .git entry, a linked worktree its own; null outside any. */
+function treeOf(cwd: string): string | null {
+  let dir = realOrSelf(cwd);
+  for (let i = 0; i < TREE_DEPTH; i += 1) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+  return null;
+}
+
+/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept; where the record keeps it, null where it did not. */
+function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, startedAt: string): TurnRecord | null {
+  try {
+    room.operations.skillsLoaded(role, skillsLoaded(end.events));
+  } catch (error) {
+    room.log(`the skills ${end.seat.id} loaded were not counted: ${errorText(error)}`);
+  }
+  let kept: TurnRecord | null = null;
+  room.knowledge.turnEnded(
+    {
+      agent: end.seat.id,
+      parentId: end.seat.parentId,
+      role,
+      task,
+      turnId: end.turnId,
+      outcome: end.outcome.kind,
+      events: end.events,
+      startedAt,
+    },
+    (ref, at, endedAt) => (kept = { ref, startedAt: at, endedAt }),
+  );
+  return kept;
+}
+
+/** Counts what a turn cost, on its run card too with the person's words in it and the model it ran on, and reads a compaction the timeline did not show from the seat's context falling; the seat's usage, null when the app has none. */
+async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<SeatUsage | null> {
+  const id = end.seat.id;
+  const live = await room.host.seat(id).catch(() => null);
+  const usage = live?.usage ?? null;
+  const personWrote = end.events.some((event) => event.kind === "prompt" && event.from === "person");
+  const card = room.operations.cards.turnEnded(id, personWrote, live);
+  room.operations.spent(id, usage?.totalCostUsd, role, usage?.outputTokens, card);
+  room.timeline.spent(id, usage?.totalCostUsd);
+  if (!usage) return null;
+  const before = room.lastUsage.get(id);
+  room.lastUsage.set(id, { ...usage });
+  // one the timeline showed is not told twice
+  if (contextFell(before, usage) && !end.events.some((event) => event.kind === "compaction"))
+    room.knowledge.compacted(id);
+  return usage;
+}
+
+/** A failed turn is the room's to mend first: a quota is tried again and shown to the person, a service error tried again; any other end is the Owner's word, and no retry stays planned. */
+async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
+  const id = end.seat.id;
+  const { outcome } = end;
+  if (outcome.kind !== "failed") {
+    room.recovery.forget(id);
+    return null;
+  }
+  const failure = room.recovery.failed(id, outcome.error, Date.now(), outcome.code);
+  if ("retry" in failure) room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
+  // a quota is the person's to know of: the app lists the seat waiting, once for each time it ran out
+  if ("retry" in failure && failure.retry.kind === "limited")
+    room.owed.set({
+      key: `${id}:quota:${failure.retry.since ?? 0}`,
+      agentId: id,
+      title: end.seat.title,
+      what: retryNote(failure.retry),
+      at: new Date().toISOString(),
+    });
+  return failure;
+}
+
+/** A seat nobody above reads by mail: the Owner reads its final message, the app lists a turn that failed for good, and the Owner's words in the turn answer what it asked before; what it asks of them it puts on the list itself. */
+function oweOwner(room: RoomContext, turn: Gathered): void {
+  const { end, failure } = turn;
+  const id = end.seat.id;
+  if (end.events.some((event) => event.kind === "prompt" && event.from === "person")) room.owed.ownerWrote(id);
+  if (end.outcome.kind !== "failed" || (failure && "retry" in failure)) return;
+  room.owed.set({
+    key: `${id}:${Date.now()}`,
+    agentId: id,
+    title: end.seat.title,
+    what: "FAILED",
+    at: new Date().toISOString(),
+  });
+}
+
+/** What a turn sends: the reports up with the room's lines under them, or the mail that returns a candidate to its seat in their place; the signal it ended with is noted as the seat's last, a seat told nothing of the room having handed its work over when its work changed. */
+async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
+  const { end, reportsTo } = turn;
+  const id = end.seat.id;
+  const canceled = end.outcome.kind === "canceled";
+  const signal = signalOfTurn(turn);
+  const ended = signal ?? (turn.changed ? CANDIDATE : undefined);
+  const before = room.lastSignal.get(id);
+  const stands = !ended && standing(turn, before);
+  if (reportsTo && !canceled && ended) room.lastSignal.set(id, ended);
+  else if (reportsTo && !canceled && !stands) room.lastSignal.delete(id);
+  let kept = turn.kept && again(turn, before) ? quietAgain(turn.kept) : turn.kept;
+  let report = reportsTo && !canceled ? await reportOf(room, turn, reportsTo, signal, stands) : null;
+  const handed = handedIn(turn, kept ?? report);
+  await keepClosed(room, turn, kept ?? report);
+  const up = kept ?? report;
+  const closes = !!up && closesUp(turn, up);
+  if (up) addRoomLines(room, up, turn);
+  if (up?.signal === REVIEW) await holdForRound(room, up, end.seat.id);
+  return { kept, report, handedIn: handed, closes };
+}
+
+/** Whether a kept DONE says again what the seat above has: the seat's last turn ended with it too, and only mail that asked nothing started this one. */
+const again = (turn: Gathered, before: string | undefined): boolean =>
+  turn.kept?.signal === DONE && before === DONE && askedNothing(turn.wake);
+
+/** Whether a turn that sent no signal leaves the seat's last one standing: that one closed its work, the turn completed, no person wrote to it since, and the seat above did not either, beyond a word that starts no turn, or wrote to a seat told nothing of the room that changed nothing and was not handed its work back. */
+const standing = (turn: Gathered, before: string | undefined): boolean =>
+  before !== undefined &&
+  CLOSES_WORK.has(before) &&
+  turn.end.outcome.kind === "completed" &&
+  (!turn.wake.some((mail) => mail.sender === turn.reportsTo && !QUIET.has(mail.signal)) || leftAsItWas(turn)) &&
+  !turn.end.events.some((event) => event.kind === "prompt" && event.from === "person");
+
+/** Whether a turn of a seat told nothing of the room left its work as it was: it changed nothing, and no mail that started it returned the work. */
+const leftAsItWas = (turn: Gathered): boolean =>
+  unaware(turn.role) && !turn.changed && !turn.wake.some((mail) => verdictOf(mail.signal) === "returned");
+
+/** A kept report that says nothing new, made one that starts no turn. */
+function quietAgain(kept: NewMail): NewMail {
+  const shape = REPORTS.again;
+  return {
+    ...kept,
+    priority: shape.priority,
+    needs: shape.needs,
+    quiet: true,
+    why: [kept.why, shape.why(0)].filter(Boolean).join("; "),
+  };
+}
+
+/** Whether a Lead's completed turn sends up a report that closes its work. */
+const closesUp = (turn: Gathered, up: NewMail): boolean =>
+  turn.end.outcome.kind === "completed" && traits(turn.role).briefs === true && CLOSES_WORK.has(up.signal ?? "");
+
+/** A Lead's report that closes its work keeps on its run card what that work took: the head, base and writers of the ACCEPTs it gave since its last. */
+async function keepClosed(room: RoomContext, turn: Gathered, up: NewMail | null): Promise<void> {
+  const { end, role } = turn;
+  const signal = up?.signal;
+  if (end.outcome.kind !== "completed" || traits(role).briefs !== true || !signal || !CLOSES_WORK.has(signal)) return;
+  const id = end.seat.id;
+  const closed = await room.safety.closedWork(id, end.seat.cwd).catch((error) => {
+    room.log(`safety: what the DONE of ${id} closed was not read: ${errorText(error)}`);
+    return null;
+  });
+  if (closed) room.operations.cards.closed(id, closed);
+}
+
+/** Whether a writing seat's completed turn hands work in with its report: one told nothing of the room by what the turn changed, another by the report's signal. */
+function handedIn(turn: Gathered, handIn: NewMail | null): boolean {
+  const { end, role } = turn;
+  return (
+    traits(role).writes === true &&
+    end.outcome.kind === "completed" &&
+    !!handIn &&
+    (unaware(role) ? turn.changed : handIn.signal === CANDIDATE)
+  );
+}
+
+/** Answers the rotation asked of a seat whose handoff this turn is; true when its successor started. */
+async function rotationAnswered(room: RoomContext, turn: Gathered, out: Outgoing): Promise<boolean> {
+  const { end, wake, reportsTo } = turn;
+  const id = end.seat.id;
+  const asked = room.rotations.get(id);
+  const record = room.engine.seat(id);
+  if (!asked || !record || !wake.some((mail) => mail.id === asked.mailId)) return false;
+  // the handoff is the old seat's last word: only the report it kept goes up, with the room's lines under it
+  return answerRotation(room, end, record, out.kept, reportsTo);
+}
+
+/** Sends what a turn's end owes: the mail held for the seat, and the reports up, the one that hands work in told to mail; the id of the one the room wrote, null for none. */
+async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promise<number | null> {
+  const eng = room.engine;
+  const { end, reportsTo } = turn;
+  const id = end.seat.id;
+  await eng.deliver(id);
+  if (!reportsTo) return null;
+  const up = out.kept ?? out.report;
+  if (up) eng.dropProgress(id, reportsTo);
+  // the report the seat mailed before its turn ended goes out now, however the turn ended
+  const kept = out.kept ? await eng.postReport({ ...out.kept, to: reportsTo }) : null;
+  const report = out.report ? await eng.post(out.report) : null;
+  const sent = kept ?? report;
+  eng.worked(id, sent?.id ?? null, out.handedIn && !!sent);
+  if (out.handedIn && sent)
+    room.safety.handedIn(id, { task: turn.task, owner: taskOf(room, reportsTo), report: sent.id });
+  return report?.id ?? null;
+}

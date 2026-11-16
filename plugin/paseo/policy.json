@@ -1,0 +1,320 @@
+{
+  "$comment": "What each seat may touch, written once. Setup (the plugin's screen) builds the seats' Paseo providers from the paseo part and writes the file to ~/.config/seatwork/policy.json, where the plugin reads the harness part to build runtimes. A key changed there stays through later setups; the rest takes this file's values.",
+  "paseoTools": {
+    "$comment": "allow: the Paseo tools each role's seats get; setup turns off every other tool Paseo offers (shared/paseo-tools.json). A Lead gets no tool that reads other agents: their titles, providers and asks name the seats above its Owner, whom it knows only as its owner; the PERMISSION mail carries the ask it answers.",
+    "allow": {
+      "hq": [
+        "create_agent",
+        "get_agent_status",
+        "get_agent_activity",
+        "list_agents",
+        "cancel_agent",
+        "archive_agent",
+        "list_providers",
+        "list_models",
+        "create_workspace",
+        "list_workspaces",
+        "list_schedules",
+        "inspect_schedule"
+      ],
+      "supervisor": [
+        "create_agent",
+        "create_workspace",
+        "list_workspaces",
+        "get_agent_status",
+        "get_agent_activity",
+        "list_agents",
+        "cancel_agent",
+        "archive_agent",
+        "update_agent",
+        "set_agent_mode",
+        "create_heartbeat",
+        "delete_heartbeat",
+        "list_schedules",
+        "inspect_schedule",
+        "list_pending_permissions",
+        "respond_to_permission"
+      ],
+      "lead": ["create_agent", "cancel_agent", "archive_agent", "respond_to_permission"],
+      "peer": [],
+      "scribe": []
+    }
+  },
+  "mcp": {
+    "$comment": "MCP servers a role's seats get beside the room's own, since a seat loads none of the user's. servers: by name, stdio (command, args, envFrom) or http and sse (url, headersFrom); envFrom and headersFrom name the environment variable that holds each value, so a key stays out of this file; args and a url are passed as written. roles: the servers each role's seats get. A seat is given its role's servers each time its session opens, never saved with it, so a change reaches an open seat at its next opening; a server saved with a seat at its creation stays as saved. A server the room cannot give is left out and told in its log. A Peer is told nothing of the room: give it no server that runs agents or carries mail.",
+    "servers": {},
+    "roles": {
+      "hq": [],
+      "supervisor": [],
+      "lead": [],
+      "peer": [],
+      "scribe": []
+    }
+  },
+  "claude": {
+    "$comment": "Claude Code's permission syntax. launch.extraArgs.tools is every Claude Code tool a seat has; the room's and Paseo's tools come over MCP. A role is denied the sets it lists, and a Codex seat of the role the same `Bash(<prefix>:*)` entries, as forbidding rules in its home. nestedHarness: another agent CLI. paseoShell: Paseo from the shell; HQ and the Supervisor may read and lose only the commands that act (paseoShellActs). A seat asks in its final message or by mail: behind Claude Code's own question dialog it stays in its turn and the room hears nothing.",
+    "disallowedTools": {
+      "sets": {
+        "nestedHarness": ["Bash(claude:*)", "Bash(codex:*)", "Bash(pi:*)", "Bash(opencode:*)"],
+        "paseoShellActs": [
+          "Bash(paseo run:*)",
+          "Bash(paseo send:*)",
+          "Bash(paseo import:*)",
+          "Bash(paseo agent:*)",
+          "Bash(paseo schedule:*)"
+        ],
+        "paseoShell": ["Bash(paseo:*)"]
+      },
+      "roles": {
+        "hq": ["nestedHarness", "paseoShellActs"],
+        "supervisor": ["nestedHarness", "paseoShellActs"],
+        "lead": ["nestedHarness", "paseoShell"],
+        "peer": ["nestedHarness", "paseoShell"],
+        "scribe": ["nestedHarness", "paseoShell"]
+      }
+    },
+    "launch": {
+      "env": {
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+        "CLAUDE_CODE_DISABLE_ORG_MEMORY": "1",
+        "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0",
+        "CLAUDE_CODE_DISABLE_AGENT_VIEW": "1",
+        "CLAUDE_CODE_DISABLE_WORKFLOWS": "1",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+        "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "375000"
+      },
+      "extraArgs": {
+        "setting-sources": "project,local",
+        "strict-mcp-config": null,
+        "tools": "Bash,Edit,Glob,Grep,Monitor,Read,Skill,Write,WebFetch,WebSearch",
+        "system-prompt-snapshot": "off"
+      },
+      "settings": {
+        "attribution": { "commit": "", "pr": "", "sessionUrl": false },
+        "enabledPlugins": { "plugin-authoring@builtin": false }
+      }
+    },
+    "$comment_launch": "How a seat starts. Claude seats run on the user's ~/.claude: extraArgs keep the sign-in only and env turns off what Claude Code adds itself, every CLAUDE.md included, the room handing it the project's AGENTS.md instead; strict-mcp-config alone still loads claude.ai connectors. setting-sources project,local: the user's settings file stays out, and the project's .claude/settings.json and settings.local.json reach the seat, its hooks, permissions, env and .claude/skills, as a Codex seat reads its project's .codex/; the room warns its Supervisor and the Seatwork screen of a key there that works against it (shared/project-config.json), and the room's skills reach a Claude seat as a plugin. settings is Claude Code's own settings, which setup writes as its --settings flag (extraArgs.settings, Paseo's own route) and Paseo folds its own (fastMode) into: attribution's empty texts keep the Co-Authored-By trailer and the \"Generated with\" line out of a seat's commits and pull requests, which Claude Code's own git instructions would otherwise ask for; enabledPlugins turns off a plugin Claude Code brings itself, whose skill it lists to every seat whatever the setting sources and env, as Codex's own skills are off on a Codex seat, and setup adds the room's own two plugins to it, on, so a project's settings cannot turn the room's skills or its hook off. system-prompt-snapshot off: Claude Code renders a seat's system prompt and tool texts at every request instead of sending again those of its session's first one until a compaction, so the model reads what the room gives the seat now, a reloaded prompt from its next request; one launch without it would send that first record again, so every Claude seat has it at every launch. CLAUDE_CODE_AUTO_COMPACT_WINDOW: the context a Claude seat compacts at, below a large model's own window, since each step reads the whole context again. Other harnesses get a home of their own: {runtime} is ~/.config/seatwork/runtimes/<harness>/<role>. Setup writes each launch block into the harness's seat providers, never the owner's own (env; extraArgs, settings and a launch's options under options, settings as extraArgs.settings), so a seat starts this way with the plugin off too. Every launch block's env is also kept in plain text with each seat in Paseo's agent records, so a seat Paseo reopens runs on it: no secret goes in it.",
+    "deniedSkills": [
+      "loop",
+      "schedule",
+      "workflow-authoring",
+      "plugin-authoring",
+      "update-config",
+      "keybindings-help",
+      "fewer-permission-prompts",
+      "init",
+      "code-review",
+      "simplify",
+      "security-review",
+      "review",
+      "batch",
+      "debug",
+      "design",
+      "doctor"
+    ],
+    "$comment_deniedSkills": "Skills Claude Code brings itself that overlap the room, denied as Skill(skill:<name>) in the provider's disallowedTools: CLAUDE_CODE_DISABLE_BUNDLED_SKILLS does not turn off every one."
+  },
+  "codex": {
+    "launch": {
+      "env": {
+        "CODEX_HOME": "{runtime}"
+      }
+    },
+    "runtime": {
+      "shareFiles": ["auth.json", "rules", "version.json"],
+      "shareSkills": [],
+      "sharePlugins": false,
+      "shareHooks": false,
+      "stripTables": ["mcp_servers", "plugins", "hooks"],
+      "stripKeys": ["notify"],
+      "featuresOff": [
+        "multi_agent",
+        "agent_message_board",
+        "browser_use",
+        "browser_use_external",
+        "browser_use_full_cdp_access",
+        "in_app_browser",
+        "computer_use",
+        "apps",
+        "memories",
+        "plugins",
+        "goals",
+        "sleep_tool",
+        "send_message_to_user_async",
+        "request_permissions_tool",
+        "image_generation"
+      ],
+      "$comment_featuresOff": "Pinned off over the user's own config, which the seat's home is copied from, so a Codex seat has what a Claude seat has. plugins: off, because with it on Codex syncs its marketplace into every seat's home at each start and a seat gets no plugin from it. An owner who sets sharePlugins removes it from this list. goals and sleep_tool: Codex's own goals and its sleep, which the room's tasks and wakes hold; goals off also goes into each seat Codex provider's options, as Paseo would start Codex with goals on over the home. send_message_to_user_async and request_permissions_tool: tools that speak to a person, whom a seat reaches in its final message or by mail. image_generation: a Claude seat has none, and the work needs none.",
+      "toolsOff": ["experimental_request_user_input", "update_plan"],
+      "$comment_toolsOff": "Codex's [tools] a seat goes without, whatever the user's config says: its question tool keeps it in its turn while nobody in the room sees the question, and a seat asks in its final message or by mail; update_plan is a plan of its own, which the Lead's brief and report hold, as a Claude seat has no todo tool.",
+      "multiAgentV2Off": true,
+      "agentsOff": true,
+      "listSkills": false,
+      "projectTrust": "trusted",
+      "$comment_projectTrust": "The trust the room writes into a Codex seat's home for the folder the seat runs in, at each opening, as Codex keys that folder: trusted or untrusted, the only levels Codex takes. trusted: Codex reads the project's AGENTS.md itself and, where the seat starts at its git root, lays the project's .codex/config.toml over the seat's home, its features, tools and MCP servers included, as a Claude seat reads its project's .claude/; the room warns of a key there that works against it (shared/project-config.json). Codex runs a hook only where its home's config trusts it, so the room trusts the project's hooks in the seat's home at each opening too, and they run as on a Claude seat. untrusted keeps that layer out, and the room then hands the seat its project's AGENTS.md; it holds only the seat's own folder: a seat that runs below a folder the user's own Codex config trusts gets that folder's .codex/config.toml all the same. A folder the home names nowhere, Codex trusts itself at a full-access start.",
+      "$comment_listSkills": "false: Codex lists a seat no skill itself, and the room lists them in the seat's prompt: the role's, each at its SKILL.md in the seat's home, then the project's from .agents/skills, .codex/skills and .claude/skills from the git root down to the seat's folder, as a Claude seat is offered its project's .claude/skills, .agents/skills and .codex/skills (shared/project-config.json). Codex's own list puts a project skill named like the room's before it, with no switch for the project's alone."
+    }
+  },
+  "pi": {
+    "launch": {
+      "env": {
+        "PI_CODING_AGENT_DIR": "{runtime}"
+      }
+    },
+    "runtime": {
+      "$comment": "A Pi seat gets the room's and Paseo's tools through Pi's built-in MCP (Pi 0.99+), where Paseo registers its servers. settings overlays the user's settings.json: no user package or extension reaches the seat or stands in for that MCP.",
+      "shareFiles": ["auth.json", "models.json", "models-store.json"],
+      "shareDirs": [],
+      "settings": {
+        "extensions": [],
+        "packages": []
+      }
+    }
+  },
+  "opencode": {
+    "launch": {
+      "env": {
+        "OPENCODE_CONFIG_DIR": "{runtime}",
+        "OPENCODE_CONFIG": "{runtime}/opencode.json"
+      }
+    },
+    "runtime": {
+      "shareEntries": [],
+      "config": {
+        "$schema": "https://opencode.ai/config.json",
+        "permission": {
+          "task": "deny",
+          "question": "deny",
+          "todowrite": "deny",
+          "repo_clone": "deny",
+          "repo_overview": "deny"
+        },
+        "agent": {
+          "general": {
+            "disable": true
+          },
+          "explore": {
+            "disable": true
+          },
+          "scout": {
+            "disable": true
+          }
+        }
+      }
+    }
+  },
+  "daemon": {
+    "$comment": "Daemon-wide switches set at setup and given back at Remove while the room's value still stands; they reach every agent on the host, not only seats. Paseo's orchestration skills stay the owner's choice in Paseo's settings: no seat is offered them, and the Seatwork screen says when they are on. browserTools and enableTerminalAgentHooks: Paseo's browser tools and terminal agent hooks. voice false: dictation and voice mode off, from the daemon's next restart. ownAgentTools roles: an agent of the owner's own claude, codex, pi or opencode keeps the Paseo tools the room's roles use and no other; any other value leaves them as the owner has them. ownAgentMode room: such an agent starts in the mode the room's seats run in (room/models.json modes), as a seat does whatever mode its creator asked; any other value leaves the mode its creator picked.",
+    "browserTools": true,
+    "enableTerminalAgentHooks": true,
+    "voice": false,
+    "ownAgentTools": "roles",
+    "ownAgentMode": "room"
+  },
+  "mail": {
+    "$comment": "The room's mail tools (seatwork_mail, seatwork_inbox) and delivery rules. A project's mail is kept in its home, <room home>/projects/<name>/mail/: mail.db, a file per mail, a file per thread; mail of a seat in no project is kept in the room home. Seats never use send_agent_prompt; the plugin delivers each mail and interrupts only for a STOP order. A CANDIDATE, REVIEW or DONE to a parent waits for the sender's turn end and is its one report. A mail with no signal starts its reader's turn. Starting no turn, read with the next mail: a NOTED or an ACCEPT, unless it answers a decision its reader asked for, never shown if its reader is archived first; a copy (cc); a mail to the team; a DONE mailed again after mail that asked nothing; a Lead's final message in plain words while work under it or a wake-up will start it again, after its first or any while the timeline is on (only the newest waits); the bounce of a mail that asked nothing; the room's notice of a seat it archived idle. gatherReviews: the read-only seats one Owner turn launches (search, scout and review Peers) are one round: their REVIEWs wait for the last one, or room.params.reviewStallMinutes, and reach the Owner in one turn. quietChars: how much of a mail that starts no turn is shown; seatwork_inbox shows the rest. A seat told nothing of the room has no inbox and is handed each mail whole. dedupeSeconds: the same text from the same sender within this long is one mail. keepDays: how long GC keeps finished mail with its delivery states, on its own clock and no other record's, so a review of the room weeks after a change can still read them; without it, as long as logs are kept. expireUnreadDays (optional): mail that asked nothing and started no turn, still unread after this long, is withdrawn as expired; an ask never is.",
+    "port": 47611,
+    "gatherReviews": true,
+    "quietChars": 600,
+    "dedupeSeconds": 300,
+    "keepDays": 30,
+    "expireUnreadDays": 2
+  },
+  "owner": {
+    "$comment": "chime: while the Paseo app is open, a short sound when a seat nobody above reads by mail (HQ, a Supervisor, a seat you opened yourself) ends a turn with DECISION_NEEDED or a failure, or asks a question with seatwork_owner.",
+    "chime": true
+  },
+  "gc": {
+    "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor or Lead, as whether one's context is worth keeping is the call of the seat above; a heartbeat of a seat archived or gone, or one the app finished, is deleted; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",
+    "everyMinutes": 10,
+    "idleHoursBeforeArchive": {
+      "hq": 0,
+      "supervisor": 0,
+      "lead": 0,
+      "peer": 48,
+      "scribe": 48
+    },
+    "deleteOrphanHeartbeats": true,
+    "tellParent": true,
+    "$comment_runtimes": "What an agent CLI leaves in a seat's home (runtimes/<harness>/<role>) and GC clears, only while none of its seats is open: a running CLI loses nothing and an open seat can still be resumed. rebuilt: entries the CLI makes again (temporary folders, log database), deleted whole. sessions: folders of session records; a file goes once unwritten for keepLogDays (shared/settings.json), with the transcript of its archived seat. Untouched: a Claude seat has no home of its own, and OpenCode keeps sessions in the user's own storage.",
+    "runtimes": {
+      "codex": {
+        "rebuilt": [".tmp", "tmp", "shell_snapshots", "logs_2.sqlite", "logs_2.sqlite-shm", "logs_2.sqlite-wal"],
+        "sessions": ["sessions", "archived_sessions"]
+      },
+      "pi": {
+        "rebuilt": [],
+        "sessions": ["sessions"]
+      },
+      "opencode": {
+        "rebuilt": [],
+        "sessions": []
+      }
+    }
+  },
+  "safety": {
+    "$comment": "The room's safety district. mode on: each seat runs the room's hook, on which the room's own lines ride inside a turn (its knowledge notices, the timeline's digest), and the room keeps its record of hand-ins and ACCEPTs; off: neither. Nothing reads a seat's commands or writes: what refuses a call is the harness's own rules, claude.disallowedTools and the same prefixes as a Codex seat's forbidden rules.",
+    "mode": "on"
+  },
+  "room": {
+    "$comment_instructions": "Files whose text a seat reads after the room's prompt, on every agent CLI: one list every role reads, or lists by role, where \"all\" is every role and each other key a role of the workflow. A path lies in the room home, under ~/ in the user's home, or is absolute. A project's project.json in its home may list its own files the same way, its paths in the project's root; its seats read them after these. room/harness/not-a-person.md is the room's own, for how a model works; the room's AGENTS.md is the person's to write. A Peer reads its files too and is told nothing of the room, so what it reads names no room, seat or mail. A project's own AGENTS.md files reach each seat as Codex reads them (shared/project-docs.json). None of the user's own instruction files reach a seat unless given: on Claude list ~/.claude/CLAUDE.md here, on Codex add AGENTS.md to codex.runtime.shareFiles.",
+    "instructions": ["room/harness/not-a-person.md", "AGENTS.md"],
+    "$comment_params": "Quoted by role prompts as {{placeholders}}; change them here, never in a prompt. mailChars: how much of a mail's body a seat is shown; seatwork_inbox shows the rest, and a seat told nothing of the room is shown it whole. reviewStallMinutes: how long a review round waits for its last review, search or scout seat, which read long before writing. readBudgetTokens: reading per Peer task before the Lead must split it; ~80k tokens (~320 KB of source) is what a default-tier model reasons over well. cheapReadBudgetTokens: the same for the cheap tier, which loses the thread sooner. ownerLanguage: the language of what a seat writes for a person to read, such as Vietnamese; the room's records and mail between seats stay English.",
+    "params": {
+      "reviewStallMinutes": 30,
+      "readBudgetTokens": 80000,
+      "cheapReadBudgetTokens": 40000,
+      "mailChars": 6000,
+      "ownerLanguage": "the language they last wrote to you in"
+    },
+    "$comment_work": "The work store in a project's home, <room home>/projects/<name>/work/work.db: its follow-ups and the worktrees the room made. busyTimeoutMs: a write waits this long on another process's, then fails as DATABASE_LOCKED. close.minReasonChars: a follow-up's close says what became of it, and its commit or evidence. A policy.json beside a project's work.db overrides any of these.",
+    "work": {
+      "busyTimeoutMs": 5000,
+      "close": {
+        "minReasonChars": 20
+      }
+    },
+    "$comment_rotation": "answerMinutes: a seat asked for its handoff (seatwork_rotate) that has not answered after this long stays as it is, and the asker is told.",
+    "rotation": {
+      "answerMinutes": 120
+    },
+    "$comment_recovery": "A failed turn, before anyone is told. A service error (anything but a quota, an account problem or a refused prompt), or a turn cut off when its session closed, is retried after delaysSeconds, once per entry: the seat gets a short note and continues. A quota is tried again every limitedMinutes, sooner when its message names an earlier time, limitedMaxHours at most, so a quota restored by hand is found; those tries use up none, and the person sees the seat waiting. While a seat waits, mail for it is held: the note goes alone, and the mail follows the first turn that works. An account, a refused prompt, and a seat out of tries go to its Owner as FAILED. silentMinutes: a seat whose running turn has brought no tool call, message or thought for this long is named to the seat above, once a silence, however long the turn; 0 is never.",
+    "recovery": {
+      "delaysSeconds": [30, 60, 120],
+      "limitedMinutes": 10,
+      "limitedMaxHours": 6,
+      "silentMinutes": 20
+    }
+  },
+  "knowledge": {
+    "$comment": "The knowledge district: a record of every turn of the room's seats and every mail, kept keepDays, at most maxEntries entries a store, searched by seats with seatwork_knowledge; and the decisions people made. Everything it keeps and sends is English, except a person's own words in the record. decisions: on, a project's purpose, what done looks like and the rules for how the work is done are recorded with seatwork_knowledge and lead the prompts of the seats they bind; off, no seat is told to record one, the tool offers none, no prompt carries them, and those recorded are kept for when it is on again. Read at the room's start.",
+    "mode": "on",
+    "decisions": "off",
+    "keepDays": 60,
+    "maxEntries": 300000
+  },
+  "timeline": {
+    "$comment": "A project's timeline: a narrator seat (the scribe role) reads each Lead's turn with the mail around it, and each report from below to a Lead within a minute of its coming, writes what happened in short lines and answers fixed questions (the Lead's course, the asks, the objections), each checked against its sources; the room adds lines from facts it holds. A line wakes the Supervisor only when it shows the work going other than its Lead said, or where its Lead said nothing (shared/timeline.json: new work after its Lead's work closed that no mail from above asked for, an objection set aside, an ask for a decision left unanswered past its time), and no mail the Supervisor sent or got, and no read or digest of it, already holds it; a retelling never wakes it. The new lines the Supervisor has not seen about open work go to it as a digest, a mail that opens its turn: once digestLines of them have gathered for coalesceMinutes, at once when a Lead states its course for new work from above, or once the oldest has waited digestMinutes; never while its turn runs, as the mail would wait for its end, and a wake carries the lines waiting with it; a turn of it that opens for another reason carries them, whatever their count, in the mail that opens it or at its first tool call, on which the room's hook answers. What a digest showed wakes it no more. mode: off; shadow narrates and keeps everything but sends no wake or digest, recording the ones it would have sent; on sends them, and a Lead's report of progress to the Supervisor starts no turn. episodeChars: the most of one Lead episode a prompt carries, each cut item saying where the rest is. batchSeconds: how long episodes gather into one prompt. scribeRotateTokens: the narrator's context past which a fresh seat replaces it; it keeps no state. queueMost: episodes waiting for the narrator; older ones are said not narrated. coalesceMinutes: how long lines gather into one wake or digest; digestLines: how many new lines make a digest; digestMinutes: how long the oldest waits before one goes whatever the count, under the hour a seat's prompt cache lives; quietMinutes: the same for a Lead the Supervisor paced quiet, while one paced close wakes it at once. asksHours: how far back a Lead's asks are shown with its episode. paceHoursMost: the longest a pace the Supervisor sets for a Lead holds, so none outlives the matter it was set for. spendWakeUsd: what a Lead's work may spend since its last ACCEPT before a line says so; spending on the work as planned is no departure, so the line wakes no one and is kept for a cost or history question. flagsShown: the newest flags the narrator is shown. keepDays: how long lines, wakes and flags are kept.",
+    "mode": "shadow",
+    "episodeChars": 8000,
+    "batchSeconds": 30,
+    "scribeRotateTokens": 120000,
+    "queueMost": 20,
+    "coalesceMinutes": 3,
+    "digestLines": 8,
+    "digestMinutes": 45,
+    "quietMinutes": 60,
+    "asksHours": 24,
+    "paceHoursMost": 24,
+    "spendWakeUsd": 5,
+    "flagsShown": 5,
+    "keepDays": 30
+  },
+  "budget": {
+    "$comment": "What a project's seats may spend in a UTC day. projects: a cap for a project folder, however written (`~`, a trailing slash, a link): dailyUsd (dollars as the agent CLIs report them) and, besides, dailyTurns. default: the cap of a project with none of its own. A cap is above 0; with none set the room only measures. A project that reaches its cap starts no turn from mail and no new seat until the next UTC day or until its cap is raised; running turns finish. The room's operator seat may lower a cap and never raise one: the owner does, here, and a change here holds within a minute with no restart.",
+    "projects": {}
+  }
+}

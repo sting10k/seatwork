@@ -1,0 +1,1204 @@
+import { ROOM_HOME, shipSql } from "./support/room";
+import assert from "node:assert/strict";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import type { Message } from "../server/coordination/store";
+import type { TurnEvent } from "../server/host";
+import { Knowledge, type KnowledgePolicy } from "../server/knowledge/index";
+import { KnowledgeRefused } from "../server/knowledge/refused";
+import { withoutMail } from "../server/coordination/envelope";
+import { lintStatement, promptBlock, topicOf } from "../server/knowledge/decisions";
+import { eventOf } from "../server/paseo/timeline";
+import { entriesOf, RECORD_LIMITS, turnRef } from "../server/knowledge/record";
+import { ftsQueries, pack } from "../server/knowledge/search";
+import { KnowledgeStore, type Found, type Source } from "../server/knowledge/store";
+import { SQL_DIR } from "../server/paths";
+import { Sqlite } from "../server/sqlite";
+import { BRIEF } from "./support/timeline";
+import { ROLES, ROOM_ROLE, rolesWhere, traits } from "../shared/workflow";
+import { toolNamesOf, toolsOf } from "../server/room/tool-table";
+import settings from "../shared/settings.json";
+import bounds from "../shared/knowledge.json";
+import { pagesWritten, plansOf } from "./support/plans";
+
+shipSql();
+
+const POLICY: KnowledgePolicy = { mode: "on", decisions: "on", keepDays: 60 };
+/** A role whose prompt carries the room's and its project's decisions, and roles whose prompt carries neither: one aware of the room, one not. */
+const TOLD = rolesWhere((traits) => traits.told?.includes("project") === true)[0];
+const UNAWARE = rolesWhere((traits) => traits.unaware === true && !traits.narrates)[0];
+const BRIEFS = rolesWhere((traits) => traits.briefs === true)[0];
+const WATCHER = rolesWhere((traits) => traits.watches === true)[0];
+let homes = 0;
+
+/** A district over its own folders; `mail` stands in for the mail store a reader keeps its place in. */
+function district(
+  options: {
+    policy?: KnowledgePolicy;
+    mail?: (Message & { to: string[] })[];
+    now?: () => Date;
+    taskOf?: (agent: string) => string;
+    threadsOf?: (agent: string) => string[];
+    roleOf?: (agent: string) => string | undefined;
+    decides?: (agent: string) => readonly ("room" | "project")[];
+  } = {},
+) {
+  const home = join(ROOM_HOME, `knowledge-${(homes += 1)}`);
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(home, { recursive: true });
+  const project = join(home, "project");
+  const lines: string[] = [];
+  const knowledge = new Knowledge({
+    roomDir: join(home, "room"),
+    policy: () => options.policy ?? POLICY,
+    projectOf: (agent) => (agent.startsWith("hq") ? null : project),
+    projects: () => [project],
+    projectsNamed: (word) => (word === project || word === "project" ? [project] : []),
+    mailAfter: (root, id, limit) =>
+      root === project ? (options.mail ?? []).filter((mail) => mail.id > id).slice(0, limit) : [],
+    seen: (reader) => (reader.startsWith("lead") || reader.startsWith("hq") ? null : [reader]),
+    seatNamed: () => null,
+    isRoomSeat: (agent) => agent.startsWith("hq"),
+    roleOf: options.roleOf ?? (() => TOLD),
+    decides:
+      options.decides ?? ((agent) => (agent.startsWith("hq") ? ["room"] : agent.startsWith("sup") ? ["project"] : [])),
+    taskOf: options.taskOf ?? (() => "T-1"),
+    homeOf: (root: string) => root,
+    rootOf: () => project,
+    threadsOf: options.threadsOf ?? (() => []),
+    followupsOpen: () => 0,
+    busyTimeoutMs: 1000,
+    now: options.now,
+    log: (line) => lines.push(line),
+  });
+  return { knowledge, project, lines };
+}
+
+const turn = (
+  agent: string,
+  events: TurnEvent[],
+  extra: { turnId?: string | null; parentId?: string | null } = {},
+) => ({
+  agent,
+  parentId: extra.parentId ?? null,
+  role: "peer",
+  task: "T-1",
+  turnId: extra.turnId === undefined ? `turn-${agent}` : extra.turnId,
+  outcome: "completed",
+  events,
+  startedAt: new Date().toISOString(),
+});
+
+const ask = (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
+  knowledge.recall(agent, args) as Record<string, unknown>;
+
+/** A turn source started at `at`. */
+const sourceAt = (ref: string, at: string, task = "T-1", agent = "peer"): Source => ({
+  kind: "turn",
+  ref,
+  agent,
+  role: "peer",
+  task,
+  startedAt: at,
+  endedAt: at,
+  outcome: "completed",
+  audience: [agent],
+});
+
+/** A mail on T-1 as the mail store hands it to the reader; `extra` overrides any field. */
+const letter = (
+  id: number,
+  subject: string,
+  sender: string,
+  body: string,
+  extra: Partial<Message & { to: string[] }> = {},
+): Message & { to: string[] } => ({
+  id,
+  at: `2026-10-14T0${id}:00:00.000Z`,
+  thread: "T-1",
+  replyTo: null,
+  sender,
+  senderRole: "lead",
+  signal: subject.split(":")[0],
+  subject,
+  body,
+  file: null,
+  files: [],
+  needs: "nothing",
+  why: "",
+  answeredAt: null,
+  answeredBy: null,
+  to: ["peer-a"],
+  ...extra,
+});
+
+/** A record store in a folder of its own. */
+function storeIn(name: string, now?: () => Date): KnowledgeStore {
+  const dir = join(ROOM_HOME, `knowledge-${name}`);
+  rmSync(dir, { recursive: true, force: true });
+  return new KnowledgeStore(dir, 1000, now);
+}
+
+const dbOf = (store: KnowledgeStore) => (store as unknown as { db: DatabaseSync }).db;
+
+/** `count` says for the entries of a source, each "<word> <ordinal>". */
+const says = (count: number, word: string) =>
+  Array.from({ length: count }, (_, ordinal) => ({
+    ordinal,
+    kind: "say" as const,
+    text: `${word} ${ordinal}`,
+    exitCode: null,
+  }));
+
+/** `total` entries of `word` in turns of `per` entries at most, as a turn's record keeps them, the turns an hour apart from `at`, their refs `<ref>-<n>`. */
+function addTurns(
+  store: KnowledgeStore,
+  ref: string,
+  at: string,
+  total: number,
+  word: string,
+  per: number = RECORD_LIMITS.entries,
+): void {
+  for (let n = 0; n * per < total; n += 1)
+    store.add(
+      sourceAt(`${ref}-${n}`, new Date(Date.parse(at) + n * 3_600_000).toISOString()),
+      says(Math.min(per, total - n * per), word),
+    );
+}
+
+/** The pages `work` writes to a store's file, as its write-ahead log counts them: another connection empties the log first. */
+
+test("a turn is kept once as entries: typed words, the start brief, mail taken out, secrets hidden", () => {
+  const events: TurnEvent[] = [
+    { kind: "prompt", text: "Add the login endpoint" },
+    {
+      kind: "prompt",
+      text: '<mail id="4" from="lead" subject="REVIEW: x" needs="nothing" thread="T-1">\nlooks fine\n</mail>\n\nuse pnpm',
+    },
+    { kind: "think", text: "my private reasoning" },
+    {
+      kind: "shell",
+      command: "cat .env",
+      exitCode: 0,
+      output: `STRIPE_SK=sk_live_${["abcdefgh", "ijklmnop1234"].join("")}`,
+      status: "completed",
+    },
+    { kind: "shell", command: "npm test", exitCode: 1, output: "1 failing", status: "completed" },
+    { kind: "tool", name: "Skill", label: "debugging", status: "completed" },
+    { kind: "say", text: "Done; OPENAI_API_KEY=sk-proj-aaaaaaaaaaaaaaaaaaaaaaaa was not needed" },
+  ];
+  const entries = entriesOf(events, true);
+  assert.deepEqual(
+    entries.map((entry) => `${entry.ordinal}:${entry.kind}`),
+    ["0:prompt", "1:owner", "3:shell", "4:shell", "5:tool", "6:say"],
+    "a seat's reasoning is not kept",
+  );
+  assert.equal(entries[1].text, "use pnpm", "mail is read from the mail store, not from the prompt that carried it");
+  assert.match(entries[2].text, /output not kept/);
+  assert.equal(entries[3].exitCode, 1);
+  assert.ok(!entries[5].text.includes("sk-proj-aaaa"));
+  const passed = entriesOf(
+    [
+      {
+        kind: "shell",
+        command: "npm test",
+        exitCode: 0,
+        output: `${"ok ".repeat(500)}all passed`,
+        status: "completed",
+      },
+    ],
+    false,
+  )[0].text;
+  assert.ok(passed.endsWith("all passed") && passed.length <= "$ npm test\n".length + RECORD_LIMITS.passedOutput);
+
+  const { knowledge } = district();
+  knowledge.turnStarted("peer-a");
+  assert.equal(knowledge.turnEnded(turn("peer-a", events, { parentId: "lead" })), true);
+  assert.equal(knowledge.turnEnded(turn("peer-a", events, { parentId: "lead" })), false, "kept once");
+  assert.equal(turnRef("peer-a", null, events, "t1"), turnRef("peer-a", null, [...events], "t1"));
+  assert.notEqual(
+    turnRef("peer-a", null, events, "t1"),
+    turnRef("peer-a", null, events, "t2"),
+    "a repeat is a new turn",
+  );
+  const kinds = ask(knowledge, "peer-a", { do: "search", q: "login endpoint" }).hits as { kind: string }[];
+  assert.deepEqual(
+    kinds.map((hit) => hit.kind),
+    ["prompt"],
+    "the first prompt of a seat another seat opened is that seat's brief",
+  );
+
+  const long = Array.from({ length: RECORD_LIMITS.entries + 40 }, (_, i): TurnEvent =>
+    i === 70 ? { kind: "prompt", text: "stop and use yarn" } : { kind: "say", text: `step ${i}` },
+  );
+  const kept = entriesOf(long, false);
+  assert.equal(kept.length, RECORD_LIMITS.entries + 1);
+  assert.deepEqual(
+    [kept[0].ordinal, kept.at(-1)!.ordinal],
+    [0, RECORD_LIMITS.entries + 39],
+    "head and end, a gap between",
+  );
+  assert.ok(
+    kept.some((entry) => entry.kind === "owner" && entry.ordinal === 70),
+    "a person's words are never cut",
+  );
+  knowledge.close();
+});
+
+test("search reads words in any form, finds more with other phrasings, and keeps accented words apart", () => {
+  const { knowledge } = district();
+  knowledge.turnEnded(
+    turn("peer-b", [
+      { kind: "say", text: "The tests failed on the login form" },
+      { kind: "say", text: "Switched the session store to Redis" },
+      { kind: "prompt", text: "đừng mock DB" },
+      { kind: "prompt", text: "dùng pnpm" },
+    ]),
+  );
+  const hits = (args: Record<string, unknown>) =>
+    (ask(knowledge, "peer-b", { do: "search", ...args }).hits as { address: string; text: string }[]).map(
+      (hit) => hit.address,
+    );
+  assert.deepEqual(hits({ q: "test fails" }), ["turn:peer-b:turn-peer-b#0"], "porter reads tests and test as one word");
+  assert.deepEqual(hits({ q: "cache backend" }), []);
+  assert.deepEqual(hits({ q: "cache backend", also: ["Redis session"] }), ["turn:peer-b:turn-peer-b#1"]);
+  assert.deepEqual(hits({ q: "dùng" }), ["turn:peer-b:turn-peer-b#3"], "đừng (don't) is not dùng (use)");
+  assert.deepEqual(hits({ q: "login", kinds: ["owner"] }), []);
+  const understood = ask(knowledge, "peer-b", { do: "search", q: "login redis" }).understood as { matched: string }[];
+  assert.deepEqual(
+    understood.map((one) => one.matched),
+    ["any"],
+    "no entry has both words: any of them is tried",
+  );
+  assert.throws(() => knowledge.recall("peer-b", { do: "search", q: "x", kinds: ["poem"] }), KnowledgeRefused);
+  assert.throws(() => knowledge.recall("peer-b", { do: "nothing" }), KnowledgeRefused);
+  assert.throws(() => ask(knowledge, "peer-b", { do: "search", q: "login", since: "yesterday" }), /`since` is/);
+  knowledge.close();
+});
+
+test("view and expand read by address; an address whose turn is past its days says expired", () => {
+  let now = new Date("2026-10-01T00:00:00Z");
+  const { knowledge } = district({ now: () => now });
+  knowledge.turnStarted("peer-c");
+  knowledge.turnEnded(
+    turn(
+      "peer-c",
+      Array.from({ length: 12 }, (_, i): TurnEvent => ({ kind: "say", text: `line ${i}` })),
+    ),
+  );
+  const view = ask(knowledge, "peer-c", { do: "view", address: "turn:peer-c:turn-peer-c#4" });
+  assert.deepEqual(
+    (view.entries as { text: string }[]).map((entry) => entry.text),
+    ["line 4"],
+  );
+  const around = ask(knowledge, "peer-c", { do: "expand", address: "turn:peer-c:turn-peer-c#4", around: 2 });
+  assert.deepEqual(
+    (around.entries as { text: string }[]).map((entry) => entry.text),
+    ["line 2", "line 3", "line 4", "line 5", "line 6"],
+  );
+  assert.throws(() => knowledge.recall("peer-c", { do: "view", address: "nowhere" }), KnowledgeRefused);
+
+  now = new Date("2026-12-15T00:00:00Z");
+  assert.equal(knowledge.expire(), 12);
+  assert.deepEqual(ask(knowledge, "peer-c", { do: "view", address: "turn:peer-c:turn-peer-c#4" }), {
+    address: "turn:peer-c:turn-peer-c#4",
+    expired: true,
+    entries: [],
+  });
+  knowledge.close();
+});
+
+test("a pack is chosen by a fixed formula into its budget, read in order, failures marked and repeats counted", () => {
+  const at = (day: number) => `2026-10-0${day}T00:00:00.000Z`;
+  const found = (
+    id: number,
+    day: number,
+    kind: Found["kind"],
+    text: string,
+    exitCode: number | null = null,
+  ): Found => ({
+    id,
+    kind,
+    ordinal: id,
+    text,
+    exitCode,
+    source: {
+      kind: "turn",
+      ref: `s:${day}`,
+      agent: "peer",
+      role: "peer",
+      task: "T-1",
+      startedAt: at(day),
+      outcome: "completed",
+      audience: ["peer"],
+    },
+  });
+  const pool = [
+    found(1, 1, "read", "src/a.ts"),
+    found(2, 1, "owner", "use pnpm"),
+    found(3, 2, "shell", "$ npm test\n1 failing", 1),
+    found(4, 3, "say", "fixed"),
+    found(5, 3, "say", "fixed"),
+    found(6, 3, "change", "y".repeat(500)),
+  ];
+  const packed = pack("T-1", pool, 60);
+  assert.deepEqual(
+    packed.items.map((item) => `${item.address} ${item.trust}`),
+    ["turn:s:1#1 turn", "turn:s:1#2 turn", "turn:s:2#3 failed command", "turn:s:3#4 turn"],
+  );
+  assert.deepEqual(packed.left, { budget: 1, repeated: 1 });
+  assert.ok(packed.used <= 60);
+  assert.deepEqual(pack("T-1", pool, 60), packed, "the same pool packs the same way");
+});
+
+test("a mail the reader never kept, as a quiet one replaced before it was read, says so; one past its days says expired", () => {
+  let now = new Date("2026-10-14T05:00:00Z");
+  const box = [1, 3, 4].map((id) => letter(id, `TURN ENDED: part ${id}`, "peer-e", `part ${id} built`));
+  const { knowledge } = district({ mail: box, now: () => now });
+  assert.equal(knowledge.readMail(), 3);
+  assert.deepEqual(ask(knowledge, "lead-1", { do: "view", address: "mail:2#0" }), {
+    address: "mail:2#0",
+    kept: "never",
+    entries: [],
+  });
+  now = new Date("2026-12-13T02:00:00Z");
+  knowledge.expire();
+  assert.deepEqual(ask(knowledge, "lead-1", { do: "view", address: "mail:1#0" }), {
+    address: "mail:1#0",
+    expired: true,
+    entries: [],
+  });
+  knowledge.close();
+});
+
+test("mail is read once from where the reader stopped, each mail kept for its sender and readers, secrets hidden", () => {
+  const to = ["peer-d"];
+  const box = [
+    letter(
+      1,
+      "REJECT: the login form",
+      "lead-1",
+      "The form posts the password in clear; token=Zx9Qw8Er7Ty6Ui5Op4 leaked",
+      { to },
+    ),
+    letter(2, "ROTATION FAILED: peer-d was archived before its handoff", "room", "Nothing was started for it", {
+      senderRole: "system",
+      to,
+    }),
+  ];
+  const { knowledge, project } = district({ mail: box });
+  assert.equal(knowledge.readMail(), 2);
+  assert.equal(knowledge.readMail(), 0, "nothing is read twice");
+  box.push(letter(3, "ACCEPT: the login form", "lead-1", "Good", { to }));
+  assert.equal(knowledge.readMail(), 1);
+  const hits = ask(knowledge, "peer-d", { do: "search", q: "login form", kinds: ["mail"] }).hits as { text: string }[];
+  assert.equal(hits.length, 2);
+  assert.ok(!JSON.stringify(hits).includes("Zx9Qw8Er7Ty6Ui5Op4"));
+  const kept = dbOf(knowledge.storeOf(project)).prepare("SELECT ref, audience FROM sources ORDER BY ref").all() as {
+    ref: string;
+    audience: string;
+  }[];
+  assert.deepEqual(
+    kept.map((row) => `${row.ref}:${row.audience}`),
+    ["1:lead-1,peer-d", "2:room,peer-d", "3:lead-1,peer-d"],
+  );
+  knowledge.close();
+});
+
+test("old entries go in slices with their sources, the full-text index follows, and freed pages go back", () => {
+  const store = storeIn("expire");
+  addTurns(store, "old", "2026-01-01T00:00:00.000Z", 4500, "old word");
+  store.add(sourceAt("new", "2026-10-01T00:00:00.000Z"), says(1, "new word"));
+  const cut = new Date("2026-06-01T00:00:00Z");
+  assert.equal(store.expire(cut), 4500);
+  const db = dbOf(store);
+  const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+  assert.equal(count("SELECT count(*) AS n FROM entries"), 1);
+  assert.equal(count("SELECT count(*) AS n FROM sources"), 1);
+  assert.equal(count("SELECT count(*) AS n FROM entries_fts WHERE entries_fts MATCH 'old'"), 0);
+  db.exec("INSERT INTO entries_fts (entries_fts, rank) VALUES ('integrity-check', 1)");
+  assert.equal(
+    (db.prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count,
+    0,
+    "freed pages go back",
+  );
+  store.close();
+});
+
+test("a seat reads what it and the seats under it saw: a reviewer does not read the turns it reviews", () => {
+  const { knowledge } = district({
+    mail: [
+      letter(1, "REVIEW: the cache layer", "lead-1", "Read the cache layer with fresh eyes", {
+        needs: "reply",
+        to: ["lens-1"],
+      }),
+    ],
+  });
+  knowledge.turnEnded(turn("peer-g", [{ kind: "say", text: "The cache layer keeps stale entries on purpose" }]));
+  knowledge.readMail();
+  const hits = (reader: string) =>
+    (ask(knowledge, reader, { do: "search", q: "cache layer" }).hits as { kind: string }[]).map((hit) => hit.kind);
+  assert.deepEqual(hits("lead-1").sort(), ["mail", "say"], "the lead reads the turn under it and the mail it sent");
+  assert.deepEqual(hits("lens-1"), ["mail"], "the reviewer reads the mail sent to it, not the turn it reviews");
+  assert.throws(
+    () => knowledge.recall("lens-1", { do: "view", address: "turn:peer-g:turn-peer-g#0" }),
+    /not yours to read/,
+  );
+  knowledge.close();
+});
+
+test("past its entry cap a store gives up its oldest entries first, and no more than it is over", () => {
+  const store = storeIn("cap");
+  addTurns(store, "older", "2026-10-01T00:00:00.000Z", 4500, "w", 150);
+  store.add(sourceAt("newer", "2026-10-03T00:00:00.000Z"), says(1, "kept"));
+  const longAgo = new Date("2026-01-01T00:00:00Z");
+  assert.equal(store.expire(longAgo, 3000), 1501);
+  const db = dbOf(store);
+  const oldest = db
+    .prepare(
+      `SELECT s.ref, min(e.ordinal) AS n FROM entries e JOIN sources s ON s.id = e.source_id
+         GROUP BY s.id ORDER BY s.started_at LIMIT 1`,
+    )
+    .get() as { ref: string; n: number };
+  assert.deepEqual({ ...oldest }, { ref: "older-10", n: 1 }, "the oldest went first: ten turns whole, then one entry");
+  assert.equal((db.prepare("SELECT count(*) AS n FROM entries").get() as { n: number }).n, 3000, "no more than over");
+  assert.equal(store.slice("turn", "newer", 0, 0)[0].text, "kept 0");
+  store.close();
+});
+
+/** A `decide` call of a rule, or the call and kind `args` name. */
+const decide = async (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
+  (await knowledge.act(agent, { do: "decide", kind: bounds.decide.ruleKind, ...args })) as Record<string, unknown>;
+
+/** A project's decision the Supervisor `sup-<name>` records. */
+const supSays = (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
+  decide(knowledge, agent, { scope: "project", ...args });
+
+test("a seat records the decisions of the scopes its role records only, and of its own project only", async () => {
+  const { knowledge } = district();
+  const rule = { topic: "logs", statement: "Keep every log for a week." };
+  for (const [agent, scope, why] of [
+    ["hq-o", { scope: "project", project: "project" }, /not a project's/],
+    ["sup-o", { scope: "room" }, /not the room's/],
+    ["sup-o", { scope: "project", project: "other" }, /your own project, project/],
+  ] as const)
+    await assert.rejects(
+      () => decide(knowledge, agent, { ...rule, ...scope }),
+      why,
+      `${agent} ${JSON.stringify(scope)}`,
+    );
+  assert.equal((await decide(knowledge, "sup-o", { ...rule, scope: "project" })).state, "active");
+  knowledge.close();
+});
+
+test("a seat of a role that records no decisions is told so at decide and withdraw and pointed to `list`, which shows it those in force for it", async () => {
+  const recorder = rolesWhere((traits) => traits.decides?.includes("project") === true && !traits.home)[0];
+  const recordsNone = ROLES.filter(
+    (role) => !traits(role).decides?.length && toolNamesOf(role).includes("seatwork_knowledge"),
+  );
+  assert.ok(recordsNone.length > 0, "no role is given the knowledge tool and records no decisions");
+  for (const role of recordsNone) {
+    const roleOf = (agent: string) => (agent === "recorder" ? recorder : role);
+    const { knowledge } = district({ roleOf, decides: (agent) => traits(roleOf(agent)).decides ?? [] });
+    await decide(knowledge, "recorder", { scope: "project", topic: "logs", statement: "Keep every log for a week." });
+    for (const action of ["decide", "withdraw"])
+      await assert.rejects(
+        async () =>
+          knowledge.act("seat", {
+            do: action,
+            scope: "project",
+            topic: "logs",
+            statement: "Keep every log for a day.",
+            reason: "Logs fill the disk.",
+          }),
+        (error: Error) => error instanceof KnowledgeRefused && error.message.includes("`list`"),
+        `${role} ${action}`,
+      );
+    const listed = (ask(knowledge, "seat", { do: "list" }).inForce as string[]).join("\n");
+    if (traits(role).told?.includes("project")) assert.match(listed, /Keep every log for a week/, role);
+    knowledge.close();
+  }
+});
+
+test("a seat whose tools offered decisions before they were turned off is refused decide, withdraw and list in one plain fact, and what it recorded is kept for when they are on", async () => {
+  const policy: KnowledgePolicy = { ...POLICY };
+  const { knowledge, project } = district({ policy });
+  await decide(knowledge, "sup-x", { topic: "logs", statement: "Keep every log for a week." });
+  policy.decisions = "off";
+  for (const args of [
+    { do: "decide", kind: bounds.decide.ruleKind, topic: "logs", statement: "Keep every log for a day." },
+    { do: "withdraw", kind: bounds.decide.ruleKind, topic: "logs" },
+    { do: "list" },
+  ])
+    await assert.rejects(
+      async () => knowledge.act("sup-x", args),
+      (error: Error) => error instanceof KnowledgeRefused && /decisions are off in this room/.test(error.message),
+      String(args.do),
+    );
+  assert.equal(knowledge.promptFor(project, "supervisor"), null);
+  policy.decisions = "on";
+  assert.match((ask(knowledge, "sup-x", { do: "list" }).inForce as string[]).join("\n"), /Keep every log for a week/);
+  knowledge.close();
+});
+
+test("the app is shown a folder's decisions: its project's and the room's in force, and how many ended, those too when asked", async () => {
+  const { knowledge, project } = district();
+  await decide(knowledge, "hq-d", { scope: "room", topic: "push", statement: "Push through a pull request only." });
+  await decide(knowledge, "hq-d", { scope: "room", topic: "push", statement: "Nothing is pushed without my word." });
+  await decide(knowledge, "sup-d", { scope: "project", topic: "tables", statement: "Tables are out of scope for v1." });
+
+  const shown = knowledge.decisionsAt(join(project, "src"), false);
+  assert.equal(shown.project, project);
+  assert.deepEqual(shown.inForce.map((one) => [one.scopeKey, one.topic, one.version]).sort(), [
+    [`project:${project}`, "tables", 1],
+    ["room", "push", 2],
+  ]);
+  assert.deepEqual(
+    [shown.ended, shown.endedList.length],
+    [1, 0],
+    "the ended ones are counted, and listed only when asked",
+  );
+  const asked = knowledge.decisionsAt(project, true);
+  assert.deepEqual(
+    asked.endedList.map((one) => [one.topic, one.version, one.state]),
+    [["push", 1, "superseded"]],
+  );
+  knowledge.close();
+});
+
+test("a closed decision is kept as long as the record, then goes; one in force stays", async () => {
+  let now = new Date("2026-10-15T00:00:00.000Z");
+  const { knowledge } = district({ now: () => now });
+  const record = (args: Record<string, unknown>) =>
+    decide(knowledge, "hq-r", { scope: "room", topic: "package manager", ...args });
+  await record({ statement: "Use pnpm for every install." });
+  await record({ topic: "line width", statement: "Wrap code at 120 columns." });
+  await record({ do: "withdraw", topic: "line width", reason: "The owner dropped the rule." });
+  now = new Date("2026-10-16T00:00:00.000Z");
+  await record({ statement: "Use bun for every install." });
+  const rows = () => rowsOf(knowledge, null, "SELECT topic, state FROM decisions ORDER BY id");
+  now = new Date(Date.parse("2026-10-15T00:00:00.000Z") + (POLICY.keepDays + 1) * 86_400_000);
+  knowledge.expire();
+  assert.deepEqual(
+    rows(),
+    [
+      { topic: "package-manager", state: "superseded" },
+      { topic: "package-manager", state: "active" },
+    ],
+    "what closed on the first day went with the record's days, what closed later stayed",
+  );
+  now = new Date(Date.parse("2026-10-16T00:00:00.000Z") + (POLICY.keepDays + 1) * 86_400_000);
+  knowledge.expire();
+  assert.deepEqual(rows(), [{ topic: "package-manager", state: "active" }], "the one in force stays");
+  knowledge.close();
+});
+
+test("seatwork_knowledge tells a seat the most characters a decision's statement, a withdrawal's reason and a topic take, the bound the room holds them to (the real project: a Supervisor learned it from a refusal)", async () => {
+  const { properties } = toolsOf(TOLD, true).find((tool) => tool.name === "seatwork_knowledge")!.inputSchema as {
+    properties: Record<string, { description: string }>;
+  };
+  const most = (field: string) => {
+    const said = /(\d+) characters at most/.exec(properties[field].description)?.[1];
+    assert.ok(said, `${field}: ${properties[field].description}`);
+    return Number(said);
+  };
+  const words = (length: number) => `Keep ${"x".repeat(length - "Keep ".length)}`;
+  const { knowledge } = district();
+  const statement = most("statement");
+  await assert.rejects(
+    () => decide(knowledge, "hq-b", { scope: "room", topic: "logs", statement: words(statement + 1) }),
+    /statement: it is over/,
+  );
+  assert.equal(
+    (await decide(knowledge, "hq-b", { scope: "room", topic: "logs", statement: words(statement) })).state,
+    "active",
+  );
+  const reason = most("reason");
+  const withdraw = (why: string) =>
+    decide(knowledge, "hq-b", { do: "withdraw", scope: "room", topic: "logs", reason: why });
+  await assert.rejects(() => withdraw(words(reason + 1)), /reason: it is over/);
+  assert.equal((await withdraw(words(reason))).state, "withdrawn");
+  const topic = most("topic");
+  assert.equal(topicOf("a".repeat(topic + 1)), "a".repeat(topic));
+  knowledge.close();
+});
+
+test("a decision is one line with no secret, in the words the deciding seat chose, read by no keyword; the prompt's block holds to its characters", () => {
+  assert.equal(topicOf("  Package Manager! "), "package-manager");
+  assert.equal(topicOf("đ"), null);
+  for (const decided of [
+    "Use pnpm for every install.",
+    "Keep the error text `Không tìm thấy` as it is.",
+    "Skip the e2e tests on CI until the vendor sandbox is back.",
+    "dùng pnpm cho mọi lần cài",
+  ])
+    assert.equal(lintStatement(decided), null, decided);
+  for (const [statement, why] of [
+    ["Use the key sk-proj-aaaaaaaaaaaaaaaaaaaaaaaa for staging.", /holds a secret/],
+  ] as const)
+    assert.match(String(lintStatement(statement)), why, statement);
+  const many = Array.from({ length: 200 }, (_, i) => ({
+    id: i,
+    scopeKey: "room",
+    topic: `topic-${i}`,
+    statement: `A decision about thing number ${i} that the room keeps.`,
+    version: 1,
+    createdAt: "2026-10-14T00:00:00.000Z",
+  })) as never[];
+  const block = promptBlock(many.slice(0, 1), many.slice(1))!;
+  assert.ok(block.length <= settings.decisionsChars, `${block.length} characters`);
+  assert.match(block, /Also in force, by topic: [^\n]*\.\n\d+ more: seatwork_knowledge do=list\.$/);
+  const tool = JSON.parse(readFileSync(join(__dirname, "..", "shared", "tools.json"), "utf8")).tools.seatwork_knowledge;
+  assert.ok(JSON.stringify(tool).length <= 4000, "every seat reads the tool's text at every step");
+});
+
+test("a room's decision is read by HQ and a Supervisor, never a Lead or a Peer; a project's by the Lead too, and a Peer works from its Lead's brief (win215 F9, live240 F2)", async () => {
+  const { knowledge, project } = district({
+    roleOf: (agent) =>
+      agent.startsWith("peer")
+        ? UNAWARE
+        : agent.startsWith("lead")
+          ? BRIEFS
+          : agent.startsWith("hq")
+            ? ROOM_ROLE
+            : WATCHER,
+  });
+  await decide(knowledge, "hq-w4", {
+    scope: "room",
+    topic: "supervisor reports",
+    statement:
+      "Paseo notifies HQ only when a Supervisor's first turn ends; its later reports go straight to the Owner.",
+  });
+  await supSays(knowledge, "sup-w4", { topic: "license", statement: "Keep the MIT license on every file." });
+  const prompts = {
+    peer: knowledge.promptFor(project, UNAWARE),
+    lead: String(knowledge.promptFor(project, BRIEFS)),
+    sup: String(knowledge.promptFor(project, WATCHER)),
+    hq: String(knowledge.promptFor(project, ROOM_ROLE)),
+  };
+  assert.equal(prompts.peer, null, "a Peer read a decision beside its brief");
+  assert.match(prompts.lead, /MIT/);
+  assert.doesNotMatch(prompts.lead, /Supervisor/, "a Lead's prompt held the room's decision");
+  assert.match(prompts.sup, /Supervisor[\s\S]*MIT|MIT[\s\S]*Supervisor/);
+  assert.match(prompts.hq, /Supervisor/);
+  const read = (ask(knowledge, "lead-w4", { do: "list" }).inForce as string[]).join("\n");
+  assert.match(read, /license/);
+  assert.doesNotMatch(read, /Supervisor/, "a Lead's read held the room's decisions");
+  assert.match(
+    (ask(knowledge, "sup-w4", { do: "list" }).inForce as string[]).join("\n"),
+    /Supervisor[\s\S]*MIT|MIT[\s\S]*Supervisor/,
+  );
+  knowledge.close();
+});
+
+test("a store that cannot open costs the room's hook, a new seat and the mail nothing", () => {
+  const { knowledge, lines } = district();
+  const roomDir = (knowledge as unknown as { deps: { roomDir: string } }).deps.roomDir;
+  mkdirSync(join(roomDir, ".."), { recursive: true });
+  writeFileSync(roomDir, "not a folder");
+  assert.equal(knowledge.noticesFor("peer-n2"), null);
+  assert.equal(knowledge.promptFor(join(roomDir, "..", "project"), TOLD), null);
+  assert.equal(knowledge.appendix("peer-n2"), null);
+  assert.ok(
+    lines.some((line) => /knowledge: /.test(line)),
+    "the failure is said",
+  );
+  knowledge.close();
+});
+
+test("a reader is given what it may read before any limit is taken", () => {
+  const { knowledge } = district();
+  for (let i = 0; i < 60; i += 1)
+    knowledge.turnEnded(turn(`peer-other${i}`, [{ kind: "say", text: `the migration ${i} ran` }]));
+  knowledge.turnEnded(turn("peer-me", [{ kind: "say", text: "my migration ran too" }]));
+  assert.deepEqual(
+    (ask(knowledge, "peer-me", { do: "search", q: "migration" }).hits as { agent: string }[]).map((hit) => hit.agent),
+    ["peer-me"],
+  );
+  knowledge.close();
+});
+
+test("a prompt typed in the app is a person's words on any seat, a Peer's too; the room's mail never is, and a prompt with no mark is read as before", () => {
+  const events: TurnEvent[] = [
+    { kind: "prompt", text: "Outcome: parse hours" },
+    { kind: "prompt", text: "rounding\n\nRound the hours down.", from: "room" },
+    { kind: "prompt", text: "Also keep the minutes.", from: "person" },
+    { kind: "prompt", text: "rounding\n\nKeep the seconds." },
+  ];
+  assert.deepEqual(
+    entriesOf(events, true, true).map((entry) => entry.kind),
+    ["prompt", "mail", "owner", "mail"],
+  );
+  assert.deepEqual(
+    entriesOf(events, true).map((entry) => entry.kind),
+    ["prompt", "mail", "owner", "owner"],
+  );
+});
+
+test("the room's own notes in a prompt are never read as a person's words; a policy out of range turns the district off", () => {
+  const prompt = "<knowledge>\n[knowledge] Your brief stands, kept at turn:lead:t1#0.\n</knowledge>\n\nplease ship it";
+  assert.equal(withoutMail(prompt), "please ship it");
+  assert.deepEqual(
+    entriesOf(
+      [{ kind: "prompt", text: "<knowledge>\n[knowledge] The mail threads you are in, newest first:\n</knowledge>" }],
+      false,
+    ),
+    [],
+  );
+  const { knowledge, lines } = district({ policy: { ...POLICY, keepDays: 0 } });
+  assert.throws(() => knowledge.recall("peer-v7", { do: "search", q: "x" }), /off in this room's policy/);
+  assert.ok(lines.some((line) => /knowledge\.keepDays is out of range/.test(line)));
+  knowledge.close();
+});
+
+test("the district is silent when the policy turns it off", () => {
+  const { knowledge } = district({ policy: { ...POLICY, mode: "off" } });
+  assert.equal(knowledge.turnEnded(turn("peer-e", [{ kind: "say", text: "hello" }])), false);
+  assert.equal(knowledge.readMail(), 0);
+  assert.throws(() => knowledge.recall("peer-e", { do: "search", q: "hello" }), /off in this room's policy/);
+});
+
+const rowsOf = (knowledge: Knowledge, root: string | null, sql: string) =>
+  dbOf(knowledge.storeOf(root))
+    .prepare(sql)
+    .all()
+    .map((row) => ({ ...row }));
+
+test("a store from when a decision waited for its turn's end and could carry an end date keeps in force what was, and nothing that waited or had an end date", async () => {
+  const { knowledge, project } = district();
+  const roomDir = (knowledge as unknown as { deps: { roomDir: string } }).deps.roomDir;
+  mkdirSync(roomDir, { recursive: true });
+  const layout = join(ROOM_HOME, "knowledge-layout-14");
+  rmSync(layout, { recursive: true, force: true });
+  mkdirSync(layout, { recursive: true });
+  for (const name of readdirSync(join(SQL_DIR, "knowledge")).filter((one) => Number(/^V(\d+)__/.exec(one)?.[1]) <= 14))
+    cpSync(join(SQL_DIR, "knowledge", name), join(layout, name));
+  new Sqlite(join(roomDir, "knowledge.db"), { busyTimeoutMs: 1000, scripts: layout, name: "the old store" }).close();
+  const old = new DatabaseSync(join(roomDir, "knowledge.db"));
+  const scope = `project:${project}`;
+  const ahead = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const row = old.prepare(
+    `INSERT INTO decisions (id, action, scope_key, topic, statement, version, base_version, state, recorded_by, valid_from,
+       valid_until, supersedes, reason, created_at, closed_at) VALUES (?, 'decide', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+  );
+  const at = "2026-11-01T00:00:00.000Z";
+  row.run(1, "room", "push", "Push through a pull request only.", 1, 0, "active", "hq-1", at, null, null, at, null);
+  row.run(2, scope, "tables", "Tables are out of scope.", 1, 0, "superseded", "sup-1", at, null, null, at, at);
+  row.run(3, scope, "tables", "Tables are in scope for v2.", 2, 1, "active", "sup-1", at, null, 2, at, null);
+  row.run(4, scope, "node", "The CLI runs on Node 20 and later.", 0, 0, "pending", "sup-1", at, null, null, at, null);
+  row.run(
+    5,
+    scope,
+    "freeze",
+    "Freeze the public API until the release.",
+    1,
+    0,
+    "active",
+    "sup-1",
+    at,
+    ahead,
+    null,
+    at,
+    null,
+  );
+  row.run(
+    6,
+    `${scope}:T-1`,
+    "retries",
+    "Retry each call three times.",
+    1,
+    0,
+    "active",
+    "lead-1",
+    at,
+    ahead,
+    null,
+    at,
+    null,
+  );
+  old.close();
+
+  assert.deepEqual((ask(knowledge, "sup-1", { do: "list" }).inForce as string[]).sort(), [
+    "- [project] tables: Tables are in scope for v2. (since 2026-11-01; v2)",
+    "- [room] push: Push through a pull request only. (since 2026-11-01; v1)",
+  ]);
+  assert.deepEqual(
+    rowsOf(
+      knowledge,
+      null,
+      "SELECT id FROM decisions WHERE state NOT IN ('superseded', 'dropped', 'expired') ORDER BY id",
+    ),
+    [{ id: 1 }, { id: 3 }],
+  );
+  assert.equal(
+    (await supSays(knowledge, "sup-1", { topic: "node", statement: "The CLI runs on Node 22." })).version,
+    1,
+  );
+  assert.equal((await supSays(knowledge, "sup-1", { topic: "freeze", statement: "Freeze the CLI flags." })).version, 1);
+  knowledge.close();
+});
+
+test("a query asks for the words that tell notes apart, and only words when every word is common", () => {
+  assert.deepEqual(ftsQueries("Use the Postgres driver for the store, the Postgres one"), {
+    all: '"Postgres" "driver" "store" "one"',
+    any: '"Postgres" OR "driver" OR "store" OR "one"',
+  });
+  assert.deepEqual(ftsQueries("use the one"), { all: '"one"', any: '"one"' });
+  assert.deepEqual(ftsQueries("to be or not"), { all: '"to" "be" "or" "not"', any: '"to" OR "be" OR "or" OR "not"' });
+});
+
+test("a search is kept with every hit it ranked, and what the seat reads in its next calls is kept beside it", () => {
+  const { knowledge, project } = district();
+  knowledge.turnEnded(
+    turn("peer-s", [
+      { kind: "say", text: "The database is locked when two orders save at once." },
+      { kind: "say", text: "The database lock is gone after busy_timeout." },
+    ]),
+  );
+  const found = ask(knowledge, "peer-s", { do: "search", q: "database locked", also: ["database lock"], limit: 1 });
+  assert.equal((found.hits as unknown[]).length, 1, "the seat is shown its limit");
+  for (const args of [
+    { do: "view", address: "turn:peer-s:turn-peer-s#1" },
+    { do: "list" },
+    { do: "list" },
+    { do: "view", address: "turn:peer-s:turn-peer-s#0" },
+  ])
+    ask(knowledge, "peer-s", args);
+  const [search] = rowsOf(knowledge, project, "SELECT seat, task, phrases, matched, hits, shown FROM searches");
+  const hits = JSON.parse(String(search.hits)) as string[];
+  assert.deepEqual(
+    { ...search, hits: [...hits].sort() },
+    {
+      seat: "peer-s",
+      task: "T-1",
+      phrases: '["database locked","database lock"]',
+      matched: '["all","all"]',
+      hits: ["turn:peer-s:turn-peer-s#0", "turn:peer-s:turn-peer-s#1"],
+      shown: 1,
+    },
+    "every ranked hit is kept, not only those shown",
+  );
+  assert.deepEqual(
+    rowsOf(knowledge, project, "SELECT address, rank, how FROM search_opens"),
+    [{ address: "turn:peer-s:turn-peer-s#1", rank: hits.indexOf("turn:peer-s:turn-peer-s#1"), how: "view" }],
+    "a read three calls after the search is no longer counted for it",
+  );
+  knowledge.close();
+});
+
+test("searches go when their days are past, and what was opened goes with its search", () => {
+  const { knowledge, project } = district();
+  const store = knowledge.storeOf(project);
+  const id = store.logSearch({
+    seat: "s",
+    task: "T",
+    phrases: ["a"],
+    matched: ["all"],
+    hits: ["turn:s:t#0"],
+    shown: 1,
+  });
+  store.opened(id, "turn:s:t#0", 0, "view");
+  store.tally("seat-compacted");
+  assert.equal(store.expireMeasures(new Date(0)), 0, "what is within its days stays");
+  assert.equal(store.expireMeasures(new Date(Date.now() + 2 * 86_400_000)), 1, "a search past its days goes");
+  assert.deepEqual(rowsOf(knowledge, project, "SELECT count(*) AS n FROM search_opens"), [{ n: 0 }]);
+  assert.deepEqual(store.tallies("2000-01-01"), {}, "and the day counts with them");
+  store.opened(id, "turn:s:t#1", null, "view");
+  assert.deepEqual(
+    rowsOf(knowledge, project, "SELECT count(*) AS n FROM search_opens"),
+    [{ n: 0 }],
+    "nothing opens a search that is gone",
+  );
+  knowledge.close();
+});
+
+test("every statement the knowledge store runs uses an index", async () => {
+  const { knowledge, project } = district({
+    policy: POLICY,
+    mail: [letter(1, "REJECT: x", "lead-1", "y", { to: ["peer-f"] }), letter(2, "ACCEPT: T-1", "lead-1", "Done.")],
+  });
+  knowledge.turnEnded(turn("peer-f", [{ kind: "say", text: "the login works" }], { parentId: "lead" }));
+  knowledge.readMail();
+  for (const args of [
+    { do: "search", q: "login", task: "T-1", agent: "peer-f", kinds: ["say"], since: "2026-01-01" },
+    { do: "view", address: "turn:peer-f:turn-peer-f#0" },
+    { do: "expand", address: "turn:peer-f:turn-peer-f#0" },
+    { do: "pack", task: "T-1" },
+  ])
+    knowledge.recall("peer-f", args);
+  await decide(knowledge, "hq-9", { scope: "room", topic: "push", statement: "Push through a pull request only." });
+  await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store." });
+  await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store, one file a project." });
+  await supSays(knowledge, "sup-9", { do: "withdraw", topic: "db", reason: "The store goes soon." });
+  await supSays(knowledge, "sup-9", { topic: "runner", statement: "Run the tests with vitest." });
+  knowledge.decisionsAt(project, true);
+  ask(knowledge, "sup-9", { do: "list" });
+  knowledge.promptFor(project, TOLD);
+  knowledge.tick();
+  knowledge.expire();
+  knowledge.forget("sup-9");
+  const room = knowledge.storeOf(null);
+  const store = knowledge.storeOf(project);
+  store.expire(new Date());
+  knowledge.turnEnded(turn("peer-8", [{ kind: "prompt", text: "Fix the session refresh" }], { parentId: "lead-9" }));
+  knowledge.turnEnded(turn("peer-8", [eventOf({ type: "compaction", status: "completed" })!], { turnId: "c1" }));
+  store.expireMeasures(new Date());
+  const roomScans = plansOf(room).filter(({ plan }) =>
+    /\bSCAN (decisions|tallies|sources|entries|searches|search_opens|d|up)\b(?! USING)/.test(plan),
+  );
+  assert.deepEqual(roomScans, []);
+  const scans = plansOf(store).filter(({ plan }) =>
+    /\bSCAN (sources|entries|cursors|searches|search_opens|[se])\b(?! USING)/.test(plan),
+  );
+  assert.deepEqual(scans, []);
+  const planned = [...plansOf(room), ...plansOf(store)].map(({ plan }) => plan).join(" | ");
+  const indexes = rowsOf(
+    knowledge,
+    project,
+    // the timeline's tables share the file; the timeline's own test reads its indexes
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'timeline_%'",
+  );
+  assert.deepEqual(
+    indexes.filter(({ name }) => !planned.includes(String(name))),
+    [],
+    "every index serves a statement",
+  );
+  for (const [one, table] of [
+    [store, "searches"],
+    [store, "search_opens"],
+  ] as const)
+    assert.ok(
+      plansOf(one).some(({ sql }) => sql.includes(`${table} `)),
+      `${table} is read in this test`,
+    );
+  knowledge.close();
+});
+
+test("a prompt the app cut inside the room's mail keeps none of it as a person's words", () => {
+  const mail = `<mail id="9" from="lead" subject="REVIEW: x" needs="nothing" thread="T-1">\n${"Use yarn. ".repeat(50)}\n</mail>`;
+  for (const cut of [mail.length - 20, 3]) assert.equal(withoutMail(mail.slice(0, cut)), "");
+  assert.equal(withoutMail(`${mail}\n\nuse pnpm\n\n${mail.slice(0, 40)}`), "use pnpm");
+  assert.deepEqual(entriesOf([{ kind: "prompt", text: mail.slice(0, 300) }], false), []);
+});
+
+test("one scope holds a hundred decisions in force at most", async () => {
+  const { knowledge } = district();
+  const step = (i: number) => ({ scope: "room", topic: `step ${i}`, statement: `Run step number ${i} first.` });
+  for (let n = 0; n < 100; n += 1) await decide(knowledge, "hq-cap", step(n));
+  await assert.rejects(() => decide(knowledge, "hq-cap", step(100)), /100 decisions are in force for the room/);
+  await decide(knowledge, "hq-cap", { ...step(5), statement: "Run step number 5 last." });
+  knowledge.close();
+});
+
+test("a search that matches more than it ranks says it read the newest; a pack keeps a task's brief", () => {
+  const { knowledge, project } = district();
+  const store = knowledge.storeOf(project);
+  store.add(sourceAt("peer-w:t0", "2026-10-01T00:00:00.000Z", "T-1", "peer-w"), [
+    { ordinal: 0, kind: "prompt", text: "Brief: build the duration parser", exitCode: null },
+    { ordinal: 1, kind: "say", text: "the zulu case is rare", exitCode: null },
+  ]);
+  store.add(sourceAt("peer-w:t1", "2026-10-02T00:00:00.000Z", "T-1", "peer-w"), says(20_001, "alpha step"));
+  const common = ask(knowledge, "peer-w", { do: "search", q: "alpha" });
+  assert.deepEqual((common.understood as { newest?: boolean }[])[0].newest, true);
+  assert.match(String(common.note), /only the newest were read/);
+  const rare = ask(knowledge, "peer-w", { do: "search", q: "zulu" });
+  assert.equal((rare.hits as unknown[]).length, 1, "a rarer word is found however old");
+  assert.equal(rare.note, undefined);
+  assert.ok(
+    store.ofTask("T-1", 2000).some((entry) => entry.kind === "prompt"),
+    "the brief is in the pool however many entries came after it",
+  );
+  knowledge.close();
+});
+
+test("an entry cut from a long turn reads as gone, not as another seat's", () => {
+  const { knowledge } = district();
+  const long = Array.from({ length: RECORD_LIMITS.entries + 40 }, (_, i): TurnEvent => ({
+    kind: "say",
+    text: `step ${i}`,
+  }));
+  knowledge.turnEnded(turn("peer-x", long));
+  assert.deepEqual(ask(knowledge, "peer-x", { do: "view", address: "turn:peer-x:turn-peer-x#70" }).expired, true);
+  assert.throws(
+    () => ask(knowledge, "peer-y", { do: "view", address: "turn:peer-x:turn-peer-x#0" }),
+    /not yours to read/,
+  );
+  knowledge.close();
+});
+
+test("a pass takes at most forty thousand old entries, then leaves the rest for the next one", () => {
+  const store = storeIn("pass");
+  addTurns(store, "old", "2026-01-01T00:00:00.000Z", 41_000, "word");
+  const db = dbOf(store);
+  const cut = new Date("2026-06-01T00:00:00Z");
+  assert.equal(store.expire(cut), 40_000);
+  assert.equal(store.expire(cut), 1000);
+  assert.equal(store.expire(cut), 0);
+  assert.equal((db.prepare("SELECT count(*) AS n FROM sources").get() as { n: number }).n, 0);
+  store.close();
+});
+
+test("a search phrase and an address a seat sends are held to a size in the answer and the log", () => {
+  const { knowledge, project } = district();
+  knowledge.turnEnded(turn("peer-z", [{ kind: "say", text: "the cache layer keeps stale entries" }]));
+  const found = ask(knowledge, "peer-z", { do: "search", q: `cache ${"layer ".repeat(5000)}` });
+  const phrase = (found.understood as { phrase: string }[])[0].phrase;
+  assert.ok(phrase.length <= 4000 && phrase.startsWith("cache layer"), "the answer echoes what is read");
+  const [search] = rowsOf(knowledge, project, "SELECT phrases FROM searches");
+  assert.ok(String(search.phrases).length < 4100, "and the log keeps no more");
+  ask(knowledge, "peer-z", { do: "view", address: `turn:${"x".repeat(10_000)}#0` });
+  assert.deepEqual(rowsOf(knowledge, project, "SELECT address FROM search_opens"), [], "an address too long is no hit");
+  knowledge.close();
+});
+
+test("a seat that replaces another is told where the old seat's record is read; with no turn kept, a seat told nothing of the room, or the district off, it is told nothing", async () => {
+  const { knowledge } = district({ taskOf: () => "T-1" });
+  assert.equal(knowledge.forSuccessor("lead-old"), null, "no turn kept");
+  knowledge.turnEnded({
+    ...turn("lead-old", [{ kind: "prompt", text: BRIEF }], { turnId: "o1", parentId: "sup-1" }),
+    role: "lead",
+  });
+  const text = knowledge.forSuccessor("lead-old")!.join("\n");
+  assert.match(text, /^## The old seat's record/);
+  assert.match(text, /seatwork_knowledge do=pack task=T-1/);
+  assert.match(text, /do=search agent=lead-old/);
+  assert.match(text, /brief is at turn:lead-old:o1#0/);
+  assert.equal(knowledge.forSuccessor("lead-old", true), null, "a seat with no tool to read the record");
+  knowledge.close();
+
+  const off = district({ policy: { mode: "off", keepDays: 60 } });
+  assert.equal(off.knowledge.forSuccessor("lead-old"), null);
+  off.knowledge.close();
+});
+
+/** A district with a project decision in force and a seat that started on a brief, ready to be compacted. */
+async function compactable() {
+  const made = district({
+    threadsOf: (agent) =>
+      agent === "peer-c" ? ['- T-1: 2 mails, the last #4 "REVIEW: checkout" from your Lead.'] : [],
+  });
+  const { knowledge, project } = made;
+  await decide(knowledge, "sup-1", {
+    scope: "project",
+    project: "project",
+    topic: "package manager",
+    statement: "Use pnpm for every install.",
+  });
+  assert.match(knowledge.promptFor(project, TOLD)!, /Use pnpm/);
+  knowledge.turnEnded(turn("peer-c", [{ kind: "prompt", text: BRIEF }], { parentId: "lead-c", turnId: "c1" }));
+  return made;
+}
+
+const compactionTurn = (knowledge: Knowledge, id: string) =>
+  knowledge.turnEnded(
+    turn(
+      "peer-c",
+      [{ kind: "say", text: "Still on the checkout." }, eventOf({ type: "compaction", status: "completed" })!],
+      {
+        turnId: id,
+      },
+    ),
+  );
+
+const TOLD_AGAIN = [
+  "[knowledge] Your brief stands, kept at turn:peer-c:c1#0: seatwork_knowledge do=view reads it.",
+  "[knowledge] The mail threads you are in, newest first:",
+  '- T-1: 2 mails, the last #4 "REVIEW: checkout" from your Lead.',
+].join("\n");
+
+test("a seat is told its brief and its threads again after every compaction, the second and third as the first, and never the decisions its prompt holds", async () => {
+  const { knowledge } = await compactable();
+  const told: string[] = [];
+  for (const [round, id] of ["c2", "c3", "c4"].entries()) {
+    assert.equal(knowledge.noticesFor("peer-c"), null, `nothing to tell before compaction ${round + 1}`);
+    compactionTurn(knowledge, id);
+    const again = knowledge.noticesFor("peer-c")!;
+    told.push(again.text);
+    again.told();
+  }
+  assert.equal(told[0], TOLD_AGAIN);
+  assert.deepEqual(told.slice(1), [told[0], told[0]]);
+  assert.equal(knowledge.noticesFor("peer-c"), null);
+  assert.equal(knowledge.storeOf(null).tallies("2000-01-01")["seat-compacted"], 3);
+  knowledge.close();
+});
+
+test("a compaction while a notice is on its way: that notice proves nothing about the new context, so everything is told again", async () => {
+  const { knowledge } = await compactable();
+  compactionTurn(knowledge, "c2");
+  const onItsWay = knowledge.noticesFor("peer-c")!;
+  compactionTurn(knowledge, "c3");
+  onItsWay.told();
+  const again = knowledge.noticesFor("peer-c")!;
+  assert.ok(again, "a notice made before a compaction marked the seat told after it");
+  assert.equal(again.text, onItsWay.text);
+  again.told();
+  assert.equal(knowledge.noticesFor("peer-c"), null);
+  knowledge.close();
+});
+
+test("a notice that arrives after a compaction does not stop the next one from being made, and one made after it is marked told as usual", async () => {
+  const { knowledge } = await compactable();
+  compactionTurn(knowledge, "c2");
+  const first = knowledge.noticesFor("peer-c")!;
+  compactionTurn(knowledge, "c3");
+  // the compaction frees the seat to be told: the notice on its way is not waited for
+  const second = knowledge.noticesFor("peer-c")!;
+  assert.equal(second.text, first.text);
+  first.told();
+  assert.equal(knowledge.noticesFor("peer-c"), null, "the second notice is still on its way");
+  second.told();
+  assert.equal(knowledge.noticesFor("peer-c"), null);
+  knowledge.close();
+});
+
+/** Says of the given sizes in characters, each opening with its place. */
+const longTurn = (sizes: readonly number[]) =>
+  sizes.map((size, i): TurnEvent => ({ kind: "say", text: `#${i} `.padEnd(size, "x") }));
+
+test("view and expand hold one answer to a size, leaving out the entries farthest from the address and saying which", () => {
+  const { knowledge } = district();
+  knowledge.turnStarted("peer-w");
+  knowledge.turnEnded(turn("peer-w", longTurn(Array(41).fill(1000))));
+  const address = "turn:peer-w:turn-peer-w#20";
+  const answer = ask(knowledge, "peer-w", { do: "expand", address, around: 20 }) as {
+    entries: { address: string; text: string }[];
+    cut?: { entries: number; note: string };
+  };
+  const ordinals = answer.entries.map((entry) => Number(entry.address.split("#")[1]));
+  assert.deepEqual(
+    ordinals,
+    Array.from({ length: 30 }, (_, i) => i + 5),
+    "the window nearest the address that fits, in order",
+  );
+  assert.ok(answer.entries.reduce((sum, entry) => sum + entry.text.length, 0) <= 30_000);
+  assert.equal(answer.cut?.entries, 11);
+  assert.match(answer.cut!.note, /5 before it \(#0 to #4\) and 6 after it \(#35 to #40\)/);
+  assert.match(answer.cut!.note, /30000 characters/);
+  assert.match(answer.cut!.note, /do=view[^.]*address[^.]*do=expand[^.]*smaller `around`/);
+
+  const small = ask(knowledge, "peer-w", { do: "expand", address, around: 10 });
+  assert.equal((small.entries as unknown[]).length, 21);
+  assert.equal("cut" in small, false);
+  knowledge.close();
+});
+
+test("an entry that alone is past the size is still answered whole when it is the one asked for", () => {
+  const { knowledge } = district();
+  knowledge.turnStarted("peer-w");
+  knowledge.turnEnded(turn("peer-w", longTurn([20_000, 45_000, 20_000])));
+  const answer = ask(knowledge, "peer-w", { do: "expand", address: "turn:peer-w:turn-peer-w#1", around: 1 }) as {
+    entries: { address: string; text: string }[];
+    cut?: { entries: number; note: string };
+  };
+  assert.deepEqual(
+    answer.entries.map((entry) => entry.address),
+    ["turn:peer-w:turn-peer-w#1"],
+  );
+  assert.equal(answer.entries[0].text.length, 45_000);
+  assert.equal(answer.cut?.entries, 2);
+  assert.match(answer.cut!.note, /1 before it \(#0\) and 1 after it \(#2\)/);
+  knowledge.close();
+});

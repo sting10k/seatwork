@@ -1,0 +1,766 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { Message } from "../coordination/store";
+import type { TurnEvent } from "../host";
+import { redact } from "../redact";
+import { addressOf, ENTRY_KINDS, entriesOf, parseAddress, turnRef, type EntryKind } from "./record";
+import { DecisionBook } from "./decisions";
+import { KnowledgeRefused } from "./refused";
+import { isoTime } from "./lint";
+import { ftsQueries, fuse, pack, QUERY_CHARS } from "./search";
+import { KnowledgeStore, type Decision, type Filters, type Found, type Source } from "./store";
+import { PROJECT_FILES } from "../paths";
+import { ROLES, shownAs, toldOf, unaware } from "../../shared/workflow";
+import mailConfig from "../../shared/mail.json";
+import bounds from "../../shared/knowledge.json";
+
+/** The Knowledge district: the room's record of turns and mail for seats to search, and its decisions for seats to read. */
+
+/** The policy's knowledge section: `mode`, and the record's `keepDays` and `maxEntries`. */
+export interface KnowledgePolicy {
+  mode: "on" | "off";
+  /** Whether decisions are recorded and carried in prompts; off where left out. */
+  decisions?: "on" | "off";
+  keepDays: number;
+  maxEntries?: number;
+}
+
+/** What the district takes from the room: its seats, projects, mail and tasks. */
+interface KnowledgeDeps {
+  roomDir: string;
+  policy(): KnowledgePolicy | undefined;
+  projectOf(agentId: string): string | null;
+  projects(): string[];
+  projectsNamed(word: string): string[];
+  mailAfter(root: string | null, id: number, limit: number): (Message & { to: string[] })[];
+  seen(reader: string): readonly string[] | null;
+  seatNamed(word: string): SeatWord;
+  isRoomSeat(agentId: string): boolean;
+  roleOf(agentId: string): string | undefined;
+  decides(agentId: string): readonly ("room" | "project")[];
+  taskOf(agentId: string): string;
+  rootOf(cwd: string): string | null;
+  homeOf(root: string): string | null;
+  threadsOf(agentId: string): string[];
+  followupsOpen(agentId: string): number;
+  busyTimeoutMs: number;
+  now?: () => Date;
+  log(line: string): void;
+}
+
+/** A seat's turn as it ends: whose, how it ended, what it did, and when the app says it began (ISO). */
+interface EndedTurn {
+  agent: string;
+  parentId: string | null;
+  role: string;
+  task: string;
+  turnId: string | null;
+  outcome: string;
+  events: readonly TurnEvent[];
+  startedAt: string;
+}
+
+const MAIL = { batch: 500, batches: 5, chars: 20_000 } as const;
+const SEARCH = {
+  pool: 50,
+  limit: bounds.search.hits,
+  most: bounds.search.hitsMost,
+  phrases: bounds.search.also,
+} as const;
+const AROUND = { default: bounds.expand.around, most: bounds.expand.aroundMost } as const;
+const ANSWER_CHARS = 30_000;
+const PACK = { default: bounds.pack.chars, most: bounds.pack.charsMost, pool: 2000 } as const;
+const MAX_ENTRIES = 300_000;
+const NOTES_HELD = 5;
+const FOLLOWED_CALLS = 3;
+const ADDRESS_CHARS = 500;
+const TELLING_MS = 30_000;
+const DECISIONS_SHOWN = 100;
+
+const DECISIONS_OFF = "decisions are off in this room";
+const DECISIONS_NOW = "The decisions in force now, in place of any you were given before:";
+const DECISIONS_NONE = "No decisions are in force now: any you were given before no longer stand.";
+const OWNER_WORDS = new Set<string>(mailConfig.owner);
+
+/** Whose an entry is, as a seat of role `reader` knows it: a seat of its Owner's role as `owner`, one above that role by its id alone, else by its id and role. */
+function whose(found: Found, reader: string): { agent: string; role?: string } {
+  const as = shownAs(found.source.role, reader);
+  if (as === "owner") return { agent: "owner" };
+  return as === "unnamed" ? { agent: found.source.agent } : { agent: found.source.agent, role: found.source.role };
+}
+
+/** A found entry as a seat of role `reader` reads it: where it is, when, whose, and the words. */
+function shown(found: Found, text: string, reader: string) {
+  return {
+    address: addressOf(found.source.kind, found.source.ref, found.ordinal),
+    kind: found.kind,
+    at: found.source.startedAt,
+    ...whose(found, reader),
+    task: found.source.task,
+    ...(found.exitCode !== null ? { exitCode: found.exitCode } : {}),
+    text,
+  };
+}
+
+/** Why an address holds nothing: a mail the reader has not reached yet, one newer than the oldest mail kept that was never kept (a mail replaced before it was read), or what is past the store's days or size. */
+function absence(
+  store: KnowledgeStore | null,
+  at: { kind: string; ref: string },
+): { kept: string } | { expired: true } {
+  const id = Number(at.ref);
+  if (at.kind !== "mail" || !store || !Number.isInteger(id)) return { expired: true };
+  if (id > store.cursor("mail")) return { kept: "not yet" };
+  const oldest = store.oldestMail();
+  return oldest !== null && id > oldest ? { kept: "never" } : { expired: true };
+}
+
+/** The entries of one source nearest `ordinal` that fit `chars` together, in order; the nearest stays whatever its size. */
+function nearest(entries: readonly Found[], ordinal: number, chars: number): { kept: Found[]; left: Found[] } {
+  const away = (found: Found) => Math.abs(found.ordinal - ordinal);
+  const byDistance = [...entries].sort((a, b) => away(a) - away(b) || a.ordinal - b.ordinal);
+  let used = 0;
+  let count = 0;
+  while (count < byDistance.length && (count === 0 || used + byDistance[count].text.length <= chars)) {
+    used += byDistance[count].text.length;
+    count += 1;
+  }
+  const inOrder = (a: Found, b: Found) => a.ordinal - b.ordinal;
+  return { kept: byDistance.slice(0, count).sort(inOrder), left: byDistance.slice(count).sort(inOrder) };
+}
+
+/** What a seat is told about entries left out of a view: how many, where they were, and how to read them. */
+function cutNote(left: readonly Found[], ordinal: number, address: string): string {
+  const side = (found: readonly Found[], word: string) =>
+    found.length === 0
+      ? []
+      : [`${found.length} ${word} it (#${found[0].ordinal}${found.length > 1 ? ` to #${found.at(-1)!.ordinal}` : ""})`];
+  const spans = [
+    ...side(
+      left.filter((found) => found.ordinal < ordinal),
+      "before",
+    ),
+    ...side(
+      left.filter((found) => found.ordinal > ordinal),
+      "after",
+    ),
+  ];
+  return `To hold the answer to ${ANSWER_CHARS} characters, the entries farthest from ${address} were left out: ${spans.join(" and ")}. do=view with the address of one reads it alone; do=expand with a smaller \`around\` reads fewer.`;
+}
+
+/** The first number of the policy the district could not run with, by its name; null when all are in range. */
+function outOfRange(policy: KnowledgePolicy): string | null {
+  const whole = (value: unknown, least: number, most: number) =>
+    Number.isInteger(value) && (value as number) >= least && (value as number) <= most;
+  if (!whole(policy.keepDays, 1, 3650)) return "keepDays";
+  if (policy.maxEntries !== undefined && !whole(policy.maxEntries, 1000, 100_000_000)) return "maxEntries";
+  return null;
+}
+
+/** A whole number a seat gave, held to `most`; `fallback` when it gave none. */
+const bounded = (value: unknown, fallback: number, most: number): number => {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, most) : fallback;
+};
+
+/** The seat a word names among the room's, its whole id; or why it names none to take; null where it names no seat the room holds, as the record keeps seats the room let go. */
+export type SeatWord = { seat: string } | { refused: string } | null;
+
+/** The seats a search names by `agent`, as a seat of role `reader` reads them: its Owner's word, the roles it shows as `owner`, if any; else the seat `named` reads it as, or the word as given where it names none the room holds. */
+function whoseAsked(
+  agent: string,
+  reader: string,
+  named: (word: string) => SeatWord,
+): Pick<Filters, "agent" | "roles"> {
+  const owners = OWNER_WORDS.has(agent.trim().toLowerCase())
+    ? ROLES.filter((role) => shownAs(role, reader) === "owner")
+    : [];
+  if (owners.length) return { roles: owners };
+  const seat = named(agent);
+  if (seat && "refused" in seat) throw new KnowledgeRefused(`search: \`agent\`: ${seat.refused}`);
+  return { agent: seat?.seat ?? agent.trim() };
+}
+
+/** What a seat of role `reader` asked in a search, checked: its phrasings, what narrows them, and how many hits it wants. */
+function searchAsked(
+  args: Record<string, unknown>,
+  seen: readonly string[] | null,
+  reader: string,
+  named: (word: string) => SeatWord,
+): { phrases: string[]; filters: Filters; limit: number } {
+  const phrases = [args.q, ...(Array.isArray(args.also) ? args.also.slice(0, SEARCH.phrases) : [])]
+    .map((one) =>
+      String(one ?? "")
+        .slice(0, QUERY_CHARS)
+        .normalize("NFC")
+        .trim(),
+    )
+    .filter(Boolean);
+  if (phrases.length === 0) throw new KnowledgeRefused("search: give the words to look for in `q`");
+  const kinds = (Array.isArray(args.kinds) ? args.kinds : args.kind ? [args.kind] : []).map(String);
+  const unknown = kinds.find((kind) => !ENTRY_KINDS.includes(kind as EntryKind));
+  if (unknown) throw new KnowledgeRefused(`search: no entry kind ${unknown}; kinds are ${ENTRY_KINDS.join(", ")}`);
+  const since = typeof args.since === "string" && args.since ? isoTime(args.since) : undefined;
+  if (since === null)
+    throw new KnowledgeRefused("search: `since` is an ISO date like 2026-10-01, or a time with its zone");
+  const filters: Filters = {
+    seen,
+    ...(typeof args.task === "string" && args.task ? { task: args.task } : {}),
+    ...(typeof args.agent === "string" && args.agent ? whoseAsked(args.agent, reader, named) : {}),
+    ...(kinds.length ? { kinds: kinds as EntryKind[] } : {}),
+    ...(since ? { since: since.toISOString() } : {}),
+  };
+  return { phrases, filters, limit: bounded(args.limit, SEARCH.limit, SEARCH.most) };
+}
+
+/** What the room does as the decisions change: it hears of each `decide` or `withdraw` that took effect, by the seat that made it, and of each seat's compaction, and says what block of the decisions in force a seat is owed where a turn of it opens (`opening`: the text that opens it; else the turn under way, if it began after the change), null for none in force, with the call that marks it told; null when it is owed none. */
+export interface DecisionsFollow {
+  decided(agent: string): void;
+  compacted(agent: string): void;
+  owed(agent: string, opening: boolean): { block: string | null; told(): void } | null;
+}
+
+/** A line another district tells a seat where a turn of it opens (`opening`: in the text that opens it; else at a call inside its turn), marked as that district's own, with the call that marks it told; null for none. */
+export type OpeningLine = (agent: string, opening: boolean) => { line: string; told(): void } | null;
+
+/** The district: turns and mail kept as a record seats search, decisions kept for the prompts and lists of the seats they bind. */
+export class Knowledge {
+  private readonly stores = new Map<string, KnowledgeStore>();
+  private closed = false;
+  private readonly started = new Map<string, string>();
+  private readonly briefedSeats = new Set<string>();
+  private refused: string | null = null;
+  private readonly notes = new Map<string, { key: string; line: string }[]>();
+  private readonly telling = new Map<string, { at: number; lost: boolean }>();
+  private readonly searched = new Map<string, { store: KnowledgeStore; id: number; hits: string[]; left: number }>();
+  private readonly decisions: DecisionBook;
+  follow: DecisionsFollow = { decided: () => {}, compacted: () => {}, owed: () => null };
+  alsoTells: OpeningLine = () => null;
+
+  constructor(private readonly deps: KnowledgeDeps) {
+    this.decisions = new DecisionBook({
+      book: () => this.storeOf(null),
+      isRoomSeat: deps.isRoomSeat,
+      told: (agent) => toldOf(deps.roleOf(agent)),
+      decides: deps.decides,
+      projectOf: deps.projectOf,
+      projects: deps.projects,
+      projectsNamed: deps.projectsNamed,
+      rootOf: deps.rootOf,
+      now: () => this.now(),
+    });
+  }
+
+  /** Runs `work`; a failure is logged under `what` and gives undefined. */
+  private attempt<T>(what: string, work: () => T): T | undefined {
+    try {
+      return work();
+    } catch (error) {
+      this.deps.log(`knowledge: ${what}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /** Whether the district runs: the policy turns it on and its numbers are in range. */
+  get on(): boolean {
+    const policy = this.deps.policy();
+    if (policy?.mode !== "on") return false;
+    const bad = outOfRange(policy);
+    if (bad && bad !== this.refused) this.deps.log(`knowledge: off, the policy's knowledge.${bad} is out of range`);
+    this.refused = bad;
+    return bad === null;
+  }
+
+  /** Whether the room's decisions are on: the district runs and its policy turns them on. */
+  get decisionsOn(): boolean {
+    return this.on && this.deps.policy()?.decisions === "on";
+  }
+
+  private now(): Date {
+    return this.deps.now?.() ?? new Date();
+  }
+
+  /** The folder of a project's store, in its home; the room's for `null` or a project with no home. */
+  private dirOf(root: string | null): string {
+    const home = root ? this.deps.homeOf(root) : null;
+    return home ? join(home, PROJECT_FILES.knowledge) : this.deps.roomDir;
+  }
+
+  /** The store of a project, or of the room's own seats for `null`, made on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
+  storeOf(root: string | null): KnowledgeStore {
+    if (this.closed) throw new Error("knowledge: the district is closed: the room stopped");
+    const dir = this.dirOf(root);
+    let store = this.stores.get(dir);
+    if (!store) this.stores.set(dir, (store = new KnowledgeStore(dir, this.deps.busyTimeoutMs, () => this.now())));
+    return store;
+  }
+
+  /** The store of a project or of the room when it exists: reading never makes one, nor reopens one once closed. */
+  private existing(root: string | null): KnowledgeStore | null {
+    if (this.closed) return null;
+    const dir = this.dirOf(root);
+    return this.stores.has(dir) || existsSync(join(dir, "knowledge.db")) ? this.storeOf(root) : null;
+  }
+
+  /** The decisions the app shows for a folder: its project's and the room's in force, how many ended, and those too when asked. */
+  decisionsAt(
+    folder: string,
+    ended: boolean,
+  ): { project: string | null; inForce: Decision[]; ended: number; endedList: Decision[] } {
+    const project = this.deps.rootOf(folder);
+    const scopes = project ? [`project:${project}`, "room"] : ["room"];
+    const book = this.decisionsOn ? this.existing(null) : null;
+    if (!book) return { project, inForce: [], ended: 0, endedList: [] };
+    return {
+      project,
+      inForce: book.activeIn(scopes, DECISIONS_SHOWN),
+      ended: book.countEnded(scopes),
+      endedList: ended ? book.endedIn(scopes, DECISIONS_SHOWN) : [],
+    };
+  }
+
+  /** A turn began: its start time is the time of the words that opened it. */
+  turnStarted(agent: string): void {
+    if (this.on) this.started.set(agent, this.now().toISOString());
+  }
+
+  /** The room started this seat with a brief of its own: its first prompt is not a person's words. */
+  briefed(agent: string): void {
+    if (this.on) this.briefedSeats.add(agent);
+  }
+
+  /** Keeps an ended turn once; a turn that cannot be kept is logged and passed over; `kept` is told where a kept turn is and when it began and ended. */
+  turnEnded(turn: EndedTurn, kept?: (ref: string, startedAt: string, endedAt: string) => void): boolean {
+    const startedAt = this.started.get(turn.agent) ?? turn.startedAt;
+    this.started.delete(turn.agent);
+    const roomBriefed = this.briefedSeats.delete(turn.agent);
+    if (!this.on) return false;
+    const ref = turnRef(turn.agent, turn.turnId, turn.events, startedAt);
+    try {
+      const store = this.storeOf(this.deps.projectOf(turn.agent));
+      // a seat opened by another seat starts with that seat's brief, whatever the room remembers after a restart
+      const briefed = roomBriefed || (turn.parentId !== null && !store.hasTurnOf(turn.agent));
+      const entries = entriesOf(turn.events, briefed, unaware(turn.role));
+      const endedAt = this.now().toISOString();
+      const source: Source = {
+        kind: "turn",
+        ref,
+        agent: turn.agent,
+        role: turn.role,
+        task: turn.task,
+        startedAt,
+        endedAt,
+        outcome: turn.outcome,
+        audience: [turn.agent],
+      };
+      const added = store.add(source, entries);
+      if (added) kept?.(ref, startedAt, endedAt);
+      else this.deps.log(`knowledge: the turn ${ref} was kept before; this end of it is not kept again`);
+      return added;
+    } catch (error) {
+      this.deps.log(`knowledge: the turn ${ref} was not kept: ${(error as Error).message}`);
+      return false;
+    } finally {
+      if (turn.events.some((event) => event.kind === "compaction")) this.compacted(turn.agent);
+    }
+  }
+
+  /** A seat's context was compacted, as its timeline or its reported context size shows: where its brief is kept, the mail threads it is in and its project's open follow-ups are told it again, and the room hears of it, as a seat whose prompt holds other decisions than those in force is laid the one in force while its context is small. */
+  compacted(agent: string): void {
+    if (!this.on) return;
+    if (this.decisionsOn)
+      this.attempt(`the compaction of ${agent} was not followed`, () => this.follow.compacted(agent));
+    this.attempt(`${agent} is not told again after its compaction`, () => {
+      this.existing(null)?.tally("seat-compacted");
+      // a notice on its way may have reached the seat before the compaction, so it says nothing of the new context
+      const flight = this.telling.get(agent);
+      if (flight) flight.lost = true;
+      this.retell(agent, this.existing(this.deps.projectOf(agent)));
+    });
+  }
+
+  /** What the seat that takes `agent`'s place is told of the old seat's record, none for `plain` one that has no tool to read it; null when there is none. */
+  forSuccessor(agent: string, plain = false): string[] | null {
+    if (!this.on || plain) return null;
+    const lines = this.attempt(`nothing could be kept for the successor of ${agent}`, () => this.recordPointer(agent));
+    return lines?.length ? lines : null;
+  }
+
+  /** Where the turns of a seat and the evidence of its task are read; none when the record holds no turn of it. */
+  private recordPointer(agent: string): string[] {
+    const store = this.existing(this.deps.projectOf(agent));
+    if (!store?.hasTurnOf(agent)) return [];
+    const brief = store.briefOf(agent);
+    return [
+      "## The old seat's record",
+      `Its turns and the mail it was in are kept in the room's record: seatwork_knowledge do=pack task=${this.deps.taskOf(agent)} packs the evidence of the task, and do=search agent=${agent} q=<words> searches the old seat's own turns${brief ? `; its brief is at ${brief}, read with do=view` : ""}.`,
+    ];
+  }
+
+  /** The block of decisions a seat of `role` starting in `cwd` is given in its system prompt: those of the scopes its role is told; null when there is none. */
+  promptFor(cwd: string, role: string | undefined): string | null {
+    return this.inForceFor(cwd, role) ?? null;
+  }
+
+  /** The block of decisions in force for a seat of `role` in `cwd`, null for none or while decisions are off; undefined where the store cannot be read now. */
+  inForceFor(cwd: string, role: string | undefined): string | null | undefined {
+    if (!this.decisionsOn) return null;
+    return this.attempt("the decisions in force were not read", () => this.decisions.promptFor(cwd, toldOf(role)));
+  }
+
+  /** What a seat should be told now, and the call that marks it told; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */
+  noticesFor(agent: string, opening = false): { text: string; told(): void } | null {
+    if (!this.on || unaware(this.deps.roleOf(agent))) return null;
+    const now = this.now().getTime();
+    const flight = this.telling.get(agent);
+    if (flight && !flight.lost && now - flight.at < TELLING_MS) return null;
+    try {
+      const notes = [...(this.notes.get(agent) ?? [])];
+      const owed = this.decisionsOn ? this.follow.owed(agent, opening) : null;
+      const also = this.alsoTells(agent, opening);
+      if (notes.length === 0 && !owed && !also) return null;
+      const lines = notes.map((note) => note.line);
+      if (owed) lines.push(owed.block ? `${DECISIONS_NOW}\n${owed.block}` : DECISIONS_NONE);
+      const sent = { at: now, lost: false };
+      this.telling.set(agent, sent);
+      return {
+        text: [...lines.map((line) => `[knowledge] ${line}`), ...(also ? [also.line] : [])].join("\n"),
+        told: () => {
+          if (this.telling.get(agent) === sent) this.telling.delete(agent);
+          // a compaction came while it was on its way: what it held may be gone, so nothing is marked told
+          if (sent.lost) return;
+          if (owed) this.attempt(`the decisions told to ${agent} were not marked`, () => owed.told());
+          also?.told();
+          this.attempt(`what ${agent} was told was not marked`, () => {
+            // only what this notice held is told: a note made while it was on its way waits for the next
+            const left = (this.notes.get(agent) ?? []).filter((note) => !notes.includes(note));
+            if (left.length) this.notes.set(agent, left);
+            else this.notes.delete(agent);
+          });
+        },
+      };
+    } catch (error) {
+      this.telling.delete(agent);
+      this.deps.log(`knowledge: nothing could be told to ${agent}: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /** After a compaction, where the seat's brief is kept, the mail threads it is in and how many follow-ups its project holds open wait to be told, once. */
+  private retell(agent: string, store: KnowledgeStore | null): void {
+    const brief = store?.briefOf(agent);
+    if (brief)
+      this.tell(agent, "compacted:brief", `Your brief stands, kept at ${brief}: seatwork_knowledge do=view reads it.`);
+    const threads = this.deps.threadsOf(agent);
+    if (threads.length)
+      this.tell(agent, "compacted:threads", ["The mail threads you are in, newest first:", ...threads].join("\n"));
+    const open = this.deps.followupsOpen(agent);
+    if (open > 0)
+      this.tell(
+        agent,
+        "compacted:followups",
+        `Your project holds ${open} open follow-up${open === 1 ? "" : "s"}: seatwork_followups do=list lists them.`,
+      );
+  }
+
+  /** A line that waits for a seat's next notice; one with the same key is waiting already, so it waits once. */
+  private tell(agent: string, key: string, line: string): void {
+    const notes = this.notes.get(agent) ?? [];
+    if (notes.some((note) => note.key === key)) return;
+    notes.push({ key, line });
+    // a seat that is never told keeps its newest notes, not every one
+    this.notes.set(agent, notes.slice(-NOTES_HELD));
+  }
+
+  /** What goes out with a seat's mail: what it should be told, marked as the room's own words. */
+  appendix(agent: string): { text: string; told(): void } | null {
+    const notices = this.noticesFor(agent, true);
+    // the room's own words are marked, so the record never reads them as a person's
+    if (!notices) return null;
+    return { text: `<knowledge>\n${notices.text}\n</knowledge>`, told: notices.told };
+  }
+
+  /** The minute's pass: mail read into the record. */
+  tick(): void {
+    if (!this.on) return;
+    this.readMail();
+  }
+
+  /** One call of the knowledge tool; `decide` and `withdraw` are checked and kept, the rest answered. */
+  act(agent: string, args: Record<string, unknown>): unknown {
+    if (args.do !== "decide" && args.do !== "withdraw") return this.recall(agent, args);
+    if (!this.on) throw new KnowledgeRefused("the knowledge district is off in this room's policy");
+    if (!this.decisionsOn) throw new KnowledgeRefused(DECISIONS_OFF);
+    this.followed(agent, args);
+    const recorded = this.decisions.record(agent, args, args.do);
+    this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent));
+    return this.withNotices(agent, recorded);
+  }
+
+  /** What a seat reads in its next few calls after a search is kept beside that search: the hits that served it. */
+  private followed(agent: string, args: Record<string, unknown>): void {
+    const last = this.searched.get(agent);
+    if (!last) return;
+    if ((last.left -= 1) <= 0) this.searched.delete(agent);
+    const how = args.do;
+    if (how !== "view" && how !== "expand") return;
+    const address = String(args.address ?? "");
+    if (!address || address.length > ADDRESS_CHARS) return;
+    const rank = last.hits.indexOf(address);
+    this.attempt(`what ${agent} opened after a search was not kept`, () =>
+      last.store.opened(last.id, address, rank < 0 ? null : rank, how),
+    );
+  }
+
+  /** Reads the mail posted since the last read into each store, a few batches per store. */
+  readMail(): number {
+    if (!this.on) return 0;
+    let added = 0;
+    for (const root of [null, ...this.deps.projects()])
+      added += this.attempt(`the mail of ${root ?? "the room"} was not read`, () => this.readMailOf(root)) ?? 0;
+    return added;
+  }
+
+  /** Reads the mail of one store from where its reader stopped, a few batches at most. */
+  private readMailOf(root: string | null): number {
+    let store = this.existing(root);
+    let added = 0;
+    for (let batch = 0; batch < MAIL.batches; batch += 1) {
+      const last = store?.cursor("mail") ?? 0;
+      const mails = this.deps.mailAfter(root, last, MAIL.batch);
+      if (mails.length === 0) break;
+      store ??= this.storeOf(root);
+      added += store.addRead(
+        "mail",
+        mails[mails.length - 1].id,
+        mails.map((mail) => ({
+          source: {
+            kind: "mail",
+            ref: String(mail.id),
+            agent: mail.sender,
+            role: mail.senderRole,
+            task: mail.thread,
+            startedAt: mail.at,
+            endedAt: null,
+            outcome: mail.signal,
+            audience: [mail.sender, ...mail.to],
+          },
+          entries: [
+            {
+              ordinal: 0,
+              kind: "mail",
+              text: redact(`${mail.subject}\n\n${mail.body}`.slice(0, MAIL.chars).normalize("NFC")),
+              exitCode: null,
+            },
+          ],
+        })),
+      );
+      if (mails.length < MAIL.batch) break;
+    }
+    return added;
+  }
+
+  /** The store a seat reads: its project's, the room's for `room`, or another project named by folder or name. */
+  private storeFor(agent: string, project: unknown): KnowledgeStore | null {
+    const named = typeof project === "string" ? project.trim() : "";
+    if (!named) return this.existing(this.deps.projectOf(agent));
+    if (named === "room") return this.existing(null);
+    const roots = this.deps.projectsNamed(named);
+    if (roots.length > 1) throw new KnowledgeRefused(`more than one project is named ${named}: give its full path`);
+    if (roots.length === 0) throw new KnowledgeRefused(`no project of the room is named ${named}`);
+    return this.existing(roots[0]);
+  }
+
+  /** One read call of the knowledge tool, with what the seat should be told added to its answer. */
+  recall(agent: string, args: Record<string, unknown>): unknown {
+    if (!this.on) throw new KnowledgeRefused("the knowledge district is off in this room's policy");
+    this.followed(agent, args);
+    return this.withNotices(agent, this.answer(agent, args) as Record<string, unknown>);
+  }
+
+  /** An answer with what the seat should be told added, marked told. */
+  private withNotices(agent: string, answer: Record<string, unknown>): Record<string, unknown> {
+    const notices = this.noticesFor(agent);
+    if (!notices) return answer;
+    notices.told();
+    return { ...answer, notices: notices.text.split("\n") };
+  }
+
+  /** The answer to one read call: `list`, `search`, `view`, `expand` or `pack`. */
+  private answer(agent: string, args: Record<string, unknown>): unknown {
+    const action = String(args.do ?? "");
+    if (action === "list") {
+      if (!this.decisionsOn) throw new KnowledgeRefused(DECISIONS_OFF);
+      return this.decisions.list(agent, args);
+    }
+    const store = this.storeFor(agent, args.project);
+    // a seat reads what it and the seats under it saw, as it reads mail; the store filters before any limit
+    const seen = this.deps.seen(agent);
+    switch (action) {
+      case "search":
+        return this.search(agent, store, args, seen);
+      case "view":
+      case "expand":
+        return this.read(store, action, args, seen, this.deps.roleOf(agent) ?? "");
+      case "pack": {
+        const task = String(args.task ?? "").trim();
+        if (!task) throw new KnowledgeRefused("pack: give the `task` whose evidence to pack");
+        const budget = bounded(args.budget, PACK.default, PACK.most);
+        const reader = this.deps.roleOf(agent) ?? "";
+        const found = (store?.ofTask(task, PACK.pool, seen) ?? []).map((one) => ({
+          ...one,
+          source: { ...one.source, agent: whose(one, reader).agent },
+        }));
+        return pack(task, found, budget);
+      }
+      default:
+        throw new KnowledgeRefused(
+          `\`do\` is search, view, expand${this.decisionsOn ? ", pack, decide, withdraw or list" : " or pack"}`,
+        );
+    }
+  }
+
+  /** A search by one or more phrasings, each tried for all its words and then for any, fused into one ranking. */
+  private search(
+    agent: string,
+    store: KnowledgeStore | null,
+    args: Record<string, unknown>,
+    seen: readonly string[] | null,
+  ) {
+    const reader = this.deps.roleOf(agent) ?? "";
+    const { phrases, filters, limit } = searchAsked(args, seen, reader, this.deps.seatNamed);
+    const understood: { phrase: string; query: string | null; matched: "all" | "any" | "none"; newest?: true }[] = [];
+    const lists: (Found & { snippet: string })[][] = [];
+    for (const phrase of phrases) {
+      const queries = ftsQueries(phrase);
+      if (!queries || !store) {
+        understood.push({ phrase, query: queries?.all ?? null, matched: "none" });
+        continue;
+      }
+      let found = store.search(queries.all, filters, SEARCH.pool);
+      let matched: "all" | "any" | "none" = "all";
+      if (found.hits.length === 0 && queries.any !== queries.all) {
+        found = store.search(queries.any, filters, SEARCH.pool);
+        matched = "any";
+      }
+      if (found.hits.length === 0) matched = "none";
+      const query = matched === "any" ? queries.any : queries.all;
+      understood.push({ phrase, query, matched, ...(found.capped ? { newest: true as const } : {}) });
+      lists.push(found.hits);
+    }
+    const found = fuse(lists, SEARCH.most).map((hit) => shown(hit, hit.snippet, reader));
+    if (store) this.logSearch(agent, store, understood, found, limit);
+    const capped = understood.some((one) => one.newest);
+    return {
+      store: store ? "kept" : "none yet",
+      understood,
+      hits: found.slice(0, limit),
+      ...(capped
+        ? {
+            note: "Some wordings match more entries than one search ranks: only the newest were read. Add a telling word.",
+          }
+        : {}),
+    };
+  }
+
+  /** Keeps a search with every hit it ranked, so what the seat opens next tells which served it. */
+  private logSearch(
+    agent: string,
+    store: KnowledgeStore,
+    understood: readonly { phrase: string; matched: string }[],
+    found: readonly { address: string }[],
+    shown: number,
+  ): void {
+    this.attempt(`a search of ${agent} was not kept`, () => {
+      const hits = found.map((hit) => hit.address);
+      const id = store.logSearch({
+        seat: agent,
+        task: this.deps.taskOf(agent),
+        phrases: understood.map((one) => redact(one.phrase)),
+        matched: understood.map((one) => one.matched),
+        hits,
+        shown: Math.min(shown, hits.length),
+      });
+      this.searched.set(agent, { store, id, hits, left: FOLLOWED_CALLS });
+    });
+  }
+
+  /** The entries at an address and around it, held to ANSWER_CHARS, or why there are none. */
+  private read(
+    store: KnowledgeStore | null,
+    action: "view" | "expand",
+    args: Record<string, unknown>,
+    seen: readonly string[] | null,
+    reader: string,
+  ) {
+    const address = String(args.address ?? "");
+    const at = parseAddress(address);
+    if (!at)
+      throw new KnowledgeRefused(`${action}: give an \`address\` as a search returned it, like turn:<seat>:<turn>#3`);
+    const around = action === "expand" ? bounded(args.around, AROUND.default, AROUND.most) : 0;
+    const [from, to] = [at.ordinal - around, at.ordinal + around];
+    const entries = store?.slice(at.kind, at.ref, from, to, seen) ?? [];
+    if (entries.length === 0) {
+      // entries cut from a long turn or past the store's size are gone for every reader, not hidden from this one
+      if (seen && store?.slice(at.kind, at.ref, from, to).length)
+        throw new KnowledgeRefused(`${action}: ${address} is not yours to read`);
+      return { address, ...absence(store, at), entries: [] };
+    }
+    const { kept, left } = nearest(entries, at.ordinal, ANSWER_CHARS);
+    return {
+      address,
+      entries: kept.map((found) => shown(found, found.text, reader)),
+      ...(left.length ? { cut: { entries: left.length, note: cutNote(left, at.ordinal, address) } } : {}),
+    };
+  }
+
+  /** Drops what is past the policy's days or size from every store of the room, a bounded part a pass; the GC calls it. */
+  expire(): number {
+    const policy = this.deps.policy();
+    if (!policy || !this.on) return 0;
+    const now = this.now().getTime();
+    const before = new Date(now - policy.keepDays * 86_400_000);
+    let gone = 0;
+    // one store that fails is said and passed over: the others are still kept small
+    for (const root of [null, ...this.deps.projects()])
+      try {
+        const store = this.existing(root);
+        if (!store) continue;
+        // a closed decision is kept as long as the record
+        if (root === null) gone += store.expireDecisions(before);
+        gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES);
+        // a search lives as long as the entries it found
+        gone += store.expireMeasures(before);
+      } catch (error) {
+        this.deps.log(`knowledge: the store of ${root ?? "the room"} was not expired: ${(error as Error).message}`);
+      }
+    return gone;
+  }
+
+  /** What the room's operator reads of the district: whether it runs, and the room store's counts of the last day. */
+  reading(): Record<string, unknown> {
+    const since = new Date(this.now().getTime() - 86_400_000).toISOString();
+    return { on: this.on, lastDay: this.on ? (this.existing(null)?.tallies(since) ?? {}) : {} };
+  }
+
+  /** A runtime closed and took its turn with it: no end comes for the turn that started. */
+  turnLost(agent: string): void {
+    this.started.delete(agent);
+  }
+
+  /** An archived seat leaves nothing in the district's memory. */
+  forget(agent: string): void {
+    this.started.delete(agent);
+    this.briefedSeats.delete(agent);
+    this.notes.delete(agent);
+    this.telling.delete(agent);
+    this.searched.delete(agent);
+  }
+
+  /** Closes every store. */
+  close(): void {
+    this.closed = true;
+    this.searched.clear();
+    for (const store of this.stores.values()) store.close();
+    this.stores.clear();
+  }
+}

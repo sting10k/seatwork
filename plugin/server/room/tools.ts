@@ -1,0 +1,402 @@
+import { inRoom, narrates, owns, shownAs, unaware } from "../../shared/workflow";
+import type { SeatRecord } from "../coordination/engine";
+import { lastTurnFailed, type LiveSeat } from "../host";
+
+import { describeProjects, registerProject, unregisterProject } from "../orchestration/onboard";
+import { retryNote } from "../orchestration/recovery";
+import { handoffRequest } from "../orchestration/rotation";
+import { describeSeats, type SeatRow } from "../orchestration/seats-view";
+import { parseSeat } from "../orchestration/seats";
+import { leftOut, TOOL_NAMES } from "./tool-table";
+import { refusal } from "../refusal";
+import { WorkError } from "../work/store";
+import { followups } from "../work/tool";
+import { KnowledgeRefused } from "../knowledge/refused";
+import { OperationsRefused } from "../operations/index";
+import { TimelineRefused } from "../timeline/index";
+import { StoreError } from "../sqlite";
+import { fromRoom, namedSeat, ownedSeat, taskOf, type RoomContext } from "./context";
+import { readInbox, refused, sendMail } from "./mail-tools";
+import { seatShown, shownName } from "./owner";
+import { clip } from "../excerpt";
+import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
+import { OwnerAskRefused } from "./status";
+
+/** The room's tools, each answering for the seat that called it. */
+
+const MOST_DEPTH = 16;
+const MOST_WHY_CHARS = 300;
+
+/** The code a refusal of a word that names no seat to take gives, by what is wrong with it. */
+const SEAT_REFUSED = { none: "UNKNOWN_SEAT", "not yours": "NOT_YOUR_SEAT", several: "AMBIGUOUS_SEAT" } as const;
+
+/** The seat a tool argument names, as `namedSeat` reads it; a word that names none to take is refused with what is wrong with it, under `tool`. */
+function seatOf(
+  room: RoomContext,
+  tool: string,
+  word: string,
+  mine: (seat: SeatRecord) => boolean,
+  mineAre: string,
+): string {
+  const named = namedSeat(room, word, mine, mineAre);
+  if ("seat" in named) return named.seat;
+  throw new Error(refusal({ code: SEAT_REFUSED[named.wrong], message: `${tool}: ${named.said}`, retryable: false }));
+}
+
+/** How the room's mail stands: unwell stores, answers to asks, refusals by code. */
+export function mailHealth(room: RoomContext, since: string): string[] {
+  const lines = room.engine
+    .health()
+    .map((ill) => `mail store ${ill.state} since ${ill.since.slice(0, 16)}: ${ill.folder}: ${ill.detail}`);
+  const { minutes, open, refusals } = room.engine.answering(since);
+  if (minutes.length > 0 || open > 0) {
+    const sorted = [...minutes].sort((a, b) => a - b);
+    const median = sorted.length ? Math.round(sorted[Math.floor(sorted.length / 2)]) : null;
+    lines.push(
+      `asks answered: ${minutes.length}${median === null ? "" : `, half within ${median} min`}; still open: ${open}`,
+    );
+  }
+  if (refusals.size > 0)
+    lines.push(
+      `mail refused: ${[...refusals]
+        .sort((a, b) => b[1] - a[1])
+        .map(([code, n]) => `${code} ${n}`)
+        .join(", ")}`,
+    );
+  return lines;
+}
+
+/** A work store call's answer; its refusal is said as JSON a seat can act on. */
+async function answered<T>(run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof WorkError) throw new Error(refusal(error));
+    throw error;
+  }
+}
+
+/** The task key and open run card of the seat a follow-up came from: `named` by id or name, the caller or a seat under it; the caller where none is named. */
+function followupFrom(
+  room: RoomContext,
+  me: string,
+  named: string | null,
+): { task: string; card: number | null; name: string | null; label: string | null } {
+  const owned = named === null ? { seat: me } : ownedSeat(room, me, named);
+  if (!("seat" in owned))
+    throw new WorkError("VALIDATION_FAILED", `\`from\`: ${owned.said}: give its id or name, or leave it out`);
+  const shown = seatShown(room, owned.seat);
+  return {
+    task: taskOf(room, owned.seat),
+    card: room.operations.cards.cardOf(owned.seat),
+    name: shown?.name ?? null,
+    label: shown?.label ?? null,
+  };
+}
+
+const said = (value: unknown) => String(value ?? "").trim();
+
+/** seatwork_safety: a copy of the commit a turn of a writer's own last moved HEAD to, for the seat `me`. */
+async function safetyTool(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
+  const { engine } = room;
+  const mine = (seat: SeatRecord) => {
+    const owner = engine.parentOf(seat.agentId);
+    return owner !== null && (owner === me || engine.parentOf(me) === owner);
+  };
+  const writeUnder = "a writer under you, or beside you under one Owner";
+  const word = said(args.seat);
+  const writer = word ? seatOf(room, "seatwork_safety", word, mine, writeUnder) : me;
+  if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_safety: give the \`seat\` of ${writeUnder}`);
+  return room.safety.copy(writer);
+}
+
+/** The open seats under `me`, each below its Owner, in the order the room registered them; to a seat at home in the room, each project's narrator as well, which has no Owner. */
+function seatRows(room: RoomContext, me: string, live: ReadonlyMap<string, LiveSeat>): SeatRow[] {
+  const { engine } = room;
+  const below = new Map<string | null, SeatRecord[]>();
+  for (const seat of engine.allSeats()) {
+    if (!live.has(seat.agentId)) continue;
+    const owner = engine.parentOf(seat.agentId);
+    below.set(owner, [...(below.get(owner) ?? []), seat]);
+  }
+  const rowOf = (seat: SeatRecord, depth: number): SeatRow => {
+    const now = live.get(seat.agentId)!;
+    const usage = now.usage ?? room.lastUsage.get(seat.agentId);
+    const retry = room.recovery.pending(seat.agentId);
+    const held = engine.holding(seat.agentId);
+    const failed = lastTurnFailed(now);
+    return {
+      agentId: seat.agentId,
+      role: seat.role,
+      ...(seat.name ? { name: seat.name } : {}),
+      title: seat.title,
+      depth,
+      status: now.status,
+      waiting: now.waiting,
+      updatedAt: now.updatedAt || null,
+      turnStartedAt: now.turnStartedAt,
+      heldMail: held?.mails ?? 0,
+      ...(held?.oldestAt ? { heldSince: held.oldestAt } : {}),
+      ...(held?.later ? { heldForRound: { reports: held.later, dueAt: held.dueAt! } } : {}),
+      owes: engine.owes(seat.agentId),
+      retry: retry ? retryNote(retry) : null,
+      failed,
+      error: failed ? (now.error ?? "").slice(0, 160) || null : null,
+      contextTokens: usage?.contextWindowUsedTokens ?? null,
+      costUsd: usage?.totalCostUsd ?? null,
+      lastSignal: room.lastSignal.get(seat.agentId) ?? null,
+      rejected: room.rounds.rejected(taskOf(room, seat.agentId)),
+    };
+  };
+  const rows: SeatRow[] = [];
+  const walk = (owner: string, depth: number) => {
+    if (depth > MOST_DEPTH) return;
+    for (const seat of below.get(owner) ?? []) {
+      rows.push(rowOf(seat, depth));
+      walk(seat.agentId, depth + 1);
+    }
+  };
+  walk(me, 0);
+  if (inRoom(engine.seat(me)?.role))
+    for (const seat of engine.allSeats())
+      if (narrates(seat.role) && live.has(seat.agentId) && !rows.some((row) => row.agentId === seat.agentId))
+        rows.push(rowOf(seat, 0));
+  return rows;
+}
+
+/** A seat asks its Owner a question on the app's list, or settles one it asked. */
+function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>): string {
+  const open = () => room.owed.asked(me).map((item) => ({ id: item.question, question: item.what }));
+  if (args.do === "settle") {
+    const id = Number(args.id);
+    if (!room.owed.settle(me, id))
+      throw new Error(
+        refusal({
+          code: "INVALID_ARGUMENT",
+          message: `no question of yours numbered ${JSON.stringify(args.id ?? null)} waits on your Owner`,
+          retryable: false,
+        }),
+      );
+    return JSON.stringify({ settled: id, open: open() });
+  }
+  try {
+    const asked = room.owed.ask(me, room.engine.seat(me)?.title ?? null, String(args.question ?? ""));
+    return JSON.stringify({ asked, open: open() });
+  } catch (error) {
+    if (error instanceof OwnerAskRefused)
+      throw new Error(refusal({ code: "INVALID_ARGUMENT", message: error.message, retryable: false }));
+    throw error;
+  }
+}
+
+/** A call of one of the room's tools by the seat `me`, answered as text; a refusal throws, with what the seat can act on. */
+export type ToolCall = (name: string, args: Record<string, unknown>, me: string) => Promise<string>;
+
+/** The room's tools, each run for the seat that called it, which must be one the room registered. */
+export function roomTools(room: RoomContext): ToolCall {
+  const { engine } = room;
+  const unknown = (tool: string) => new Error(`${tool}: this session is not a registered room seat (unknown caller)`);
+  const handlers = new Map<string, (args: Record<string, unknown>, me: string) => Promise<string>>();
+  const add = (name: string, run: (args: Record<string, unknown>, me: string) => Promise<string> | string) =>
+    handlers.set(name, async (args, me) => {
+      if (!engine.seat(me)) throw unknown(name);
+      return run(args, me);
+    });
+
+  for (const [name, run] of [
+    ["seatwork_mail", sendMail],
+    ["seatwork_inbox", readInbox],
+  ] as const)
+    handlers.set(name, async (args, me) => {
+      try {
+        if (!engine.seat(me)) throw unknown(name);
+        return await run(room, me, args);
+      } catch (error) {
+        throw refused(room, me, error);
+      }
+    });
+
+  /** The work store and rules of a seat's project, and the seat as the store knows it. */
+  const workOf = (tool: string, me: string) => {
+    const root = engine.projectOf(me);
+    if (!root)
+      throw new Error(
+        `${tool}: ${engine.seat(me)?.cwd} lies in no project of the room; a work store belongs to a project`,
+      );
+    return { root, me: { id: me, owner: owns(engine.seat(me)?.role) }, ...room.works.of(root) };
+  };
+  add("seatwork_followups", async (args, me) => {
+    const { store, rules } = workOf("seatwork_followups", me);
+    const call = {
+      by: me,
+      card: room.operations.cards.cardOf(me),
+      from: (named: string | null) => followupFrom(room, me, named),
+      named: (seat: string) => shownName(room, seat),
+    };
+    return JSON.stringify(await answered(() => followups(store, rules, call, args)));
+  });
+  add("seatwork_worktree", async (args, me) => {
+    const { root, me: caller, store } = workOf("seatwork_worktree", me);
+    const maker = { ...caller, task: taskOf(room, me) };
+    if (args.do === "list") return JSON.stringify(await answered(() => listWorktrees(store, args)));
+    if (args.do === "done") {
+      const released = await answered(() => releaseWorktree(room, store, maker, root, args));
+      const kept = "left" in released ? "; the app left its folder on disk" : "";
+      room.timeline.noted(me, "worktree", `let go the worktree ${released.name}${kept}`);
+      return JSON.stringify(released);
+    }
+    const { placed, made } = await answered(() => {
+      if (args.do !== "make") throw new WorkError("VALIDATION_FAILED", "`do` is make, done or list");
+      return placeInWorktree(room, store, maker, root, args);
+    });
+    if (made) room.timeline.noted(me, "worktree", `made the worktree ${placed.name} on branch ${placed.branch}`);
+    return JSON.stringify(placed);
+  });
+
+  add("seatwork_knowledge", async (args, me) => {
+    try {
+      return JSON.stringify(await room.knowledge.act(me, args));
+    } catch (error) {
+      if (error instanceof KnowledgeRefused) throw new Error(refusal(error));
+      if (error instanceof StoreError)
+        throw new Error(
+          refusal({ code: error.code, message: error.message, retryable: error.code === "DATABASE_LOCKED" }),
+        );
+      throw error;
+    }
+  });
+
+  add("seatwork_safety", (args, me) => safetyTool(room, me, args));
+
+  add("seatwork_timeline", (args, me) => {
+    try {
+      return JSON.stringify(room.timeline.act(me, args));
+    } catch (error) {
+      if (error instanceof TimelineRefused) throw new Error(refusal(error));
+      if (error instanceof StoreError)
+        throw new Error(
+          refusal({ code: error.code, message: error.message, retryable: error.code === "DATABASE_LOCKED" }),
+        );
+      throw error;
+    }
+  });
+
+  add("seatwork_narrate", async (args, me) => {
+    try {
+      return await room.timeline.narrate(me, args);
+    } catch (error) {
+      if (error instanceof TimelineRefused) throw new Error(refusal(error));
+      throw error;
+    }
+  });
+
+  add("seatwork_owner", (args, me) => ownerTool(room, me, args));
+
+  add("seatwork_seats", async (_args, me) => {
+    const spend = room.operations.projectDay(me);
+    const reader = room.engine.seat(me)?.role ?? "";
+    // the spend of a role above the caller is in the project's sum, not named
+    const shown = spend && { ...spend, byRole: spend.byRole.filter(({ role }) => shownAs(role, reader) === "role") };
+    return describeSeats(seatRows(room, me, await room.host.live()), Date.now(), shown);
+  });
+
+  add("seatwork_rotate", async (args, me) => {
+    const word = said(args.agent_id);
+    if (!word)
+      throw new Error("seatwork_rotate: give agent_id, the id of a seat under you (seatwork_seats lists them)");
+    const target = seatOf(room, "seatwork_rotate", word, (one) => engine.isAncestor(me, one.agentId), "under you");
+    const seat = engine.seat(target)!;
+    const status = await engine.recipientStatus(target);
+    if (status === "gone") throw new Error(`seatwork_rotate refused: ${target} is archived or gone`);
+    if (room.rotations.get(target))
+      return `${seat.role} ${target} was already asked for its handoff; the notice comes when it answers.`;
+    const plain = unaware(seat.role);
+    const asked = await engine.post({
+      from: fromRoom,
+      to: target,
+      priority: "action",
+      signal: "HANDOFF",
+      subject: "HANDOFF: write your handoff; a fresh seat continues your work",
+      body: handoffRequest(clip(said(args.why), MOST_WHY_CHARS), plain),
+      needs: "reply",
+      plain: true,
+    });
+    room.rotations.ask(target, me, asked.id, Date.now());
+    return `asked ${seat.role} ${target} for its handoff${status === "running" ? "; it reads the request when its turn ends" : ""}. When it answers, the room starts its successor, hands its open seats over and archives it. You get one notice with the new seat's id.`;
+  });
+
+  add("seatwork_adopt", async (args, me) => {
+    const word = said(args.agent_id);
+    if (!word) throw new Error("seatwork_adopt: give agent_id");
+    const child = seatOf(room, "seatwork_adopt", word, () => true, "in the room");
+    const result = await engine.adopt(me, child);
+    if (!result.ok) throw new Error(`seatwork_adopt refused: ${result.reason}`);
+    room.safety.adopted(taskOf(room, child), taskOf(room, me));
+    const seat = engine.seat(child)!;
+    if (result.previous !== me && !unaware(seat.role))
+      await engine.post({
+        from: fromRoom,
+        to: child,
+        priority: "fyi",
+        signal: "OWNER CHANGED",
+        subject: "OWNER CHANGED: you were handed over",
+        body: "You report to a new Owner now. Your brief stands until it writes: continue your current work.",
+        needs: "nothing",
+      });
+    const handed = result.handed.length
+      ? ` ${result.handed.length} of its mails its old Owner never read wait for you: ${result.handed.map((id) => `#${id}`).join(", ")}.`
+      : "";
+    return `adopted ${seat.role} ${child} (${seat.title ?? ""}); it now reports to you.${handed} Mail it its brief and your disposition of its last signal.`;
+  });
+
+  const projects = () => room.host.projects();
+  add("seatwork_projects", () => describeProjects(projects));
+  add("seatwork_register_project", (args) =>
+    registerProject(
+      projects,
+      {
+        path: String(args.path ?? ""),
+        name: args.name ? String(args.name) : undefined,
+        law: args.law ? String(args.law) : undefined,
+        models: args.models ?? undefined,
+      },
+      room.addSeats,
+    ),
+  );
+  add("seatwork_unregister_project", (args) =>
+    unregisterProject(
+      String(args.project ?? ""),
+      async () =>
+        [...(await room.host.live()).values()]
+          .filter((seat) => parseSeat(seat.provider) && seat.cwd)
+          .map((seat) => ({ title: seat.title ?? seat.id, cwd: seat.cwd })),
+      // the narrator works in the room home, not the project's folder, so the room lets it go itself
+      async (root) => {
+        const gone = await room.timeline.retire(root);
+        const one = gone.length === 1;
+        return gone.length ? ` Its Scribe${one ? "" : "s"} ${gone.join(", ")} ${one ? "is" : "are"} archived.` : "";
+      },
+    ),
+  );
+  add("seatwork_room", (args, me) => {
+    try {
+      return JSON.stringify(room.operations.act(me, args));
+    } catch (error) {
+      if (error instanceof OperationsRefused) throw new Error(refusal(error));
+      if (error instanceof StoreError)
+        throw new Error(
+          refusal({ code: error.code, message: error.message, retryable: error.code === "DATABASE_LOCKED" }),
+        );
+      throw error;
+    }
+  });
+
+  for (const name of TOOL_NAMES)
+    if (!handlers.has(name))
+      throw new Error(`seatwork: shared/tools.json defines ${name}, which the room does not serve`);
+  return async (name, args, me) => {
+    const run = handlers.get(name);
+    if (!run) throw new Error(`seatwork: the room serves no tool ${name}`);
+    return run(leftOut(name, args), me);
+  };
+}

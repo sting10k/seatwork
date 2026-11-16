@@ -1,0 +1,137 @@
+/** What the room needs from the app that runs its seats; server/paseo/ is the one implementation. */
+
+/** What a seat is doing; `idle` is any seat a message starts a turn in: at rest, closed, or after a failed turn. */
+export type SeatState = "idle" | "running" | "permission" | "gone" | "unknown";
+
+/** What a seat's agent CLI reports after a turn: dollars so far, context held now. */
+export interface SeatUsage {
+  totalCostUsd?: number;
+  outputTokens?: number;
+  contextWindowUsedTokens?: number;
+}
+
+/** An open seat as the app shows it: `workspaceId` the app's workspace it sits in, null where the app names none; `status` as the app names it (idle, running, initializing, error, closed; closed is a seat at rest with no runtime, which a message opens again), `waiting` for a permission, and `state` what the two come to; `error` the failure of its last turn, kept through a close and cleared by a turn that succeeds, null where none. */
+export interface LiveSeat {
+  id: string;
+  provider: string;
+  title: string | null;
+  cwd: string;
+  workspaceId: string | null;
+  status: string;
+  state: SeatState;
+  waiting: boolean;
+  updatedAt: string;
+  turnStartedAt: string | null;
+  error: string | null;
+  usage: SeatUsage | null;
+  model: string | null;
+  thinking: string | null;
+}
+
+/** Whether a seat's last turn failed: the app shows it failed, or at rest, closed or reloaded, with that failure still on it. */
+export function lastTurnFailed(seat: LiveSeat): boolean {
+  return seat.status === "error" || (seat.error !== null && (seat.status === "closed" || seat.status === "idle"));
+}
+
+/** A seat to start; `key` names the start, so one asked again under it makes no second seat; `spec` the specialization it is labelled with, `scope` the paths it writes; with `workspaceId` it starts in that workspace of the app, in its folder, and without one the app makes a workspace for it. */
+export interface NewSeat {
+  key: string;
+  provider: string;
+  model: string;
+  thinking?: string;
+  cwd: string;
+  workspaceId?: string;
+  parent?: string;
+  title: string;
+  spec?: string;
+  prompt: string;
+}
+
+/** How a tool call ended, as the app records it. */
+export type ToolStatus = "running" | "completed" | "failed" | "canceled";
+
+/** One step of a seat's turn, as the app reports it; `at` where the app dates it, a prompt's `from` whether the room sent it, a person typed it, or another agent sent it through the app, absent for another plugin's, and `id` what the room handed one of its own under; a tool's `command` the shell line it started to run in the background, whose exit no step shows. */
+export type TurnEvent =
+  | { kind: "prompt"; text: string; at?: string; from?: "room" | "person" | "agent"; id?: string }
+  | { kind: "say"; text: string; at?: string }
+  | { kind: "think"; text: string; at?: string }
+  | {
+      kind: "shell";
+      command: string;
+      exitCode: number | null;
+      output: string;
+      status: ToolStatus;
+      at?: string;
+    }
+  | { kind: "change"; path: string; status: ToolStatus; at?: string }
+  | { kind: "read"; path: string; at?: string }
+  | { kind: "tool"; name: string; label?: string; command?: string; status: ToolStatus; at?: string }
+  | { kind: "compaction"; at?: string };
+
+/** Why the app cut a turn it was running: its session `closed` under it, the app `restarted`, a `reloaded` session took it, or a new turn `superseded` it. */
+export type TurnCut = "closed" | "restarted" | "reloaded" | "superseded";
+
+/** How a turn ended; a canceled one the app cut names why in `cut`, one a person or the agent canceled has none; a failed one's `code` is the kind of error its harness names, absent where it names none. */
+export type TurnOutcome =
+  { kind: "completed" } | { kind: "canceled"; cut?: TurnCut } | { kind: "failed"; error: string; code?: string };
+
+/** What became of a worktree's folder as the app let it go: gone; left on disk, held by a program; or late, the app still at it past the room's wait. */
+export type Dropped = "gone" | "left" | "late";
+
+/** When a text handed to a seat lands: `idle` at the end of the turn it runs, or at once on a seat at rest, never steering; `now` ends the running turn first, as a stop order does. */
+export type Landing = "idle" | "now";
+
+/** What the app did with a text handed to a seat: a turn carries it already, or it waits for the seat's turn to end. */
+export type Handed = "dispatched" | "queued";
+
+/** The names of the MCP servers the app saved with a seat at its creation, or why they cannot be known. */
+export type SavedServers = { names: string[] } | { unknown: string };
+
+/** Why the app refused a text for a seat: `gone` archived, unknown or one the app keeps for itself, `full` too many texts already wait for it, `long` past the size the app takes. */
+type Refusal = "gone" | "full" | "long";
+
+/** A text the app refused for a seat, by its reason. */
+export class HandRefused extends Error {
+  constructor(
+    readonly reason: Refusal,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface Host {
+  state(agentId: string): Promise<SeatState>;
+  /** Hands text to a seat, to land as `when` says; the same `id` asked again while the first still waits is kept once. Throws HandRefused for a seat gone or a text the app will not hold. */
+  deliver(agentId: string, text: string, when: Landing, id: string): Promise<Handed>;
+  /** Moves the app's own record of a seat's parent. */
+  reparent(child: string, parent: string): Promise<void>;
+  /** Shows a seat in the app under `title`, and sets these labels on it beside the app's own; a blank title leaves the app's own. */
+  renameSeat(agentId: string, title: string, labels: Record<string, string>): Promise<void>;
+  /** Opens a workspace of the app on a folder, named `title`, for seats to be started in; its id. */
+  openWorkspace(directory: string, title: string): Promise<string>;
+  /** Makes a git worktree of the project at `project` on a new branch `branch`, where the app keeps its worktrees, with a workspace on it named `title`; the workspace's id and the worktree's folder. */
+  makeWorktree(project: string, branch: string, title: string): Promise<{ workspaceId: string; directory: string }>;
+  /** Archives the app's workspace on a worktree it made of `project` at `directory`, and with it the folder, keeping the branch; asked again, the app tries the folder again. Once the folder is gone, so is the app's folder for the project's worktrees if nothing else is in it and it is provably the app's. */
+  dropWorktree(workspaceId: string, directory: string, project: string): Promise<Dropped>;
+  /** Every open seat, by id. */
+  live(): Promise<Map<string, LiveSeat>>;
+  /** A fresh read of one seat; null when it is archived or gone; throws when the app does not answer. */
+  seat(agentId: string): Promise<LiveSeat | null>;
+  create(seat: NewSeat): Promise<string>;
+  /** The id a create under `key` gives its seat, known before the seat is made. */
+  idOf(key: string): string;
+  archive(agentId: string): Promise<void>;
+  /** The prompts a seat was given among its last `limit` history entries, oldest first: words typed to it, messages other agents sent it, and the room's own texts; null when unread. */
+  prompts(agentId: string, limit: number): Promise<string[] | null>;
+  /** The projects the app knows, by folder. */
+  projects(): Promise<{ name: string; path: string }[]>;
+  /** Deletes the app's timers that wake a seat `seat` calls gone, or a live one's the app finished (null: not the room's agent); names what went and what could not. */
+  dropWakers(seat: (agentId: string) => "gone" | "live" | null): Promise<{ deleted: string[]; failed: string[] }>;
+  /** Where the app listens for programs on this machine: `host:port`, a port, or a socket path. */
+  address(): string;
+  /** Gives a seat a new system prompt, keeping its session and history: at once where it is at rest or closed; "running" where the app refused it for a turn under way, which a reload never cuts. */
+  reload(agentId: string, systemPrompt: string): Promise<"reloaded" | "running">;
+  /** The MCP servers the app saved with a seat at its creation, by name, read from the app's own files. */
+  savedServers(agentId: string): SavedServers;
+}

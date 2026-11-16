@@ -1,0 +1,8 @@
+{
+  "$comment": "The seat every install gets: the room's own, which ships with the plugin. A worker seat comes from the model table (room/models.json, a project's own table) or from what this machine added (setup.json). Harnesses: claude, codex, pi, opencode; any harness can hold any role.",
+  "seats": {
+    "hq": ["claude"]
+  },
+  "$comment_restrictModels": "true: a provider the room's model table assigns models to lists only those, then those a registered project's own table adds for it (read from the harness's live catalog when the room is set up); a provider it assigns none lists the harness's full list. false: the harness's full model list.",
+  "restrictModels": true
+}

@@ -1,0 +1,1694 @@
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import config from "../../shared/mail.json";
+import { PROJECT_FILES, REGISTRY_LOG, ROOM_HOME } from "../paths";
+import { HandRefused, type Handed, type Landing } from "../host";
+import { parseJson, readJson, writeJson } from "../persisted";
+import type { MailPolicy } from "../policy";
+import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
+import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
+import { type Directory, MailError, mayWrite, ROOM_SENDER, type SeatRecord } from "./address";
+import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
+import { digest, plainDigest, seatLabel } from "./envelope";
+import {
+  CANCELED,
+  DRAFT,
+  GONE,
+  IN_TURN,
+  MailStore,
+  NOW,
+  PASSED,
+  READ_FIRST,
+  REFUSED,
+  TAKEN,
+  type Delivery,
+  type FiredWake,
+  type Held,
+  type Kind,
+  type Message,
+  type Needs,
+  type PostedLine,
+  type Priority,
+  type WakeAdded,
+  type WakeUp,
+} from "./store";
+import { dueOf, noteOf, wakeBody, wakeSubject, type WakeAsk } from "./wakeup";
+
+/** The room's mail: kept per project, checked against the routes, handed to a seat at rest. */
+
+export type { SeatRecord } from "./address";
+export type { Needs, Priority } from "./store";
+
+/** The seat a mail comes from, and its role. */
+interface Sender {
+  agentId: string;
+  role: string;
+}
+
+/** A mail to post; `id` names a kept report that now goes out; `signal` the one its seat gave, or the name of the room's own notice; `about` the seat a room notice speaks of. */
+export interface NewMail {
+  id?: number;
+  from: Sender;
+  to: string | readonly string[];
+  cc?: readonly string[];
+  kind?: Kind;
+  priority: Priority;
+  signal: string;
+  subject: string;
+  body: string;
+  needs: Needs;
+  why?: string;
+  quiet?: boolean;
+  progress?: boolean;
+  urgent?: boolean;
+  round?: string | null;
+  heldUntil?: string | null;
+  thread?: string;
+  replyTo?: number;
+  files?: string[];
+  key?: string;
+  plain?: boolean;
+  about?: string;
+  now?: boolean;
+}
+
+/** A mail as its first recipient holds it. */
+export type Mail = Held;
+
+/** How much of a mail that starts a turn is shown; how long a key counts; how long a write waits. */
+interface MailLimits {
+  mailChars: number;
+  keyHours: number;
+  busyTimeoutMs: number;
+}
+
+/** Where the projects of seats lie: `rootOf` the root of the project a folder lies in, null for none, read when a seat is recorded; `homeOf` the home a project keeps its mail in, null where it has none; `projectsAt` the roots of the room's projects a reader names, a seat in them or not, every one for `all`. Without them no seat is in a project, and its mail stays in the room home. */
+interface Projects {
+  rootOf?(cwd: string): string | null;
+  homeOf?(root: string): string | null;
+  projectsAt?(project: string): string[];
+}
+
+export type EngineOptions = Partial<MailLimits> & Projects & { now?(): Date };
+
+/** `idle` is any seat a message starts a turn in: at rest, closed, or after a failed turn. */
+type Status = "idle" | "running" | "permission" | "unknown" | "gone";
+
+/** What mail needs from the app that runs the seats: a seat's status, a text handed to it to land when it is at rest or `now`, ending a running turn (the same `id` again while the first waits is one; refused with `HandRefused`), its parent moved. */
+interface MailHost {
+  state(agentId: string): Promise<Status>;
+  deliver(agentId: string, text: string, when: Landing, id: string): Promise<Handed>;
+  reparent(child: string, parent: string): Promise<void>;
+}
+
+/** What a delivery pass hands over: the text's id, the mails it carries, its words, whether it ends a running turn, and what another district added to it. */
+interface Attempt {
+  id: string;
+  ids: number[];
+  text: string;
+  now: boolean;
+  mails: Mail[];
+  extra: { text: string; told(): void } | null;
+}
+
+export const ROOM_MAIL = join(ROOM_HOME, "mail");
+const ADOPTIONS_FILE = join(ROOM_MAIL, "adoptions.json");
+const TASKS_FILE = join(ROOM_MAIL, "tasks.json");
+const WAKES_FILE = join(ROOM_MAIL, "wakes.json");
+const DEFAULTS: MailLimits = {
+  mailChars: 6000,
+  keyHours: 24,
+  busyTimeoutMs: 5000,
+};
+const PRIORITY_RANK: Record<Priority, number> = { blocking: 0, action: 1, fyi: 2 };
+
+/** How much a mail tells its reader, for which of a seat's unread mail goes on first: an open ask, then one that starts a turn, then the rest. */
+const telling = (mail: Pick<Mail, "needs" | "answeredAt" | "quiet">) =>
+  mail.needs !== "nothing" && mail.answeredAt === null ? 2 : mail.quiet ? 0 : 1;
+
+/** Whether a mail is held until a time after `now`. */
+const heldAt = (mail: { heldUntil?: string | null }, now: number) =>
+  !!mail.heldUntil && now < Date.parse(mail.heldUntil);
+
+/** What the room remembers of a seat's hand-ins, kept on disk: the ids of the newest few reports that handed work in. */
+interface SeatTasks {
+  handIns: number[];
+}
+
+/** Whether a value read from the file is a list of mail ids. */
+const isIds = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.every((one) => typeof one === "number");
+
+/** Whether a value read back is a list of names. */
+const names = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((name) => typeof name === "string");
+
+/** The marks of a seat's decisions as its logged record holds them, each kept where it is a string. */
+const marksOf = (held: Record<string, unknown>): NonNullable<SeatRecord["decisions"]> =>
+  Object.fromEntries(
+    (["laid", "told"] as const).flatMap((key) => (typeof held[key] === "string" ? [[key, held[key]]] : [])),
+  );
+const HAND_INS_KEPT = 8;
+const WAKES_KEPT = 32;
+const REPLIES_READ = 16;
+const PASSED_MOST = 16;
+const CAME_IN_TURN = "[This mail came while your turn runs: read it, and your turn goes on.]";
+const CAME_IN_TURN_PLAIN = "(This came while you work: read it, and go on.)";
+const sum = (counts: readonly number[]) => counts.reduce((total, count) => total + count, 0);
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
+
+/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `waits`, `stored` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, and `refused` each text the app refused for a seat, by its code. */
+export class MailEngine implements Directory {
+  appendix: ((agentId: string) => { text: string; told(): void } | null) | null = null;
+  holds: ((agentId: string) => string | null) | null = null;
+  runs: ((agentId: string) => boolean) | null = null;
+  waits: ((agentId: string) => boolean) | null = null;
+  stored: ((mail: Mail, deliveries: readonly Delivery[], about: string | undefined) => void) | null = null;
+  refused: ((agentId: string, code: string) => void) | null = null;
+
+  private readonly seats = new Map<string, SeatRecord>();
+  private readonly adoptions = new Map<string, string>();
+  private readonly stores = new Map<string, MailStore>();
+  private closed = false;
+  private readonly delivering = new Set<string>();
+  private readonly again = new Set<string>();
+  private readonly firing = new Set<MailStore>();
+  private readonly woke = new Map<string, number[]>();
+  private readonly waking = new Map<string, number[]>();
+  private readonly released = new Map<string, number[]>();
+  private readonly forNow = new Map<string, number[]>();
+  private readonly cutIn = new Map<string, number[]>();
+  private readonly unsure = new Map<string, Attempt>();
+  private readonly listedAt = new Map<string, number>();
+  private readonly paused = new Set<string>();
+  private readonly tasks = new Map<string, SeatTasks>();
+  private readonly unwell = new Map<
+    string,
+    { state: "damaged" | "rebuilt" | "drifted"; since: string; detail: string }
+  >();
+  private readonly limits: MailLimits;
+  private readonly now: () => Date;
+
+  constructor(
+    private readonly host: MailHost,
+    private readonly policy: MailPolicy,
+    private readonly log: (message: string) => void,
+    private readonly options: EngineOptions = {},
+  ) {
+    this.limits = {
+      ...DEFAULTS,
+      ...Object.fromEntries(Object.entries(options).filter(([, v]) => typeof v === "number")),
+    };
+    this.now = options.now ?? (() => new Date());
+    mkdirSync(ROOM_MAIL, { recursive: true });
+    this.loadAdoptions();
+    this.loadTasks();
+    this.loadWakes();
+    this.loadSeats();
+  }
+
+  /** A seat's project, as the room fixed it when it recorded the seat; null for none, and for a seat the room does not know. */
+  projectOf(agentId: string): string | null {
+    return this.seats.get(agentId)?.project ?? null;
+  }
+
+  /** The project a new seat under `parent` in `cwd` is fixed in: the one its folder lies in, which under a project seat must be that seat's; why not where it lies outside or projects.json cannot be read (`unread`). */
+  placement(parent: string | null, cwd: string): { project: string | null } | { refused: string; unread: boolean } {
+    let own: string | null;
+    try {
+      own = this.options.rootOf?.(cwd) ?? null;
+    } catch (error) {
+      this.log(`mail: the project of ${cwd} could not be read: ${(error as Error).message}`);
+      return { refused: `projects.json cannot be read, so the project ${cwd} lies in is unknown`, unread: true };
+    }
+    const above = parent ? this.seats.get(parent) : undefined;
+    if (!above || inRoom(above.role) || own === above.project) return { project: own };
+    return {
+      refused: `${cwd} lies in ${own ?? "no registered project"}, and its Owner's tree works in ${above.project ?? "no registered project"}`,
+      unread: false,
+    };
+  }
+
+  /** The folder of a seat's mail: its project's, or the room home's for a seat in no project. */
+  folderOf(agentId: string): string {
+    return this.mailOf(this.projectOf(agentId));
+  }
+
+  /** The home of the project at `root`, where its files lie; null where it has none. */
+  homeOf(root: string): string | null {
+    return this.options.homeOf?.(root) ?? null;
+  }
+
+  /** The folder of a project's mail, by its root, in its home; the room home's for `null` or a project with no home. */
+  private mailOf(root: string | null): string {
+    const home = root ? this.homeOf(root) : null;
+    return home ? join(home, PROJECT_FILES.mail) : ROOM_MAIL;
+  }
+
+  /** The store of a folder, opened once; null where none exists and `create` is off. A lost or damaged one is read back from the files. Once the engine is closed none opens again, so work still under way at a stop holds no file open. */
+  private open(dir: string, create: boolean): MailStore | null {
+    if (this.closed && !create) return null;
+    if (this.closed) throw new Error("mail: the engine is closed: the room stopped");
+    const known = this.stores.get(dir);
+    if (known) return known;
+    // a folder that holds mail files and no store lost its store: opening it reads the files back
+    if (!create && !existsSync(join(dir, "mail.db")) && !existsSync(join(dir, ".gitignore"))) return null;
+    const since = this.now().toISOString();
+    // only a store that is new on disk was lost: one that merely holds no mail now has had its mail pruned
+    const fresh = !existsSync(join(dir, "mail.db"));
+    let store: MailStore | undefined;
+    try {
+      store = new MailStore(dir, this.limits.busyTimeoutMs, this.now);
+      this.settleOpening(store, dir, fresh, since);
+      this.stores.set(dir, store);
+      return store;
+    } catch (error) {
+      store?.close();
+      this.unwell.set(dir, { state: "damaged", since, detail: (error as Error).message });
+      throw error;
+    }
+  }
+
+  /** What a store just opened gets: its mail back from the files when it lost its file, reports taken by a stopped process kept again, a check against the files. */
+  private settleOpening(store: MailStore, dir: string, fresh: boolean, since: string): void {
+    this.unwell.delete(dir);
+    if ((fresh || store.startedOver) && store.count() === 0) {
+      const archived = readArchive(dir);
+      if (archived.length > 0) {
+        const back = store.restore(archived, readSettled(dir));
+        this.log(`mail: rebuilt ${back} mails of ${dir} from their files`);
+        this.unwell.set(dir, {
+          state: "rebuilt",
+          since,
+          detail: `${store.startedOver ? "its database was damaged and set aside" : "its database was gone"}; ${back} mails were read back from their files`,
+        });
+      }
+      const woken = store.restoreWakeUps();
+      if (woken > 0) this.log(`mail: ${woken} wake-ups of ${dir} read back from their copy`);
+    }
+    const taken = store.keepTaken();
+    if (taken > 0) this.log(`mail: ${taken} reports taken to go out when the room stopped are kept for the next pass`);
+    const files = countFiles(dir);
+    if (files > store.count())
+      this.unwell.set(dir, {
+        state: "drifted",
+        since,
+        detail: `${files} mail files and ${store.count()} mails in the store: mail written to its file never reached the store`,
+      });
+  }
+
+  /** The mail that went out after `id` in a project's store, or the room home's for `null`; none where no store exists. */
+  mailAfter(root: string | null, id: number, limit: number): (Message & { to: string[] })[] {
+    return this.open(this.mailOf(root), false)?.after(id, limit) ?? [];
+  }
+
+  /** A project's mail store, or the room home's for `null`; null where none exists. */
+  mailStoreOf(root: string | null): MailStore | null {
+    return this.open(this.mailOf(root), false);
+  }
+
+  /** The stores a reader of every project asks for: `all`, or the registered project it names; null for a project with no mail yet. */
+  storesAt(project: string): { folder: string; store: MailStore | null; error?: string }[] {
+    const roots = this.options.projectsAt?.(project) ?? [];
+    return roots.map((root) => {
+      try {
+        return { folder: root, store: this.open(this.mailOf(root), false) };
+      } catch (error) {
+        return { folder: root, store: null, error: (error as Error).message };
+      }
+    });
+  }
+
+  /** A successor's view of a seat's mail: its threads and what is owed there, each read through the inbox by its name. */
+  threadsFor(seat: string, limit = 8): string[] {
+    const store = this.storeOf(seat, false);
+    if (!store) return [];
+    const owes = store.owedBy(seat);
+    const awaits = store.owedTo(seat);
+    return store.threadsOf(seat, limit).map(({ thread, last, count }) => {
+      const open = [
+        ...owes.filter((ask) => ask.thread === thread).map((ask) => `it owes an answer to #${ask.id}`),
+        ...awaits.filter((ask) => ask.thread === thread).map((ask) => `it waits for the answer to #${ask.id}`),
+      ];
+      return `- ${thread}: ${count} mail${count === 1 ? "" : "s"}, the last #${last.id} "${last.subject}" from ${this.label(last.sender, seat)}${open.length ? `; ${open.join("; ")}` : ""}.`;
+    });
+  }
+
+  /** The project folders of the seats the room knows. */
+  projects(): string[] {
+    return [...new Set([...this.seats.keys()].map((id) => this.projectOf(id)))].filter((root) => root !== null);
+  }
+
+  /** The project folders whose stores and files the room sweeps: its seats' and every registered one, a seat in it or not. */
+  swept(): string[] {
+    return [...new Set([...this.projects(), ...(this.options.projectsAt?.("all") ?? [])])];
+  }
+
+  /** The stores that are not well: damaged, read back from their files, or short of their files. */
+  health(): { folder: string; state: "damaged" | "rebuilt" | "drifted"; since: string; detail: string }[] {
+    return [...this.unwell].map(([folder, ill]) => ({ folder, ...ill }));
+  }
+
+  /** Withdraws unread mail sent only to be read, before `before`, in every store. */
+  expire(before: string): number {
+    return sum(this.across("expiring unread mail", (store) => store.expire(before)));
+  }
+
+  /** How the room answers its asks since `since`, and the refusals of its mail tools by code. */
+  answering(since: string): { minutes: number[]; open: number; refusals: Map<string, number> } {
+    const out = { minutes: [] as number[], open: 0, refusals: new Map<string, number>() };
+    for (const { replies, refusals } of this.across("counting the answers", (store) => ({
+      replies: store.replies(since),
+      refusals: store.refusals(since),
+    }))) {
+      out.minutes.push(...replies.minutes);
+      out.open += replies.open;
+      for (const [code, n] of refusals) out.refusals.set(code, (out.refusals.get(code) ?? 0) + n);
+    }
+    return out;
+  }
+
+  /** Whether `seat` has the newest notice the room posted it under `key`: "had" once handed over, "waiting" while it waits for a turn, null where there is none or it was withdrawn unread. */
+  roomNotice(seat: string, key: string): "had" | "waiting" | null {
+    const state = this.storeOf(seat, false)?.keyedState(ROOM_SENDER.agentId, key, seat) ?? null;
+    if (state === "delivered" || state === "read") return "had";
+    return state === "queued" || state === "sending" ? "waiting" : null;
+  }
+
+  /** The store a seat's mail lives in; null when `create` is off and none was ever written. */
+  storeOf(agentId: string, create = true): MailStore | null {
+    return this.open(this.folderOf(agentId), create);
+  }
+
+  /** Every store that holds mail of a seat the room knows. */
+  private known(): MailStore[] {
+    const dirs = new Set([ROOM_MAIL, ...this.swept().map((root) => this.mailOf(root))]);
+    return [...dirs].flatMap((dir) => {
+      try {
+        return this.open(dir, false) ?? [];
+      } catch (error) {
+        this.log(`mail: the store of ${dir} cannot be opened: ${(error as Error).message}`);
+        return [];
+      }
+    });
+  }
+
+  /** The result of `work` on each store; a store where it fails is said in the log and passed over. */
+  private across<T>(what: string, work: (store: MailStore) => T): T[] {
+    return this.known().flatMap((store) => {
+      try {
+        return [work(store)];
+      } catch (error) {
+        this.log(`mail: ${what} failed in one store: ${errorText(error)}`);
+        return [];
+      }
+    });
+  }
+
+  /** Runs `work` for each item in turn; one that fails is said in the log and the rest still run. */
+  private async each<T>(items: Iterable<T>, what: string, work: (item: T) => Promise<void>): Promise<void> {
+    for (const item of items)
+      try {
+        await work(item);
+      } catch (error) {
+        this.log(`mail: ${what} failed: ${errorText(error)}`);
+      }
+  }
+
+  /** Closes every open store; a later call opens it again. */
+  close(): void {
+    this.closed = true;
+    for (const store of this.stores.values()) store.close();
+    this.stores.clear();
+  }
+
+  /** Reads the seats' hand-ins the room knew before this start from their file; one it cannot read leaves them unknown. */
+  private loadTasks(): void {
+    for (const [seat, kept] of Object.entries(readJson<Record<string, Partial<SeatTasks>>>(TASKS_FILE, {})))
+      if (isIds(kept?.handIns)) this.tasks.set(seat, { handIns: kept.handIns });
+  }
+
+  /** Which mails the seats' turns take, by id, as the file keeps them: those that started a running turn, those the app keeps for a seat's finish, those its finish let go to its next turn, those their senders marked for now that wait for the seat's next tool call, and those handed there inside its running turn. */
+  private wakeLists(): [string, Map<string, number[]>][] {
+    return [
+      ["woke", this.woke],
+      ["waking", this.waking],
+      ["released", this.released],
+      ["forNow", this.forNow],
+      ["cutIn", this.cutIn],
+    ];
+  }
+
+  /** Reads which mails the seats' turns take from their file, so a restart in a turn keeps them; one it cannot read leaves none. */
+  private loadWakes(): void {
+    const kept = readJson<Record<string, Record<string, unknown> | null> | null>(WAKES_FILE, {}) ?? {};
+    for (const [name, held] of this.wakeLists())
+      for (const [seat, ids] of Object.entries(kept[name] ?? {})) if (isIds(ids)) held.set(seat, ids);
+  }
+
+  /** Keeps which mails the seats' turns take on disk, the newest few of each seat's. */
+  private keepWakes(): void {
+    try {
+      writeJson(
+        WAKES_FILE,
+        Object.fromEntries(this.wakeLists().map(([name, held]) => [name, Object.fromEntries(held)])),
+      );
+    } catch (error) {
+      this.log(
+        `mail: ${WAKES_FILE} was not written; a restart before the turn ends forgets its mail: ${errorText(error)}`,
+      );
+    }
+  }
+
+  /** Keeps a seat's hand-ins, on disk too; none drops them. */
+  private keepTasks(seat: string, kept: SeatTasks | null): void {
+    if (kept) this.tasks.set(seat, kept);
+    else if (!this.tasks.delete(seat)) return;
+    try {
+      writeJson(TASKS_FILE, Object.fromEntries(this.tasks));
+    } catch (error) {
+      this.log(
+        `mail: ${TASKS_FILE} was not written; the seats' hand-ins hold until the room starts again: ${errorText(error)}`,
+      );
+    }
+  }
+
+  /** Reads the handovers made before this start from their file. */
+  private loadAdoptions(): void {
+    if (!existsSync(ADOPTIONS_FILE)) return;
+    try {
+      for (const [child, parent] of Object.entries(
+        parseJson(readFileSync(ADOPTIONS_FILE, "utf8")) as Record<string, string>,
+      ))
+        this.adoptions.set(child, parent);
+    } catch (error) {
+      this.log(
+        `mail: ${ADOPTIONS_FILE} could not be read; seats adopted before start are under the Owner their record names: ${String(error)}`,
+      );
+    }
+  }
+
+  /** Reads the seats the room registered from its log, the last line of a seat standing, with the brief an earlier one logged. */
+  private loadSeats(): void {
+    if (!existsSync(REGISTRY_LOG)) return;
+    for (const line of readFileSync(REGISTRY_LOG, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const rec = JSON.parse(line) as SeatRecord;
+        const earlier = this.seats.get(rec.agentId);
+        this.seats.set(rec.agentId, {
+          agentId: rec.agentId,
+          parentAgentId: rec.parentAgentId ?? null,
+          role: rec.role,
+          provider: rec.provider,
+          title: rec.title ?? null,
+          ...(rec.cwd ? { cwd: rec.cwd } : {}),
+          project: typeof rec.project === "string" ? rec.project : null,
+          ...(rec.prompt ? { prompt: rec.prompt } : {}),
+          ...(rec.decisions && typeof rec.decisions === "object"
+            ? { decisions: marksOf(rec.decisions as Record<string, unknown>) }
+            : {}),
+          ...(typeof rec.name === "string" ? { name: rec.name } : {}),
+          ...(typeof rec.spec === "string" ? { spec: rec.spec } : {}),
+          ...(names(rec.mcp?.saved) && names(rec.mcp?.given)
+            ? { mcp: { saved: rec.mcp.saved, given: rec.mcp.given } }
+            : {}),
+          ...(typeof rec.archived === "string" ? { archived: rec.archived } : {}),
+          ...(rec.brief && typeof rec.brief.first === "string" && Array.isArray(rec.brief.mails)
+            ? {
+                brief: {
+                  first: rec.brief.first,
+                  mails: rec.brief.mails.map(String),
+                  left: Number(rec.brief.left) || 0,
+                },
+              }
+            : earlier?.brief
+              ? { brief: earlier.brief }
+              : {}),
+        });
+      } catch {
+        // a torn line
+      }
+    }
+  }
+
+  /** Records a seat with the project fixed for it, and logs it so the next start reads it back; its brief is logged only when it is new, and read back from that line. */
+  rememberSeat(seat: SeatRecord): void {
+    const { brief, ...rest } = seat;
+    const fresh = brief !== undefined && this.seats.get(seat.agentId)?.brief !== brief;
+    this.seats.set(seat.agentId, seat);
+    this.logSeats([{ at: this.now().toISOString(), ...rest, ...(fresh ? { brief } : {}) }]);
+  }
+
+  /** Appends these lines to the room's log of seats; a failure is said and passed over. */
+  private logSeats(lines: readonly object[]): void {
+    if (lines.length === 0) return;
+    try {
+      appendFileSync(REGISTRY_LOG, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+    } catch (error) {
+      this.log(`cannot append registry log: ${String(error)}`);
+    }
+  }
+
+  /** A registered seat's record; undefined for an id the room never registered or has forgotten. */
+  seat(agentId: string): SeatRecord | undefined {
+    return this.seats.get(agentId);
+  }
+
+  /** The app said it archived the seat, or has it no more: kept with its record until the app lists it again. */
+  archived(agentId: string): void {
+    if ([this.forNow, this.cutIn].filter((list) => list.delete(agentId)).length > 0) this.keepWakes();
+    const seat = this.seats.get(agentId);
+    if (seat && !seat.archived) this.rememberSeat({ ...seat, archived: this.now().toISOString() });
+  }
+
+  /** Whether the app still has the seat open, as far as the room was told: registered, and not archived since. */
+  isOpen(agentId: string): boolean {
+    const seat = this.seats.get(agentId);
+    return !!seat && !seat.archived;
+  }
+
+  /** Every seat registered and not forgotten, oldest first. */
+  allSeats(): SeatRecord[] {
+    return [...this.seats.values()];
+  }
+
+  /** Forgets the seats `listed`, the app's whole list of open seats, has lacked for `keepMs`, save those the room still needs: mail waiting, a seat below, the newest of a project; a seat it lacks that an earlier pass knew is archived, one it holds open; returns how many. */
+  forgetGone(listed: ReadonlySet<string>, keepMs: number): number {
+    const now = this.now().getTime();
+    const ids = [...this.seats.keys()];
+    const known = new Set(this.listedAt.keys());
+    for (const id of ids) if (listed.has(id) || !this.listedAt.has(id)) this.listedAt.set(id, now);
+    for (const id of ids) {
+      const { archived, ...seat } = this.seats.get(id)!;
+      // a seat registered since the last pass may not be listed yet
+      if (!archived && !listed.has(id) && known.has(id)) this.archived(id);
+      else if (archived && listed.has(id)) this.rememberSeat(seat);
+    }
+    const newest = new Map<string, string>();
+    for (const id of ids) {
+      const root = this.projectOf(id);
+      if (root) newest.set(root, id);
+    }
+    const kept = new Set(newest.values());
+    const waiting = (id: string) => {
+      try {
+        return (this.storeOf(id, false)?.queued(id).length ?? 0) > 0;
+      } catch {
+        return true;
+      }
+    };
+    const gone = new Set(
+      ids.filter((id) => !listed.has(id) && !kept.has(id) && now - this.listedAt.get(id)! >= keepMs && !waiting(id)),
+    );
+    const above = new Set<string>();
+    for (const id of ids)
+      if (!gone.has(id))
+        for (let up = this.parentOf(id); up && !above.has(up); up = this.parentOf(up)) {
+          above.add(up);
+          gone.delete(up);
+        }
+    for (const id of gone) {
+      this.seats.delete(id);
+      this.listedAt.delete(id);
+      for (const held of [this.woke, this.waking, this.released, this.unsure, this.forNow, this.cutIn]) held.delete(id);
+      this.keepWakes();
+      this.keepTasks(id, null);
+      this.paused.delete(id);
+    }
+    if ([...gone].filter((id) => this.adoptions.delete(id)).length > 0)
+      writeJson(ADOPTIONS_FILE, Object.fromEntries(this.adoptions));
+    return gone.size;
+  }
+
+  /** The seat a seat reports to: its adopter when adopted, else the parent its record names. */
+  parentOf(agentId: string): string | null {
+    return this.adoptions.get(agentId) ?? this.seats.get(agentId)?.parentAgentId ?? null;
+  }
+
+  /** The seat a seat answers as its Owner: the seat it reports to, where its route up is open; null for none. */
+  ownerOf(agentId: string): string | null {
+    const parent = this.parentOf(agentId);
+    const role = this.seats.get(agentId)?.role;
+    const above = parent ? this.seats.get(parent)?.role : undefined;
+    return parent && role && above && routeOpen(role, above) ? parent : null;
+  }
+
+  /** True when `ancestor` is the parent, grandparent, ... of `agentId`. */
+  isAncestor(ancestor: string, agentId: string): boolean {
+    let cursor = this.parentOf(agentId);
+    for (let i = 0; cursor && i < 16; i += 1) {
+      if (cursor === ancestor) return true;
+      cursor = this.parentOf(cursor);
+    }
+    return false;
+  }
+
+  /** Whether a seat may write to another: the workflow's routes and the tree both allow it. */
+  canWrite(from: string, to: string, viaReply = false): { ok: true } | { ok: false; reason: string } {
+    return mayWrite(this, from, to, viaReply);
+  }
+
+  /** The seats whose mail a seat may read: itself, the seats it replaced and every seat under it; null for all. */
+  seenBy(agentId: string): string[] | null {
+    if (inRoom(this.seats.get(agentId)?.role)) return null;
+    return [
+      agentId,
+      ...(this.storeOf(agentId, false)?.replaced(agentId) ?? []),
+      ...this.allSeats().flatMap((seat) => (this.isAncestor(agentId, seat.agentId) ? [seat.agentId] : [])),
+    ];
+  }
+
+  /** How a seat reads to a reader: `owner` for the seat the reader answers as its Owner, or one of the role it answers so, `room`, its id alone for a seat above that role, else its role, short id and title. */
+  label(sender: string, reader: string): string {
+    if (sender === "room" || sender === "human") return sender;
+    if (sender === this.ownerOf(reader)) return "owner";
+    const seat = this.seats.get(sender);
+    if (!seat) return sender;
+    const as = shownAs(seat.role, this.seats.get(reader)?.role ?? "");
+    return as === "owner" ? "owner" : as === "unnamed" ? sender : seatLabel(seat);
+  }
+
+  /** A handoff: `adopter` becomes `child`'s owner for mail, reports and permissions, once that owner is gone or `adopter` is the seat that replaced it. */
+  async adopt(
+    adopter: string,
+    child: string,
+  ): Promise<
+    { ok: true; previous: string | null; linkMoved: boolean; handed: number[] } | { ok: false; reason: string }
+  > {
+    const a = this.seats.get(adopter);
+    const c = this.seats.get(child);
+    if (!a) return { ok: false, reason: `adopter ${adopter} is not a room seat` };
+    if (!c) return { ok: false, reason: `${child} is not a room seat` };
+    if (adopter === child) return { ok: false, reason: "a seat does not adopt itself" };
+    if (this.isAncestor(child, adopter)) return { ok: false, reason: `${child} is above you` };
+    if (!maySpawn(a.role, c.role))
+      return {
+        ok: false,
+        reason: `a ${a.role} may own only ${(SPAWN[a.role] ?? []).join(", ") || "nothing"}, not this ${shownAs(c.role, a.role) === "role" ? c.role : "seat"}`,
+      };
+    // under a seat at home in the room each seat keeps its own project
+    const placed = c.cwd && !inRoom(a.role) ? this.placement(adopter, c.cwd) : null;
+    if (placed && "refused" in placed) return { ok: false, reason: placed.refused };
+    const previous = this.parentOf(child);
+    if (previous === adopter) return { ok: true, previous, linkMoved: true, handed: [] };
+    if ((await this.host.state(child)) === "gone") return { ok: false, reason: `${child} is archived or gone` };
+    // an open owner waits on its seat: only the seat that replaced it takes it over
+    const open = previous !== null && (await this.host.state(previous)) !== "gone";
+    if (open && !(this.storeOf(adopter, false)?.replaced(adopter) ?? []).includes(previous)) {
+      const held = this.label(previous, adopter);
+      return {
+        ok: false,
+        reason: `${child} reports to ${held === "owner" ? "your Owner" : held}, which is open and waits on it; taken from it, the seat would answer it no more. Mail ${held === "owner" ? "your Owner" : "that seat"} for what you need of it, or ask your Owner`,
+      };
+    }
+    this.adoptions.set(child, adopter);
+    // logged under its adopter, so the log's own records keep the seats above an open seat
+    this.rememberSeat({ ...c, parentAgentId: adopter, ...(inRoom(a.role) ? {} : { project: a.project }) });
+    writeJson(ADOPTIONS_FILE, Object.fromEntries(this.adoptions));
+    // the app's own parent link moves too: an archive of the old parent must not take the child along
+    let linkMoved = true;
+    try {
+      await this.host.reparent(child, adopter);
+    } catch (error) {
+      linkMoved = false;
+      this.log(`adopt: the app kept ${child} under its old parent: ${errorText(error)}`);
+    }
+    this.storeOf(child)?.note("adopted", child, { adopter, previous });
+    const handed = previous === null ? [] : this.passUp(child, previous, adopter, !open);
+    if (handed.length > 0) await this.deliver(adopter);
+    return { ok: true, previous, linkMoved, handed };
+  }
+
+  /** What `child`, and the seats it replaced, sent `from`, its Owner before `to`, that `from` never read waits for `to`: the most telling first, at most `PASSED_MOST`; where `from` is `gone`, what it was kept for its turn end is unread too, and the rest is bounced, as `from` will never read it. The ids now waiting for `to`, oldest first. */
+  private passUp(child: string, from: string, to: string, gone: boolean): number[] {
+    const source = this.open(this.folderOf(from), false);
+    if (!source) return [];
+    if (gone) this.unreached(source, from);
+    const senders = [child, ...source.replaced(child)];
+    const handed = this.handOn(source, source.unreadFrom(from, senders, PASSED_MOST), from, to);
+    if (gone)
+      source.mark(
+        from,
+        source
+          .queued(from)
+          .filter((mail) => mail.kind === "to" && senders.includes(mail.sender))
+          .map((mail) => mail.id),
+        "bounced",
+        GONE,
+      );
+    return handed;
+  }
+
+  /** Mail `ids` of `source` that `from` never read waits for `to`: moved in the store they share, or copied into `to`'s and withdrawn from `from` where `to` keeps its mail in another; the ids now waiting for `to`, oldest first. */
+  private handOn(source: MailStore, ids: readonly number[], from: string, to: string): number[] {
+    const target = this.storeOf(to)!;
+    const handed =
+      target === source
+        ? source.passOn(ids, from, to)
+        : ids.flatMap((id) => {
+            const mail = this.heldBy(source, id, from);
+            if (!mail) return [];
+            const copy = this.write(
+              target,
+              {
+                from: { agentId: mail.sender, role: mail.senderRole },
+                to,
+                priority: mail.priority,
+                signal: mail.signal,
+                subject: mail.subject,
+                body: mail.body,
+                needs: mail.needs,
+                why: mail.why,
+                quiet: mail.quiet,
+                progress: mail.progress,
+                urgent: mail.urgent,
+                files: mail.files,
+              },
+              "queued",
+            );
+            source.mark(from, [id], "withdrawn", PASSED);
+            this.file(source, source.folder, id);
+            return [copy.id];
+          });
+    for (const id of handed) this.file(target, target.folder, id);
+    return handed.sort((a, b) => a - b);
+  }
+
+  /** The mail the app kept for the turn end of `agentId`, a seat now gone, that no turn of it read: bounced, as the rest of its mail; the mails. */
+  private unreached(store: MailStore, agentId: string): Mail[] {
+    const ids = [...(this.waking.get(agentId) ?? []), ...(this.released.get(agentId) ?? [])];
+    for (const held of [this.waking, this.released]) held.delete(agentId);
+    this.keepWakes();
+    const mails = ids.flatMap((id) => {
+      const mail = this.heldBy(store, id, agentId);
+      return mail?.seat === agentId && mail.state === "delivered" ? [mail] : [];
+    });
+    store.mark(
+      agentId,
+      mails.map((mail) => mail.id),
+      "bounced",
+      GONE,
+    );
+    return mails;
+  }
+
+  /** Live status of a seat, for callers that must not post to an archived one. */
+  recipientStatus(agentId: string): Promise<Status> {
+    return this.host.state(agentId);
+  }
+
+  /** A digest of what a mail says and to whom, so the same text sent again is known for a repeat. */
+  private print(input: NewMail): string {
+    const to = [[input.to].flat().join(","), [...(input.cc ?? [])].sort().join(",")].join("|");
+    const said = [
+      input.from.agentId,
+      to,
+      input.subject,
+      input.body,
+      input.replyTo ?? "",
+      input.thread ?? "",
+      input.needs,
+    ];
+    // a list as JSON: a field holding the separator can never pass for two fields
+    return createHash("sha256")
+      .update(JSON.stringify([...said, ...(input.files ?? [])]))
+      .digest("hex");
+  }
+
+  /** The mail this one repeats: the same text within the window, or the sender's own key. */
+  repeatOf(input: NewMail): Mail | null {
+    const [first] = [input.to].flat();
+    const store = this.storeOf(first, false);
+    if (!store) return null;
+    const print = this.print(input);
+    const since = (ms: number) => new Date(this.now().getTime() - ms).toISOString();
+    if (input.key) {
+      const used = store.byKey(input.from.agentId, input.key, since(this.limits.keyHours * 3_600_000));
+      if (used && used.fingerprint !== print)
+        throw new MailError(
+          "KEY_REUSED",
+          `key \`${input.key}\` was used for another mail (#${used.message.id}); give a new key`,
+        );
+      if (used) return this.heldBy(store, used.message.id, first);
+    }
+    const same = store.duplicate(input.from.agentId, print, since(this.policy.dedupeSeconds * 1000));
+    return same ? this.heldBy(store, same.id, first) : null;
+  }
+
+  /** A mail as `seat` holds it, or as its first recipient does when `seat` is none of them. */
+  private heldBy(store: MailStore, id: number, seat: string): Mail | null {
+    const message = store.get(id);
+    const deliveries = store.deliveries(id);
+    const delivery = deliveries.find((to) => to.seat === seat) ?? deliveries[0];
+    return message && delivery ? { ...message, ...delivery } : null;
+  }
+
+  /** The store all of a mail's recipients share; a mail goes to one project. */
+  private shared(recipients: readonly string[]): MailStore {
+    const dirs = new Set(recipients.map((seat) => this.folderOf(seat)));
+    if (dirs.size > 1)
+      throw new MailError("INVALID_ARGUMENT", "a mail goes to seats of one project; write to each project on its own");
+    return this.storeOf(recipients[0])!;
+  }
+
+  /** Puts a new mail in the store with a delivery to each recipient, the copies quiet, each marked whether it goes down. */
+  private write(store: MailStore, input: NewMail, state: "queued" | "kept"): Mail {
+    const to = [input.to].flat();
+    const flags = {
+      priority: input.priority,
+      state,
+      progress: input.progress === true,
+      urgent: input.urgent === true,
+      round: input.round ?? null,
+      heldUntil: input.heldUntil ?? null,
+    };
+    const message = store.insert(
+      {
+        sender: input.from.agentId,
+        senderRole: input.from.role,
+        signal: input.signal,
+        subject: input.subject,
+        body: input.body,
+        needs: input.needs,
+        why: input.why,
+        thread: input.thread,
+        replyTo: input.replyTo,
+        files: input.files,
+        fingerprint: this.print(input),
+        key: input.key,
+      },
+      [
+        ...to.map((seat) => ({
+          ...flags,
+          seat,
+          kind: input.kind ?? ("to" as Kind),
+          quiet: input.quiet === true,
+          down: this.isAncestor(input.from.agentId, seat),
+          ...(input.now ? { how: NOW } : {}),
+        })),
+        ...(input.cc ?? [])
+          .filter((seat) => !to.includes(seat))
+          .map((seat) => ({ ...flags, seat, kind: "cc" as Kind, priority: "fyi" as Priority, quiet: true })),
+      ],
+    );
+    return this.heldBy(store, message.id, to[0])!;
+  }
+
+  /** The room's mail to a seat told nothing of the room goes to its Owner instead, unless it was written for that seat; a copy for such a seat goes to its Owner as a copy. */
+  private aboveUnaware(input: NewMail): NewMail {
+    if (input.from.agentId !== ROOM_SENDER.agentId || input.plain) return input;
+    const told = (seat: string) => !unaware(this.seats.get(seat)?.role);
+    const to = [input.to].flat();
+    if (to.every(told) && (input.cc ?? []).every(told)) return input;
+    // a seat with no Owner keeps its own mail; a copy for one goes to its Owner as a copy
+    const meant = to.filter((seat) => !told(seat) && this.parentOf(seat) !== null);
+    const copied = (input.cc ?? []).filter((seat) => !told(seat) && this.parentOf(seat) !== null);
+    const names = meant.map((seat) => seatLabel(this.seats.get(seat) ?? { role: "seat", agentId: seat, title: null }));
+    if (meant.length + copied.length > 0)
+      this.log(
+        `mail: "${input.subject}" for ${[...meant, ...copied].join(", ")} goes to their Owner, as they read no room notice`,
+      );
+    const rerouted = [...new Set(to.map((seat) => (meant.includes(seat) ? this.parentOf(seat)! : seat)))];
+    const cc = [...(input.cc ?? []).filter(told), ...copied.map((seat) => this.parentOf(seat)!)];
+    return {
+      ...input,
+      to: rerouted,
+      cc: [...new Set(cc)].filter((seat) => !rerouted.includes(seat)),
+      why: meant.length
+        ? [
+            input.why,
+            `meant for ${names.join(", ")}, which reads no room notice: tell it what it needs in your own words`,
+          ]
+            .filter(Boolean)
+            .join("; ")
+        : input.why,
+    };
+  }
+
+  /** Writes a mail's file and, the first time only, its entry in its thread's; the store stands when a file cannot be written. */
+  private file(store: MailStore, dir: string, id: number): void {
+    const message = store.get(id);
+    if (!message) return;
+    const deliveries = store.deliveries(id);
+    try {
+      const file = writeMessage(dir, { message, deliveries });
+      if (!message.file) {
+        const to = deliveries.map((d) =>
+          this.label(d.seat, message.sender) === "owner"
+            ? "owner"
+            : seatLabel(this.seats.get(d.seat) ?? { role: "seat", agentId: d.seat, title: null }),
+        );
+        appendThread(dir, { ...message, file }, this.label(message.sender, deliveries[0]?.seat ?? ""), to.join(", "));
+      }
+      store.revise(id, { file });
+    } catch (error) {
+      this.log(`mail: #${id} has no file: ${errorText(error)}`);
+    }
+  }
+
+  /** A seat's turn ended with `report` (null: none), which hands work in when `handedIn`: a verdict down to the seat answers it. */
+  worked(agentId: string, report: number | null, handedIn: boolean): void {
+    if (!handedIn || report === null) return;
+    const kept = this.tasks.get(agentId)?.handIns ?? [];
+    this.keepTasks(agentId, { handIns: [...kept, report].slice(-HAND_INS_KEPT) });
+  }
+
+  /** A seat that takes over another's work goes on with its hand-ins. */
+  inheritHandIns(from: string, to: string): void {
+    const kept = this.tasks.get(from);
+    if (kept) this.keepTasks(to, { handIns: [...kept.handIns] });
+  }
+
+  /** The hand-ins of `seat` the room remembers that `sender` was sent and has not answered, oldest first. */
+  owedHandIns(sender: string, seat: string): number[] {
+    const store = this.storeOf(seat, false);
+    if (!store) return [];
+    return (this.tasks.get(seat)?.handIns ?? []).filter((id) => {
+      const report = store.get(id);
+      const asked = store.deliveries(id).some((one) => one.seat === sender && one.kind === "to");
+      return report && asked && report.answeredAt === null;
+    });
+  }
+
+  /** The hand-ins of `seat` the room remembers that still wait for `reader` unread. */
+  handInsWaiting(reader: string, seat: string): number[] {
+    const store = this.storeOf(reader, false);
+    if (!store) return [];
+    const handed = this.tasks.get(seat)?.handIns ?? [];
+    return store
+      .queued(reader)
+      .filter((mail) => mail.sender === seat && handed.includes(mail.id))
+      .map((mail) => mail.id);
+  }
+
+  /** The replies of `seat` the verdict `verdict` answered while they waited for `judge` unread: handed to the judge now, read, as its inbox hands mail. */
+  takeAnswered(judge: string, seat: string, verdict: number): Mail[] {
+    const store = this.storeOf(judge, false);
+    if (!store) return [];
+    const mails = store
+      .queued(judge)
+      .filter((mail) => mail.state === "queued" && mail.sender === seat && mail.answeredBy === verdict);
+    store.mark(
+      judge,
+      mails.map((mail) => mail.id),
+      "read",
+      "inbox",
+    );
+    return mails;
+  }
+
+  /** Whether a mail of `seat`'s store is a hand-in the room remembers of `writer`. */
+  private handedBy(writer: string, id: number): boolean {
+    return (this.tasks.get(writer)?.handIns ?? []).includes(id);
+  }
+
+  /** A mail that answers one: a verdict down to a seat answers each hand-in it owes the sender that the sender has read and the seat's other replies to the sender's mail; else the ask it names, or for a mail down to one seat that starts its turn the oldest of that seat's open asks, and for a verdict on work the room saw no hand-in of the newest; never a hand-in the room saw by a mail that judges nothing, nor an ask only a tool answers. */
+  private settle(store: MailStore, mail: Mail, to: readonly string[], starts: boolean): void {
+    if (mail.senderRole === ROOM_SENDER.role) return;
+    const judged = !!verdictOf(mail.signal);
+    const seat = to.length === 1 && this.isAncestor(mail.sender, to[0]) ? to[0] : null;
+    const handed = (seat && this.tasks.get(seat)?.handIns) || [];
+    const asked = (id: number) => store.deliveries(id).some((one) => one.seat === mail.sender && one.kind === "to");
+    // a hand-in still waiting for the judge is work it has not seen: a later verdict judges it
+    const unread = seat && judged ? this.handInsWaiting(mail.sender, seat) : [];
+    const owed = seat && judged ? this.owedHandIns(mail.sender, seat).filter((id) => !unread.includes(id)) : [];
+    if (seat && owed.length > 0) {
+      for (const id of owed) store.answer(id, mail.id);
+      for (const ask of store.openAsks(seat, mail.sender, null, REPLIES_READ, NOT_BY_MAIL))
+        if (ask.replyTo !== null && !handed.includes(ask.id)) store.answer(ask.id, mail.id);
+    }
+    if (mail.replyTo) {
+      const named = store.get(mail.replyTo);
+      const handIn = !!named && this.handedBy(named.sender, named.id);
+      if (named && !NOT_BY_MAIL.includes(named.signal) && (judged || !handIn) && asked(named.id))
+        store.answer(named.id, mail.id);
+      return;
+    }
+    if (!seat || !(starts || judged) || owed.length > 0) return;
+    const open = (thread: string | null) =>
+      store
+        .openAsks(seat, mail.sender, thread, handed.length + 1, NOT_BY_MAIL, judged)
+        .find((ask) => !handed.includes(ask.id));
+    const ask = open(mail.thread) ?? open(null);
+    if (ask) store.answer(ask.id, mail.id);
+  }
+
+  /** Stores a mail, writes its files, settles the ask it answers and hands it to each recipient that can take it. */
+  post(posted: NewMail): Promise<Mail> {
+    return this.put(posted, false);
+  }
+
+  /** A verdict on the hand-ins of a seat the app archived: stored, filed and settled as `post` does, its delivery to that seat bounced at once, as the app will never take it, with no notice to its sender, whose receipt says so. */
+  record(posted: NewMail): Promise<Mail> {
+    return this.put(posted, true);
+  }
+
+  /** `post`, the delivery to its first recipient bounced where `gone`. */
+  private async put(posted: NewMail, gone: boolean): Promise<Mail> {
+    const input = this.aboveUnaware(posted);
+    const to = [input.to].flat();
+    const recipients = [...to, ...(input.cc ?? []).filter((seat) => !to.includes(seat))];
+    const store = this.shared(recipients);
+    const dir = this.folderOf(to[0]);
+    let mail: Mail;
+    if (input.id !== undefined) {
+      store.revise(input.id, { body: input.body, why: input.why ?? "", needs: input.needs });
+      store.revive(input.id, to[0], { priority: input.priority, quiet: input.quiet === true });
+      store.hold(input.id, to[0], input.round ?? null, input.heldUntil ?? null);
+      mail = this.heldBy(store, input.id, to[0])!;
+    } else mail = this.write(store, input, "queued");
+    if (input.now && input.id === undefined) this.keep(this.forNow, to[0], [mail.id]);
+    if (gone) store.mark(to[0], [mail.id], "bounced");
+    if (input.round && !heldAt(input, this.now().getTime())) store.release(to[0], input.round);
+    this.file(store, dir, mail.id);
+    this.settle(store, mail, to, !input.quiet);
+    this.stored?.(mail, store.deliveries(mail.id), input.about);
+    for (const seat of recipients) await this.deliver(seat);
+    return this.heldBy(store, mail.id, to[0])!;
+  }
+
+  /** Withdraws unread a mail still waiting for `seat` whose news it read elsewhere first, or the WAKE of a wake-up canceled (`how`), saying why; false once it went. */
+  withdraw(seat: string, id: number, why: string, how = READ_FIRST): boolean {
+    const store = this.storeOf(seat, false);
+    const message = store?.get(id);
+    if (!store || !message || !store.deliveries(id).some((one) => one.seat === seat && one.state === "queued"))
+      return false;
+    store.revise(id, { why: [message.why, `withdrawn unread: ${why}`].filter(Boolean).join("; ") });
+    store.mark(seat, [id], "withdrawn", how);
+    this.file(store, this.folderOf(seat), id);
+    this.log(`mail: #${id} to ${seat} withdrawn unread: ${why}`);
+    return true;
+  }
+
+  /** A report taken at its sender's turn end goes out; one that cannot be posted is kept again for the next pass, never lost. */
+  async postReport(report: NewMail): Promise<Mail> {
+    try {
+      return await this.post(report);
+    } catch (error) {
+      if (report.id !== undefined) this.storeOf(report.from.agentId, false)?.keepAgain(report.id);
+      throw error;
+    }
+  }
+
+  /** A report written before its sender's turn ended: kept, one per seat, until that turn ends. */
+  keepReport(input: NewMail): Mail {
+    const store = this.shared([input.to].flat());
+    for (const old of store.kept(input.from.agentId)) store.mark(old.seat, [old.id], "replaced", DRAFT);
+    return this.write(store, input, "kept");
+  }
+
+  /** The report kept for this seat, taken out of waiting; null when it wrote none. */
+  takeReport(agentId: string): NewMail | null {
+    const store = this.storeOf(agentId, false);
+    const kept = store?.kept(agentId)[0];
+    if (!store || !kept) return null;
+    store.mark(kept.seat, [kept.id], "withdrawn", TAKEN);
+    return {
+      id: kept.id,
+      from: { agentId: kept.sender, role: kept.senderRole },
+      to: kept.seat,
+      priority: kept.priority,
+      subject: kept.subject,
+      signal: kept.signal,
+      body: kept.body,
+      needs: kept.needs,
+      why: kept.why,
+      quiet: kept.quiet,
+      progress: kept.progress,
+      urgent: kept.urgent,
+      thread: kept.thread,
+    };
+  }
+
+  /** Drops the progress reports of `from` still waiting for `to`: a newer one is on its way. */
+  dropProgress(from: string, to: string): void {
+    const store = this.storeOf(to, false);
+    const stale = store?.queued(to).filter((mail) => mail.progress && mail.sender === from && mail.state === "queued");
+    if (store && stale?.length)
+      store.mark(
+        to,
+        stale.map((mail) => mail.id),
+        "replaced",
+      );
+  }
+
+  /** The last reviewer of a round is in, or will not come: its held reports wait no longer. */
+  async release(agentId: string, round: string): Promise<void> {
+    this.storeOf(agentId, false)?.release(agentId, round);
+    await this.deliver(agentId);
+  }
+
+  /** A seat being replaced takes no mail: it waits until the successor can be handed it. */
+  pause(agentId: string): void {
+    this.paused.add(agentId);
+  }
+
+  /** Ends `pause`: the seat takes its waiting mail at its next delivery pass. */
+  unpause(agentId: string): void {
+    this.paused.delete(agentId);
+  }
+
+  /** What waits for a replaced seat, its mail and its wake-ups, waits for its successor. */
+  async move(from: string, to: string): Promise<void> {
+    this.storeOf(from, false)?.readdress(from, to);
+    await this.deliver(to);
+  }
+
+  /** The app reports the seat finished: the mail it kept for that, handed while the seat was at work unseen, goes to the seat now. */
+  finished(agentId: string): void {
+    const ids = this.waking.get(agentId);
+    if (!ids) return;
+    this.waking.delete(agentId);
+    this.released.set(agentId, [...(this.released.get(agentId) ?? []), ...ids].slice(-WAKES_KEPT));
+    this.keepWakes();
+  }
+
+  /** A turn of the seat began: mail the app kept for the seat's finish started it once that finish is past; a turn its background work woke before the finish did not. */
+  turnStarted(agentId: string): void {
+    const ids = this.released.get(agentId);
+    if (!ids) return;
+    this.released.delete(agentId);
+    this.woke.set(agentId, ids);
+    this.keepWakes();
+  }
+
+  /** Adds mail ids to a seat's list in `lists`, the newest few kept on disk. */
+  private keep(lists: Map<string, number[]>, agentId: string, ids: readonly number[]): void {
+    lists.set(agentId, [...(lists.get(agentId) ?? []), ...ids].slice(-WAKES_KEPT));
+    this.keepWakes();
+  }
+
+  /** Whether a seat takes mail its sender marked for now inside its running turn: not one paused, held or waiting, which takes only what is urgent. */
+  takesNow(agentId: string): boolean {
+    return !this.paused.has(agentId) && this.holds?.(agentId) == null && this.waits?.(agentId) !== true;
+  }
+
+  /** The mail marked for now that still waits for a seat in its turn, as the seat reads any mail, headed by a line that says it came while the turn runs, and `told` to call once it rode on the answer to the seat's tool call: then it is delivered there, once; null when none waits. Mail a delivery already took is passed over, so it goes once whichever comes first. */
+  nowFor(agentId: string): { text: string; told(): void } | null {
+    const ids = this.forNow.get(agentId);
+    if (!ids || !this.takesNow(agentId)) return null;
+    const store = this.storeOf(agentId, false);
+    const waiting = store?.queued(agentId).filter((mail) => mail.state === "queued" && ids.includes(mail.id)) ?? [];
+    if (!store || waiting.length === 0) {
+      this.forNow.delete(agentId);
+      this.keepWakes();
+      return null;
+    }
+    const send = this.fitted(agentId, waiting);
+    const plain = unaware(this.seats.get(agentId)?.role);
+    const shown = send.map((mail) => this.shown(mail, agentId));
+    const mails = plain ? plainDigest(shown, (message) => message.sender === ROOM_SENDER.agentId) : digest(shown);
+    const taken = send.map((mail) => mail.id);
+    return {
+      text: `${plain ? CAME_IN_TURN_PLAIN : CAME_IN_TURN}\n\n${mails}`,
+      told: () => {
+        const left = ids.filter((id) => !taken.includes(id));
+        if (left.length) this.forNow.set(agentId, left);
+        else this.forNow.delete(agentId);
+        this.keep(this.cutIn, agentId, taken);
+        try {
+          store.mark(agentId, taken, "delivered", IN_TURN);
+        } catch (error) {
+          this.log(`mail: the mail handed to ${agentId} in its turn was not marked: ${errorText(error)}`);
+        }
+      },
+    };
+  }
+
+  /** The mail marked for now that was handed to this seat inside its turns since this was last read; read once. */
+  takeCutIn(agentId: string): number[] {
+    const ids = this.cutIn.get(agentId) ?? [];
+    if (this.cutIn.delete(agentId)) this.keepWakes();
+    return ids;
+  }
+
+  /** The mail that started this seat's current turn, as its store holds it now; empty when something else did. Read once. */
+  takeWake(agentId: string): Mail[] {
+    const ids = this.woke.get(agentId);
+    if (!ids) return [];
+    this.woke.delete(agentId);
+    this.keepWakes();
+    const store = this.storeOf(agentId, false);
+    return store ? ids.flatMap((id) => this.heldBy(store, id, agentId) ?? []) : [];
+  }
+
+  /** How many deliveries wait to reach their seats across the stores the room's seats use. */
+  backlog(): number {
+    return sum(this.known().map((store) => store.backlog()));
+  }
+
+  /** How many mails wait for a seat and since when the oldest has, and the reports held for their round with the first one's time; undefined when there are none. A held report is not waiting yet. Reads no body. */
+  holding(
+    agentId: string,
+  ): { mails: number; oldestAt: string | null; later: number; dueAt: string | null } | undefined {
+    const waiting = this.storeOf(agentId, false)?.waitingFor(agentId, this.now().toISOString());
+    return waiting && { mails: waiting.count, oldestAt: waiting.since, later: waiting.later, dueAt: waiting.due };
+  }
+
+  /** Whether mail waits for a seat that starts its next turn, a report held for its round among it. */
+  startsTurn(agentId: string): boolean {
+    return (
+      this.storeOf(agentId, false)
+        ?.queued(agentId)
+        .some((mail) => this.opensTurn(agentId, mail)) ?? false
+    );
+  }
+
+  /** The asks that reached a seat and still wait for its answer; undefined when it owes none. Reads no body. */
+  owes(agentId: string): { asks: number; oldestAt: string } | undefined {
+    const owed = this.storeOf(agentId, false)?.owedCount(agentId);
+    return owed && { asks: owed.count, oldestAt: owed.since };
+  }
+
+  /** Of a seat's queue, the mail that may go out: a report still held for its round waits for its time, and once one report of a round is due the round goes whole. */
+  private deliverable(store: MailStore, agentId: string, queue: readonly Held[], now: number): Held[] {
+    const ripe = new Set(
+      queue.flatMap((mail) => (mail.round && mail.heldUntil && !heldAt(mail, now) ? [mail.round] : [])),
+    );
+    for (const round of ripe) store.release(agentId, round);
+    return queue.filter((mail) => !heldAt(mail, now) || (mail.round !== null && ripe.has(mail.round)));
+  }
+
+  /** Hands a seat the mail waiting for it; mail on its way out and reports not yet due are left alone. */
+  takeHeld(agentId: string, peek = false): Mail[] {
+    const store = this.storeOf(agentId, false);
+    if (!store) return [];
+    const queued = store.queued(agentId).filter((mail) => mail.state === "queued");
+    const mails = this.deliverable(store, agentId, queued, this.now().getTime());
+    if (!peek)
+      store.mark(
+        agentId,
+        mails.map((mail) => mail.id),
+        "read",
+        "inbox",
+      );
+    return mails;
+  }
+
+  /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over. */
+  shown(mail: Mail, reader: string, whole = false): Parameters<typeof digest>[0][number] {
+    whole ||= unaware(this.seats.get(reader)?.role);
+    return {
+      message: mail,
+      delivery: mail,
+      from: this.label(mail.sender, reader),
+      rank: PRIORITY_RANK[mail.priority],
+      now: this.now().getTime(),
+      ...(whole ? {} : { chars: mail.quiet ? this.policy.quietChars : this.limits.mailChars }),
+    };
+  }
+
+  /** Mail the app will never take is bounced: all of a seat's that is gone, the mail the app kept for a turn end of it that never came among it, where a seat's mail to an Owner it was adopted from goes to its Owner now, and each other sender that waited on an answer is told; or one mail too long to hand over, whose sender is told whatever it asked, since the seat never read it. */
+  private async bounce(store: MailStore, agentId: string, queue: readonly Mail[], why: "gone" | "long"): Promise<void> {
+    const mails = [...queue];
+    if (why === "gone") {
+      mails.push(...this.unreached(store, agentId));
+      this.archived(agentId);
+    }
+    store.mark(
+      agentId,
+      queue.map((mail) => mail.id),
+      "bounced",
+      why === "gone" ? GONE : undefined,
+    );
+    const passed = why === "gone" ? await this.passOnBounced(store, agentId, mails) : new Set<number>();
+    for (const mail of mails) {
+      if (mail.kind !== "to" || mail.senderRole === ROOM_SENDER.role || !this.seats.has(mail.sender)) continue;
+      if (passed.has(mail.id) || (why === "gone" && mail.needs === "nothing")) continue;
+      const to = this.label(agentId, mail.sender);
+      await this.post({
+        from: ROOM_SENDER,
+        to: mail.sender,
+        priority: "action",
+        signal: "UNDELIVERABLE",
+        subject: `UNDELIVERABLE: #${mail.id} re: ${mail.subject}`.slice(0, config.subjectChars),
+        body:
+          why === "gone"
+            ? `Your mail to ${to} was not delivered: that seat is archived or gone. ${this.afterGone(mail.sender, agentId)}`
+            : `Your mail to ${to} was not delivered: at ${mail.body.length} characters it is longer than the app hands a seat. Send it again shorter, with the rest in a file it names.`,
+        needs: "nothing",
+        thread: mail.thread,
+      });
+    }
+  }
+
+  /** What is true for `sender` of its mail bounced at `reader`, gone: its Owner's goes to the seat that adopts it; a seat it may launch, it may launch again. */
+  private afterGone(sender: string, reader: string): string {
+    if (this.parentOf(sender) === reader) return "It goes to the seat that adopts you, if one does.";
+    const may = maySpawn(this.seats.get(sender)?.role ?? "", this.seats.get(reader)?.role ?? "");
+    return may
+      ? "Nothing is waiting on it. If the work still matters, launch a new seat with the brief and what was tried."
+      : "Nothing is waiting on it.";
+  }
+
+  /** Of mail bounced at `agentId`, gone, what a seat sent it as its Owner and now has another open one, adopted from it, goes to that one: the most telling of each seat's first, at most `PASSED_MOST`; the ids passed on. */
+  private async passOnBounced(store: MailStore, agentId: string, mails: readonly Mail[]): Promise<Set<number>> {
+    const passed = new Set<number>();
+    const senders = new Set(mails.filter((mail) => mail.kind === "to").map((mail) => mail.sender));
+    for (const sender of senders) {
+      const owner = this.parentOf(sender);
+      if (!owner || owner === agentId || !this.isOpen(owner) || !store.adoptedFrom(sender, agentId)) continue;
+      const ids = mails
+        .filter((mail) => mail.kind === "to" && mail.sender === sender)
+        .sort((a, b) => telling(b) - telling(a) || b.id - a.id)
+        .slice(0, PASSED_MOST)
+        .map((mail) => mail.id);
+      const handed = this.handOn(store, ids, agentId, owner);
+      for (const id of ids) passed.add(id);
+      if (handed.length > 0) await this.deliver(owner);
+    }
+    return passed;
+  }
+
+  /** Delivery pass for one recipient, with what another district's `appendix` adds to it. Safe to call often. */
+  async deliver(agentId: string): Promise<void> {
+    if (this.paused.has(agentId)) return;
+    // mail posted while a pass is under way gets a pass of its own right after, not at the next sweep
+    if (this.delivering.has(agentId)) {
+      this.again.add(agentId);
+      return;
+    }
+    const store = this.storeOf(agentId, false);
+    if (!store) return;
+    // a held seat takes only a stop order, which ends a running turn and its spending; a waiting one only what is urgent, at rest too
+    const held = this.holds?.(agentId) != null;
+    const waits = this.waits?.(agentId) === true;
+    if ((held || waits) && !store.queued(agentId).some((mail) => mail.urgent)) return;
+    this.delivering.add(agentId);
+    try {
+      await this.pass(store, agentId, held, waits);
+    } finally {
+      this.delivering.delete(agentId);
+      if (this.again.delete(agentId))
+        void this.deliver(agentId).catch((error) =>
+          this.log(`mail: a second pass for ${agentId} failed: ${String(error)}`),
+        );
+    }
+  }
+
+  /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. */
+  private async pass(store: MailStore, agentId: string, held: boolean, waits = false): Promise<void> {
+    const queue = store.queued(agentId);
+    const retry = this.unsure.get(agentId);
+    if (retry && !retry.ids.every((id) => queue.some((mail) => mail.id === id && mail.state === "sending")))
+      this.unsure.delete(agentId);
+    else if (retry && (retry.now || (!held && !waits))) {
+      await this.handOver(store, agentId, queue, retry);
+      if (!this.unsure.has(agentId)) this.again.add(agentId);
+      return;
+    }
+    const doubt = new Set(this.unsure.get(agentId)?.ids ?? []);
+    const ready = this.deliverable(
+      store,
+      agentId,
+      queue.filter((mail) => !doubt.has(mail.id)),
+      this.now().getTime(),
+    );
+    if (ready.length === 0) return;
+    const running = this.runs?.(agentId) === true;
+    // a stop order does not wait for the turn, or the permission prompt, it finds
+    const stops = running && ready.some((mail) => mail.urgent);
+    const taken =
+      waits && !held ? ready.filter((mail) => mail.urgent) : this.takes(agentId, running, held, stops, ready);
+    if (taken.length === 0) return;
+    const send = this.fitted(agentId, taken);
+    const first = this.attemptOf(agentId, send, stops, taken.length - send.length);
+    if ((await this.handOver(store, agentId, queue, first)) !== "long") return;
+    if (send.length === 1 && !first.extra) return this.bounce(store, agentId, send, "long");
+    const alone = this.attemptOf(agentId, send.slice(0, 1), stops, taken.length - 1, false);
+    if ((await this.handOver(store, agentId, queue, alone)) === "long")
+      await this.bounce(store, agentId, alone.mails, "long");
+  }
+
+  /** Of the mail a seat takes, what fits one delivery, most urgent first: always one, then each while the shown text stays within `deliveryChars`. */
+  private fitted(agentId: string, taken: Mail[]): Mail[] {
+    const sorted = [...taken].sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.id - b.id);
+    const out: Mail[] = [];
+    let used = 0;
+    for (const mail of sorted) {
+      const chars = this.shown(mail, agentId).chars ?? mail.body.length;
+      const size = Math.min(mail.body.length, chars) + mail.subject.length + 200;
+      if (out.length > 0 && used + size > config.deliveryChars) break;
+      out.push(mail);
+      used += size;
+    }
+    return out;
+  }
+
+  /** Of the mail ready for a seat, what it takes as it is: a held seat only a stop order, a seat at rest or stopped all of it once one mail starts a turn, a running one nothing until its turn ends. */
+  private takes(agentId: string, running: boolean, held: boolean, stops: boolean, ready: Mail[]): Mail[] {
+    if (held) return stops ? ready.filter((mail) => mail.urgent) : [];
+    if (running && !stops) return [];
+    // quiet mail starts no turn; it goes out with the first mail that does
+    return ready.some((mail) => this.opensTurn(agentId, mail)) ? ready : [];
+  }
+
+  /** Whether a mail starts its reader's turn once the reader can take it: any but quiet mail, and at rest a seat told nothing of the room, with no mailbox to read, takes quiet mail too, but no word that changes nothing it does next. */
+  opensTurn(agentId: string, mail: Pick<Mail, "quiet" | "signal">): boolean {
+    return !mail.quiet || (unaware(this.seats.get(agentId)?.role) && !QUIET.has(mail.signal));
+  }
+
+  /** The text a pass hands over, with what another district adds unless `added` is false; its id is what it says, so the same mail in the same words, handed again while the first waits, is one. */
+  private attemptOf(agentId: string, send: Mail[], stops: boolean, left = 0, added = true): Attempt {
+    const plain = unaware(this.seats.get(agentId)?.role);
+    const extra = added ? (this.appendix?.(agentId) ?? null) : null;
+    const shown = send.map((mail) => this.shown(mail, agentId));
+    const mails = plain ? plainDigest(shown, (message) => message.sender === ROOM_SENDER.agentId) : digest(shown);
+    const more =
+      left === 0
+        ? null
+        : plain
+          ? "(More follows when you have answered this.)"
+          : `[${left} more mail${left === 1 ? "" : "s"} wait for you: they come when this turn ends]`;
+    const text = [mails, more, extra?.text].filter(Boolean).join("\n\n");
+    const ids = send.map((mail) => mail.id);
+    return { id: hashOf([agentId, ids, text, stops]), ids, text, now: stops, mails: send, extra };
+  }
+
+  /** Whether the app refused every mail of a text before, each delivery to the seat still marked so: a refusal counts once per delivery, not again at each retry. */
+  private refusedBefore(store: MailStore, agentId: string, ids: readonly number[]): boolean {
+    return ids.every((id) => store.deliveries(id).find((one) => one.seat === agentId)?.how === REFUSED);
+  }
+
+  /** Hands a text to the seat, marked sending in the store until the app has it, so a process that dies there loses nothing: mail for a seat the app refuses as gone is bounced, mail it refused waits for the next pass, and a text it may have had is kept to go again as it was, its mail marked sending, so a seat the room restarted for knows it may repeat. A text the app keeps for the turn end of a seat the room did not see running starts the turn after it. Returns a refusal the pass still has to settle: `long`. */
+  private async handOver(
+    store: MailStore,
+    agentId: string,
+    queue: readonly Mail[],
+    attempt: Attempt,
+  ): Promise<"long" | undefined> {
+    const { id, ids, text, now, extra } = attempt;
+    store.mark(agentId, ids, "sending");
+    let handed: Handed;
+    try {
+      handed = await this.host.deliver(agentId, text, now ? "now" : "idle", id);
+    } catch (error) {
+      if (error instanceof HandRefused) this.unsure.delete(agentId);
+      else this.unsure.set(agentId, attempt);
+      if (error instanceof HandRefused && !this.refusedBefore(store, agentId, ids))
+        this.refused?.(agentId, error.reason);
+      if (error instanceof HandRefused && error.reason === "gone") {
+        await this.bounce(store, agentId, queue, "gone");
+        return;
+      }
+      if (error instanceof HandRefused) store.mark(agentId, ids, "queued", REFUSED);
+      this.log(`mail: delivery to ${agentId} failed: ${errorText(error)}`);
+      return error instanceof HandRefused && error.reason === "long" ? "long" : undefined;
+    }
+    this.unsure.delete(agentId);
+    if (handed === "dispatched") this.woke.set(agentId, ids.slice(-WAKES_KEPT));
+    else this.waking.set(agentId, [...(this.waking.get(agentId) ?? []), ...ids].slice(-WAKES_KEPT));
+    this.keepWakes();
+    store.mark(agentId, ids, "delivered", now ? "interrupt" : "idle");
+    try {
+      extra?.told();
+    } catch (error) {
+      this.log(`mail: what went out with the mail of ${agentId} was not marked: ${String(error)}`);
+    }
+  }
+
+  /** Sends the wake-ups that fell due, delivers what is held, and posts the kept reports whose turn end never reached the room. */
+  async sweep(): Promise<void> {
+    await this.each(this.known(), "the sweep of one store", async (store) => {
+      await this.each([store], "the wake-ups of one store", (one) => this.fireWakeUps(one));
+      await this.each(store.waiting(this.now().toISOString()).keys(), "a delivery of the sweep", (seat) =>
+        this.deliver(seat),
+      );
+      await this.each(store.kept(), "a kept report of the sweep", async (kept) => {
+        const status = await this.host.state(kept.sender);
+        if (status !== "idle" && status !== "gone") return;
+        const report = this.takeReport(kept.sender);
+        if (report) await this.postReport(report);
+      });
+    });
+  }
+
+  /** Sets a wake-up of `seat` for `by` after reading its time and note; the one waiting that this repeats, or the share that is full, when there is one. */
+  setWakeUp(by: string, seat: string, ask: WakeAsk): WakeAdded {
+    const now = this.now();
+    const due = dueOf(ask, now);
+    const note = noteOf(ask.note);
+    const { perSeat, perSetter, sameWithinMinutes } = config.wake;
+    return this.storeOf(seat)!.addWakeUp(
+      { seat, by, at: now.toISOString(), due, note },
+      { own: perSeat, others: perSeat, setter: perSetter, sameWithinMs: sameWithinMinutes * 60_000 },
+    );
+  }
+
+  /** The soonest `limit` wake-ups waiting for a seat or set by it, in every project. */
+  wakeUpsOf(seat: string, limit: number): WakeUp[] {
+    return this.across("listing wake-ups", (store) => store.wakeUpsOf(seat, limit))
+      .flat()
+      .sort((a, b) => a.due.localeCompare(b.due) || a.id - b.id)
+      .slice(0, limit);
+  }
+
+  /** Cancels wake-up `id` for the seat it wakes or the seat that set it; `seat` names the one it wakes where two projects hold the same id. One that fired while its WAKE still waits unread is canceled as well, that mail withdrawn unread (`withdrawn`). Null where `me` has none. */
+  cancelWakeUp(me: string, id: number, seat?: string): (Omit<WakeUp, "note"> & { withdrawn?: number }) | null {
+    const mine = (wake: Omit<WakeUp, "note">) => (wake.seat === me || wake.by === me) && (!seat || wake.seat === seat);
+    const found = this.across("looking for a wake-up", (store) => {
+      const wake = store.wakeUp(id);
+      if (wake) return mine(wake) ? [{ store, wake, mail: null }] : [];
+      return store
+        .firedWaiting(ROOM_SENDER.agentId, { id })
+        .filter(mine)
+        .map((fired) => ({ store, wake: fired, mail: fired.mail }));
+    }).flat();
+    if (found.length > 1)
+      throw new MailError(
+        "INVALID_ARGUMENT",
+        `wake-up #${id} is waiting in ${found.length} projects; give \`to\`, the seat it wakes`,
+        {
+          to: found.map(({ wake }) => wake.seat),
+        },
+      );
+    if (found.length !== 1) return null;
+    const [{ store, wake, mail }] = found;
+    if (mail === null) return store.closeWakeUp(id, "canceled") ? wake : null;
+    return this.withdraw(wake.seat, mail, `its wake-up #${id} was canceled`, CANCELED)
+      ? { ...wake, withdrawn: mail }
+      : null;
+  }
+
+  /** The wake-ups that fired for `seat` while its WAKE waits for it unread. */
+  firedFor(seat: string): FiredWake[] {
+    return this.storeOf(seat, false)?.firedWaiting(ROOM_SENDER.agentId, { seat }) ?? [];
+  }
+
+  /** Sends the wake-ups of a store that fell due; one pass of a store at a time. */
+  private async fireWakeUps(store: MailStore): Promise<void> {
+    if (this.firing.has(store)) return;
+    this.firing.add(store);
+    try {
+      await this.fireDue(store);
+    } finally {
+      this.firing.delete(store);
+    }
+  }
+
+  /** Sends a store's due wake-ups as WAKE mails, oldest first and at most `turnsPerPass`, so a crowd set for one minute starts no crowd of turns; a gone seat's are dropped; the store's copy is written once. */
+  private async fireDue(store: MailStore): Promise<void> {
+    const states = new Map<string, Status>();
+    let started = 0;
+    let closed = 0;
+    try {
+      await this.each(store.dueWakeUps(this.now().toISOString(), config.wake.perPass), "a wake-up", async (wake) => {
+        if (!states.has(wake.seat))
+          states.set(wake.seat, this.seats.has(wake.seat) ? await this.host.state(wake.seat) : "gone");
+        const status = states.get(wake.seat);
+        // an app that cannot be read proves nothing about the seat: the wake-up waits for the next pass
+        if (status === "unknown") return;
+        if (status === "gone") {
+          this.archived(wake.seat);
+          if (store.closeWakeUp(wake.id, "dropped", false)) closed += 1;
+          this.log(`mail: wake-up #${wake.id} of ${wake.seat} is dropped: that seat is archived or gone`);
+          return;
+        }
+        const key = `wake-${wake.id}`;
+        // a pass that stopped before the wake-up was closed finds its mail by this key and sends no second
+        const since = new Date(this.now().getTime() - this.limits.keyHours * 3_600_000).toISOString();
+        let mail = this.storeOf(wake.seat)!.byKey("room", key, since)?.message.id;
+        if (mail === undefined) {
+          if (started >= config.wake.turnsPerPass) return;
+          started += 1;
+          ({ id: mail } = await this.post({
+            from: ROOM_SENDER,
+            to: wake.seat,
+            priority: "action",
+            signal: "WAKE",
+            subject: wakeSubject(wake.note),
+            // a seat told nothing of the room reads the note as its Owner's own words
+            body: unaware(this.seats.get(wake.seat)?.role)
+              ? wake.note
+              : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
+            needs: "nothing",
+            key,
+            plain: true,
+          }));
+        }
+        if (store.closeWakeUp(wake.id, "fired", false, mail)) closed += 1;
+      });
+    } finally {
+      if (closed > 0) store.copyWakeUps();
+    }
+  }
+
+  /** A mail tool refused a seat: counted by its code in the seat's project. */
+  noteRefusal(seat: string, code: string): void {
+    try {
+      this.storeOf(seat)?.note("refused", seat, { code });
+    } catch {
+      // a count is not worth a second failure
+    }
+  }
+
+  /** A seat's permission request was answered in the app: its PERMISSION mail is owed no more. */
+  settlePermission(agentId: string): void {
+    this.storeOf(agentId, false)?.closeAsks(agentId, "PERMISSION");
+  }
+
+  /** An archived seat can be answered no more: the asks it sent are owed no more, in every store. */
+  settleAsksOf(agentId: string): void {
+    this.keepTasks(agentId, null);
+    for (const store of this.known()) store.closeAsks(agentId);
+  }
+
+  /** Who sent a mail of a seat's project, to whom, in which thread, with what signal and what it asks; null when unknown. */
+  lookupMail(
+    id: number,
+    forSeat: string,
+  ): { from: string; to: string[]; thread: string; signal: string; needs: Needs } | null {
+    const store = this.storeOf(forSeat, false);
+    const message = store?.get(id);
+    if (!store || !message) return null;
+    return {
+      from: message.sender,
+      to: store.deliveries(id).map((to) => to.seat),
+      thread: message.thread,
+      signal: message.signal,
+      needs: message.needs,
+    };
+  }
+
+  /** What was posted in every project since `since`, a line per recipient, oldest first. */
+  posted(since: string): PostedLine[] {
+    return this.across("reading what was posted", (store) => store.posted(since))
+      .flat()
+      .sort((a, b) => a.at.localeCompare(b.at));
+  }
+
+  /** Drops finished mail older than `before` from every store, with its files; returns how many. */
+  prune(before: string): number {
+    return sum(
+      this.across("pruning mail", (store) => {
+        const pruned = store.prune(before);
+        dropFiles(store.folder, pruned.files, pruned.threads);
+        forgetSettled(store.folder, pruned.ids);
+        return pruned.messages;
+      }),
+    );
+  }
+}

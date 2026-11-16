@@ -1,0 +1,353 @@
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { inRoom, narrates, toldOf, unaware } from "../../shared/workflow";
+import type { Host } from "../host";
+import { fitSeat, loadModels, projectModels, stepUp, type Models, type SeatFit } from "../orchestration/models";
+import { atOrMain, checkPlacement, findProject, homeFile, loadRegistry, projectBlock } from "../orchestration/registry";
+import {
+  claudeRoleDir,
+  ensureRuntime,
+  openCodePermission,
+  toollessMode,
+  toollessRefusal,
+  roleSkillNames,
+  skillsPrompt,
+} from "../orchestration/runtimes";
+import {
+  instructionText,
+  projectDocs,
+  projectInstructions,
+  readsProjectDocs,
+  roomInstructions,
+} from "../orchestration/instructions";
+import { enabledSeats, HARNESSES, knownSpecs, parseSeat, rolePrompt, type Seat } from "../orchestration/seats";
+import { SEAT_TMP_DIR } from "../paths";
+import { decisionsOn, type RuntimePolicy } from "../policy";
+import type { SeatRecord } from "../coordination/engine";
+
+/** A seat about to start, as the app asks for it; `spec` is the specialization its create request labels it with. */
+export interface SeatLaunch {
+  provider: string;
+  model?: string;
+  cwd: string;
+  title?: string | null;
+  spec?: string;
+  systemPrompt?: string;
+}
+
+/** What the room lays into a start: the table's model (absent where the asked one stands; `thinking` null takes the model's own default), the table's mode for the harness (absent where it has none), the prompt, Claude's flags and OpenCode's permissions. */
+export interface Launched {
+  model?: { id: string; thinking?: string | null };
+  mode?: string;
+  systemPrompt: string;
+  claude?: { args: Record<string, string | null> };
+  opencode?: { permission: Record<string, unknown> };
+}
+
+/** A registered project as a seat's start sees it; `here` is the root the seat works in: the project's own, or the folder of the git worktree it was opened in; `home` its home in the room home, null where its name cannot be a folder's; `broken` what to fix where its home cannot be read, null where it can. */
+interface Project {
+  name: string;
+  root: string;
+  here: string;
+  home: string | null;
+  settings: Record<string, unknown>;
+  broken: string | null;
+  law: string | null;
+}
+
+/** The registered project a folder lies in, or the one of its git worktree's main checkout; null in open mode, where no projects.json is. */
+function projectAt(cwd: string, role: string, provider: string): Project | null {
+  if (inRoom(role)) return null;
+  const registry = loadRegistry();
+  if (!registry) return null;
+  const match = atOrMain(cwd, (folder) => findProject(registry, folder));
+  if (!match) {
+    const names = registry.projects.map((p) => `${p.name} (${p.cwd})`).join(", ") || "none";
+    throw new Error(`seatwork: ${provider} refused: ${cwd} is not a registered Seatwork project. Registered: ${names}`);
+  }
+  const { entry, root, here, home, settings, broken, law } = match;
+  return { name: entry.name, root, here, home, settings, broken, law };
+}
+
+/** The folder a reviewing seat writes the long part of its report in: `reviews` in its project's home, else in the room's temporary folder. */
+const reviewsFolder = (project: Project | null): string =>
+  project?.home ? homeFile(project.home, "reviews") : join(SEAT_TMP_DIR, "reviews");
+
+/** The table in force at a project: the room's, with the project's own differences laid over it. */
+function tableOf(project: Project | null): { models: Models; own: string | null } {
+  const own = project?.home && project.settings.models !== undefined ? homeFile(project.home, "settings") : null;
+  const models = own
+    ? projectModels(
+        project!.settings.models,
+        enabledSeats().map((s) => s.provider),
+        `seatwork: ${own}`,
+      )
+    : loadModels();
+  return { models, own };
+}
+
+/** What the table in force at a folder makes of a seat on this model. */
+export function fitAt(cwd: string, role: string, provider: string, model: string | undefined): SeatFit {
+  return fitSeat(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);
+}
+
+/** The seat the table in force at a folder gives a role of one model: its provider, model and thinking; null where it names none. */
+export function seatModelAt(cwd: string, role: string): { provider: string; model: string; thinking?: string } | null {
+  const seat = tableOf(projectAt(cwd, role, role)).models.seats[role];
+  if (!seat) return null;
+  const [provider, ...model] = seat.provider.split("/");
+  return {
+    provider,
+    model: model.join("/"),
+    ...(seat.thinking && seat.thinking !== "default" ? { thinking: seat.thinking } : {}),
+  };
+}
+
+/** The model of the next tier up that the table in force at a folder gives a seat on this provider, if it lists one. */
+export function stepUpAt(cwd: string, role: string, provider: string, model: string): string | undefined {
+  return stepUp(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);
+}
+
+/** The line that names the model a new seat for a task sent back twice starts on, a tier above the seat's; null where the table lists none. */
+export async function tierUpNote(host: Pick<Host, "seat">, seat: SeatRecord): Promise<string | null> {
+  const now = await host.seat(seat.agentId).catch(() => null);
+  const up = now?.model ? stepUpAt(now.cwd, seat.role, seat.provider, now.model) : undefined;
+  return up
+    ? `Sent back twice: a new ${seat.role} for the repair starts a tier up, on ${seat.provider}/${up}. Name that model when you create it.`
+    : null;
+}
+
+/** The instruction files a seat in `cwd` reads, as one text: the room's for its role, then those its project lists, then the project's own AGENTS.md where its agent CLI does not read them itself; what is not read is told to `log`. */
+function instructionsFor(
+  seat: Pick<Seat, "role" | "harness">,
+  cwd: string,
+  project: Project | null,
+  policy: RuntimePolicy,
+  log?: (line: string) => void,
+): string | null {
+  const own = project?.home
+    ? [projectInstructions(project.settings.instructions, project.root, homeFile(project.home, "settings"))]
+    : [];
+  const docs = projectDocs(cwd, readsProjectDocs(seat.harness, policy.codex.projectTrust));
+  return instructionText([roomInstructions(policy.room.instructions), ...own, ...(docs ? [docs] : [])], seat.role, log);
+}
+
+/** What the room writes into a seat's prompt of its own: its role, harness and spec prompt on the table in force at its folder, its skills, the list of them where its agent CLI lists it none, and the instruction files it reads; undefined where that cannot be worked out now. */
+export function promptText(
+  seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
+  policy: RuntimePolicy,
+): string | undefined {
+  const parsed = parseSeat(seat.provider);
+  if (!parsed || !seat.cwd) return undefined;
+  try {
+    const project = projectAt(seat.cwd, parsed.role, parsed.provider);
+    const { models } = tableOf(project);
+    return [
+      rolePrompt(parsed.role, {
+        harness: parsed.harness,
+        spec: seat.spec,
+        params: policy.room.params,
+        decisions: decisionsOn(policy),
+        models,
+        reviews: reviewsFolder(project),
+      }),
+      roleSkillNames(parsed.role).join(", "),
+      skillsPrompt(parsed, seat.cwd, policy) ?? "",
+      instructionsFor(parsed, seat.cwd, project, policy) ?? "",
+    ].join("\n\n");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The mark of a prompt text: its hash, cut short. */
+const markOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+/** The mark of what the room ships of a seat's prompt, the same in every project: its role page and spec on the room's table, its project's folders left as named, and its skills; undefined where it cannot be worked out now. */
+export function roomMark(seat: Pick<SeatRecord, "provider" | "spec">, policy: RuntimePolicy): string | undefined {
+  const parsed = parseSeat(seat.provider);
+  if (!parsed) return undefined;
+  try {
+    const page = rolePrompt(parsed.role, {
+      harness: parsed.harness,
+      spec: seat.spec,
+      params: policy.room.params,
+      decisions: decisionsOn(policy),
+      models: loadModels(),
+      reviews: "{{reviews_folder}}",
+    });
+    return markOf([page, roleSkillNames(parsed.role).join(", ")].join("\n\n"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The block of decisions in force a seat of `role` in `cwd` reads in its prompt; null for none. */
+export type DecisionsAt = (cwd: string, role: string | undefined) => string | null;
+
+/** A prompt's text with the decisions block it carries. */
+const withDecisions = (text: string, block: string | null): string => (block ? `${text}\n\n${block}` : text);
+
+/** The mark of a seat's prompt text and the decisions block it carries, so that it changes when either does; undefined where the text cannot be worked out now. */
+export function promptMark(
+  seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
+  policy: RuntimePolicy,
+  decisions: DecisionsAt,
+): string | undefined {
+  const text = promptText(seat, policy);
+  if (text === undefined || !seat.cwd) return undefined;
+  return markOf(withDecisions(text, decisions(seat.cwd, parseSeat(seat.provider)?.role)));
+}
+
+/** The mark of a block of decisions, null for none: what a seat's record keeps of the block its prompt or a note gave it. */
+export const decisionsMark = (block: string | null): string => markOf(block ?? "");
+
+/** What a seat's record keeps of the prompt it starts on now: its mark, and for a role told decisions the mark of the block of them it carries. */
+export function promptMarks(
+  seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
+  policy: RuntimePolicy,
+  decisions: DecisionsAt,
+): Pick<SeatRecord, "prompt" | "decisions"> {
+  const role = parseSeat(seat.provider)?.role;
+  const block = seat.cwd ? decisions(seat.cwd, role) : null;
+  const prompt = promptMark(seat, policy, () => block);
+  if (prompt === undefined) return {};
+  if (toldOf(role).length === 0) return { prompt };
+  return { prompt, decisions: { laid: decisionsMark(block) } };
+}
+
+/** The prompt the room gives a seat of `role` on `harness`: its role page, and but for a narrator its project's block, its skills where its agent CLI lists it none, the instruction files it reads and what its creator asked for (`asked`). */
+function seatPrompt(
+  seat: Pick<Seat, "role" | "harness">,
+  cwd: string,
+  project: Project | null,
+  models: Models,
+  spec: string | undefined,
+  asked: string | undefined,
+  policy: RuntimePolicy,
+  log?: (message: string) => void,
+): string {
+  const page = rolePrompt(seat.role, {
+    harness: seat.harness,
+    spec,
+    params: policy.room.params,
+    decisions: decisionsOn(policy),
+    models,
+    reviews: reviewsFolder(project),
+  });
+  // a narrator reads what the room sends it and answers; nothing of the project is its to follow
+  if (narrates(seat.role)) return page;
+  return [
+    page,
+    project?.home
+      ? projectBlock(
+          project.name,
+          project.here,
+          project.home,
+          project.law,
+          roleSkillNames(seat.role),
+          unaware(seat.role),
+        )
+      : null,
+    skillsPrompt(seat, cwd, policy),
+    instructionsFor(seat, cwd, project, policy, log),
+    asked,
+  ]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join("\n\n");
+}
+
+/** The prompt in force for an open seat, as its start would lay it now with the decisions in force, and the mark it is known by; undefined where it cannot be worked out now. */
+export function promptInForce(
+  seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec" | "asked">,
+  policy: RuntimePolicy,
+  decisions: DecisionsAt,
+): { text: string; mark: string } | undefined {
+  const parsed = parseSeat(seat.provider);
+  const own = promptText(seat, policy);
+  if (!parsed || !seat.cwd || own === undefined) return undefined;
+  const block = decisions(seat.cwd, parsed.role);
+  try {
+    const project = projectAt(seat.cwd, parsed.role, parsed.provider);
+    const text = seatPrompt(parsed, seat.cwd, project, tableOf(project).models, seat.spec, seat.asked, policy);
+    return { text: withDecisions(text, block), mark: markOf(withDecisions(own, block)) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The mode an agent of the owner's own harness starts in: the room's seats' mode when the policy says so; undefined leaves its creator's choice, also when the room's table cannot be read. */
+export function ownAgentMode(provider: string, policy: RuntimePolicy): string | undefined {
+  if (!policy.ownAgentMode || !(HARNESSES as readonly string[]).includes(provider)) return undefined;
+  try {
+    return loadModels().modes[provider] ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A room seat's start: held to its project and table and given its prompt; throws when refused. */
+export async function launch(
+  request: SeatLaunch,
+  policy: RuntimePolicy,
+  log: (message: string) => void,
+): Promise<Launched> {
+  const seat = parseSeat(request.provider)!;
+  if (!enabledSeats().some((s) => s.provider === seat.provider))
+    throw new Error(
+      `seatwork: ${seat.provider} is not a seat the room has set up (the room's setup screen gives a role its seats; the room's own seat sets one up when a project's model table names it)`,
+    );
+  checkPlacement(seat.role, seat.provider, request.cwd);
+  const bare = toollessRefusal(seat.role, seat.harness);
+  if (bare) throw new Error(`seatwork: ${seat.provider} refused: ${bare}. Give the role a seat on another harness.`);
+  const project = projectAt(request.cwd, seat.role, seat.provider);
+  // a seat started past it would lose the project's model table and instruction files unseen
+  if (project?.broken)
+    throw new Error(`seatwork: ${seat.provider} refused: ${project.broken}; fix it and create the seat again`);
+  const { models, own } = tableOf(project);
+  const spec = request.spec;
+  if (spec && !knownSpecs().includes(spec))
+    throw new Error(
+      `seatwork: no specialization "${spec}". The room has: ${knownSpecs().join(", ") || "none"}. Create the seat again with one of these, or none.`,
+    );
+  const fit = fitSeat(models, seat.role, seat.provider, request.model);
+  if (!fit.ok) {
+    const table = own ? `project ${project!.name} lists` : "the room's table lists";
+    throw new Error(
+      `seatwork: ${seat.provider}/${request.model ?? "(default model)"} refused: ${table} for ${seat.role} only ${fit.listed.join(", ")} (${own ?? "the Seatwork screen sets it"}). Create the seat again on one of these.`,
+    );
+  }
+  if (fit.model)
+    log(
+      `${seat.provider}: asked for ${request.model ?? "its default model"}, starts on ${fit.model} as the model table says`,
+    );
+  // without its own home a seat would start on the user's, with the user's MCP servers and plugins
+  try {
+    ensureRuntime(seat, policy);
+  } catch (error) {
+    throw new Error(
+      `seatwork: ${seat.provider} refused: its runtime could not be built (${error instanceof Error ? error.message : String(error)}). Fix that and create the seat again.`,
+    );
+  }
+  const systemPrompt = seatPrompt(seat, request.cwd, project, models, spec, request.systemPrompt, policy, log);
+  const mode = toollessMode(seat.role, seat.harness) ?? models.modes[seat.harness];
+  return {
+    ...(mode ? { mode } : {}),
+    ...(fit.model
+      ? {
+          model: {
+            id: fit.model,
+            ...(fit.thinking ? { thinking: fit.thinking === "default" ? null : fit.thinking } : {}),
+          },
+        }
+      : {}),
+    systemPrompt,
+    // a Claude seat runs on ~/.claude: customizations off by flags, its role's skills and the room's hook as plugins
+    ...(seat.harness === "claude"
+      ? { claude: { args: { ...(policy.launch.claude.extraArgs ?? {}), "plugin-dir": claudeRoleDir(seat.role) } } }
+      : {}),
+    ...(seat.harness === "opencode"
+      ? { opencode: { permission: openCodePermission(seat.role, policy.opencode) } }
+      : {}),
+  };
+}

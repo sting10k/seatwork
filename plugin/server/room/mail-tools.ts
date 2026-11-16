@@ -1,0 +1,677 @@
+import { existsSync } from "node:fs";
+import mailConfig from "../../shared/mail.json";
+import { isAbsolute, join } from "node:path";
+import { note, owns, shownAs, traits, unaware } from "../../shared/workflow";
+import { exactSeat, MailError, namesTeam, reachable, resolve, shown } from "../coordination/address";
+import { refusal, type NextCall } from "../refusal";
+import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordination/engine";
+import { digest } from "../coordination/envelope";
+import { inbox } from "../coordination/reader";
+import { StoreError } from "../sqlite";
+import type { LiveSeat } from "../host";
+import {
+  CLOSES_WORK,
+  DECIDES,
+  offered,
+  ownOnly,
+  priorityOf,
+  QUIET,
+  REPORTED,
+  SEAT_SIGNALS,
+  STOP,
+  verdictOf,
+  type Direction,
+} from "../signals";
+import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
+import { tierUpNote } from "./launch";
+import { clip } from "../excerpt";
+
+/** The room's two mail tools: what a seat sends is checked, routed and posted; its inbox is read. */
+
+const MOST_THREAD_CHARS = 255;
+const WAKEUPS_SHOWN = 50;
+const SUBJECT_CHARS = 80;
+
+const INBOX: NextCall = { tool: "seatwork_inbox", args: { view: "all" } };
+const WAKES: NextCall = { tool: "seatwork_mail", args: { action: "wakes" } };
+
+/** A mail tool's refusal as JSON a seat can act on. */
+export function refused(room: RoomContext, seat: string | null, error: unknown): Error {
+  const mail =
+    error instanceof MailError
+      ? error
+      : error instanceof StoreError
+        ? new MailError("STORE_UNAVAILABLE", error.message)
+        : null;
+  if (!mail) return error as Error;
+  if (seat) room.engine.noteRefusal(seat, mail.code);
+  return new Error(refusal(mail));
+}
+
+/** The words of a tool argument given as a string or a list, at most `namedMost` of them. */
+function words(name: string, value: unknown): string[] {
+  const list = Array.isArray(value) ? value.map(String) : typeof value === "string" && value.trim() ? [value] : [];
+  if (list.length > mailConfig.namedMost)
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      `\`${name}\` names ${list.length} entries; ${mailConfig.namedMost} at most`,
+    );
+  return list;
+}
+
+/** The id of the mail an answer names, 0 for none; `#12` and `12` name the same one. */
+const replyOf = (args: Record<string, unknown>): number =>
+  Number(
+    String(args.reply_to ?? "")
+      .trim()
+      .replace(/^#/, ""),
+  ) || 0;
+
+/** The app's list of open seats, fetched on first use: the list itself, a test of one seat against it, and the seats a refusal names. */
+interface OpenSeats {
+  live(): Promise<Map<string, LiveSeat>>;
+  open(): Promise<(agentId: string) => boolean>;
+  whom(): Promise<{ to: string[] }>;
+}
+
+/** The open seats for one mail from `from`, listed at most once; an app that lists none, or fails, leaves every seat open. */
+function openSeats(room: RoomContext, from: string): OpenSeats {
+  const eng = room.engine;
+  let listed: Promise<Map<string, LiveSeat>> | undefined;
+  const live = () => (listed ??= room.host.live().catch(() => new Map<string, LiveSeat>()));
+  const open = async () => {
+    const seats = await live();
+    return (agentId: string) => seats.size === 0 || seats.has(agentId);
+  };
+  const whom = async () => {
+    const isOpen = await open();
+    return {
+      to: shown(
+        eng,
+        from,
+        reachable(eng, from).filter((seat) => isOpen(seat.agentId)),
+      ),
+    };
+  };
+  return { live, open, whom };
+}
+
+/** The seats a list of words names, each once; an exact id or `owner` needs no list of open seats. */
+async function resolved(room: RoomContext, from: string, list: string[], seats: OpenSeats): Promise<string[]> {
+  const found: string[] = [];
+  for (const word of list)
+    found.push(exactSeat(room.engine, from, word) ?? resolve(room.engine, from, word, await seats.open()));
+  return [...new Set(found)];
+}
+
+/** Who a mail goes to, and the thread it joins: the sender of the mail answered, the team, or the seats named. */
+async function addressed(
+  room: RoomContext,
+  from: string,
+  args: Record<string, unknown>,
+  seats: OpenSeats,
+): Promise<{ to: string[]; viaReply: boolean; team: boolean; thread: string | undefined }> {
+  const eng = room.engine;
+  const replyTo = replyOf(args);
+  let thread = typeof args.thread === "string" && args.thread.trim() ? args.thread.trim() : undefined;
+  if (thread && thread.length > MOST_THREAD_CHARS)
+    throw new MailError("INVALID_ARGUMENT", `\`thread\` is ${thread.length} characters; ${MOST_THREAD_CHARS} at most`);
+  if (replyTo) {
+    const ref = eng.lookupMail(replyTo, from);
+    if (!ref)
+      throw new MailError(
+        "UNKNOWN_MAIL",
+        `no mail #${replyTo} is known; copy the id from the mail you answer`,
+        undefined,
+        INBOX,
+      );
+    if (!ref.to.includes(from))
+      throw new MailError(
+        "NOT_YOUR_MAIL",
+        `mail #${replyTo} was not addressed to you; you can only answer your own mail`,
+        undefined,
+        INBOX,
+      );
+    if (ref.from === "room")
+      throw new MailError("NOT_YOUR_MAIL", `#${replyTo} is a notice from the room; nobody waits for an answer`);
+    thread ??= ref.thread;
+    // a mail that reads from `owner` is answered to the Owner the seat has now where its writer, replaced, takes no answer
+    const owner = eng.ownerOf(from);
+    const moved = owner && eng.label(ref.from, from) === "owner" && !eng.canWrite(from, ref.from, true).ok;
+    const to = moved ? owner : ref.from;
+    const given = words("to", args.to);
+    if (given.length === 0) return { to: [to], viaReply: true, team: false, thread };
+    // a `to` beside it names the seat of the replied mail's chain: its successor takes it
+    const [seat] = await resolved(room, from, given, seats);
+    if (given.length === 1 && (seat === to || room.taskKeys.before(seat).includes(to)))
+      return { to: [seat], viaReply: true, team: false, thread };
+    const owed = eng.owedHandIns(from, seat).map((id) => `#${id}`);
+    const name = (id: string) => eng.seat(id)?.title ?? id;
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      `\`reply_to\` #${replyTo} is a mail of ${name(to)}, not of ${name(seat)}'s work: ${owed.length ? `the hand-ins ${name(seat)} owes you are ${owed.join(", ")}` : `${name(seat)} owes you no hand-in`}; give \`reply_to\` one of its mails, or leave it out. Nothing was sent`,
+    );
+  }
+  const named = words("to", args.to);
+  // a sender with no seat under it needs no list of open seats to know that none is open
+  const below = async () => {
+    const under = reachable(eng, from).filter((seat) => eng.isAncestor(from, seat.agentId));
+    if (under.length === 0) return under;
+    const open = await seats.open();
+    return under.filter((seat) => open(seat.agentId));
+  };
+  if (named.some(namesTeam)) {
+    const to = (await below()).filter((seat) => eng.canWrite(from, seat.agentId).ok).map((seat) => seat.agentId);
+    if (to.length === 0)
+      throw new MailError("NO_RECIPIENT", "no open seat under you takes your mail", await seats.whom());
+    return { to, viaReply: false, team: true, thread };
+  }
+  if (named.length === 0) {
+    // a seat with no seat under it has one place to write to
+    const owner = eng.parentOf(from);
+    if ((await below()).length > 0 || !owner)
+      throw new MailError("NO_RECIPIENT", "give `to`, or `reply_to` to answer a mail", await seats.whom());
+    return { to: [owner], viaReply: false, team: false, thread };
+  }
+  return { to: await resolved(room, from, named, seats), viaReply: false, team: false, thread };
+}
+
+/** The files a mail points at, each by its whole path; a file that does not exist is refused. */
+function filesOf(sender: SeatRecord, args: Record<string, unknown>): string[] {
+  const files = words("files", args.files).map((file) =>
+    isAbsolute(file) || !sender.cwd ? file : join(sender.cwd, file),
+  );
+  if (files.some((file) => !isAbsolute(file)))
+    throw new MailError("MISSING_FILE", "your seat has no folder the room knows: name files by their whole path");
+  const missing = files.filter((file) => !existsSync(file));
+  if (missing.length > 0) throw new MailError("MISSING_FILE", "the mail names files that do not exist", { missing });
+  return files;
+}
+
+/** A seat as the caller reads it in a wake-up: `you`, `owner` for its Owner or one of its Owner's role, its id alone above that role, or its role and id. */
+function seenAs(eng: MailEngine, me: string, seat: string): string {
+  if (seat === me) return "you";
+  if (seat === eng.ownerOf(me)) return "owner";
+  const role = eng.seat(seat)?.role;
+  const as = role ? shownAs(role, eng.seat(me)?.role ?? "") : "role";
+  return as === "owner" ? "owner" : as === "unnamed" ? seat : `${role ?? "seat"} ${seat}`;
+}
+
+/** seatwork_mail `wake`, `wakes` and `unwake`: a timed wake-up set for the caller or a seat it may mail, listed, or canceled. */
+async function wakeUps(room: RoomContext, me: string, action: string, args: Record<string, unknown>): Promise<string> {
+  const eng = room.engine;
+  if (action === "wakes") {
+    const waiting = eng.wakeUpsOf(me, WAKEUPS_SHOWN + 1);
+    return JSON.stringify({
+      wakes: waiting.slice(0, WAKEUPS_SHOWN).map(({ id, seat, by, due, note }) => ({
+        id,
+        seat: seenAs(eng, me, seat),
+        by: seenAs(eng, me, by),
+        at: due,
+        note,
+      })),
+      ...(waiting.length > WAKEUPS_SHOWN ? { more: true } : {}),
+    });
+  }
+  const seats = openSeats(room, me);
+  const named = words("to", args.to);
+  if (named.length > 1)
+    throw new MailError("INVALID_ARGUMENT", "a wake-up wakes one seat: give one `to`, or none to wake yourself");
+  const seat = named.length === 0 ? me : (await resolved(room, me, named, seats))[0];
+  if (action === "unwake") {
+    const id = Number(String(args.id ?? "").replace(/^\s*#/, ""));
+    if (!Number.isInteger(id) || id < 1)
+      throw new MailError(
+        "INVALID_ARGUMENT",
+        "give `id`, the wake-up's id from the answer that set it or from `wakes`",
+      );
+    const wake = eng.cancelWakeUp(me, id, named.length === 0 ? undefined : seat);
+    if (!wake)
+      throw new MailError(
+        "UNKNOWN_WAKE",
+        `no wake-up #${id} of yours is waiting; \`wakes\` lists them, and one that fired or was canceled is gone`,
+        undefined,
+        WAKES,
+      );
+    return JSON.stringify({
+      canceled: wake.id,
+      seat: seenAs(eng, me, wake.seat),
+      was_due: wake.due,
+      ...(wake.withdrawn ? { note: `it had fired: its WAKE #${wake.withdrawn} was withdrawn unread` } : {}),
+    });
+  }
+  if (seat !== me) {
+    const check = eng.canWrite(me, seat);
+    if (!check.ok) throw new MailError("ROUTE_REFUSED", check.reason, await seats.whom());
+    if ((await eng.recipientStatus(seat)) === "gone")
+      throw new MailError("RECIPIENT_GONE", `${seat} is archived or gone; no wake-up was set`, await seats.whom());
+  }
+  const added = eng.setWakeUp(me, seat, { at: args.at, inMinutes: args.in_minutes, note: args.note });
+  if ("full" in added) {
+    const { perSeat, perSetter } = mailConfig.wake;
+    const fix = "`wakes` lists them, `unwake` cancels one";
+    throw new MailError(
+      "WAKE_LIMIT",
+      added.full === "own"
+        ? `you already have ${perSeat} wake-ups waiting for yourself: ${fix}`
+        : added.full === "setter"
+          ? `you already have ${perSetter} wake-ups waiting for ${seat}: ${fix}`
+          : `other seats already have ${perSeat} wake-ups waiting for ${seat}; wait for one to fire, or ask a seat to cancel one`,
+      undefined,
+      added.full === "others" ? undefined : WAKES,
+    );
+  }
+  return JSON.stringify({
+    wake: added.wake.id,
+    seat: seenAs(eng, me, seat),
+    at: added.wake.due,
+    ...(added.repeat ? { replayed: true } : {}),
+    note: added.repeat
+      ? "this wake-up was already waiting, so none was added"
+      : "the seat is mailed a WAKE at that time, which starts its turn; the pass runs each minute, so it can be up to a minute late",
+  });
+}
+
+/** The receipt for a mail the room already holds: the same text again, or the same key. */
+const replay = (eng: MailEngine, mail: Mail, to: NewMail["to"], where: Recipients, note?: string) =>
+  JSON.stringify({
+    sent: mail.id,
+    thread: mail.thread,
+    replayed: true,
+    state: stateOf(eng, mail, [to].flat(), where),
+    ...(note ? { note } : {}),
+  });
+
+/** A verdict on hand-ins of a seat gone, which is recorded and delivered to no one: that seat, the task its hand-ins went up under and the mails they went up in. */
+interface Judging {
+  seat: string;
+  task: string;
+  reports: number[];
+}
+
+/** Who a mail goes to and is copied to, each a seat the routes let the sender write to and still there, with the state the app gives each, or the seat gone whose hand-ins a verdict judges (`judging`); the thread it joins, and whether it goes to the team. */
+interface Recipients {
+  to: string[];
+  cc: string[];
+  team: boolean;
+  thread: string | undefined;
+  states: Map<string, string>;
+  judging: Judging | null;
+}
+
+/** A mail as a seat's arguments make it, checked, and whether it is a stop order. */
+interface Drafted {
+  draft: NewMail;
+  stops: boolean;
+  deaf: string[];
+}
+
+/** seatwork_mail: checks a seat's mail against the routes, posts it, returns a receipt; with `action` wake, wakes or unwake, a timed wake-up instead. */
+export async function sendMail(room: RoomContext, from: string, args: Record<string, unknown>): Promise<string> {
+  const eng = room.engine;
+  const sender = eng.seat(from);
+  if (!sender) throw new MailError("NOT_A_SEAT", "this session is not a registered room seat");
+  const action = String(args.action ?? "send");
+  const now = args.now === true;
+  if (action !== "send") {
+    if (!["wake", "wakes", "unwake"].includes(action))
+      throw new MailError("INVALID_ARGUMENT", "`action` is send (the default), wake, wakes or unwake");
+    if (now) throw new MailError("NOW_GOES_DOWN", NOW_ROUTE);
+    return wakeUps(room, from, action, args);
+  }
+  if (typeof args.body !== "string") throw new MailError("INVALID_ARGUMENT", "a mail gives a `body`: what it says");
+  const seats = openSeats(room, from);
+  const where = await recipients(room, from, args, seats);
+  // a word for now reaches a seat inside its running turn: it travels down, to one seat
+  if (
+    now &&
+    (where.to.length !== 1 || where.cc.length > 0 || where.team || directionOf(eng, from, where.to[0]) !== "down")
+  )
+    throw new MailError("NOW_GOES_DOWN", NOW_ROUTE);
+  const signal = signalOf(eng, sender, args, where);
+  const { draft, stops, deaf } = drafted(eng, sender, args, signal, where);
+  // the report that closes the work is its turn's one report, kept until the turn ends: the same words in a later turn are a new report, never a repeat
+  const again = stops || closesUp(eng, from, draft, reportSignal(signal)) ? null : eng.repeatOf(draft);
+  if (again) room.operations.cards.replayed(from);
+  if (again) return replay(eng, again, draft.to, where);
+  const judged = judgedBy(room, from, draft, signal, taskIn(room, where));
+  const kept = keptUp(room, from, draft, reportSignal(signal));
+  if (kept) return kept;
+  const waits = startsNoTurn(eng, from, draft, signal, where);
+  const up = reportSignal(signal) && where.to.length === 1 && eng.parentOf(from) === where.to[0];
+  // a report up takes the place of the progress the seat above has not read yet
+  if (up) eng.dropProgress(from, where.to[0]);
+  const posted: NewMail = {
+    ...draft,
+    priority: stops ? "blocking" : waits ? "fyi" : draft.priority,
+    ...(where.team ? { kind: "team" as const } : {}),
+    ...(stops ? { why: "the seat above you stopped this work; the turn you were in was ended to bring you this" } : {}),
+    quiet: waits,
+    urgent: stops,
+    ...(now && !stops ? { now: true } : {}),
+  };
+  const mail = await (where.judging ? eng.record(posted) : eng.post(posted));
+  const sentTo = [draft.to]
+    .flat()
+    .map((seat) => (seat === eng.ownerOf(from) ? "owner" : `${eng.seat(seat)?.role ?? "seat"} ${seat}`));
+  const to = where.to[0];
+  if (stops) return stopBelow(room, mail, to, where.states.get(to), sentTo, await seats.live());
+  for (const { seat, task } of judged) {
+    const unread = eng.handInsWaiting(from, seat);
+    if (verdictOf(signal) === "accepted" && traits(sender.role).judges === true && eng.parentOf(seat) === from)
+      try {
+        room.safety.accepted({ accepter: from, writer: seat, task, unread: unread.length > 0 });
+      } catch (error) {
+        room.log(`safety: the ACCEPT of ${seat}'s work was not kept: ${errorText(error)}`);
+      }
+    room.safety.judged(task, verdictOf(signal)!, unread);
+  }
+  // what the judged seat said since, which the verdict answers, is read now, while the judge can still act on it
+  const read = judged.flatMap(({ seat }) => eng.takeAnswered(from, seat, mail.id));
+  // a seat gone repairs nothing: its verdict ends no round
+  const round = where.judging ? undefined : await roundNote(room, from, where.to, signal);
+  const unasked = deaf.length
+    ? `sent as needing nothing: ${deaf.map((seat) => `${eng.seat(seat)?.role ?? "seat"} ${seat}`).join(", ")} cannot write back to you, so no answer can come by mail`
+    : undefined;
+  const notes = [unasked, round, read.length ? repliesRead(read.length) : undefined].filter(Boolean);
+  return JSON.stringify({
+    sent: mail.id,
+    to: sentTo,
+    thread: mail.thread,
+    state: where.judging ? recordedOn(eng, from, where.judging) : stateOf(eng, mail, [draft.to].flat(), where, now),
+    ...(notes.length ? { note: notes.join("; ") } : {}),
+    ...(read.length ? { replies_read: digest(read.map((one) => eng.shown(one, from))) } : {}),
+  });
+}
+
+/** What a verdict's receipt says of the replies it hands its judge. */
+const repliesRead = (count: number) =>
+  `${count === 1 ? "a reply" : `${count} replies`} of the seat you judged waited for you unread, and this verdict answers ${count === 1 ? "it" : "them"}: in replies_read, now read, not delivered again`;
+
+/** What became of a verdict on hand-ins of a seat gone, as its sender is told. */
+const recordedOn = (eng: MailEngine, from: string, judging: Judging) =>
+  `not delivered: ${eng.label(judging.seat, from)} is archived; the verdict is recorded on its hand-in${judging.reports.length > 1 ? "s" : ""} ${judging.reports.map((id) => `#${id}`).join(", ")}`;
+
+/** The seats a verdict judges, each it goes to under the sender, with its task (its rotation chain's key, as `taskFor` reads it); none for any other mail. */
+function judgedBy(
+  room: RoomContext,
+  from: string,
+  draft: NewMail,
+  signal: string,
+  taskFor: (seat: string) => string,
+): { seat: string; task: string }[] {
+  if (!verdictOf(signal)) return [];
+  return [draft.to]
+    .flat()
+    .filter((seat) => room.engine.isAncestor(from, seat))
+    .map((seat) => ({ seat, task: taskFor(seat) }));
+}
+
+/** The seats a mail goes to and is copied to, each one the routes let the sender write to and the app still has. */
+async function recipients(
+  room: RoomContext,
+  from: string,
+  args: Record<string, unknown>,
+  seats: OpenSeats,
+): Promise<Recipients> {
+  const eng = room.engine;
+  const { to, viaReply, team, thread } = await addressed(room, from, args, seats);
+  const cc = (await resolved(room, from, words("cc", args.cc), seats)).filter((seat) => !to.includes(seat));
+  const everyone = [...to, ...cc];
+  for (const seat of everyone) {
+    const check = eng.canWrite(from, seat, viaReply);
+    if (!check.ok) throw new MailError("ROUTE_REFUSED", check.reason, await seats.whom());
+  }
+  const states = await Promise.all(everyone.map((seat) => eng.recipientStatus(seat)));
+  const gone = everyone.filter((_, index) => states[index] === "gone");
+  const judging = gone.length > 0 ? judgedGone(room, from, to, gone, args) : null;
+  if (gone.length > 0 && !judging)
+    throw new MailError("RECIPIENT_GONE", `${gone[0]} is archived or gone; nothing was sent`, await seats.whom());
+  return { to, cc, team, thread, states: new Map(everyone.map((seat, index) => [seat, states[index]])), judging };
+}
+
+/** A verdict that goes to one seat alone, under its sender and gone, on hand-ins of that seat that went up to the sender and no verdict judged: it is recorded on them; null for any other mail, which a seat gone refuses. */
+function judgedGone(
+  room: RoomContext,
+  from: string,
+  to: readonly string[],
+  gone: readonly string[],
+  args: Record<string, unknown>,
+): Judging | null {
+  const [seat] = to;
+  if (to.length !== 1 || gone.length !== 1 || gone[0] !== seat || !verdictOf(String(args.signal ?? ""))) return null;
+  if (!room.engine.isAncestor(from, seat)) return null;
+  const handed = room.safety.unjudgedOf(seat, taskOf(room, from));
+  return handed.length > 0 ? { seat, task: handed[0].task, reports: handed.map((one) => one.report) } : null;
+}
+
+/** The task a mail's seat works on: for a seat gone whose hand-ins a verdict judges, the task they went up under, as the room lets an archived seat's task go. */
+const taskIn = (room: RoomContext, where: Recipients) => (seat: string) =>
+  where.judging?.seat === seat ? where.judging.task : taskOf(room, seat);
+
+/** Where a mail goes from `from` to `to`: down to a seat under it, up to its Owner, else across. */
+const directionOf = (eng: MailEngine, from: string, to: string): Direction =>
+  eng.isAncestor(from, to) ? "down" : eng.parentOf(from) === to ? "up" : "across";
+
+/** The signal a mail gives, one its route offers the sender toward each seat it goes to, else refused with the route's words; none for words the reader acts on. */
+function signalOf(eng: MailEngine, sender: SeatRecord, args: Record<string, unknown>, where: Recipients): string {
+  const signal = args.signal;
+  if (signal === undefined || signal === null || signal === "") return "";
+  const word = String(signal);
+  for (const seat of where.to) {
+    const reader = eng.seat(seat)?.role;
+    const mine = eng.parentOf(seat) === sender.agentId;
+    const allowed = offered(sender.role, reader, directionOf(eng, sender.agentId, seat)).filter(
+      (one) => mine || !ownOnly(one),
+    );
+    if (SEAT_SIGNALS.includes(word) && allowed.includes(word)) continue;
+    const named = eng.label(seat, sender.agentId);
+    const quietToUnaware = QUIET.has(word) && unaware(reader);
+    throw new MailError(
+      "SIGNAL_OFF_ROUTE",
+      `${word} is not one of yours toward ${named}: leave \`signal\` out${allowed.length ? `, or ${allowed.join(" · ")}` : ""}${quietToUnaware ? `. A ${traits(reader).label || reader} reads every mail as words to act on: when you have nothing for it yet, send nothing, and your next mail starts its turn` : ""}`,
+      { signal: allowed },
+    );
+  }
+  return word;
+}
+
+/** The signal as a turn's end reads a report: one a seat reports with; none for the rest. */
+const reportSignal = (signal: string): string | undefined => (REPORTED.has(signal) ? signal : undefined);
+
+/** The mail a seat's arguments make: its subject the signal and the seat's words, a STOP that goes down to one seat, a body within its size, a team mail that asks nothing, an ask only of seats that can write back (`deaf`: those that cannot, for which it asks nothing), and files that exist. */
+function drafted(
+  eng: MailEngine,
+  sender: SeatRecord,
+  args: Record<string, unknown>,
+  signal: string,
+  where: Recipients,
+): Drafted {
+  const { to, cc, team, thread } = where;
+  const words = String(args.subject ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const body = String(args.body ?? "");
+  const subject = !signal
+    ? words || clip(body.trim().split("\n")[0] ?? "", SUBJECT_CHARS)
+    : words
+      ? `${signal}: ${words}`
+      : signal;
+  // a stop order ends running turns: it travels down, to one seat
+  const stops = signal === STOP;
+  if (stops && (to.length !== 1 || team))
+    throw new MailError("STOP_GOES_DOWN", `${STOP} goes to one seat you launched or one below it`);
+  // a body is kept four times over, in the store, its search, its file and its thread: a long one goes in a file
+  if (body.length > mailConfig.bodyChars)
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      `the body is ${body.length} characters; ${mailConfig.bodyChars} at most: put the rest in a file and name it in files`,
+    );
+  // a seat told nothing of the room has no inbox: it reads a mail whole, as one delivery holds it
+  const plain = [...to, ...cc].find((seat) => unaware(eng.seat(seat)?.role));
+  if (plain && body.length > mailConfig.deliveryChars)
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      `the body is ${body.length} characters; ${eng.label(plain, sender.agentId)} reads a mail only whole, ${mailConfig.deliveryChars} characters at most: put the rest in a file and name it in files`,
+    );
+  const said = (["reply", "nothing"].includes(String(args.needs)) ? args.needs : "nothing") as Needs;
+  // a decision is asked by its signal, and a word that starts no turn, or reaches no one, asks nothing
+  const asked: Needs = DECIDES.has(signal) ? "decision" : QUIET.has(signal) || where.judging ? "nothing" : said;
+  if (team && said !== "nothing")
+    throw new MailError(
+      "TEAM_ASKS_NOTHING",
+      "a mail to your team informs; ask a seat by name when you need its answer",
+    );
+  const deaf = asked === "nothing" ? [] : to.filter((seat) => !eng.canWrite(seat, sender.agentId, true).ok);
+  const needs = deaf.length > 0 ? "nothing" : asked;
+  const files = filesOf(sender, args);
+  // a seat that owns none is the one doing the work: what comes down to it is its next step
+  const toWorker = to.length === 1 && eng.isAncestor(sender.agentId, to[0]) && !owns(eng.seat(to[0])?.role);
+  const replyTo = replyOf(args);
+  const draft: NewMail = {
+    from: { agentId: sender.agentId, role: sender.role },
+    to,
+    cc,
+    priority: priorityOf(signal, needs, toWorker),
+    signal,
+    subject,
+    body,
+    needs,
+    thread,
+    ...(replyTo ? { replyTo } : {}),
+    ...(files.length > 0 ? { files } : {}),
+    ...(typeof args.key === "string" && args.key.trim() ? { key: args.key.trim().slice(0, 255) } : {}),
+  };
+  return { draft, stops, deaf };
+}
+
+/** Whether a report goes to the seat's own parent. */
+function toParent(eng: MailEngine, from: string, draft: NewMail): boolean {
+  const to = [draft.to].flat();
+  return to.length === 1 && eng.parentOf(from) === to[0];
+}
+
+/** Whether a mail is the report that says the seat's work is finished, to its own parent. */
+const closesUp = (eng: MailEngine, from: string, draft: NewMail, signal: string | undefined): boolean =>
+  signal !== undefined && CLOSES_WORK.has(signal) && toParent(eng, from, draft);
+
+/** A report to the seat's own parent is noted for its turn's end; one that says the work is finished is kept until then, asking only what its sender asked, and its receipt is the answer. */
+function keptUp(room: RoomContext, from: string, draft: NewMail, signal: string | undefined): string | null {
+  const eng = room.engine;
+  if (!signal || !toParent(eng, from, draft)) return null;
+  room.mailedUp.set(from, (room.mailedUp.get(from) ?? new Set()).add(signal));
+  // "my work is finished" is true only once the turn has ended
+  if (!closesUp(eng, from, draft, signal)) return null;
+  const kept = eng.keepReport({
+    ...draft,
+    cc: [],
+    why: `the seat ended its turn with ${signal}`,
+  });
+  return JSON.stringify({
+    kept: kept.id,
+    thread: kept.thread,
+    note: `your report to owner: it is delivered once, when your turn ends; do not send it again.`,
+  });
+}
+
+/** Whether a mail starts no turn: a team mail, a verdict recorded for a seat gone, or a word that changes nothing its reader does next, unless it answers a decision its reader asked for, which always starts the asker's turn. */
+function startsNoTurn(eng: MailEngine, from: string, draft: NewMail, signal: string, where: Recipients): boolean {
+  if (where.team || where.judging) return true;
+  if (!QUIET.has(signal)) return false;
+  const ask = draft.replyTo ? eng.lookupMail(draft.replyTo, from) : null;
+  return !ask || (!DECIDES.has(ask.signal) && ask.needs !== "decision");
+}
+
+/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`) says whether it started a seat at rest or waits for the next tool call of a seat in its turn. */
+function stateOf(eng: MailEngine, mail: Mail, to: readonly string[], where: Recipients, now = false): string {
+  const deliveries = eng.storeOf(to[0], false)?.deliveries(mail.id) ?? [];
+  const named = (seat: string) => eng.label(seat, mail.sender);
+  const said = to.map((seat) => {
+    const one = deliveries.find((delivery) => delivery.seat === seat) ?? mail;
+    if (now && (one.state === "delivered" || one.state === "read"))
+      return "delivered: the recipient was at rest, and this mail started its turn";
+    if (now && one.state === "queued" && eng.takesNow(seat) && IN_A_TURN.includes(where.states.get(seat) ?? ""))
+      return "the recipient is in a turn: it reads this at its next tool call, or when that turn ends if it makes none";
+    if (one.state === "read") return "delivered";
+    if (one.state !== "queued" && one.state !== "sending") return one.state;
+    if (eng.opensTurn(seat, { quiet: one.quiet, signal: mail.signal })) return "held until the recipient can take it";
+    if (where.team || where.states.get(seat) !== "idle") return "read with the recipient's next mail";
+    return `not started: ${named(seat)} is at rest and reads this with your next mail that starts its turn; work for it goes in a mail without a signal`;
+  });
+  if (new Set(said).size === 1) return said[0];
+  return to.map((seat, at) => `${named(seat)}: ${said[at]}`).join("; ");
+}
+
+/** The rounds of repair a task allows, when a mail answers a seat the sender launched, of the seat's task: to a sender that briefs, the second offers a tier up, the one past the last is said where its Owner sends it; a verdict that ends a round counts on the run's card. */
+async function roundNote(
+  room: RoomContext,
+  from: string,
+  to: readonly string[],
+  signal: string,
+): Promise<string | undefined> {
+  if (to.length !== 1 || room.engine.parentOf(to[0]) !== from) return undefined;
+  const task = taskOf(room, to[0]);
+  const before = room.rounds.rejected(task);
+  const verdict = verdictOf(signal);
+  // an ACCEPT of a task with no round open ends no round of its own
+  const ends = verdict === "returned" || (verdict === "accepted" && room.rounds.open(task));
+  const count = room.rounds.answered(task, signal);
+  if (ends) room.operations.cards.verdict(to[0], verdict === "returned", count);
+  // the lines on a task's rounds are for a seat that runs the work, which a seat that only judges does not
+  if (count <= before || traits(room.engine.seat(from)?.role).briefs !== true) return undefined;
+  if (count >= 3) return note("pastLastRound", { rejected: count });
+  if (count === 2) return (await tierUpNote(room.host, room.engine.seat(to[0])!)) ?? undefined;
+  return undefined;
+}
+
+const IN_A_TURN = ["running", "permission"];
+const NOW_ROUTE =
+  "`now` goes with a mail to one seat you launched or one below it, with no cc: any other mail waits for its reader's turn to end";
+
+/** Every seat at work under a stopped one is stopped with it. */
+async function stopBelow(
+  room: RoomContext,
+  mail: Mail,
+  stopped: string,
+  was: string | undefined,
+  sentTo: string[],
+  live: Map<string, LiveSeat>,
+): Promise<string> {
+  const eng = room.engine;
+  const busy = eng
+    .allSeats()
+    .filter((under) => eng.isAncestor(stopped, under.agentId))
+    .filter((under) => {
+      const now = live.get(under.agentId);
+      return now !== undefined && (now.status === "running" || now.waiting);
+    });
+  for (const under of busy)
+    await eng.post({
+      from: fromRoom,
+      to: under.agentId,
+      priority: "blocking",
+      signal: STOP,
+      subject: `${STOP}: the work above you was stopped`,
+      body: unaware(under.role)
+        ? "Stop where you are: leave the tree as it is, start nothing new, and tell me what is finished, what is half-done and where it lies."
+        : "This work was stopped, and your running turn was ended for it. Stop where you are: leave the tree as it is, start nothing new, and end your turn with what is finished, what is half-done and where it lies. Your Owner writes next.",
+      needs: "nothing",
+      thread: mail.thread,
+      urgent: true,
+      plain: true,
+    });
+  return JSON.stringify({
+    sent: mail.id,
+    to: sentTo,
+    thread: mail.thread,
+    state: was === "running" || was === "permission" ? "its running turn was ended" : "it was at rest",
+    note: "a stop order: your text opens its next turn",
+    ...(busy.length > 0 ? { ended_with_it: busy.map((under) => `${under.role} ${under.title ?? under.agentId}`) } : {}),
+  });
+}
+
+/** seatwork_inbox: a seat's own mail, by view. */
+export function readInbox(room: RoomContext, me: string, args: Record<string, unknown>): string {
+  if (!room.engine.seat(me)) throw new MailError("NOT_A_SEAT", "this session is not a registered room seat");
+  return inbox(room.engine, me, args, Date.now());
+}

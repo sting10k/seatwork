@@ -1,0 +1,62 @@
+import { unaware } from "../../shared/workflow";
+import type { MailStore } from "../coordination/store";
+import { QUIET } from "../signals";
+
+/** Which text is a seat's brief: the room reads none of its words, only which mail started the seat's turns. */
+
+const FIRST_CHARS = 8_000;
+const BRIEF_CHARS = 20_000;
+const BRIEF_MAILS = 50;
+
+/** A brief in force as the room built it: the prompt the seat was created with, cut to its size, the mails from above that started its turns, oldest first, each as the seat reads it, and how many older ones were left out for length. */
+export interface Brief {
+  first: string;
+  mails: string[];
+  left: number;
+}
+
+/** One mail as it stands in a brief: its subject, without its signal for a seat that reads none, then its words. */
+const asWritten = (mail: { signal: string; subject: string; body: string }, plain: boolean): string => {
+  const subject =
+    plain && mail.signal && mail.subject.startsWith(mail.signal)
+      ? mail.subject.slice(mail.signal.length).replace(/^\W+/, "")
+      : mail.subject;
+  return [`### Later: ${subject.trim()}`, mail.body.trim()].filter(Boolean).join("\n");
+};
+
+/** The brief a seat works to: the brief the room built for it at a rotation, else the first of the prompts its history holds, then every mail from a seat above it that started one of its turns, in order; the newest of them, BRIEF_MAILS at most, while the whole stays within BRIEF_CHARS, and the rest counted as left out. */
+export function briefInForce(
+  mail: Pick<MailStore, "briefing"> | null,
+  seat: { agentId: string; role: string; brief?: Brief },
+  prompts: readonly string[] | null,
+): Brief | null {
+  const prompt = prompts?.[0];
+  const first = seat.brief?.first ?? (prompt === undefined ? null : cut(prompt));
+  if (first === null) return null;
+  const { mails: newest, total } = mail?.briefing(seat.agentId, BRIEF_MAILS, [...QUIET]) ?? { mails: [], total: 0 };
+  const before = seat.brief?.mails ?? [];
+  const all = [...before, ...newest.reverse().map((one) => asWritten(one, unaware(seat.role)))];
+  const mails: string[] = [];
+  let used = first.length;
+  for (const one of [...all].reverse()) {
+    if (used + one.length > BRIEF_CHARS) break;
+    mails.unshift(one);
+    used += one.length;
+  }
+  return { first, mails, left: (seat.brief?.left ?? 0) + before.length + total - mails.length };
+}
+
+/** A brief as its seat reads it: the first prompt, then the mails, with a line for those left out. */
+export function briefText(brief: Brief): string {
+  const left =
+    brief.left > 0
+      ? `(${brief.left} earlier mail${brief.left === 1 ? "" : "s"} from above ${brief.left === 1 ? "is" : "are"} left out for length)`
+      : null;
+  return [brief.first, left, ...brief.mails].filter(Boolean).join("\n\n");
+}
+
+/** A first prompt past FIRST_CHARS ends there, and says it was cut. */
+const cut = (text: string): string =>
+  text.length <= FIRST_CHARS
+    ? text
+    : `${text.slice(0, FIRST_CHARS).trimEnd()}\n[cut by the room at ${FIRST_CHARS} characters]`;

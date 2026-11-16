@@ -1,0 +1,695 @@
+{
+  "$comment": "The room's tools, written once, which Paseo gives each seat at its opening as agent tools. Placeholders: {{signals}} (signals.json: the words the caller's routes allow, a list where it stands alone, as an enum), {{signal_routes}} (those words, route by route), {{quiet_signals}} (the words that start no turn), {{accept}} and each other word a seat may give, by its name in lower case, {{owner_question_chars}} (the Owner's list). callers: \"any\" seat, \"spawners\" (roles the workflow lets create seats), \"project spawners\" (spawners not at home in the room, whose seats each work in a project: for tools of a project's own store), \"room\" (roles the workflow puts at home in the room), \"watchers\" (roles that watch a project's timeline, and the room's roles, which only read it), \"personal\" (roles only a person reads: no role creates them with a route up open) or \"narrators\" (roles that narrate, which call no other tool: what a narrator reads is others' words); a seat is given only the tools its role may call, and one told nothing of the room (an unaware role) only those it answers through. A field a call may leave out takes null too, read as left out, as models send null for none. decisions: what a tool adds while the room's decisions are on (the policy's knowledge.decisions), part by part in order: a sentence after its description, actions after its `do`, and fields over its own; a `recorders` part only for a role with a `decides` scope (workflow.json), as the room refuses a decision from any other.",
+  "tools": {
+    "seatwork_mail": {
+      "callers": "any",
+      "description": "Mail seats of your room, or set a timed wake-up. A mail is delivered between the recipient's turns and starts its next one, except {{quiet_signals}}; with `now`, to one seat below you, a recipient in a turn reads it at its next tool call and works on; a {{stop}}, to a seat below you, ends its running turn and every turn under it at once, and each reads your text next. `wake` has the room mail a WAKE at a set time, which starts a turn though nobody writes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": ["string", "array"],
+            "items": {
+              "type": "string"
+            },
+            "description": "`owner`, a seat you launched (its id, the start of its id, or its title), several of them, or `team`: every open seat under you, which reads it with its next mail. A seat with no seat under it may leave it out: its owner. Omit with reply_to. wake: the one seat to wake, yourself when left out."
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Seats that get a copy to read; it starts no turn of theirs."
+          },
+          "reply_to": {
+            "type": ["string", "integer"],
+            "description": "The id of the mail you answer; the answer goes to its sender and joins its thread."
+          },
+          "signal": {
+            "type": "string",
+            "enum": "{{signals}}",
+            "description": "send: leave it out for words the reader should act on. The words you may give, by route: {{signal_routes}}. The room heads the subject with it."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Short, in your own words."
+          },
+          "body": {
+            "type": "string",
+            "description": "Self-contained: the recipient may read it hours later."
+          },
+          "needs": {
+            "type": "string",
+            "enum": ["reply", "nothing"],
+            "description": "What you need back. A {{decision_needed}} asks for a decision by itself."
+          },
+          "now": {
+            "type": "boolean",
+            "description": "send, to one seat below you: it reads the mail inside its running turn, at its next tool call, instead of after it. For a word that changes what it is doing now; a seat at rest takes it as any mail."
+          },
+          "thread": {
+            "type": "string",
+            "description": "A name for the matter this mail is about, which the inbox's thread view groups by; the room files a seat's work under the seat, not the thread."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Paths the mail points at."
+          },
+          "key": {
+            "type": "string",
+            "description": "Your own name for this mail: sent again with the same key and text, it stays one mail."
+          },
+          "action": {
+            "type": "string",
+            "enum": ["send", "wake", "wakes", "unwake"],
+            "description": "`send` is the default and needs `body`; `wakes` lists the wake-ups for you or set by you; `unwake` cancels one."
+          },
+          "at": {
+            "type": "string",
+            "description": "wake: an ISO time with its zone."
+          },
+          "in_minutes": {
+            "type": "number",
+            "description": "wake: minutes from now, instead of `at`."
+          },
+          "note": {
+            "type": "string",
+            "description": "wake: what you do when it comes; the body of the WAKE."
+          },
+          "id": {
+            "type": ["string", "integer"],
+            "description": "unwake: the wake-up's id."
+          }
+        },
+        "required": []
+      }
+    },
+    "seatwork_inbox": {
+      "callers": "any",
+      "description": "Read your mailbox. With nothing given: the mail held for you, what arrived while you were busy and what starts no turn of its own, marked read. `id`, `thread` and search also reach the mail of the seats under you.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": ["new", "all", "sent", "owed", "thread", "search"],
+            "description": "new is the default. all: what you received. sent: what you sent and how each delivery stands. owed: asks waiting for your answer, and yours waiting for one. search: with `q`."
+          },
+          "id": {
+            "type": ["string", "integer"],
+            "description": "One mail, with its whole body."
+          },
+          "thread": {
+            "type": "string",
+            "description": "The thread a mail names: its newest mails you may read, up to `limit`, a line each; it says how many older ones it left out."
+          },
+          "q": {
+            "type": "string",
+            "description": "search: the words to look for."
+          },
+          "signal": {
+            "type": "string",
+            "description": "all, search: only mail of this signal."
+          },
+          "since": {
+            "type": "string",
+            "description": "all, sent, search: only mail after this ISO time."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "20 by default, 200 at most."
+          },
+          "bodies": {
+            "type": "boolean",
+            "description": "thread: the mails whole, not a line each."
+          },
+          "peek": {
+            "type": "boolean",
+            "description": "new: leave the mail unread."
+          },
+          "project": {
+            "type": "string",
+            "description": "search, thread: another project's mail, by its folder or name, or all; for a seat that reads every project."
+          }
+        },
+        "required": []
+      }
+    },
+    "seatwork_projects": {
+      "callers": "room",
+      "description": "The project registry: every project Paseo knows, registered or not, with its root, whether its law exists, and its model table.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    "seatwork_register_project": {
+      "callers": "room",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law` or `models` to replace them. Its purpose is a project decision, not a file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The project's root, or its name in Paseo (see seatwork_projects)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Registry name, letters digits dashes. Default: the Paseo name."
+          },
+          "law": {
+            "type": "string",
+            "description": "The project's law, markdown: standing rules every seat of the project obeys, Peers included. No repository state, which goes stale, and no room tool, whose use is the room's own law."
+          },
+          "models": {
+            "type": "object",
+            "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge, lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
+          }
+        },
+        "required": ["path"]
+      }
+    },
+    "seatwork_unregister_project": {
+      "callers": "room",
+      "description": "Take a project out of the registry: no seat of the room starts in it after that. Its home in the room home stays, and seatwork_register_project brings it back.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "The project's registry name, or its root."
+          }
+        },
+        "required": ["project"]
+      }
+    },
+    "seatwork_room": {
+      "callers": "room",
+      "description": "Run the room itself; `do` is the action. health: the last day's incidents by district, open traces, and the readings there are. A reading's name: that district's numbers now. log: the room's log, newest first. incidents: troubles of the last `days`, each with its id, how often, how often in the last hour, and where it stands. ack, snooze, resolve: set where incident `id` stands. trace: open one on an `incident`, or add a note to trace `id`; traces: the open ones; close: end one. policy: the keys you may tune, their values and ranges, the last changes. tune: set one key. revert: undo change `id`. skill: add, remove or list a role's skills; its seats get a change at their next start.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "do": {
+            "type": "string"
+          },
+          "district": {
+            "type": "string",
+            "description": "log: one district."
+          },
+          "since": {
+            "type": "string",
+            "description": "log: an ISO time."
+          },
+          "q": {
+            "type": "string",
+            "description": "log: words a line holds."
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "days": {
+            "type": "integer",
+            "description": "incidents: the window, a few days at most."
+          },
+          "id": {
+            "type": "integer",
+            "description": "ack, snooze, resolve: the incident; trace, close: the trace; revert: the change."
+          },
+          "note": {
+            "type": "string",
+            "description": "ack, snooze, resolve: why; for resolve, the cause."
+          },
+          "hours": {
+            "type": "number",
+            "description": "snooze: how long, 72 at most."
+          },
+          "incident": {
+            "type": "integer",
+            "description": "trace: the incident it follows."
+          },
+          "hypothesis": {
+            "type": "string",
+            "description": "trace: what you think the cause is."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["evidence", "eliminated", "hypothesis"],
+            "description": "trace: what the note is."
+          },
+          "text": {
+            "type": "string",
+            "description": "trace: the note."
+          },
+          "conclusion": {
+            "type": "string",
+            "description": "close: what the trace found."
+          },
+          "path": {
+            "type": "string",
+            "description": "tune: the key, as policy lists it."
+          },
+          "value": {
+            "description": "tune: the new value."
+          },
+          "trace": {
+            "type": "integer",
+            "description": "tune: the trace the change serves."
+          },
+          "action": { "type": "string", "enum": ["add", "remove", "list"], "description": "skill: what to do." },
+          "role": { "type": "string", "description": "skill: the role whose seats get it." },
+          "name": { "type": "string", "description": "skill: its name, lowercase words joined by dashes." },
+          "files": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "skill add: each file's path in the skill's folder, .md or .txt, to its text; one is SKILL.md."
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "license": { "type": "string" },
+              "repo": { "type": "string" },
+              "commit": { "type": "string" }
+            },
+            "required": ["license"],
+            "description": "skill add: where it came from: `license` own for yours, with `repo` and `commit` when taken from elsewhere."
+          },
+          "revisit": {
+            "type": "boolean",
+            "description": "tune: a key reverted twice lately, tuned again on new evidence."
+          },
+          "reason": {
+            "type": "string",
+            "description": "tune, revert, skill add: why."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "tune, revert: what you read and measured."
+          }
+        },
+        "required": ["do"]
+      }
+    },
+    "seatwork_followups": {
+      "callers": "project spawners",
+      "description": "The project's follow-ups: what is left when a run ends, kept until it is closed. create: one, with a title, its text and its kind; `from` is the seat it came from, you or one under you, and the room notes that seat's task and run. close: with a reason. list: the open ones, oldest first, or the closed ones. show: one, whole. Nothing is mailed about a follow-up.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "do": {
+            "type": "string",
+            "enum": ["create", "close", "list", "show"]
+          },
+          "id": {
+            "type": "string",
+            "description": "close, show: a follow-up id, or enough of it after the prefix to name one."
+          },
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "create: what is left and why, enough for a seat that sees nothing else."
+          },
+          "kind": {
+            "type": "string",
+            "enum": "{{followup_kinds}}",
+            "description": "create: {{followup_kinds_said}}."
+          },
+          "from": {
+            "type": "string",
+            "description": "create: the seat it came from, by id or name: you (the default) or a seat under you."
+          },
+          "reason": {
+            "type": "string",
+            "description": "close: what became of it, and the commit or the evidence."
+          },
+          "state": {
+            "type": "string",
+            "enum": ["open", "closed"],
+            "description": "list: open by default."
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": ["do"]
+      }
+    },
+    "seatwork_worktree": {
+      "callers": "project spawners",
+      "description": "Git worktrees for seats that must not share your tree. make: the room has the app make a worktree of the project on the new branch seatwork/<name>, with a workspace on it; open the seat with `create_agent` and its `workspaceId`. done: once its work is merged and its seat archived, archive the workspace and remove the worktree; the branch stays. list: the project's worktrees and the seat in each.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "do": {
+            "type": "string",
+            "enum": ["make", "done", "list"]
+          },
+          "name": {
+            "type": "string",
+            "description": "make: a short name for it, which names its branch. done: its name, its folder, or the seat that works in it."
+          },
+          "discard": {
+            "type": "boolean",
+            "description": "done: let it go with work not merged; what is committed stays on its branch."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "list: how many."
+          }
+        },
+        "required": ["do"]
+      }
+    },
+    "seatwork_safety": {
+      "callers": "any",
+      "description": "A copy of the commit a turn of a writer `seat` last moved its tree's HEAD to, to run the acceptance evidence apart from the tree it works in. A writer leaves `seat` out for its own work.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "seat": { "type": "string", "description": "The writer's id; yours when left out." }
+        }
+      }
+    },
+    "seatwork_owner": {
+      "callers": "personal",
+      "description": "Your Owner's list in the app: `ask` puts a question there, and the app chimes; it stays until your Owner next writes to you, or you `settle` it, answered another way or no longer needed. Only for what the work cannot go on without. The question is the list's one line; what your Owner needs to answer it goes in your final message.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "do": { "type": "string", "enum": ["ask", "settle"] },
+          "question": {
+            "type": "string",
+            "description": "ask: one line of at most {{owner_question_chars}} characters, in your Owner's language."
+          },
+          "id": { "type": "integer", "description": "settle: the number `ask` gave the question." }
+        },
+        "required": ["do"]
+      }
+    },
+    "seatwork_seats": {
+      "callers": "spawners",
+      "description": "The open seats under you, one line each: role, title and id; its state and for how long; context held and cost; the signal its last turn ended with; the rejections of its task since its last ACCEPT; mail held for it and the answers it owes; then what your project spent today, in all and by role, beside its daily cap.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    "seatwork_rotate": {
+      "callers": "spawners",
+      "description": "Replace a seat under you with a fresh seat on the same model that continues its work from a handoff the old seat writes. Only when your Owner asks for it: a seat's own agent CLI compacts its context as it grows.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "description": "The seat to replace."
+          },
+          "why": {
+            "type": "string",
+            "description": "One clause the seat is told, such as the task ahead."
+          }
+        },
+        "required": ["agent_id"]
+      }
+    },
+    "seatwork_adopt": {
+      "callers": "spawners",
+      "description": "Take over a seat handed to you, of a role you may create, whose owner is archived or is the seat you replaced: it then reports to you, and what it sent that owner unread comes to you. A seat whose owner is open stays with it, as that owner waits on it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "description": "Id of the seat to adopt (from the handoff)."
+          }
+        },
+        "required": ["agent_id"]
+      }
+    },
+    "seatwork_knowledge": {
+      "callers": "any",
+      "description": "The room's record of what seats saw, did and said; `do` is the action. search: the record, best first. view, expand: entries by `address`. pack: a task's evidence.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "do": {
+            "type": "string",
+            "enum": ["search", "view", "expand", "pack"]
+          },
+          "q": {
+            "type": "string",
+            "description": "search: the words to look for."
+          },
+          "also": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "search: up to {{search_also}} other wordings, which find more."
+          },
+          "task": {
+            "type": "string",
+            "description": "search, pack: one task."
+          },
+          "agent": {
+            "type": "string",
+            "description": "search: one seat."
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["owner", "prompt", "say", "shell", "change", "read", "tool", "mail"]
+            },
+            "description": "search: entry kinds."
+          },
+          "since": {
+            "type": "string",
+            "description": "search: an ISO date, or a time with its zone."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "search: how many hits ({{search_hits}} by default, {{search_hits_most}} at most)."
+          },
+          "address": {
+            "type": "string",
+            "description": "view, expand: an entry's address."
+          },
+          "around": {
+            "type": "integer",
+            "description": "expand: entries on each side of the address ({{expand_around}} by default, {{expand_around_most}} at most)."
+          },
+          "budget": {
+            "type": "integer",
+            "description": "pack: characters of evidence ({{pack_chars}} by default, {{pack_chars_most}} at most)."
+          },
+          "project": {
+            "type": "string",
+            "description": "Another project by folder or name, or room."
+          }
+        },
+        "required": ["do"]
+      },
+      "decisions": [
+        { "description": "It holds the decisions in force too." },
+        {
+          "recorders": true,
+          "description": "decide: record what a person set that later work follows, by its `kind`; what the product is lives in the project's own files. Only where your prompt says to; in force at once. To change one, decide again: a purpose or a done by its kind, a rule by its topic. withdraw: end one, named the same way.",
+          "do": ["decide", "withdraw"],
+          "properties": {
+            "project": {
+              "type": "string",
+              "description": "Another project by folder or name, or room; decide: the bound project."
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["{{decide_purpose_kind}}", "{{decide_done_kind}}", "{{decide_rule_kind}}"],
+              "description": "decide, withdraw: what it is. {{decide_purpose_kind}}: what the project is for; {{decide_done_kind}}: what done looks like; a project has one of each, a new one replaces it, and neither takes a topic. {{decide_rule_kind}}: how the work is done (for example what a change must carry before it is merged, who reviews, which branch), never what the product is or does, which lives in the project's files."
+            },
+            "scope": {
+              "type": "string",
+              "enum": ["room", "project"],
+              "description": "decide, withdraw: what it binds; the room holds rules only."
+            },
+            "topic": {
+              "type": "string",
+              "description": "decide, withdraw: a rule's few English words, {{decide_topic_chars}} characters at most, the rest cut; one rule per topic."
+            },
+            "statement": {
+              "type": "string",
+              "description": "decide: the whole decision, one English sentence, {{decide_statement_chars}} characters at most."
+            },
+            "reason": {
+              "type": "string",
+              "description": "withdraw: why, one English sentence, {{decide_statement_chars}} characters at most."
+            }
+          }
+        },
+        {
+          "description": "list: the decisions in force for you.",
+          "do": ["list"],
+          "properties": {
+            "all": {
+              "type": "boolean",
+              "description": "list: every room and project decision, for the room's own seat."
+            }
+          }
+        }
+      ]
+    },
+    "seatwork_timeline": {
+      "callers": "watchers",
+      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an ask, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about open work as a TIMELINE digest once enough gather, when a Lead states its plan for new work, or before your cache goes cold, and adds them to a turn of yours that opens for another reason; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. course: each Lead's course as the narrator read it (`closed`: when the report that closed its work went up, so new work sets a new one) and its changes. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "do": {
+            "type": "string",
+            "enum": ["read", "pace", "course", "flag", "stats"]
+          },
+          "since": {
+            "type": "string",
+            "description": "read: an ISO time with its zone; the lines from then on."
+          },
+          "seat": {
+            "type": "string",
+            "description": "read, course: one Lead, by id or name. pace: the Lead to pace."
+          },
+          "q": {
+            "type": "string",
+            "description": "read: words a line holds."
+          },
+          "pace": {
+            "type": "string",
+            "enum": ["close", "quiet", "normal"],
+            "description": "pace: close, a line about the Lead that wakes you does so at once; quiet, later; normal ends its pace."
+          },
+          "hours": {
+            "type": "number",
+            "description": "pace close or quiet: how long it holds before it lapses, within the policy's timeline.paceHoursMost."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["wrong", "missing"],
+            "description": "flag: wrong, a line misreads its sources; missing, a source no line tells."
+          },
+          "line": {
+            "type": "integer",
+            "description": "flag: the id of the line, as read lists it."
+          },
+          "source": {
+            "type": "string",
+            "description": "flag missing: the record address whose story is missing."
+          },
+          "why": {
+            "type": "string",
+            "description": "flag: what the record says that the line does not."
+          },
+          "days": {
+            "type": "integer",
+            "description": "stats: how many days back (7 by default, 90 at most)."
+          },
+          "project": {
+            "type": "string",
+            "description": "A seat at home in the room: the project, by name or folder."
+          }
+        },
+        "required": []
+      }
+    },
+    "seatwork_narrate": {
+      "callers": "narrators",
+      "description": "Your answer to the episodes of the room's last message: the lines, each episode's course, the asks and the objections, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "description": "What happened, in order; empty when nothing is worth a line.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": { "type": "string", "description": "One seat's act, in English." },
+                "sources": {
+                  "type": "array",
+                  "items": { "type": "integer" },
+                  "description": "The numbers of the items it rests on, all of one episode."
+                },
+                "reason_quote": {
+                  "type": "string",
+                  "description": "The reason as a seat wrote it, word for word in its own language; empty when no item states one."
+                }
+              },
+              "required": ["text", "sources"]
+            }
+          },
+          "courses": {
+            "type": "array",
+            "description": "One for each episode.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "episode": { "type": "integer" },
+                "same": {
+                  "type": "boolean",
+                  "description": "true when the episode left the Lead's recorded course as it was."
+                },
+                "now": { "type": "string", "description": "same false: the course in one line." },
+                "dropped": {
+                  "type": "string",
+                  "description": "same false, where the episode shows a course: the words of it the Lead dropped or replaced, copied from it. A part done, a review round, a send-back or a retry drops nothing: then same is true."
+                },
+                "reason_quote": {
+                  "type": "string",
+                  "description": "same false: the Lead's reason word for word, from what it said or mailed in the episode; empty for none."
+                },
+                "asked": {
+                  "type": "string",
+                  "description": "same false: the id of the recent ask in which the Lead asked before it changed, as m412; empty when it did not ask."
+                }
+              },
+              "required": ["episode", "same"]
+            }
+          },
+          "asks": {
+            "type": "array",
+            "description": "Each mail in which a seat asks another for permission or a decision.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "episode": { "type": "integer" },
+                "mail": { "type": "string", "description": "Its id, as m415." }
+              },
+              "required": ["episode", "mail"]
+            }
+          },
+          "objections": {
+            "type": "array",
+            "description": "Each mail in which a seat other than the Lead objects.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "episode": { "type": "integer" },
+                "mail": { "type": "string", "description": "Its id, as m418." },
+                "what": { "type": "string", "description": "What it objects to, in one sentence." },
+                "outcome": {
+                  "type": "string",
+                  "enum": ["taken", "set aside", "open"],
+                  "description": "What the Lead did with it in the episode; open when it has not answered it."
+                }
+              },
+              "required": ["episode", "mail", "what", "outcome"]
+            }
+          }
+        },
+        "required": ["lines", "courses"]
+      }
+    }
+  }
+}

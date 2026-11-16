@@ -1,0 +1,850 @@
+import { hostOf, installRoom, MAIL_POLICY, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
+import assert from "node:assert/strict";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, posix } from "node:path";
+import { beforeEach, test } from "node:test";
+import { PASEO_HOME } from "../server/paths";
+import shippedPolicy from "../paseo/policy.json";
+import { loadPolicy } from "../server/policy";
+import { ensureRuntime, envFor, runtimeDir } from "../server/orchestration/runtimes";
+import { parseToml } from "../server/toml";
+import { parseSeat } from "../server/orchestration/seats";
+import { toolNamesOf } from "../server/room/tool-table";
+import { HARNESSES } from "../server/orchestration/seats";
+import workflow from "../shared/workflow.json";
+import moved from "../shared/policy-moved.json";
+import { addSeats, setUpRoom } from "../server/paseo/setup/init";
+import { applyWithSdk } from "../server/paseo/setup/paseo-config";
+import {
+  claudeReadRules,
+  planRoom,
+  roomModels,
+  type Catalog,
+  type RoomPlan,
+  type Setup,
+} from "../server/paseo/setup/plan";
+import { registerProject } from "../server/orchestration/onboard";
+import { Collector, sweepRemoved } from "../server/gc";
+import { MailEngine, type NewMail } from "../server/coordination/engine";
+import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
+import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import { IDLE, seatRecord } from "./support/mail";
+import { isSetUp, readSetup } from "../server/paseo/setup/room-home";
+import {
+  changedRoles,
+  chooseSeat,
+  chooseTier,
+  clearRole,
+  dropTier,
+  merge,
+  seatChanged,
+  seatChoice,
+  type Table,
+  tierChoices,
+  tierDiff,
+} from "../shared/model-choices";
+
+// every harness has the same two models, plus the one the room's own table puts HQ on
+const catalog: Catalog = async () => ({
+  "m-one": { label: "One", thinking: ["low", "medium", "high"], defaultThinking: "medium" },
+  "vendor/m-two": { label: "Two", thinking: [] },
+  "claude-opus-5-5": { label: "Opus", thinking: ["medium", "high"], defaultThinking: "high" },
+  "claude-fable-5-1": { label: "Fable", thinking: ["high"], defaultThinking: "high" },
+  "claude-fable-5-2": { label: "Fable 5.2", thinking: ["high"], defaultThinking: "high" },
+});
+const source = { pluginDir: PLUGIN_DIR, roomHome: ROOM_HOME, catalog, version: "9.9.9" };
+const paseoAccepts = () => {};
+const plan = (setup: Setup = {}) => planRoom({ ...source, setup });
+
+beforeEach(() => rmSync(ROOM_HOME, { recursive: true, force: true }));
+
+/** The warnings setup gave about the room's policy. */
+const policyWarnings = (warnings: string[]) => warnings.filter((w) => w.startsWith("policy.json:"));
+
+test("the provider written for a seat starts it as the plugin does: the same environment, the same flags, the same denials", async () => {
+  installRoom([]);
+  // every install gets Claude and Codex seats; this machine added one of each other harness
+  const { providers } = await plan({ seats: ["pi-peer", "opencode-peer"] });
+  const policy = loadPolicy();
+
+  assert.deepEqual([...new Set(Object.keys(providers).map((id) => parseSeat(id)!.harness))].sort(), [
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+  ]);
+  for (const [id, provider] of Object.entries(providers)) {
+    const seat = parseSeat(id)!;
+    assert.deepEqual(provider.env, envFor(seat, policy), id);
+    // Claude Code's own settings ride with its flags, as --settings
+    const { settings, ...flags } = provider.options?.extraArgs ?? {};
+    assert.deepEqual(flags, policy.launch[seat.harness].extraArgs ?? {}, id);
+    assert.equal(settings !== undefined, seat.harness === "claude", id);
+    if (seat.harness === "claude")
+      for (const denied of [...claudeReadRules(posix.join(PASEO_HOME, "local-credential")), "Skill(skill:design)"])
+        assert.ok(provider.disallowedTools?.includes(denied), `${id} denies ${denied}`);
+    if (seat.harness === "opencode")
+      assert.deepEqual(
+        provider.options?.permission,
+        policy.opencode.config.permission,
+        `${id} carries the policy's permissions`,
+      );
+  }
+});
+
+test("every seat setup writes, of each role on each harness, has options Paseo's own provider schema takes: the daemon refuses to open a seat whose options it does not", async () => {
+  installRoom([]);
+  const seats = HARNESSES.flatMap((harness) => Object.keys(workflow.roles).map((role) => `${harness}-${role}`));
+  const { providers } = await plan({ seats });
+  // the provider schemas of the fork tree the plugin's @getpaseo packages link to, as its daemon is built
+  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
+  const at = (file: string) => require(join(built, "server", "server", "agent", "providers", file));
+  const schemas = {
+    claude: at("claude/options.js").ClaudeProviderOptionsSchema,
+    codex: at("codex/options.js").CodexProviderOptionsSchema,
+    opencode: at("opencode/options.js").OpenCodeProviderOptionsSchema,
+    pi: at("pi/agent.js").PiProviderOptionsSchema,
+  };
+
+  for (const id of seats) {
+    assert.ok(id in providers, id);
+    const parsed = schemas[parseSeat(id)!.harness].safeParse(providers[id].options ?? {});
+    assert.ok(parsed.success, `${id}: ${JSON.stringify(parsed.error?.issues)}`);
+  }
+});
+
+test("every Claude seat setup writes, of each role, starts Claude Code rendering its prompt and tool texts fresh at each request, so a reloaded prompt reaches the model at its next request; a seat on another harness gets no such flag", async () => {
+  installRoom([]);
+  const seats = HARNESSES.flatMap((harness) => Object.keys(workflow.roles).map((role) => `${harness}-${role}`));
+  const { providers } = await plan({ seats });
+  for (const id of seats) {
+    const flag = providers[id].options?.extraArgs?.["system-prompt-snapshot"];
+    assert.equal(flag, parseSeat(id)!.harness === "claude" ? "off" : undefined, id);
+  }
+});
+
+test("a seat of a role that starts with no tool is set up with none on each harness: Codex's in a read-only sandbox with its own tools off", async () => {
+  installRoom([]);
+  const every = shippedPolicy.claude.launch.extraArgs.tools.split(",");
+  // the screen gives the narrator another harness's model as it does any role of one model
+  const claude = await plan({
+    models: chooseSeat({}, "scribe", { harness: "claude", model: "m-one", thinking: "low" }),
+  });
+  assert.deepEqual(claude.models.seats.scribe, { provider: "claude-scribe/m-one", thinking: "low" });
+  assert.ok(!("codex-scribe" in claude.providers), "the Codex narrator's seat goes with it");
+  for (const tool of every)
+    assert.ok(claude.providers["claude-scribe"].disallowedTools?.includes(tool), `claude-scribe denies ${tool}`);
+  // the shipped table puts the narrator on Codex; this machine gave the Peer a Codex model too
+  const codex = await plan({
+    models: chooseTier({}, "peer", "second", { harness: "codex", model: "gpt-6", thinking: "high" }, "a second family"),
+  });
+  assert.deepEqual(codex.models.seats.scribe, { provider: "codex-scribe/gpt-5.6-luna", thinking: "low" });
+  const options = codex.providers["codex-scribe"].options as Record<string, unknown>;
+  assert.deepEqual([options.sandbox_mode, options.web_search], ["read-only", "disabled"]);
+  assert.equal(codex.providers["codex-peer"].options?.sandbox_mode, undefined, "a working seat keeps its sandbox");
+  assert.deepEqual(
+    codex.warnings.filter((line) => /codex-scribe.*(start|tool)/.test(line)),
+    [],
+  );
+  ensureRuntime({ harness: "codex", role: "scribe" }, loadPolicy());
+  const home = parseToml(readFileSync(join(runtimeDir({ harness: "codex", role: "scribe" }), "config.toml"), "utf8"));
+  assert.deepEqual([home.get("sandbox_mode"), home.get("web_search")], ['"read-only"', '"disabled"']);
+  const features = home.get("features") as Map<string, string>;
+  for (const feature of [
+    "shell_tool",
+    "unified_exec",
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "multi_agent",
+    "goals",
+    "image_generation",
+    "view_image",
+    "plugins",
+    "skill_search",
+  ])
+    assert.equal(features.get(feature), "false", `${feature} is off`);
+  ensureRuntime({ harness: "codex", role: "peer" }, loadPolicy());
+  const peer = parseToml(readFileSync(join(runtimeDir({ harness: "codex", role: "peer" }), "config.toml"), "utf8"));
+  assert.equal(peer.get("sandbox_mode"), undefined);
+  assert.equal((peer.get("features") as Map<string, string>).get("shell_tool"), undefined);
+});
+
+test("a role's seat and profile follow the model this machine chose for it", async () => {
+  const { providers, profiles, models } = await plan({
+    models: {
+      seats: {
+        hq: { provider: "opencode-hq/vendor/m-two", thinking: "default" },
+        supervisor: { provider: "pi-supervisor/m-one", thinking: "high" },
+      },
+    },
+  });
+  const profile = (id: string) => {
+    const { provider, model, modeId, thinkingOptionId } = profiles.find((p) => p.id === id)!;
+    return { provider, model, modeId, thinkingOptionId };
+  };
+
+  // choosing a model for a role is what sets its seat up
+  assert.ok("opencode-hq" in providers && "pi-supervisor" in providers);
+  assert.deepEqual(models.seats.hq, { provider: "opencode-hq/vendor/m-two", thinking: "default" });
+  // a model without thinking options and a harness without session modes take no such setting
+  assert.deepEqual(profile("agent_profile_seatwork_hq"), {
+    provider: "opencode-hq",
+    model: "vendor/m-two",
+    modeId: "build",
+    thinkingOptionId: undefined,
+  });
+  assert.deepEqual(profile("agent_profile_seatwork_supervisor"), {
+    provider: "pi-supervisor",
+    model: "m-one",
+    modeId: undefined,
+    thinkingOptionId: "high",
+  });
+  // a seat lists only the models the table gives it, the first as its default
+  assert.deepEqual(providers["pi-supervisor"].models, [
+    {
+      id: "m-one",
+      label: "One",
+      thinkingOptions: [
+        { id: "low", label: "low" },
+        { id: "medium", label: "medium", isDefault: true },
+        { id: "high", label: "high" },
+      ],
+      isDefault: true,
+    },
+  ]);
+});
+
+test("a seat of one model with alternatives lists its own first, as its default, then each alternative, as its harness's catalog names them", async () => {
+  const { providers, models } = await plan();
+  for (const role of ["supervisor", "lead"]) {
+    const { provider, alternatives = [] } = models.seats[role];
+    const listed = [provider, ...alternatives].map((entry) => entry.split("/"));
+    assert.ok(alternatives.length > 0, `the room's table gives the ${role} no alternative`);
+    assert.deepEqual(
+      providers[listed[0][0]].models?.map((row) => [row.id, row.label, row.isDefault === true]),
+      listed.map(([, model], i) => [
+        model,
+        { "claude-opus-5-5": "Opus", "claude-fable-5-1": "Fable", "claude-fable-5-2": "Fable 5.2" }[model],
+        i === 0,
+      ]),
+      role,
+    );
+  }
+});
+
+const fableDeep = { peer: { tiers: { deep: { providers: ["claude-peer/claude-fable-5-2"] } } } };
+const fableRow = {
+  id: "claude-fable-5-2",
+  label: "Fable 5.2",
+  thinkingOptions: [{ id: "high", label: "high", isDefault: true }],
+};
+
+test("a model a registered project's table names for a seat is in that seat's list in Paseo, after the room's own, as its harness's catalog names it", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  mkdirSync(join(ROOM_HOME, "projects", "demo"), { recursive: true });
+  writeFileSync(join(ROOM_HOME, "projects", "demo", "project.json"), JSON.stringify({ models: fableDeep }));
+  writeFileSync(join(ROOM_HOME, "projects.json"), JSON.stringify({ projects: [{ name: "demo", cwd: PROJECT }] }));
+
+  const rows = (await plan()).providers["claude-peer"].models!;
+
+  assert.deepEqual(rows.at(-1), fableRow);
+  // the room's own model stays the seat's default
+  assert.notEqual(rows[0].id, fableRow.id);
+  assert.equal(rows[0].isDefault, true);
+});
+
+test("a seat this machine added, which the room's table gives no model, keeps its harness's whole list in Paseo when a registered project's table names a model for it", async () => {
+  await setUpRoom(source, { seats: ["codex-lead"] }, paseoAccepts);
+  mkdirSync(join(ROOM_HOME, "projects", "demo"), { recursive: true });
+  const models = { seats: { lead: { provider: "codex-lead/m-one" } } };
+  writeFileSync(join(ROOM_HOME, "projects", "demo", "project.json"), JSON.stringify({ models }));
+  writeFileSync(join(ROOM_HOME, "projects.json"), JSON.stringify({ projects: [{ name: "demo", cwd: PROJECT }] }));
+
+  const { providers } = await plan(readSetup(ROOM_HOME));
+
+  assert.ok("codex-lead" in providers);
+  assert.equal(providers["codex-lead"].models, undefined);
+});
+
+test("a project's table saved on a running room that names a model the room's table does not puts it in its seat's list in Paseo", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  mkdirSync(PROJECT, { recursive: true });
+  let planned: RoomPlan | null = null;
+
+  await registerProject(
+    async () => [{ name: "demo", path: PROJECT }],
+    { path: PROJECT, models: fableDeep },
+    async (providers) => {
+      planned = await addSeats(source, providers);
+    },
+  );
+
+  assert.deepEqual((planned as RoomPlan | null)?.providers["claude-peer"].models?.at(-1), fableRow);
+});
+
+test("the screen's choices become the table the room runs on: one model for a seat, several named ones for a Peer", async () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  let choices = chooseSeat({}, "lead", { harness: "pi", model: "vendor/m-1", thinking: "low" });
+  choices = chooseTier(choices, "peer", "light", { harness: "pi", model: "m-one", thinking: "" }); // a model of the room's table, changed
+  choices = chooseTier(
+    choices,
+    "peer",
+    "long",
+    { harness: "opencode", model: "vendor/m-two", thinking: "" },
+    "the long jobs",
+  ); // one more
+  choices = dropTier(choices, room, "peer", "deep"); // one of the room's own, taken out
+
+  const { models, providers } = await plan({ models: choices });
+  const table = models as unknown as Table;
+
+  assert.deepEqual(seatChoice(table, "lead"), { harness: "pi", model: "vendor/m-1", thinking: "low" });
+  assert.deepEqual(
+    tierChoices(table, "peer").map((tier) => [tier.label, tier.harness, tier.model, tier.use]),
+    [
+      ...tierChoices(room, "peer")
+        .filter((tier) => tier.label !== "deep")
+        .map((tier) =>
+          tier.label === "light"
+            ? ["light", "pi", "m-one", tier.use]
+            : [tier.label, tier.harness, tier.model, tier.use],
+        ),
+      ["long", "opencode", "vendor/m-two", "the long jobs"],
+    ],
+  );
+  // choosing a model for a role is what sets its seat up
+  for (const seat of ["pi-lead", "pi-peer", "opencode-peer"]) assert.ok(seat in providers, seat);
+  // a model the choices added leaves them whole; one of the room's own stays out
+  assert.deepEqual(dropTier(choices, room, "peer", "long").peer, {
+    tiers: { light: (choices.peer as { tiers: Record<string, unknown> }).tiers.light, deep: null },
+  });
+});
+
+test("a project's own choices name the roles they change, and a role given back leaves nothing of itself behind", () => {
+  let own = chooseSeat({}, "lead", { harness: "claude", model: "m", thinking: "low" });
+  own = chooseTier(own, "peer", "light", { harness: "pi", model: "m-one", thinking: "" });
+  assert.deepEqual(changedRoles(own), ["lead", "peer"]);
+
+  own = clearRole(own, "peer");
+  assert.deepEqual(changedRoles(own), ["lead"]);
+  assert.deepEqual(clearRole(own, "lead"), {}, "a project with no role of its own is on the room's table");
+});
+
+test("what applying would change is named model by model: changed, added, taken out", async () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  let choices = chooseSeat({}, "lead", { harness: "claude", model: "claude-sonnet-5-5", thinking: "medium" });
+  choices = chooseTier(choices, "peer", "light", { harness: "pi", model: "m-one", thinking: "" });
+  choices = chooseTier(
+    choices,
+    "peer",
+    "long",
+    { harness: "claude", model: "claude-opus-5-5", thinking: "high" },
+    "the long jobs",
+  );
+  choices = dropTier(choices, room, "peer", "deep");
+  const next = merge(room, choices) as Table;
+
+  assert.deepEqual([seatChanged(room, next, "lead"), seatChanged(room, next, "supervisor")], [true, false]);
+  assert.deepEqual(
+    tierDiff(room, next, "peer").map((tier) => [tier.label, tier.change]),
+    [
+      ...tierChoices(room, "peer")
+        .filter((tier) => tier.label !== "deep")
+        .map((tier) => [tier.label, tier.label === "light" ? "changed" : "same"]),
+      ["long", "added"],
+      ["deep", "removed"],
+    ],
+  );
+  // a daemon with no room yet has nothing to compare with: nothing waits
+  assert.deepEqual(
+    [seatChanged(null, next, "lead"), tierDiff(null, next, "peer").some((tier) => tier.change !== "same")],
+    [false, false],
+  );
+});
+
+test("choices the room cannot run on are refused before anything is written", async () => {
+  const cases: [setup: Setup, error: RegExp][] = [
+    [{ models: { seats: { supervisor: { provider: "pi-peer/m-one" } } } }, /not a supervisor seat/],
+    [{ models: { seats: { lead: { provider: "emacs-lead/m-one" } } } }, /"emacs-lead", which is not a seat/],
+  ];
+  for (const [setup, error] of cases)
+    await assert.rejects(setUpRoom(source, setup, paseoAccepts), error, JSON.stringify(setup));
+  assert.ok(!isSetUp(ROOM_HOME));
+});
+
+test("setting the room up again replaces the room's files and keeps what the room wrote since", async () => {
+  await setUpRoom(source, { seats: ["pi-peer", "opencode-peer"], chime: false }, paseoAccepts);
+  for (const kept of ["mail", "runtimes/pi/peer", "runtimes/opencode/peer", "runtimes/claude/peer"])
+    mkdirSync(join(ROOM_HOME, kept), { recursive: true });
+  writeFileSync(join(ROOM_HOME, "mail", "log.jsonl"), "{}\n");
+  writeFileSync(join(ROOM_HOME, "room", "roles", "dropped-from-the-plugin.md"), "stale");
+
+  await setUpRoom(source, { seats: ["pi-peer"] }, paseoAccepts);
+
+  const policy = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8"));
+  assert.equal(policy.owner.chime, true);
+  assert.ok(existsSync(join(ROOM_HOME, "mail", "log.jsonl")));
+  assert.ok(!existsSync(join(ROOM_HOME, "room", "roles", "dropped-from-the-plugin.md")));
+  // a seat no longer enabled loses its runtime; a Claude seat runs on the user's own home and has none
+  assert.deepEqual(
+    ["pi/peer", "opencode/peer", "claude/peer"].map((dir) => existsSync(join(ROOM_HOME, "runtimes", dir))),
+    [true, false, false],
+  );
+  assert.equal(readSetup(ROOM_HOME).version, "9.9.9");
+});
+
+test("setting the room up again keeps what was changed in the room's policy and takes a new version's defaults everywhere else", async () => {
+  await setUpRoom(source, { chime: true }, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  changed.budget.projects["/work/app"] = { dailyUsd: 5 };
+  changed.knowledge.keepDays = 30;
+  delete changed.knowledge.mode;
+  changed.owner.chime = false;
+  writeFileSync(file, JSON.stringify(changed));
+
+  // the next version ships other defaults
+  const next = join(ROOM_HOME, "..", "plugin-next");
+  for (const dir of ["paseo", "room"]) cpSync(join(PLUGIN_DIR, dir), join(next, dir), { recursive: true });
+  const shipped = JSON.parse(readFileSync(join(next, "paseo", "policy.json"), "utf8"));
+  shipped.knowledge.keepDays = 120;
+  shipped.mail.dedupeSeconds = 7;
+  writeFileSync(join(next, "paseo", "policy.json"), JSON.stringify(shipped));
+
+  const { warnings } = await setUpRoom({ ...source, pluginDir: next }, { chime: true }, paseoAccepts);
+
+  const policy = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(policy.budget.projects, { "/work/app": { dailyUsd: 5 } });
+  assert.equal(policy.knowledge.keepDays, 30);
+  assert.equal("mode" in policy.knowledge, false);
+  assert.equal(policy.mail.dedupeSeconds, 7);
+  // what the screen sets wins over the file
+  assert.equal(policy.owner.chime, true);
+  assert.equal(loadPolicy().knowledge?.keepDays, 30);
+  assert.deepEqual(policyWarnings(warnings), []);
+});
+
+test("a room policy saved by a Windows editor, with a byte order mark and CRLF line ends, is set up again with its changes kept", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  changed.knowledge.keepDays = 30;
+  writeFileSync(file, `\uFEFF${JSON.stringify(changed, null, 2).replace(/\n/g, "\r\n")}\r\n`);
+
+  const { warnings } = await setUpRoom(source, {}, paseoAccepts);
+
+  assert.equal(loadPolicy().knowledge?.keepDays, 30);
+  assert.deepEqual(policyWarnings(warnings), []);
+});
+
+test("a plugin checked out with CRLF line ends, as Git for Windows lays it, lays the room's files with LF ends, as an LF checkout does", async () => {
+  const crlf = mkdtempSync(join(ROOM_HOME, "..", "plugin-crlf-"));
+  for (const dir of ["paseo", "room"]) cpSync(join(PLUGIN_DIR, dir), join(crlf, dir), { recursive: true });
+  const files = (readdirSync(join(crlf, "room"), { recursive: true }) as string[]).filter((file) =>
+    statSync(join(crlf, "room", file)).isFile(),
+  );
+  const lf = (file: string) => readFileSync(join(PLUGIN_DIR, "room", file), "utf8").replace(/\r\n/g, "\n");
+  for (const file of files) writeFileSync(join(crlf, "room", file), lf(file).replace(/\n/g, "\r\n"));
+
+  await setUpRoom({ ...source, pluginDir: crlf }, {}, paseoAccepts);
+
+  const laid = files.filter((file) => file !== "models.json");
+  assert.ok(laid.length > 0);
+  assert.deepEqual(
+    laid.filter((file) => readFileSync(join(ROOM_HOME, "room", file), "utf8") !== lf(file)),
+    [],
+    "files laid otherwise than an LF checkout lays them",
+  );
+});
+
+test("setting the room up again puts back a key the room cannot run without, and keeps the other changes made beside it", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  delete changed.mail.dedupeSeconds;
+  changed.safety.mode = "off";
+  delete changed.knowledge.mode;
+  writeFileSync(file, JSON.stringify(changed));
+  assert.throws(loadPolicy, /mail\.dedupeSeconds/);
+
+  const { warnings } = await setUpRoom(source, {}, paseoAccepts);
+
+  const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "paseo", "policy.json"), "utf8"));
+  const policy = loadPolicy();
+  assert.equal(policy.mail.dedupeSeconds, shipped.mail.dedupeSeconds);
+  assert.equal(policy.safety.mode, "off");
+  assert.equal("mode" in JSON.parse(readFileSync(file, "utf8")).knowledge, false);
+  assert.ok(policyWarnings(warnings).some((warning) => warning.includes("mail.dedupeSeconds")));
+});
+
+test("a room whose policy lost what GC clears from seats' homes stops until set up again, then clears by the shipped rule", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  delete changed.gc.runtimes;
+  writeFileSync(file, JSON.stringify(changed));
+  assert.throws(loadPolicy, /gc\.runtimes/);
+
+  await setUpRoom(source, {}, paseoAccepts);
+
+  const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "paseo", "policy.json"), "utf8"));
+  const rebuilt: string[] = shipped.gc.runtimes.codex.rebuilt;
+  const home = join(ROOM_HOME, "runtimes", "codex", "lens");
+  for (const name of rebuilt) mkdirSync(join(home, name), { recursive: true });
+  const paseo = { agents: { list: async () => ({ entries: [] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  try {
+    await new Collector(
+      hostOf(paseo),
+      engine,
+      loadPolicy().gc,
+      () => {},
+      () => {},
+    ).run();
+  } finally {
+    engine.close();
+  }
+  assert.deepEqual(
+    rebuilt.filter((name) => existsSync(join(home, name))),
+    [],
+  );
+});
+
+test("a room whose policy lost the mail's repeat window stops until set up again, then holds repeats for the window the version ships", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  delete changed.mail.dedupeSeconds;
+  writeFileSync(file, JSON.stringify(changed));
+  assert.throws(loadPolicy, /mail\.dedupeSeconds/);
+
+  // the next version ships a short window
+  const next = join(ROOM_HOME, "..", "plugin-window");
+  for (const dir of ["paseo", "room"]) cpSync(join(PLUGIN_DIR, dir), join(next, dir), { recursive: true });
+  const shipped = JSON.parse(readFileSync(join(next, "paseo", "policy.json"), "utf8"));
+  shipped.mail.dedupeSeconds = 7;
+  writeFileSync(join(next, "paseo", "policy.json"), JSON.stringify(shipped));
+  await setUpRoom({ ...source, pluginDir: next }, {}, paseoAccepts);
+
+  const draft: NewMail = {
+    from: { agentId: "peer-window", role: "peer" },
+    to: "lead-window",
+    priority: "action",
+    signal: "NOTED",
+    subject: "NOTED: half way",
+    body: "half way",
+    needs: "nothing",
+  };
+  let at = Date.now();
+  const paseo = { agents: { ref: () => IDLE } };
+  const engine = new MailEngine(hostOf(paseo), loadPolicy().mail, () => {}, { now: () => new Date(at) });
+  try {
+    engine.rememberSeat(seatRecord("lead-window", "lead"));
+    engine.rememberSeat(seatRecord("peer-window", "peer", "lead-window"));
+    const sent = await engine.post(draft);
+    at += 6_000;
+    assert.equal(engine.repeatOf(draft)?.id, sent.id);
+    at += 2_000;
+    assert.equal(engine.repeatOf(draft), null);
+  } finally {
+    engine.close();
+  }
+});
+
+test("a change kept in the room's policy whose place a new version dropped is named and left out", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  changed.gc.idleHoursBeforeArchive.lead += 1;
+  writeFileSync(file, JSON.stringify(changed));
+
+  const next = join(ROOM_HOME, "..", "plugin-gone");
+  for (const dir of ["paseo", "room"]) cpSync(join(PLUGIN_DIR, dir), join(next, dir), { recursive: true });
+  const shipped = JSON.parse(readFileSync(join(next, "paseo", "policy.json"), "utf8"));
+  delete shipped.gc.idleHoursBeforeArchive;
+  writeFileSync(join(next, "paseo", "policy.json"), JSON.stringify(shipped));
+
+  const { warnings } = await setUpRoom({ ...source, pluginDir: next }, {}, paseoAccepts);
+
+  assert.equal("idleHoursBeforeArchive" in JSON.parse(readFileSync(file, "utf8")).gc, false);
+  assert.deepEqual(policyWarnings(warnings), [
+    "policy.json: gc.idleHoursBeforeArchive.lead was changed here, and this version has no gc.idleHoursBeforeArchive; left out",
+  ]);
+});
+
+test("a change kept in the room's policy to a key a new version dropped is named and left out", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  changed.mail.expireUnreadDays += 1;
+  writeFileSync(file, JSON.stringify(changed));
+
+  const next = join(ROOM_HOME, "..", "plugin-dropped-key");
+  for (const dir of ["paseo", "room"]) cpSync(join(PLUGIN_DIR, dir), join(next, dir), { recursive: true });
+  const shipped = JSON.parse(readFileSync(join(next, "paseo", "policy.json"), "utf8"));
+  delete shipped.mail.expireUnreadDays;
+  writeFileSync(join(next, "paseo", "policy.json"), JSON.stringify(shipped));
+
+  const { warnings } = await setUpRoom({ ...source, pluginDir: next }, {}, paseoAccepts);
+
+  const mail = JSON.parse(readFileSync(file, "utf8")).mail;
+  assert.equal("expireUnreadDays" in mail, false);
+  assert.deepEqual(policyWarnings(warnings), [
+    "policy.json: mail.expireUnreadDays was changed here, and this version has no such key; left out",
+  ]);
+});
+
+test("an owner's change to a key this version holds elsewhere is left out, and its warning says where it is set now", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const elsewhere = Object.entries(moved).filter(([path]) => !path.startsWith("$comment"));
+  // a room home laid by an earlier version that had each such key, which its owner changed
+  for (const [name, value] of [
+    ["policy.shipped.json", "shipped"],
+    ["policy.json", "changed"],
+  ]) {
+    const file = join(ROOM_HOME, name);
+    const older = JSON.parse(readFileSync(file, "utf8"));
+    for (const [path] of elsewhere) {
+      const keys = path.split(".");
+      const parent = keys.slice(0, -1).reduce((node, key) => (node[key] ??= {}), older);
+      parent[keys.at(-1)!] = value;
+    }
+    writeFileSync(file, JSON.stringify(older));
+  }
+
+  const { warnings } = await setUpRoom(source, {}, paseoAccepts);
+
+  const said = policyWarnings(warnings);
+  assert.equal(said.length, elsewhere.length, said.join("\n"));
+  for (const [path, where] of elsewhere) {
+    const line = said.find((one) => one.startsWith(`policy.json: ${path} `)) ?? "";
+    assert.ok(line.includes(where), `${path}: ${line}`);
+  }
+});
+
+test("a seat added to a running room is kept by every later setup, and adding it moves nothing else", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  writeFileSync(join(ROOM_HOME, "room", "roles", "edited-by-hand.md"), "kept");
+
+  // the plugin was updated since: adding a seat does not make the room's files this version's
+  const added = await addSeats({ ...source, version: "10.0.0" }, ["pi-supervisor"]);
+
+  assert.ok("pi-supervisor" in added.providers);
+  assert.ok(existsSync(join(ROOM_HOME, "room", "roles", "edited-by-hand.md")));
+  assert.equal(readSetup(ROOM_HOME).version, "9.9.9");
+  assert.ok("pi-supervisor" in (await setUpRoom(source, readSetup(ROOM_HOME), paseoAccepts)).providers);
+  await assert.rejects(addSeats(source, ["pi-boss"]), /"pi-boss" is not a seat/);
+});
+
+test("a folder set aside by Remove is deleted once its keep is over, by the time in its name, and nothing else beside the room home is", () => {
+  const parent = join(ROOM_HOME, "..", "kept");
+  const home = join(parent, "seatwork");
+  const names = [
+    "seatwork.removed-20260901-120000",
+    "seatwork.removed-20261001-080000",
+    "other.removed-20260901-120000",
+    "seatwork.removed-by-hand",
+    "seatwork",
+  ];
+  for (const name of names) mkdirSync(join(parent, name, "mail"), { recursive: true });
+
+  const gone = sweepRemoved(home, 30, new Date(2026, 9, 12, 9, 0, 0));
+
+  assert.deepEqual(gone.map((folder) => folder.slice(parent.length + 1)).sort(), ["seatwork.removed-20260901-120000"]);
+  assert.deepEqual(readdirSync(parent).sort(), [
+    "other.removed-20260901-120000",
+    "seatwork",
+    "seatwork.removed-20261001-080000",
+    "seatwork.removed-by-hand",
+  ]);
+  rmSync(parent, { recursive: true });
+});
+
+test("a running daemon is patched so that no seat keeps a key its new entry dropped", async () => {
+  const room = await plan();
+  const config = {
+    providers: {
+      "my-own": { extends: "claude" },
+      "pi-lens": { extends: "pi" },
+      "claude-peer": { ...room.providers["claude-peer"], env: { ...room.providers["claude-peer"].env, OLD: "1" } },
+      "claude-lead": room.providers["claude-lead"],
+    },
+    agentProfiles: [{ id: "mine" }, { id: "agent_profile_seatwork_gone" }],
+  };
+  const patches: {
+    providers?: Record<string, unknown>;
+    removeProviders?: string[];
+    agentProfiles?: { id: string }[];
+  }[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config }),
+      patch: async (patch: (typeof patches)[number]) => void patches.push(patch),
+    },
+  };
+
+  const { removed } = await applyWithSdk(paseo as never, room, { daemonPolicy: false });
+
+  // Paseo merges a patched provider into the one it holds, and drops one named in both lists of a patch
+  assert.deepEqual(patches[0], { removeProviders: ["pi-lens", "claude-peer"] });
+  assert.equal(patches[1].removeProviders, undefined);
+  assert.deepEqual(patches[1].providers, room.providers);
+  assert.deepEqual(
+    patches[1].agentProfiles!.map((p) => p.id),
+    ["mine", ...room.profiles.map((p) => p.id)],
+  );
+  assert.deepEqual(removed, ["pi-lens"]);
+});
+
+test("a seat and the owner's own agents are left exactly the Paseo tools the room allows, of every tool Paseo offers", async () => {
+  const patches: unknown[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: { claude: { enabled: true } }, agentProfiles: [] } }),
+      patch: async (patch: unknown) => void patches.push(patch),
+    },
+  };
+  await setUpRoom(source, { seats: ["pi-supervisor", "opencode-lead"] }, (planned) =>
+    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
+  );
+  const { allow } = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8")).paseoTools as {
+    allow: Record<string, string[]>;
+  };
+  const written = patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).find((patch) => patch.providers)!
+    .providers as Record<string, { paseoTools?: { enabled?: boolean; disabledTools?: string[] } }>;
+  /** The tools Paseo, which only turns tools off, gives an agent of this entry; speak aside, which it always gives. */
+  const leftOn = (id: string) => {
+    const tools = written[id].paseoTools;
+    return tools?.enabled === false ? [] : PASEO_TOOL_NAMES.filter((name) => !tools?.disabledTools?.includes(name));
+  };
+  const seats = Object.keys(written).filter((id) => parseSeat(id));
+  assert.deepEqual([...new Set(seats.map((id) => parseSeat(id)!.harness))].sort(), [
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+  ]);
+  for (const id of seats) assert.deepEqual(leftOn(id).sort(), [...allow[parseSeat(id)!.role]].sort(), id);
+  // the room's tools come on Paseo's server: a seat given one has it on, the Scribe with every Paseo tool off
+  assert.ok(seats.some((id) => toolNamesOf(parseSeat(id)!.role).length && !allow[parseSeat(id)!.role].length));
+  for (const id of seats) {
+    const role = parseSeat(id)!.role;
+    assert.equal(written[id].paseoTools?.enabled, toolNamesOf(role).length > 0 || allow[role].length > 0, id);
+  }
+  const used = [...new Set(Object.values(allow).flat())].sort();
+  for (const cli of ["claude", "codex", "pi", "opencode"]) assert.deepEqual(leftOn(cli).sort(), used, cli);
+});
+
+test("a Lead, on any harness, is left no Paseo tool that reads another agent, whose title, provider or asks would name the seats above it; it still runs and answers for its Peers", async () => {
+  const patches: unknown[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: { claude: { enabled: true } }, agentProfiles: [] } }),
+      patch: async (patch: unknown) => void patches.push(patch),
+    },
+  };
+  await setUpRoom(source, { seats: ["codex-lead", "opencode-lead", "pi-lead"] }, (planned) =>
+    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
+  );
+  const written = patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).find((patch) => patch.providers)!
+    .providers as Record<string, { paseoTools?: { enabled?: boolean; disabledTools?: string[] } }>;
+  const leads = Object.keys(written).filter((id) => parseSeat(id)?.role === "lead");
+  assert.equal(leads.length, 4, leads.join(", "));
+  for (const id of leads) {
+    const on: string[] = PASEO_TOOL_NAMES.filter((name) => !written[id].paseoTools?.disabledTools?.includes(name));
+    const reads = ["get_agent_status", "get_agent_activity", "list_agents", "list_pending_permissions"];
+    assert.deepEqual(
+      reads.filter((name) => on.includes(name)),
+      [],
+      id,
+    );
+    for (const kept of ["create_agent", "cancel_agent", "archive_agent", "respond_to_permission"])
+      assert.ok(on.includes(kept), `${id} lost ${kept}`);
+  }
+});
+
+test("every Claude seat, one added to a running room too, is written to commit and open pull requests with no attribution, and the owner's own Claude is left as it is", async () => {
+  const patches: unknown[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: { claude: { enabled: true } }, agentProfiles: [] } }),
+      patch: async (patch: unknown) => void patches.push(patch),
+    },
+  };
+  const written = () =>
+    patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).findLast((patch) => patch.providers)!
+      .providers as Record<string, { options?: Record<string, any> }>;
+  // Claude Code's settings, its --settings flag: an empty commit or pr text hides that attribution, sessionUrl false the session link
+  const none = { commit: "", pr: "", sessionUrl: false };
+  const attribution = (id: string) => JSON.parse(written()[id].options?.extraArgs?.settings ?? "{}").attribution;
+
+  await setUpRoom(source, {}, (planned) => applyWithSdk(paseo as never, planned, { daemonPolicy: true }));
+  const claudeSeats = Object.keys(written()).filter((id) => parseSeat(id)?.harness === "claude");
+  assert.ok(claudeSeats.length > 0);
+  for (const id of claudeSeats) assert.deepEqual(attribution(id), none, id);
+  assert.equal(written().claude.options, undefined, "the owner's own Claude");
+
+  await applyWithSdk(paseo as never, await addSeats(source, ["claude-scribe"]), { daemonPolicy: false });
+  assert.deepEqual(attribution("claude-scribe"), none);
+});
+
+test("every Codex seat, the toolless Scribe and one added to a running room too, starts with Codex's goals off, which Paseo turns on at launch unless its provider says so, and the owner's own Codex is left as it is", async () => {
+  const patches: unknown[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: { codex: { enabled: true } }, agentProfiles: [] } }),
+      patch: async (patch: unknown) => void patches.push(patch),
+    },
+  };
+  const written = () =>
+    patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).findLast((patch) => patch.providers)!
+      .providers as Record<string, { options?: Record<string, any> }>;
+
+  await setUpRoom(source, { seats: ["codex-supervisor", "codex-lead", "codex-peer"] }, (planned) =>
+    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
+  );
+  const codexSeats = Object.keys(written()).filter((id) => parseSeat(id)?.harness === "codex");
+  assert.ok(codexSeats.length >= 3, codexSeats.join(", "));
+  for (const id of codexSeats) assert.equal(written()[id].options?.features?.goals, false, id);
+  assert.equal(written().codex?.options, undefined, "the owner's own Codex");
+
+  await applyWithSdk(paseo as never, await addSeats(source, ["codex-scribe"]), { daemonPolicy: false });
+  assert.equal(written()["codex-scribe"].options?.features?.goals, false);
+  assert.equal(written()["codex-scribe"].options?.sandbox_mode, "read-only");
+});
+
+test("a Codex Scribe starts with Codex's goals off when the room's policy gives them back to the working seats: toolless holds it to its answer tools", async () => {
+  const patches: unknown[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: {}, agentProfiles: [] } }),
+      patch: async (patch: unknown) => void patches.push(patch),
+    },
+  };
+  const written = () =>
+    patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).findLast((patch) => patch.providers)!
+      .providers as Record<string, { options?: Record<string, any> }>;
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const changed = JSON.parse(readFileSync(file, "utf8"));
+  changed.codex.runtime.featuresOff = changed.codex.runtime.featuresOff.filter((name: string) => name !== "goals");
+  writeFileSync(file, JSON.stringify(changed));
+
+  await setUpRoom(source, { seats: ["codex-scribe"] }, (planned) =>
+    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
+  );
+  assert.equal(written()["codex-scribe"].options?.features?.goals, false);
+});

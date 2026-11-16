@@ -1,0 +1,130 @@
+import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { mock, test } from "node:test";
+import { readCards } from "./support/cards";
+import { pluginRoom } from "./support/plugin";
+import { KNOWLEDGE_DIR, OPERATIONS_DIR, SAFETY_DIR } from "../server/paths";
+import { KnowledgeStore } from "../server/knowledge/store";
+import { OperationsStore } from "../server/operations/store";
+import { Rounds } from "../server/orchestration/rounds";
+import { TaskKeys } from "../server/orchestration/task-keys";
+import { SafetyStore } from "../server/safety/store";
+import { WorkStore } from "../server/work/store";
+import { TimelineStore } from "../server/timeline/store";
+
+/** The room's own GC pass over every district it hands the collector, each holding one record from long ago. */
+
+const LONG_AGO = Date.now() - 400 * 86_400_000;
+const WEEKS_AGO = Date.now() - 20 * 86_400_000;
+
+/** A run card of a Lead long gone, as the room opens it. */
+const goneCard = (lead: string) => ({
+  lead,
+  first: lead,
+  seq: 1,
+  openedBy: "create",
+  owner: "seat",
+  project: "demo",
+  plugin: "2.1.8",
+  seams: "[]",
+  timeline: "off",
+});
+
+/** One record past its keep in each district's store, written by the store itself on a clock set back. */
+function seedLongAgo(home: string): void {
+  mock.timers.enable({ apis: ["Date"], now: LONG_AGO });
+  try {
+    const safety = new SafetyStore(SAFETY_DIR, 5000);
+    safety.noteStart("gone-seat", PROJECT, null);
+    safety.handedUp({ task: "gone-seat", report: 1, writer: "gone-seat", owner: "gone-lead" }, 10);
+    safety.close();
+    const knowledge = new KnowledgeStore(KNOWLEDGE_DIR, 5000);
+    knowledge.logSearch({ seat: "gone-seat", task: "gone-seat", phrases: ["x"], matched: [], hits: [], shown: 0 });
+    knowledge.close();
+    new Rounds(join(ROOM_HOME, "rounds.json")).handedIn("gone-task");
+    new TaskKeys(join(ROOM_HOME, "task-keys.json")).succeed("gone-before", "gone-seat");
+    const work = new WorkStore(join(home, "work"), { busyTimeoutMs: 5000 });
+    const followup = work.create({
+      title: "an old fix",
+      text: "the parser drops a trailing comma",
+      kind: "finding",
+      fromTask: "gone-seat",
+      fromName: null,
+      fromLabel: "Lead",
+      card: null,
+      by: "gone-seat",
+    });
+    work.closeFollowup(
+      followup.id,
+      { reason: "done in 4f2a91c, npm test passed", by: "lead", card: null },
+      { minReasonChars: 1 },
+    );
+    work.close();
+    const operations = new OperationsStore(OPERATIONS_DIR, 5000);
+    operations.record("room", "an old line", null);
+    operations.closeCard(operations.openCard(goneCard("gone-lead")), "done");
+    operations.close();
+    const timeline = new TimelineStore(join(home, "knowledge"), 5000);
+    timeline.addLine({
+      at: new Date().toISOString(),
+      seat: "gone-seat",
+      name: "Gone",
+      role: "lead",
+      text: "an old line",
+      sources: [],
+      reasonVerified: null,
+      byCode: true,
+      kind: "fact",
+      tier: "store",
+      truncated: false,
+      model: null,
+    });
+    timeline.close();
+  } finally {
+    mock.timers.reset();
+  }
+  // a run that stopped three weeks ago with its card open
+  mock.timers.enable({ apis: ["Date"], now: WEEKS_AGO });
+  try {
+    const operations = new OperationsStore(OPERATIONS_DIR, 5000);
+    operations.openCard(goneCard("stalled-lead"));
+    operations.close();
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+const { call, context, seat } = pluginRoom(["claude-supervisor"], {
+  before: () => seedLongAgo(registerProject(PROJECT, "demo")),
+});
+
+const clean = async () =>
+  ((await call("rpc room.clean", {}, context)) as { lines: string[] }).lines.filter((line) =>
+    line.endsWith("past their keep left the room"),
+  );
+
+test("the room's clean-up empties every district of what is past its keep, and says so district by district", async () => {
+  // a seat in the project: the project's stores are among those the pass reads
+  await seat("sup-gc", "claude-supervisor", null, "[Supervisor] demo");
+  assert.deepEqual((await clean()).sort(), [
+    "1 closed follow-ups past their keep left the room",
+    "1 knowledge record past their keep left the room",
+    "1 operations rows (log, spend, holds) past their keep left the room",
+    "1 run cards (with their seats and counts) past their keep left the room",
+    "1 seat starts past their keep left the room",
+    "1 task keys past their keep left the room",
+    "1 task rounds past their keep left the room",
+    "1 timeline (lines, wakes, flags, turns waiting, paces, lines waiting for unread reports) past their keep left the room",
+    "1 verdict records (accepts, hand-ins) past their keep left the room",
+  ]);
+  assert.deepEqual(await clean(), [], "nothing past its keep is left for the next pass");
+});
+
+test("a run card left open past its days is closed stale by the clean-up, and kept", async () => {
+  await clean();
+  assert.deepEqual(
+    readCards().map((card) => [card.lead, card.closed_by]),
+    [["stalled-lead", "stale"]],
+  );
+});

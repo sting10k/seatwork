@@ -1,0 +1,7 @@
+{
+  "$comment": "Bounds on the room's record of ACCEPTs and hand-ins. keepDays: how long an ACCEPT a DONE closed and a judged hand-in stay; openMost: open ACCEPTs kept at most, the oldest dropped first; unjudgedMost: hand-ins with no verdict kept per writer; acceptsRead: ACCEPTs one read takes at most.",
+  "keepDays": 30,
+  "openMost": 2000,
+  "unjudgedMost": 50,
+  "acceptsRead": 50
+}

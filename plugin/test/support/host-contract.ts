@@ -1,0 +1,653 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import limits from "../../shared/host.json";
+import { dirname, join } from "node:path";
+import { HandRefused, type Host } from "../../server/host";
+import { PASEO_HOME } from "../../server/paths";
+import { deliveryId } from "../../server/paseo/timeline";
+import { agentMessage } from "./history";
+import { deliveredRow, type StandInApp } from "./stand-in-app";
+
+/** What every Host owes the room, one clause per promise of its contract, by method; each runs on a Host over a fresh stand-in app. */
+
+/** A Host under test and the app it runs on. */
+export interface Subject {
+  host: Host;
+  app: StandInApp;
+}
+
+/** One promise of the contract: what it says, and how to see it kept. */
+export interface Clause {
+  says: string;
+  run(subject: Subject): Promise<void>;
+}
+
+const LATE = 80;
+
+const EARLIER = "2026-10-16T09:00:00.000Z";
+const LATER = "2026-10-16T10:00:00.000Z";
+
+/** A seat's history: a prompt typed, the room's text and another plugin's, Paseo's word that a seat it started finished, then a brief its parent sent through Paseo and the turn it ran. */
+const turnOf = (id: string) => [
+  { item: { type: "user_message", text: "an old prompt", clientMessageId: "c-1" }, timestamp: EARLIER },
+  { item: deliveredRow(deliveryId("p-1"), "RESUME: continue"), timestamp: EARLIER },
+  { item: deliveredRow("p-2", "another plugin's"), timestamp: EARLIER },
+  { item: agentMessage({ id: "child-1" }, "the child's last words", "n-1", "finished"), timestamp: EARLIER },
+  { item: { type: "assistant_message", text: "old" }, timestamp: EARLIER },
+  { item: agentMessage({ id: "lead-1", title: "[Lead] store" }, `the brief of ${id}`), timestamp: LATER },
+  {
+    item: { type: "tool_call", status: "completed", detail: { type: "shell", command: "npm test", exitCode: 0 } },
+    timestamp: LATER,
+  },
+  { item: { type: "assistant_message", text: "DONE" }, timestamp: LATER },
+];
+
+export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
+  state: [
+    {
+      says: "an agent at rest, closed, or after a failed turn starts a turn from a message: idle",
+      async run({ host, app }) {
+        for (const status of ["idle", "closed", "error"] as const) app.put({ id: `a-${status}`, status });
+        for (const status of ["idle", "closed", "error"]) assert.equal(await host.state(`a-${status}`), "idle", status);
+      },
+    },
+    {
+      says: "an agent in a turn is running, and one waiting on a permission is permission whatever its status",
+      async run({ host, app }) {
+        app
+          .put({ id: "busy", status: "running" })
+          .put({ id: "asks", status: "running", pendingPermissions: [{}] as never });
+        assert.equal(await host.state("busy"), "running");
+        assert.equal(await host.state("asks"), "permission");
+      },
+    },
+    {
+      says: "an archived agent, or one the app does not have, is gone; one still opening is not known",
+      async run({ host, app }) {
+        app
+          .put({ id: "old", status: "idle", archivedAt: "2026-10-14T00:00:00Z" })
+          .put({ id: "new", status: "initializing" });
+        assert.equal(await host.state("old"), "gone");
+        assert.equal(await host.state("missing"), "gone");
+        assert.equal(await host.state("new"), "unknown");
+      },
+    },
+    {
+      says: "an app that does not answer in time proves nothing about the seat",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" }).hang.add("refresh");
+        assert.equal(await host.state("a"), "unknown");
+      },
+    },
+  ],
+  deliver: [
+    {
+      says: "an archived seat, or one the app does not have, is refused as gone, a stop order too, and stays archived",
+      async run({ host, app }) {
+        app.put({ id: "old", status: "idle", archivedAt: "2026-10-14T00:00:00Z" });
+        for (const [id, when] of [
+          ["old", "now"],
+          ["old", "idle"],
+          ["missing", "now"],
+        ] as const)
+          await assert.rejects(
+            host.deliver(id, "STOP: halt", when, "m-1"),
+            (error) => error instanceof HandRefused && error.reason === "gone",
+          );
+        assert.equal(app.agent("old")?.archivedAt, "2026-10-14T00:00:00Z");
+        assert.deepEqual(app.received(), []);
+      },
+    },
+    {
+      says: "a text past what the app holds is refused as long, and one past the texts it keeps for a seat as full",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "running" });
+        await assert.rejects(
+          host.deliver("a", "x".repeat(32_001), "idle", "m-long"),
+          (error) => error instanceof HandRefused && error.reason === "long",
+        );
+        for (let n = 0; n < 50; n += 1) await host.deliver("a", `note ${n}`, "idle", `m-${n}`);
+        await assert.rejects(
+          host.deliver("a", "one more note", "idle", "m-50"),
+          (error) => error instanceof HandRefused && error.reason === "full",
+        );
+      },
+    },
+    {
+      says: "a text the app does not answer in time fails, and is no refusal",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" }).hang.add("deliver");
+        await assert.rejects(
+          host.deliver("a", "hello", "idle", "m-1"),
+          (error) => !(error instanceof HandRefused) && /did not answer the text for a/.test(String(error)),
+        );
+      },
+    },
+  ],
+  reparent: [
+    {
+      says: "the app's record of a seat's parent moves to the one given",
+      async run({ host, app }) {
+        app.put({ id: "child", status: "idle", labels: { "paseo.parent-agent-id": "old" } });
+        await host.reparent("child", "parent");
+        assert.deepEqual(app.agent("child")?.labels, { "paseo.parent-agent-id": "parent" });
+      },
+    },
+  ],
+  renameSeat: [
+    {
+      says: "the app shows the seat under the title given, with the labels set beside its own",
+      async run({ host, app }) {
+        app.put({ id: "seat", status: "idle", title: "[Peer:review] the store", labels: { own: "kept" } });
+        app.put({ id: "lead", status: "idle", title: "[Lead] the store" });
+        await host.renameSeat("seat", "Curie - Review the store", { "seatwork.spec": "review" });
+        await host.renameSeat("lead", "Bohr", {});
+        assert.deepEqual(
+          [app.agent("seat")?.title, app.agent("seat")?.labels],
+          ["Curie - Review the store", { own: "kept", "seatwork.spec": "review" }],
+        );
+        assert.equal(app.agent("lead")?.title, "Bohr");
+      },
+    },
+    {
+      says: "a title and labels from any text are taken on one line, as the app shows them",
+      async run({ host, app }) {
+        app.put({ id: "seat", status: "idle", title: "[Peer] old" });
+        await host.renameSeat("seat", "Curie - parse hours,\nthen  minutes", { "seatwork.task": " hours, minutes\n" });
+        assert.deepEqual(
+          [app.agent("seat")?.title, app.agent("seat")?.labels],
+          ["Curie - parse hours, then minutes", { "seatwork.task": "hours, minutes" }],
+        );
+      },
+    },
+    {
+      says: "a blank title leaves the app's own, and the labels are still set; with no labels nothing changes",
+      async run({ host, app }) {
+        app.put({ id: "seat", status: "idle", title: "[Peer] old" });
+        app.put({ id: "lead", status: "idle", title: "[Lead] old" });
+        await host.renameSeat("seat", " \n ", { "seatwork.spec": "review" });
+        await host.renameSeat("lead", "", {});
+        assert.deepEqual(
+          [app.agent("seat")?.title, app.agent("seat")?.labels],
+          ["[Peer] old", { "seatwork.spec": "review" }],
+        );
+        assert.equal(app.agent("lead")?.title, "[Lead] old");
+      },
+    },
+  ],
+  openWorkspace: [
+    {
+      says: "a workspace is opened on the folder, named as asked, and its id is what comes back",
+      async run({ host, app }) {
+        const id = await host.openWorkspace("/work/tree", "parse hours");
+        assert.deepEqual(app.workspaces.get(id), { directory: "/work/tree", title: "parse hours" });
+      },
+    },
+    {
+      says: "a workspace the app does not open in time fails",
+      async run({ host, app }) {
+        app.hang.add("workspace");
+        await assert.rejects(
+          host.openWorkspace("/work/tree", "parse hours"),
+          /did not answer the workspace on \/work\/tree/,
+        );
+      },
+    },
+  ],
+  makeWorktree: [
+    {
+      says: "a worktree is made from the project on a new branch, with a workspace on it named as asked; its id and folder come back",
+      async run({ host, app }) {
+        const project = join(app.dir, "proj");
+        const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
+        assert.deepEqual(app.workspaces.get(made.workspaceId), {
+          directory: made.directory,
+          title: "parse hours",
+          worktree: { project, branch: "seatwork/ab12" },
+        });
+      },
+    },
+  ],
+  dropWorktree: [
+    {
+      says: "a worktree's workspace is archived and its folder gone; one the app refuses fails with its reason",
+      async run({ host, app }) {
+        const project = join(app.dir, "proj");
+        const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
+        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "gone");
+        assert.equal(app.workspaces.get(made.workspaceId)?.archived, true);
+        assert.ok(!existsSync(dirname(made.directory)), "the app's emptied folder for the project goes too");
+        await assert.rejects(
+          host.dropWorktree("ws-none", join(PASEO_HOME, "worktrees", "00000000", "none"), project),
+          /did not archive workspace ws-none: Workspace not found: ws-none/,
+        );
+      },
+    },
+    {
+      says: "an archive the app does not answer in time is left to the app, which goes on removing the folder: the call says so and does not fail",
+      async run({ host, app }) {
+        const project = join(app.dir, "proj");
+        const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
+        app.hang.add("workspace");
+        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "late");
+      },
+    },
+  ],
+  live: [
+    {
+      says: "every open agent is listed, page after page, its state read as one seat's is",
+      async run({ host, app }) {
+        const statuses = ["idle", "running", "closed", "initializing"] as const;
+        for (let i = 0; i < 450; i += 1) app.put({ id: `a-${i}`, status: statuses[i % 4], provider: "claude-peer" });
+        app.put({ id: "asks", status: "running", pendingPermissions: [{}] as never });
+        const live = await host.live();
+        assert.equal(live.size, 451);
+        for (const id of ["a-0", "a-1", "a-2", "a-3", "a-449", "asks"])
+          assert.equal(live.get(id)?.state, await host.state(id), id);
+      },
+    },
+    {
+      says: "an agent in a background workspace is listed with the rest",
+      async run({ host, app }) {
+        app.workspaces.set("ws-bg", { directory: "/work/bg", title: "bg", background: true });
+        app.put({ id: "open", status: "idle" }).put({ id: "behind", status: "idle", workspaceId: "ws-bg" });
+        assert.deepEqual([...(await host.live()).keys()].sort(), ["behind", "open"]);
+      },
+    },
+    {
+      says: "an archived agent is not listed",
+      async run({ host, app }) {
+        app.put({ id: "open", status: "idle" }).put({ id: "old", status: "idle", archivedAt: "2026-10-14T00:00:00Z" });
+        assert.deepEqual([...(await host.live()).keys()], ["open"]);
+      },
+    },
+    {
+      says: "a list that never ends is refused, not read as the whole list",
+      async run({ host, app }) {
+        app.endless = true;
+        await assert.rejects(host.live(), /more than \d+ open agents/);
+      },
+    },
+    {
+      says: "a list the app does not give in time fails",
+      async run({ host, app }) {
+        app.hang.add("list");
+        await assert.rejects(host.live(), /did not answer the list of open seats/);
+      },
+    },
+  ],
+  seat: [
+    {
+      says: "an open agent is read whole: its provider, title, folder, workspace, status, turn, usage and model",
+      async run({ host, app }) {
+        app.put({
+          id: "a",
+          provider: "claude-peer",
+          title: "[Peer] store",
+          cwd: "/work/p",
+          workspaceId: "wks-p",
+          status: "running",
+          updatedAt: "2026-10-16T10:00:00.000Z",
+          activeTurn: { startedAt: "2026-10-16T09:59:00.000Z" } as never,
+          lastUsage: { totalCostUsd: 1.5, outputTokens: 900 } as never,
+          model: "opus",
+        });
+        const seat = await host.seat("a");
+        assert.deepEqual(
+          seat && [
+            seat.provider,
+            seat.title,
+            seat.cwd,
+            seat.workspaceId,
+            seat.state,
+            seat.turnStartedAt,
+            seat.usage,
+            seat.model,
+          ],
+          [
+            "claude-peer",
+            "[Peer] store",
+            "/work/p",
+            "wks-p",
+            "running",
+            "2026-10-16T09:59:00.000Z",
+            { totalCostUsd: 1.5, outputTokens: 900 },
+            "opus",
+          ],
+        );
+      },
+    },
+    {
+      says: "an archived agent is no seat, and an app that does not answer in time is a failure",
+      async run({ host, app }) {
+        app.put({ id: "old", status: "idle", archivedAt: "2026-10-14T00:00:00Z" });
+        assert.equal(await host.seat("old"), null);
+        app.hang.add("refresh");
+        await assert.rejects(host.seat("old"), /did not answer the seat request for old/);
+      },
+    },
+  ],
+  create: [
+    {
+      says: "a seat starts under its key with the provider, model, mode, thinking, folder, parent and brief asked",
+      async run({ host, app }) {
+        const id = await host.create({
+          key: "start-1",
+          provider: "claude-peer",
+          model: "opus",
+          thinking: "high",
+          cwd: "/work/p",
+          parent: "lead-1",
+          title: "[Peer] store",
+          prompt: "Outcome: one store",
+        });
+        const [start] = app.started();
+        assert.equal(start.id, id);
+        assert.equal(start.key, "start-1");
+        assert.deepEqual(start.request.config, {
+          provider: "claude-peer/opus",
+          thinkingOptionId: "high",
+        });
+        assert.deepEqual(
+          [start.request.cwd, start.request.parent, start.request.title, start.request.prompt],
+          ["/work/p", "lead-1", "[Peer] store", "Outcome: one store"],
+        );
+      },
+    },
+    {
+      says: "a seat started in a workspace is created in it with no folder of its own, and no other workspace is made",
+      async run({ host, app }) {
+        const workspaceId = await host.openWorkspace("/work/room", "HQ");
+        await host.create({
+          key: "start-in",
+          provider: "claude-hq",
+          model: "opus",
+          cwd: "/work/elsewhere",
+          workspaceId,
+          title: "[HQ] room",
+          prompt: "p",
+        });
+        const [start] = app.started();
+        assert.deepEqual([start.workspaceId, start.request.cwd], [workspaceId, undefined]);
+        assert.equal(app.workspaces.size, 1);
+      },
+    },
+    {
+      says: "a start the app answers late is asked once more under its key, and the app hands back the one seat",
+      async run({ host, app }) {
+        app.late.set("create", [LATE]);
+        const id = await host.create({
+          key: "start-2",
+          provider: "claude-peer",
+          model: "opus",
+          cwd: "/work/p",
+          title: "t",
+          prompt: "p",
+        });
+        assert.deepEqual(
+          app.started().map((one) => one.id),
+          [id],
+        );
+      },
+    },
+    {
+      says: "a start the app never answers fails",
+      async run({ host, app }) {
+        app.hang.add("create");
+        await assert.rejects(
+          host.create({
+            key: "start-3",
+            provider: "claude-peer",
+            model: "opus",
+            cwd: "/work/p",
+            title: "t",
+            prompt: "p",
+          }),
+          /did not answer the start of "t"/,
+        );
+      },
+    },
+  ],
+  idOf: [
+    {
+      says: "the id a seat started under a key gets is known before the start",
+      async run({ host }) {
+        const known = host.idOf("start-known");
+        const id = await host.create({
+          key: "start-known",
+          provider: "claude-peer",
+          model: "opus",
+          cwd: "/work/p",
+          title: "[Peer] store",
+          prompt: "p",
+        });
+        assert.equal(id, known);
+      },
+    },
+  ],
+  archive: [
+    {
+      says: "the agent is archived",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        await host.archive("a");
+        assert.ok(app.agent("a")?.archivedAt);
+      },
+    },
+    {
+      says: "an archive the app does not answer in time fails",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" }).hang.add("archive");
+        await assert.rejects(host.archive("a"), /did not answer the archive of a/);
+      },
+    },
+  ],
+  prompts: [
+    {
+      says: "the prompts a seat was given among its last entries, oldest first: typed, the room's own, or sent by another agent through the app, never the app's word that one finished; a history names no plugin, so another plugin's text reads as typed",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" }).timeline("a", turnOf("a"));
+        assert.deepEqual(await host.prompts("a", 50), [
+          "an old prompt",
+          "RESUME: continue",
+          "another plugin's",
+          "the brief of a",
+        ]);
+        assert.deepEqual(await host.prompts("a", 3), ["the brief of a"]);
+      },
+    },
+    {
+      says: "a history the app does not give in time is unread",
+      async run({ host, app }) {
+        app.hang.add("timeline");
+        assert.equal(await host.prompts("a", 50), null);
+      },
+    },
+    {
+      says: "an archived seat's history is unread: the app's read of it would open the seat again",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle", archivedAt: "2026-10-19T10:08:00Z" }).timeline("a", turnOf("a"));
+        assert.equal(await host.prompts("a", 50), null);
+      },
+    },
+  ],
+  projects: [
+    {
+      says: "the projects the app knows, by name and folder",
+      async run({ host, app }) {
+        app.projects([
+          { name: "alpha", path: "/work/alpha" },
+          { name: "beta", path: "/work/beta" },
+        ]);
+        assert.deepEqual(await host.projects(), [
+          { name: "alpha", path: "/work/alpha" },
+          { name: "beta", path: "/work/beta" },
+        ]);
+      },
+    },
+    {
+      says: "a list the app does not give in time fails",
+      async run({ host, app }) {
+        app.hang.add("projects");
+        await assert.rejects(host.projects(), /did not answer the list of projects/);
+      },
+    },
+  ],
+  dropWakers: [
+    {
+      says: "the timers of a gone seat go, and the finished ones of a live seat; a timer aimed elsewhere stays",
+      async run({ host, app }) {
+        const ids = ["users-finished", "live-finished", "live-running", "gone-running", "new-agent"];
+        app.schedules([
+          { id: "users-finished", agentId: "users-own", status: "completed" },
+          { id: "live-finished", agentId: "seat-live", status: "completed" },
+          { id: "live-running", agentId: "seat-live", status: "active" },
+          { id: "gone-running", agentId: "seat-gone", status: "active" },
+          { id: "new-agent", agentId: null, status: "active" },
+        ]);
+        const states: Record<string, "gone" | "live"> = { "seat-live": "live", "seat-gone": "gone" };
+        const { deleted, failed } = await host.dropWakers((agentId) => states[agentId] ?? null);
+        assert.deepEqual(app.scheduled(ids), ["users-finished", "live-running", "new-agent"]);
+        assert.equal(deleted.length, 2);
+        assert.deepEqual(failed, []);
+      },
+    },
+    {
+      says: "a timer that cannot be deleted is named, and those after it still go",
+      async run({ host, app }) {
+        app.schedules(
+          ["a-stuck", "b-done", "c-done"].map((id) => ({
+            id,
+            agentId: "seat-gone",
+            status: "active",
+            stuck: id === "a-stuck",
+          })),
+        );
+        const { deleted, failed } = await host.dropWakers(() => "gone");
+        assert.deepEqual(app.scheduled(["a-stuck", "b-done", "c-done"]), ["a-stuck"]);
+        assert.equal(deleted.length, 2);
+        assert.equal(failed.length, 1);
+        assert.match(failed[0], /heartbeat a-stuck .*Connection lost/);
+      },
+    },
+  ],
+  address: [
+    {
+      says: "the app's listen address as the app settles it: PASEO_LISTEN, then its config, then PORT on 127.0.0.1",
+      async run({ host }) {
+        const config = join(PASEO_HOME, "config.json");
+        const env = { listen: process.env.PASEO_LISTEN, port: process.env.PORT };
+        try {
+          delete process.env.PASEO_LISTEN;
+          process.env.PORT = "7001";
+          assert.equal(host.address(), "127.0.0.1:7001");
+          writeFileSync(config, JSON.stringify({ daemon: { listen: "unix:///tmp/paseo.sock" } }));
+          assert.equal(host.address(), "unix:///tmp/paseo.sock");
+          process.env.PASEO_LISTEN = "0.0.0.0:7002";
+          assert.equal(host.address(), "0.0.0.0:7002");
+        } finally {
+          rmSync(config, { force: true });
+          for (const [name, value] of [
+            ["PASEO_LISTEN", env.listen],
+            ["PORT", env.port],
+          ] as const)
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+      },
+    },
+  ],
+  reload: [
+    {
+      says: "a seat at rest, or closed, is given the prompt and keeps its id",
+      async run({ host, app }) {
+        app.put({ id: "rest", status: "idle" }).put({ id: "shut", status: "closed" });
+        assert.equal(await host.reload("rest", "the new page"), "reloaded");
+        assert.equal(await host.reload("shut", "the new page"), "reloaded");
+        assert.deepEqual(
+          app.reloads.map((one) => one.agentId),
+          ["rest", "shut"],
+        );
+      },
+    },
+    {
+      says: "a seat in a turn, or asking a permission, is refused as running and keeps the prompt it has",
+      async run({ host, app }) {
+        app
+          .put({ id: "busy", status: "running" })
+          .put({ id: "asks", status: "idle", pendingPermissions: [{}] as never });
+        assert.equal(await host.reload("busy", "the new page"), "running");
+        assert.equal(await host.reload("asks", "the new page"), "running");
+        assert.deepEqual(app.reloads, []);
+      },
+    },
+    {
+      says: "a reload the app does not answer in time fails",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" }).hang.add("reload");
+        await assert.rejects(host.reload("a", "the new page"), /did not answer the reload of a/);
+      },
+    },
+  ],
+  savedServers: [
+    {
+      says: "the names of the servers the app saved with an agent, from its record in a project's folder or at the agents folder's root, whatever its line ends and byte order mark, every copy counted; none for one that saved none",
+      async run({ host }) {
+        try {
+          const servers = { docs: { type: "http", url: "https://docs.example/mcp", headers: { Authorization: "x" } } };
+          writeRecord(join(AGENTS, "home-me-proj", "a-1.json"), { id: "a-1", config: { mcpServers: servers } }, true);
+          assert.deepEqual(host.savedServers("a-1"), { names: ["docs"] });
+          writeRecord(join(AGENTS, "a-1.json"), { id: "a-1", config: { mcpServers: { mine: {} } } });
+          assert.deepEqual(new Set(namesOf(host.savedServers("a-1"))), new Set(["docs", "mine"]));
+          writeRecord(join(AGENTS, "home-me-proj", "a-2.json"), { id: "a-2", config: { model: "m" } });
+          writeRecord(join(AGENTS, "home-me-other", "a-3.json"), { id: "a-3", config: { mcpServers: null } });
+          assert.deepEqual(host.savedServers("a-2"), { names: [] });
+          assert.deepEqual(host.savedServers("a-3"), { names: [] });
+        } finally {
+          rmSync(AGENTS, { recursive: true, force: true });
+        }
+      },
+    },
+    {
+      says: "names that cannot be known are said to be, never guessed and never thrown: no agents folder, no record, one not JSON, past its size, of another agent or without a map of servers, an id no file is named by, a folder of agents past its count",
+      async run({ host }) {
+        try {
+          assert.ok("unknown" in host.savedServers("a-1"), "no agents folder");
+          writeRecord(join(AGENTS, "p", "a-2.json"), { id: "a-2", config: {} });
+          assert.ok("unknown" in host.savedServers("a-1"), "no record");
+          mkdirSync(join(AGENTS, "p"), { recursive: true });
+          writeFileSync(join(AGENTS, "p", "a-1.json"), '{"id": "a-1", "config": {');
+          assert.ok("unknown" in host.savedServers("a-1"), "not JSON");
+          const record = JSON.stringify({ id: "a-1", config: { mcpServers: { docs: {} } } });
+          writeFileSync(join(AGENTS, "p", "a-1.json"), record.padEnd(limits.agentRecordMostBytes + 1, " "));
+          assert.ok("unknown" in host.savedServers("a-1"), "past its size");
+          writeFileSync(join(AGENTS, "p", "a-1.json"), record.padEnd(limits.agentRecordMostBytes, " "));
+          assert.deepEqual(host.savedServers("a-1"), { names: ["docs"] }, "at its size");
+          writeRecord(join(AGENTS, "p", "a-4.json"), { id: "a-1", config: { mcpServers: {} } });
+          assert.ok("unknown" in host.savedServers("a-4"), "another agent's");
+          writeRecord(join(AGENTS, "p", "a-5.json"), { id: "a-5", config: { mcpServers: ["docs"] } });
+          writeRecord(join(AGENTS, "p", "a-6.json"), { id: "a-6", config: "docs" });
+          assert.ok("unknown" in host.savedServers("a-5"), "a list of servers");
+          assert.ok("unknown" in host.savedServers("a-6"), "no config");
+          assert.ok("unknown" in host.savedServers("../p/a-1"), "an id no file is named by");
+          for (let n = 0; n < limits.agentFoldersMost; n += 1) mkdirSync(join(AGENTS, `f-${n}`));
+          assert.ok("unknown" in host.savedServers("a-1"), "folders past their count");
+        } finally {
+          rmSync(AGENTS, { recursive: true, force: true });
+        }
+      },
+    },
+  ],
+};
+
+const AGENTS = join(PASEO_HOME, "agents");
+
+/** Writes an agent record where the app keeps one, as JSON with a byte order mark and Windows line ends where `windows` says. */
+function writeRecord(file: string, record: object, windows = false): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const text = JSON.stringify(record, null, 2);
+  writeFileSync(file, windows ? `\uFEFF${text.replace(/\n/g, "\r\n")}` : text);
+}
+
+/** The names a read gave, none where it could not. */
+const namesOf = (read: ReturnType<Host["savedServers"]>): string[] => ("names" in read ? read.names : []);

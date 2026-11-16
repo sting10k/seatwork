@@ -1,0 +1,796 @@
+import { ROOM_HOME, shipSql } from "./support/room";
+import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { Operations, OperationsRefused } from "../server/operations/index";
+import { DOWN, LOCKED, NO_CARDS, operationsAt } from "./support/operations";
+import { districtOf, incidentOf } from "../server/operations/lines";
+import { OperationsStore } from "../server/operations/store";
+import { Vitals } from "../server/operations/vitals";
+import { KnowledgeStore } from "../server/knowledge/store";
+import { TimelineStore } from "../server/timeline/store";
+import { storeStats, type StoreStat } from "../server/sqlite";
+import { plansOf } from "./support/plans";
+
+shipSql();
+let homes = 0;
+
+/** An operations district over its own folder, a policy object, a clock, a mailbox it can be read from, and the knowledge district's reading. */
+function operations(operators: string[] = ["hq-1"]) {
+  const reading = { entries: 2 };
+  const rig = operationsAt(`operations-${(homes += 1)}`, {
+    start: "2026-10-15T00:00:00.000Z",
+    policy: { knowledge: { keepDays: 60 } },
+    operators,
+    deps: { readings: { knowledge: () => ({ entries: reading.entries }) } },
+  });
+  return { ...rig, reading };
+}
+
+const GROUNDS = {
+  reason: "The knowledge record reached its cap before the week was out, three weeks in a row.",
+  evidence: "knowledge reading: entries at the cap by Thursday in each of the last three weeks.",
+};
+
+/** The operator reads knowledge and its log in this turn, as a change needs. */
+const readKnowledge = (ops: Operations) => {
+  ops.act("hq-1", { do: "knowledge" });
+  ops.act("hq-1", { do: "log", district: "knowledge" });
+};
+
+test("a log line is read for its district, and a line that reports no trouble opens no incident", () => {
+  assert.equal(districtOf("knowledge: the turn peer-a:t1 was not kept: SQLITE_BUSY"), "knowledge");
+  assert.equal(districtOf("the room's hook failed on a claude call: timeout"), "room");
+  assert.equal(districtOf("sqlite: the mail store was slow 2 times in the last minute"), "sqlite");
+  assert.equal(incidentOf("gc: deleted /tmp/a/b, a handoff older than 3 days"), null);
+});
+
+const LATE = (title: string, seconds: number) =>
+  `room: its own seat could not be kept: Error: Paseo did not answer the start of "${title}" within ${seconds} seconds`;
+const ONE_FAULT: [string, string][] = [
+  [LATE("[Peer] parser fixed", 60), LATE("[Lead] build mdlinks as the mission says", 90)],
+  [LATE("[HQ] the room's operator", 60), LATE("[peer:review] mdlinks v1: CLI, checker, tests (sw-2qu)", 60)],
+  [
+    'mail: delivery to "3f2504e0-4f89-11d3-9a0c-0305e82c3301" failed: refused',
+    'mail: delivery to "9b2504e0-4f89-11d3-9a0c-0305e82c3302" failed: refused',
+  ],
+  [
+    "work: the leases of /p could not be read: ENOENT: no such file or directory, open '/room/projects/p/work/leases.json'",
+    "work: the leases of /q/r could not be read: ENOENT: no such file or directory, open '/room/projects/r/work/leases.json'",
+  ],
+  [
+    'knowledge: the turn at "2026-10-14T09:00:00.123Z" was not kept: database is locked',
+    'knowledge: the turn at "2026-10-15T23:59:59Z" was not kept: database is locked',
+  ],
+  [
+    "mail: no ask was chosen for #12 after '3' tries: refused",
+    "mail: no ask was chosen for #345 after '17' tries: refused",
+  ],
+  [
+    `the room's hook failed on a claude call: Unexpected token 'o', "not json at all" is not valid JSON`,
+    `the room's hook failed on a claude call: Unexpected token 'h', "half a body here" is not valid JSON`,
+  ],
+  [
+    'skills: the project "/a" has its own "test-audit", rename one: failed',
+    'skills: the project "/b" has its own "seat-law", rename one: failed',
+  ],
+];
+const TWO_FAULTS: [string, string][] = [
+  [`the room's hook failed on a codex call: "refused"`, `the room's hook failed on a codex call: "timeout"`],
+  ["gc: could not delete it: 'EACCES'", "gc: could not delete it: 'EBUSY'"],
+  ["mail: the store failed: `SQLITE_BUSY`", "mail: the store failed: `SQLITE_CORRUPT`"],
+  [
+    "the room's notice was not sent: Cannot read properties of undefined (reading 'map')",
+    "the room's hook was not read: Cannot read properties of undefined (reading 'map')",
+  ],
+  [
+    "work: the leases could not be read: Cannot read properties of undefined (reading 'map')",
+    "work: the leases could not be read: Cannot read properties of undefined (reading 'filter')",
+  ],
+];
+
+test("a quoted fault word stays in the incident key, while quoted seat titles, ids, paths, times, numbers and texts are made alike", () => {
+  for (const [a, b] of ONE_FAULT) {
+    assert.notEqual(incidentOf(a), null, a);
+    assert.equal(incidentOf(a), incidentOf(b), `${a} / ${b}`);
+  }
+  for (const [a, b] of TWO_FAULTS) {
+    assert.notEqual(incidentOf(a), null, a);
+    assert.notEqual(incidentOf(a), incidentOf(b), `${a} / ${b}`);
+  }
+});
+
+test("incidents reach the operator in one mail at most every few minutes, again only when seen since and after an hour", async () => {
+  const { ops, mailed, echoed, at } = operations();
+  ops.log(LOCKED(1));
+  ops.log(LOCKED(2));
+  ops.log("gc: deleted /tmp/a/b, a handoff older than 3 days");
+  assert.equal(echoed.length, 3, "every line still reaches the app's log");
+  await ops.tick();
+  assert.equal(mailed.length, 1);
+  assert.match(mailed[0].subject, /^INCIDENT: 1 in knowledge$/);
+  assert.match(mailed[0].body, /#1 \[knowledge\] .*was not kept: database is locked \(2x, 2 in the last hour/);
+  at("2026-10-15T00:20:00.000Z");
+  ops.log(LOCKED(3));
+  await ops.tick();
+  assert.equal(mailed.length, 1, "seen again within the hour: not told again yet");
+  at("2026-10-15T01:20:00.000Z");
+  await ops.tick();
+  assert.equal(mailed.length, 2);
+  assert.match(mailed[1].body, /\(3x/);
+  at("2026-10-15T03:00:00.000Z");
+  await ops.tick();
+  assert.equal(mailed.length, 2, "not seen since: told once is enough");
+  ops.close();
+});
+
+test("an acknowledged incident is told again only when it comes twice as often; a snoozed one when its hours are up", async () => {
+  const { ops, mailed, at } = operations();
+  ops.log(LOCKED(1));
+  await ops.tick();
+  ops.act("hq-1", { do: "ack", id: 1, note: "Known: the backup job locks the store each night for a minute." });
+  at("2026-10-15T01:30:00.000Z");
+  ops.log(LOCKED(2));
+  await ops.tick();
+  assert.equal(mailed.length, 1, "as often as when it was acknowledged: not told");
+  for (let i = 3; i < 6; i += 1) ops.log(LOCKED(i));
+  at("2026-10-15T01:50:00.000Z");
+  await ops.tick();
+  assert.equal(mailed.length, 2, "four in the hour against one when acknowledged: told again");
+  assert.match(mailed[1].body, /4 in the last hour[^\n]*, acknowledged: Known/, "it says what it was acknowledged for");
+  assert.doesNotMatch(
+    (ops.act("hq-1", { do: "incidents" }).incidents as string[])[0],
+    /acknowledged/,
+    "told again, it is open",
+  );
+  assert.throws(
+    () => ops.act("hq-1", { do: "snooze", id: 1, hours: 100, note: "Waiting for the fix to ship." }),
+    /at most 72/,
+  );
+  ops.act("hq-1", { do: "snooze", id: 1, hours: 2, note: "Waiting for the fix to ship tonight." });
+  at("2026-10-15T03:00:00.000Z");
+  ops.log(LOCKED(6));
+  await ops.tick();
+  assert.equal(mailed.length, 2, "snoozed: not told");
+  at("2026-10-15T04:10:00.000Z");
+  await ops.tick();
+  assert.equal(mailed.length, 3, "its hours are up and it was seen meanwhile");
+  ops.close();
+});
+
+test("a resolved incident seen again opens as back and is told at once", async () => {
+  const { ops, mailed, at } = operations();
+  ops.log(LOCKED(1));
+  await ops.tick();
+  assert.throws(() => ops.act("hq-1", { do: "resolve", id: 1, note: "ok" }), /note \(the cause\): say it/);
+  ops.act("hq-1", { do: "resolve", id: 1, note: "The knowledge store's busy timeout was raised to five seconds." });
+  at("2026-10-15T00:20:00.000Z");
+  ops.log(LOCKED(2));
+  await ops.tick();
+  assert.equal(mailed.length, 2);
+  assert.match(mailed[1].body, /#1 .*, back after it was resolved/);
+  assert.throws(() => ops.act("hq-1", { do: "ack", id: 99, note: "No such incident at all." }), /no incident #99/);
+  ops.close();
+});
+
+test("with no operator nothing is mailed and nothing is lost; a day with nothing the operator can act on sends no digest, and a day with an open trace sends one", async () => {
+  const none = operations([]);
+  none.ops.log("mail: delivery to x failed: refused");
+  await none.ops.tick();
+  assert.equal(none.mailed.length, 0);
+  none.ops.close();
+  const { ops, mailed, at } = operations();
+  const digests = () => mailed.filter((one) => one.subject.startsWith("DIGEST"));
+  await ops.tick();
+  at("2026-10-16T00:00:00.000Z");
+  await ops.tick();
+  assert.deepEqual(mailed, [], "a day of nothing sent a digest");
+  ops.log(DOWN);
+  await ops.tick();
+  ops.act("hq-1", { do: "ack", id: 1, note: "The relay restarts each night." });
+  at("2026-10-17T00:00:00.000Z");
+  await ops.tick();
+  assert.deepEqual(digests(), [], "an incident the operator settled sent a digest");
+  ops.act("hq-1", { do: "trace", incident: 1, hypothesis: "The relay drops its sockets at its nightly restart." });
+  at("2026-10-17T12:00:00.000Z");
+  await ops.tick();
+  assert.deepEqual(digests(), [], "a trace opened sent a digest before its day");
+  at("2026-10-18T00:00:00.000Z");
+  await ops.tick();
+  assert.deepEqual(
+    digests().map((one) => one.subject),
+    ["DIGEST: the room in the last day"],
+  );
+  assert.match(digests()[0].body, /knowledge: \{"entries":2\}/);
+  assert.match(digests()[0].body, /Open traces: #1 The relay drops its sockets/);
+  ops.close();
+});
+
+test("the digest's day counts from the last one sent, kept across a restart: a restart inside the day neither sends one more nor puts the next one off", async () => {
+  const name = "operations-digest-restart";
+  const policy = { knowledge: { keepDays: 60 } };
+  const first = operationsAt(name, { start: "2026-10-15T00:00:00.000Z", policy });
+  first.ops.log(DOWN);
+  first.ops.act("hq-1", {
+    do: "trace",
+    incident: 1,
+    hypothesis: "The relay drops its sockets at its nightly restart.",
+  });
+  first.at("2026-10-16T00:00:00.000Z");
+  await first.ops.tick();
+  first.ops.close();
+  const restart = (start: string) => operationsAt(name, { start, policy, dir: first.dir });
+  const soon = restart("2026-10-16T01:00:00.000Z");
+  await soon.ops.tick();
+  soon.ops.close();
+  const later = restart("2026-10-16T12:00:00.000Z");
+  await later.ops.tick();
+  later.at("2026-10-17T00:01:00.000Z");
+  await later.ops.tick();
+  later.ops.close();
+  assert.deepEqual(
+    [first, soon, later].map((rig) => rig.mailed.filter((one) => one.subject.startsWith("DIGEST")).length),
+    [1, 0, 1],
+  );
+});
+
+test("a tune rests on a reading and the log of its district in the same turn, stays in range, and can be reverted while nothing changed it since", () => {
+  const { ops, policy, persisted } = operations();
+  const tune = { do: "tune", path: "knowledge.maxEntries", value: 50_000, ...GROUNDS };
+  /** A refusal that names the read the operator must make first. */
+  const readFirst = (args: object) => (error: unknown) => {
+    assert.ok(error instanceof OperationsRefused);
+    assert.deepEqual(error.next, { tool: "seatwork_room", args });
+    return true;
+  };
+  assert.throws(() => ops.act("hq-1", tune), readFirst({ do: "knowledge" }));
+  ops.act("hq-1", { do: "knowledge" });
+  assert.throws(() => ops.act("hq-1", tune), readFirst({ do: "log", district: "knowledge" }));
+  ops.act("hq-1", { do: "log", district: "knowledge" });
+  assert.throws(() => ops.act("hq-1", { ...tune, value: 50 }), /from 10000 to 2000000/);
+  assert.throws(() => ops.act("hq-1", { ...tune, path: "safety.mode" }), /not one the room tunes on its own/);
+  assert.throws(() => ops.act("hq-1", { ...tune, evidence: "đã đo rồi, ổn" }), /evidence: (say it|in English)/);
+  const done = ops.act("hq-1", tune);
+  assert.deepEqual(policy.knowledge, { keepDays: 60, maxEntries: 50_000 });
+  assert.deepEqual(persisted, [["knowledge.maxEntries", 50_000]]);
+  assert.match(String(done.line), /knowledge\.maxEntries: unset -> 50000/);
+  assert.equal(done.baseline, '{"entries":2}', "the district's reading is kept with the change");
+  ops.turnStarted("hq-1");
+  assert.throws(() => ops.act("hq-1", { do: "revert", id: done.id, ...GROUNDS }), /read knowledge in this turn first/);
+  ops.act("hq-1", { do: "knowledge" });
+  ops.act("hq-1", { do: "revert", id: done.id, ...GROUNDS });
+  assert.equal((policy.knowledge as Record<string, unknown>).maxEntries, undefined);
+  assert.deepEqual(persisted.at(-1), ["knowledge.maxEntries", undefined]);
+  assert.throws(() => ops.act("hq-1", { do: "revert", id: done.id, ...GROUNDS }), /changed again after #1/);
+  assert.throws(() => ops.act("hq-1", { do: "nothing" }), OperationsRefused);
+  assert.match((ops.act("hq-1", { do: "policy" }).changes as string[])[0], /reverts #1/);
+  ops.close();
+});
+
+test("the digest weighs each change still standing against its baseline; a key reverted twice needs evidence that answers why", async () => {
+  const { ops, mailed, at, reading } = operations();
+  readKnowledge(ops);
+  const tune = { do: "tune", path: "knowledge.keepDays", ...GROUNDS };
+  for (const value of [50, 40]) {
+    const done = ops.act("hq-1", { ...tune, value });
+    ops.act("hq-1", { do: "revert", id: done.id, ...GROUNDS });
+  }
+  assert.throws(() => ops.act("hq-1", { ...tune, value: 30 }), /reverted 2 times in 30 days: #\d+ .*revisit true/);
+  ops.act("hq-1", { ...tune, value: 30, revisit: true });
+  reading.entries = 9;
+  at("2026-10-16T00:00:00.000Z");
+  await ops.tick();
+  assert.match(
+    mailed.at(-1)!.body,
+    /knowledge\.keepDays: 60 -> 30[^\n]*\n {2}then: \{"entries":2\}\n {2}now: \{"entries":9\}/,
+  );
+  ops.close();
+});
+
+test("a trace keeps its hypothesis and what it learned; after three undone changes it sends the operator to its Owner", () => {
+  const { ops } = operations();
+  ops.log(LOCKED(1));
+  const opened = ops.act("hq-1", {
+    do: "trace",
+    incident: 1,
+    hypothesis: "The record writes while the mail reader holds the lock.",
+  });
+  ops.act("hq-1", {
+    do: "trace",
+    id: opened.id,
+    kind: "evidence",
+    text: "The log shows the lock at each minute's pass.",
+  });
+  ops.act("hq-1", {
+    do: "trace",
+    id: opened.id,
+    kind: "hypothesis",
+    text: "The minute's pass and the GC run at the same moment.",
+  });
+  readKnowledge(ops);
+  for (const value of [50, 40, 30]) {
+    const done = ops.act("hq-1", {
+      do: "tune",
+      path: "knowledge.keepDays",
+      value,
+      trace: opened.id,
+      revisit: true,
+      ...GROUNDS,
+    });
+    ops.act("hq-1", { do: "revert", id: done.id, ...GROUNDS });
+  }
+  const [trace] = ops.act("hq-1", { do: "traces" }).traces as Record<string, unknown>[];
+  assert.equal(trace.hypothesis, "The minute's pass and the GC run at the same moment.");
+  assert.deepEqual(trace.notes, [
+    "evidence: The log shows the lock at each minute's pass.",
+    "hypothesis: The minute's pass and the GC run at the same moment.",
+  ]);
+  assert.equal(trace.undone, 3);
+  assert.match(String(trace.next), /Write your Owner the trace/);
+  assert.throws(
+    () =>
+      ops.act("hq-1", {
+        do: "tune",
+        path: "knowledge.keepDays",
+        value: 20,
+        trace: opened.id,
+        revisit: true,
+        ...GROUNDS,
+      }),
+    /write your Owner the trace instead/,
+  );
+  ops.act("hq-1", { do: "close", id: opened.id, conclusion: "The fault is in the code; the trace went to the Owner." });
+  assert.deepEqual(ops.act("hq-1", { do: "traces" }).traces, []);
+  assert.throws(
+    () => ops.act("hq-1", { do: "close", id: opened.id, conclusion: "Closing it a second time." }),
+    /is closed/,
+  );
+  ops.close();
+});
+
+test("an open trace nobody touched for three days is closed by the room with its reason, then goes like a closed one; a noted or tuned trace stays", () => {
+  const { ops, dir, at } = operations();
+  const open = (hypothesis: string) => ops.act("hq-1", { do: "trace", hypothesis }).id as number;
+  at("2026-10-15T00:00:00.000Z");
+  const idle = open("Nobody looked at this hypothesis after it was written.");
+  const noted = open("A hypothesis that gets a note two days in.");
+  const tuned = open("A hypothesis that a change is made for two days in.");
+  at("2026-10-17T00:00:00.000Z");
+  ops.act("hq-1", { do: "trace", id: noted, kind: "evidence", text: "The log shows the lock at each minute's pass." });
+  readKnowledge(ops);
+  ops.act("hq-1", { do: "tune", path: "knowledge.keepDays", value: 50, trace: tuned, ...GROUNDS });
+
+  at("2026-10-18T01:00:00.000Z");
+  ops.expire();
+  const openIds = () => (ops.act("hq-1", { do: "traces" }).traces as { id: number }[]).map((one) => one.id);
+  assert.deepEqual(openIds(), [noted, tuned]);
+  assert.throws(() => ops.act("hq-1", { do: "close", id: idle, conclusion: "Closing it a second time." }), /is closed/);
+  const file = new DatabaseSync(join(dir, "operations.db"), { readOnly: true });
+  const left = file.prepare("SELECT conclusion FROM traces WHERE id = ?").get(idle) as { conclusion: string };
+  file.close();
+  assert.match(left.conclusion, /Left open for 3 days with no note and no change/);
+
+  // a month on, the room's closed trace is gone as any closed one; the two touched ones have gone idle in their turn
+  at("2026-11-18T00:00:00.000Z");
+  ops.expire();
+  assert.deepEqual(openIds(), []);
+  assert.throws(
+    () => ops.act("hq-1", { do: "trace", id: idle, kind: "evidence", text: "Looking at it after it went." }),
+    new RegExp(`no trace #${idle} is open`),
+  );
+  ops.close();
+});
+
+test("the room keeps its log a month, while an incident not seen for three days goes: seen again after four, a resolved one is a new incident, not one back", () => {
+  const { ops, dir, at } = operations();
+  const held = () => {
+    const store = new OperationsStore(dir, 1000);
+    const lines = store.lines({}, 100).map((one) => one.line);
+    const incidents = store.incidents("2000-01-01", 10).map((one) => [one.state, one.back, one.count]);
+    store.close();
+    return { lines, incidents };
+  };
+  ops.log(LOCKED(1));
+  ops.log("gc: deleted /tmp/a/b, a handoff older than 3 days");
+  ops.act("hq-1", { do: "resolve", id: 1, note: "The knowledge store's busy timeout was raised to five seconds." });
+  at("2026-10-19T01:00:00.000Z");
+  ops.expire();
+  ops.log(LOCKED(2));
+  assert.deepEqual(
+    held().incidents,
+    [["open", false, 1]],
+    "a fix that held past the incident's days came back as a return",
+  );
+  at("2026-10-25T00:00:00.000Z");
+  ops.expire();
+  assert.equal(held().lines.length, 3, "a line ten days old is still in the log");
+  at("2026-11-15T01:00:00.000Z");
+  ops.expire();
+  assert.deepEqual(held().lines, [LOCKED(2)], "past a month the first day's lines went, the later one stays");
+  ops.close();
+});
+
+test("the operator reads the incidents of three days at most, though the log keeps a month", () => {
+  const { ops, at } = operations();
+  ops.log(LOCKED(1));
+  at("2026-10-19T00:00:00.000Z");
+  ops.log(DOWN);
+  const read = ops.act("hq-1", { do: "incidents", days: 30 });
+  assert.equal(read.days, 3);
+  assert.equal((read.incidents as string[]).length, 1, "an incident last seen four days ago is past the window");
+  ops.close();
+});
+
+test("reading the open traces costs the same statements however many are open, and shows each its newest twelve notes", () => {
+  const calls = (dir: string) => storeStats().find((one) => one.file === join(dir, "operations.db"))!.calls;
+  const measure = (traces: number) => {
+    const { ops, dir } = operations();
+    for (let i = 0; i < traces; i += 1) {
+      const id = ops.act("hq-1", { do: "trace", hypothesis: `Hypothesis number ${i} of the same incident.` }).id;
+      for (let note = 1; note <= 14; note += 1)
+        ops.act("hq-1", { do: "trace", id, kind: "evidence", text: `Evidence ${note} of trace number ${i}.` });
+    }
+    const before = calls(dir);
+    const listed = ops.act("hq-1", { do: "traces" }).traces as { notes: string[] }[];
+    const used = calls(dir) - before;
+    ops.close();
+    return { listed, used };
+  };
+  const few = measure(2);
+  const many = measure(30);
+  assert.deepEqual([few.listed.length, many.listed.length], [2, 30]);
+  assert.equal(many.used, few.used);
+  for (const [i, one] of many.listed.entries()) {
+    assert.equal(one.notes.length, 12);
+    assert.deepEqual(
+      [one.notes[0], one.notes.at(-1)],
+      [`evidence: Evidence 3 of trace number ${i}.`, `evidence: Evidence 14 of trace number ${i}.`],
+    );
+  }
+});
+
+test("the log keeps its days and its size; incidents not seen within the days and old closed traces go", () => {
+  const dir = join(ROOM_HOME, "operations-expire");
+  rmSync(dir, { recursive: true, force: true });
+  let now = new Date("2026-10-01T00:00:00.000Z");
+  const store = new OperationsStore(dir, 1000, () => now);
+  store.record("mail", "mail: delivery to x failed", "mail|old");
+  const trace = store.openTrace("hq-1", null, "An old hypothesis that was settled.");
+  store.closeTrace(trace.id, "Settled long ago.");
+  now = new Date("2026-10-10T00:00:00.000Z");
+  for (let i = 0; i < 8; i += 1) store.record("gc", `gc: deleted ${i}`, null);
+  assert.equal(
+    store.expire({
+      log: new Date("2026-10-05T00:00:00.000Z"),
+      most: 5,
+      incidents: new Date("2026-10-05T00:00:00.000Z"),
+      traces: new Date("2026-10-05T00:00:00.000Z"),
+    }),
+    1 + 3 + 1 + 1,
+  );
+  assert.deepEqual(
+    store.lines({}, 10).map((one) => one.line),
+    ["gc: deleted 7", "gc: deleted 6", "gc: deleted 5", "gc: deleted 4", "gc: deleted 3"],
+  );
+  assert.deepEqual(store.incidents("2000-01-01", 10), []);
+  assert.equal(store.trace(trace.id), null);
+  assert.deepEqual(store.lines({ district: "gc", words: "DELETED 7" }, 10).length, 1);
+  store.close();
+});
+
+test("a log line is kept a month after the incident it named went: no line points at an incident that is gone, so one that takes its id is tied to its own lines only", () => {
+  const dir = join(ROOM_HOME, "operations-untie");
+  rmSync(dir, { recursive: true, force: true });
+  let now = new Date("2026-10-01T00:00:00.000Z");
+  const store = new OperationsStore(dir, 1000, () => now);
+  store.record("mail", "mail: delivery to x failed", "mail|x");
+  store.record("knowledge", "knowledge: database is locked", "knowledge|locked");
+  now = new Date("2026-10-10T00:00:00.000Z");
+  store.expire({
+    log: new Date("2026-09-10T00:00:00.000Z"),
+    most: 1000,
+    incidents: new Date("2026-10-05T00:00:00.000Z"),
+    traces: new Date("2026-09-10T00:00:00.000Z"),
+  });
+  assert.equal(store.lines({}, 10).length, 2, "the lines stay");
+  store.record("gc", "gc: the pass failed", "gc|failed");
+  const [fresh] = store.incidents("2000-01-01", 10);
+  store.close();
+  const file = new DatabaseSync(join(dir, "operations.db"), { readOnly: true });
+  const count = (sql: string, ...params: number[]) => (file.prepare(sql).get(...params) as { n: number }).n;
+  const orphans = count(
+    "SELECT count(*) AS n FROM log WHERE incident IS NOT NULL AND incident NOT IN (SELECT id FROM incidents)",
+  );
+  const tied = count("SELECT count(*) AS n FROM log WHERE incident = ?", fresh.id);
+  file.close();
+  assert.equal(orphans, 0);
+  assert.equal(tied, 1, `incident #${fresh.id} is tied to an older incident's lines`);
+});
+
+test("every statement of the log, the incidents, the tunes and the traces reads by an index, but the two named here with their reason", () => {
+  const dir = join(ROOM_HOME, "operations-plans");
+  rmSync(dir, { recursive: true, force: true });
+  const store = new OperationsStore(dir, 1000);
+  store.record("mail", "mail: delivery to x failed", "mail|x");
+  store.record("gc", "gc: deleted 1", null);
+  store.lines({ district: "mail", since: "2026-10-01", words: "failed" }, 5);
+  store.lines({ since: "2026-10-01" }, 5);
+  store.incident(1);
+  store.incidents("2026-10-01", 10);
+  store.untold("2026-10-16T09:00:00.000Z", 10);
+  store.told([1]);
+  store.setState(1, "acknowledged", "seen");
+  const trace = store.openTrace("hq-1", 1, "The store is locked by a long write.");
+  store.addNote(trace.id, "evidence", "the lock lasts five seconds");
+  const tune = store.addTune({
+    seat: "hq-1",
+    path: "room.work.busyTimeoutMs",
+    before: "5000",
+    after: "8000",
+    reason: "locked writes",
+    evidence: "five-second locks",
+    baseline: "{}",
+    trace: trace.id,
+    reverts: null,
+  });
+  store.tune(tune.id);
+  store.tunes(10);
+  store.standing("2026-10-01");
+  store.revertsOf("room.work.busyTimeoutMs", "2026-10-01");
+  store.trace(trace.id);
+  store.openTraces();
+  store.closeIdleTraces(new Date("2026-10-01T00:00:00.000Z"), "left open and untouched");
+  store.closeTrace(trace.id, "the timeout was raised");
+  store.expire({
+    log: new Date("2026-10-01T00:00:00.000Z"),
+    most: 5,
+    incidents: new Date("2026-10-01T00:00:00.000Z"),
+    traces: new Date("2026-10-01T00:00:00.000Z"),
+  });
+  // newest first to their limit: the log of all districts, and the tunes
+  const whole = [
+    "SELECT at, district, line FROM log WHERE at >=",
+    "SELECT id, at, seat, path, before, after, reason, evidence, baseline, trace, reverts FROM tunes ORDER BY id DESC",
+  ];
+  const scans = plansOf(store)
+    .map(({ sql, plan }) => ({ sql: sql.replace(/\s+/g, " ").trim(), plan }))
+    .filter(({ plan }) => /\bSCAN (log|incidents|i|tunes|t|traces|trace_notes)\b(?! USING)/.test(plan))
+    .filter(({ sql }) => !whole.some((known) => sql.startsWith(known)));
+  assert.deepEqual(scans, []);
+  store.close();
+});
+
+test("a district whose store cannot open lets go of the vitals it was given", () => {
+  const blocker = join(ROOM_HOME, "operations-blocker");
+  writeFileSync(blocker, "");
+  const vitals = new Vitals();
+  const close = vitals.close.bind(vitals);
+  let closed = 0;
+  vitals.close = () => {
+    closed += 1;
+    close();
+  };
+  assert.throws(
+    () =>
+      new Operations({
+        dir: join(blocker, "store"),
+        cards: NO_CARDS,
+        busyTimeoutMs: 1000,
+        policy: () => ({}),
+        persist() {},
+        operators: () => [],
+        mail: async () => {},
+        readings: {},
+        echo() {},
+        vitals,
+      }),
+    /ENOTDIR/,
+  );
+  assert.equal(closed, 1);
+  close();
+});
+
+test("a measure whose low point keeps rising is told once a window; one that rises and falls back is not", () => {
+  const MB = 1024 * 1024;
+  let minute = 0;
+  // the heap climbs and drops back as it is collected: one low point rises with it, the other stays
+  const heap = () => (minute % 5 === 0 ? 200 : 260) + 2 * minute;
+  const rss = () => (minute % 5 === 0 ? 400 : 550);
+  const vitals = new Vitals(
+    () => [],
+    () => ({ "mail waiting": 3 }),
+    () => ({ heapUsed: heap() * MB, rss: rss() * MB }),
+  );
+  // a store elsewhere in the room was slow before the first minute: the minute tells that too
+  const dir = join(ROOM_HOME, "vitals-rising", "knowledge");
+  rmSync(dirname(dir), { recursive: true, force: true });
+  const elsewhere = new SlowKnowledge(dir, 1000);
+  elsewhere.slowCall();
+  elsewhere.close();
+  const told: string[] = [];
+  for (minute = 0; minute < 120; minute += 1) told.push(...vitals.minute().map(({ line }) => `${minute} ${line}`));
+  const rising = told.filter((line) => line.includes(" did not come down "));
+  assert.deepEqual(rising, [
+    "59 room: room heap MB did not come down in the last 60 minutes: its low point rose from 200 to 290",
+    "119 room: room heap MB did not come down in the last 60 minutes: its low point rose from 320 to 410",
+  ]);
+  assert.ok(
+    rising.every((line) => incidentOf(line.replace(/^\d+ /, "")) !== null),
+    "each is trouble the operator hears of",
+  );
+  const trend = vitals.reading().trend as {
+    name: string;
+    now: number;
+    change10: number | null;
+    change60: number | null;
+  }[];
+  assert.deepEqual(
+    trend.find((one) => one.name === "room heap MB"),
+    { name: "room heap MB", now: 498, change10: 20, change60: 120, minutes: 120 },
+  );
+  assert.deepEqual(trend.find((one) => one.name === "mail waiting")?.change60, 0);
+  vitals.close();
+});
+
+test("a minute that held the loop says how long its longest garbage collection took, and memory outside the heap is a measure of its own", async () => {
+  const MB = 1024 * 1024;
+  const vitals = new Vitals(
+    () => [],
+    () => ({}),
+    () => ({ heapUsed: 70 * MB, rss: 800 * MB, external: 610 * MB, arrayBuffers: 600 * MB }),
+    () => 286,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  for (const until = Date.now() + 400; Date.now() < until;);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const [{ line }] = vitals.minute();
+  vitals.close();
+  assert.match(
+    line,
+    /^room: the event loop was slow, held up to \d+ ms in the last minute; its longest garbage collection took 286 ms$/,
+  );
+  assert.notEqual(incidentOf(line), null);
+  const reading = vitals.reading() as { externalMb: number; buffersMb: number; trend: { name: string; now: number }[] };
+  assert.equal(reading.externalMb, 610);
+  assert.equal(reading.buffersMb, 600);
+  assert.ok(reading.trend.some((one) => one.name === "room external MB" && one.now === 610));
+});
+
+/** A project's knowledge store with one statement that holds it a few hundred ms. */
+class SlowKnowledge extends KnowledgeStore {
+  slowCall(): void {
+    this.row(
+      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500000) SELECT count(*) AS c FROM n",
+    );
+  }
+}
+
+/** The timeline's tables in the knowledge store, with one statement made slow on purpose. */
+class SlowTimeline extends TimelineStore {
+  slowCall(): void {
+    this.row(
+      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500000) SELECT count(*) AS c FROM n",
+    );
+  }
+}
+
+/** Holds the event loop past the vitals' bound, then lets their timer see it. */
+async function holdLoop(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  for (const until = Date.now() + 400; Date.now() < until;);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+}
+
+test("a slow statement is told once, whether its file is held by one handle or two, and whether its handle closes before the minute or opens again after", () => {
+  const dir = join(ROOM_HOME, "vitals-slow", "knowledge");
+  rmSync(dirname(dir), { recursive: true, force: true });
+  const vitals = new Vitals();
+  const slow = () =>
+    vitals
+      .minute()
+      .map(({ line }) => line)
+      .filter((line) => line.startsWith("sqlite: the knowledge store was slow"));
+  vitals.minute();
+  let knowledge = new SlowKnowledge(dir, 1000);
+  const timeline = new TimelineStore(dir, 1000);
+  knowledge.slowCall();
+  assert.deepEqual(
+    [slow(), slow(), slow()].map((lines) => lines.length),
+    [1, 0, 0],
+    "the timeline's handle on the same file does not make it new again each minute",
+  );
+  knowledge.close();
+  knowledge = new SlowKnowledge(dir, 1000);
+  assert.deepEqual(slow(), [], "a handle opened again brings back nothing told");
+  knowledge.slowCall();
+  knowledge.slowCall();
+  knowledge.close();
+  const closed = slow();
+  assert.equal(closed.length, 1, "slow calls of a handle closed within the minute are told");
+  assert.match(closed[0], /was slow 2 times in the last minute/);
+  assert.deepEqual(slow(), []);
+  timeline.close();
+  vitals.close();
+});
+
+test("a large write-ahead log is told once while it stays large, again after it came down, and each file keeps one series of its own", () => {
+  const MB = 1024 * 1024;
+  const store = (name: string, file: string, walMb: number, fileMb: number): StoreStat => ({
+    name,
+    file,
+    calls: 0,
+    slow: 0,
+    slowestMs: 0,
+    slowest: "",
+    walBytes: walMb * MB,
+    fileBytes: fileMb * MB,
+  });
+  let wal = 80;
+  // two projects' knowledge stores share a name; the first file is held by a second handle too
+  const stats = () => [
+    store("the knowledge store", "/a/knowledge.db", wal, 10),
+    store("the timeline in the knowledge store", "/a/knowledge.db", wal, 10),
+    store("the knowledge store", "/b/knowledge.db", 0, 500),
+  ];
+  const vitals = new Vitals(stats);
+  const told: number[] = [];
+  for (const [minute, size] of [80, 90, 85, 1, 70].entries()) {
+    wal = size;
+    const large = vitals.minute().find(({ line }) => /write-ahead log of \d+ MB/.test(line));
+    if (large) told.push(minute);
+    assert.ok(!large || incidentOf(large.line) !== null, "trouble its operator hears of");
+  }
+  assert.deepEqual(told, [0, 4]);
+  const trend = vitals.reading().trend as { name: string; minutes: number }[];
+  const files = trend.filter((one) => / file MB$/.test(one.name));
+  assert.equal(files.length, 2, "one series a file");
+  assert.ok(
+    files.every((one) => one.minutes === 5),
+    "a sample a minute",
+  );
+  vitals.close();
+});
+
+test("an event loop held under the host's load waits for the digest and wakes no one, while a slow store a key reaches still wakes its operator", async () => {
+  const dir = join(ROOM_HOME, "vitals-wakes", "knowledge");
+  rmSync(dirname(dir), { recursive: true, force: true });
+  const vitals = new Vitals(() => []);
+  vitals.minute();
+  const { ops, mailed, at } = operationsAt("operations-wakes", {
+    start: "2026-10-15T00:00:00.000Z",
+    policy: {},
+    deps: { vitals },
+  });
+  await holdLoop();
+  // another store was slow in the same minute, as one under the host's load may be
+  const elsewhere = new SlowTimeline(join(ROOM_HOME, "vitals-wakes-elsewhere", "knowledge"), 1000);
+  elsewhere.slowCall();
+  elsewhere.close();
+  await ops.tick();
+  assert.ok(
+    mailed.every((one) => !/event loop/.test(one.body)),
+    `the held loop is in an incident mail: ${mailed.map((one) => one.body).join(" | ")}`,
+  );
+  // past the spacing of incident mails, which another store's slow line may have begun
+  at("2026-10-15T00:20:00.000Z");
+  const knowledge = new SlowKnowledge(dir, 1000);
+  knowledge.slowCall();
+  knowledge.close();
+  await ops.tick();
+  const incidents = mailed.filter((one) => one.subject.startsWith("INCIDENT: "));
+  assert.ok(
+    incidents.some((one) => /sqlite: the knowledge store was slow/.test(one.body)),
+    `the slow store woke no operator: ${incidents.map((one) => one.body).join(" | ")}`,
+  );
+  assert.ok(
+    incidents.every((one) => !/event loop/.test(one.body)),
+    "the held loop is in an incident mail",
+  );
+  at("2026-10-16T00:00:00.000Z");
+  await ops.tick();
+  const digest = mailed.find((one) => one.subject === "DIGEST: the room in the last day");
+  assert.match(digest?.body ?? "", /\[room\] room: the event loop was slow/, "the digest keeps the reading");
+  ops.close();
+});

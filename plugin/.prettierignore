@@ -1,0 +1,3 @@
+# prompts are read as written; npm writes its own lock file
+*.md
+package-lock.json

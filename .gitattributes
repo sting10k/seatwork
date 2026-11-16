@@ -1,0 +1,19 @@
+# Every text file is LF in every checkout, Windows' core.autocrlf too: the room lays and hands its files as the repo holds them.
+* text=auto eol=lf
+
+# Binary: never converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.db binary
+*.sqlite binary
+*.wasm binary
+*.woff binary
+*.woff2 binary

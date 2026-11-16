@@ -1,0 +1,479 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import callLimits from "../../shared/host.json";
+import { SPEC_LABEL } from "../../shared/workflow";
+import {
+  HandRefused,
+  type Dropped,
+  type Handed,
+  type Host,
+  type Landing,
+  type LiveSeat,
+  type NewSeat,
+  type SeatState,
+  type SeatUsage,
+} from "../host";
+import { agentMessageOf, deliveryId, type TurnEntry } from "./timeline";
+import { PASEO_HOME, USER_HOME } from "../paths";
+import type { PaseoApi } from "./api";
+import { parseJson } from "../persisted";
+import { savedServers } from "./agent-record";
+
+/** The room's Host on Paseo: the plugin's own client, which Paseo hands it at start. */
+
+interface Agent {
+  id: string;
+  provider?: string;
+  title?: string | null;
+  cwd?: string;
+  workspaceId?: string | null;
+  status?: string;
+  updatedAt?: string;
+  archivedAt?: string | null;
+  pendingPermissions?: unknown[] | null;
+  activeTurn?: { startedAt?: string | null } | null;
+  lastError?: string | null;
+  lastUsage?: SeatUsage | null;
+  model?: string | null;
+  currentModeId?: string | null;
+  thinkingOptionId?: string | null;
+  effectiveThinkingOptionId?: string | null;
+}
+
+const LIST_PAGE_SIZE = 200;
+const LIST_PAGES = 20;
+const TURN_PAGE = 200;
+
+/** A page of a seat's history as Paseo's timeline read answers: `reset` when it read from the tail because the cursor given was of another epoch or before the oldest row kept. */
+interface HistoryPage {
+  epoch?: string;
+  reset?: boolean;
+  hasNewer?: boolean;
+  entries: TurnEntry[];
+}
+
+/** The rows a turn holds in a seat's timeline, as Paseo names them at its end. */
+export interface TurnRows {
+  epoch: string;
+  startSeq: number;
+  endSeq: number;
+}
+
+const REFUSALS: Record<string, "gone" | "full" | "long"> = {
+  agent_not_found: "gone",
+  agent_archived: "gone",
+  agent_internal: "gone",
+  queue_full: "full",
+  text_too_long: "long",
+};
+
+/** How long each kind of call to the app may take, in seconds. */
+type HostLimits = Pick<typeof callLimits, "readSeconds" | "historySeconds" | "writeSeconds" | "startSeconds">;
+
+/** A call the app did not answer in its time. */
+class Late extends Error {}
+
+/** How Paseo 0.13 names the folder that holds one project's worktrees: the first 8 base-36 digits of a hash of the project. */
+const PROJECT_WORKTREES = /^[0-9a-z]{8}$/;
+
+/** A path with its links and short names resolved; null for one that is not there. */
+function realOrNull(path: string): string | null {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `inner` is `outer` or lies in it, by name, as the file system compares names. */
+function holds(outer: string, inner: string): boolean {
+  const [a, b] = process.platform === "win32" ? [outer.toLowerCase(), inner.toLowerCase()] : [outer, inner];
+  return a === b || b.startsWith(a.endsWith(sep) ? a : a + sep);
+}
+
+/** Where Paseo keeps worktrees, as Paseo 0.13 settles it: config.json's worktrees.root, `~` for the home and a relative one in Paseo's home, else worktrees in Paseo's home; null while config.json cannot be read. */
+function paseoWorktreesRoot(): string | null {
+  let set: unknown;
+  try {
+    set = existsSync(join(PASEO_HOME, "config.json"))
+      ? parseJson(readFileSync(join(PASEO_HOME, "config.json"), "utf8"))?.worktrees?.root
+      : undefined;
+  } catch {
+    return null;
+  }
+  const root = typeof set === "string" ? set.trim() : "";
+  if (!root) return join(PASEO_HOME, "worktrees");
+  const home = process.env.HOME || homedir();
+  const expanded = root === "~" ? home : root.startsWith("~/") ? root.replace("~", home) : root;
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(PASEO_HOME, expanded);
+}
+
+/** The folder of the worktree at `directory` when it is provably Paseo's folder for one project's worktrees, by real paths: directly in Paseo's worktrees root, named as Paseo names it, and neither a drive root nor the home, `project`, or a folder that holds one; null for any other. */
+function projectWorktreesOf(directory: string, project: string): string | null {
+  if (!isAbsolute(directory)) return null;
+  const root = paseoWorktreesRoot();
+  const realRoot = root === null ? null : realOrNull(root);
+  const parent = realOrNull(dirname(resolve(directory)));
+  if (!realRoot || !parent || dirname(parent) === parent || !PROJECT_WORKTREES.test(basename(parent))) return null;
+  if (!holds(realRoot, dirname(parent)) || !holds(dirname(parent), realRoot)) return null;
+  const kept = [USER_HOME, project].map((path) => realOrNull(path) ?? resolve(path));
+  return kept.some((path) => holds(parent, path)) ? null : parent;
+}
+
+/** The id a start under `key` gives its seat: the same for the same key, in the app's UUID form. */
+function agentIdOf(key: string): string {
+  const hex = createHash("sha256").update(key).digest("hex");
+  const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Waits for `call` at most `seconds`; past that the call fails like an app that cannot be reached, and its late answer is dropped. */
+async function within<T>(seconds: number, what: string, call: () => Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Late(`Paseo did not answer ${what} within ${seconds} seconds`)),
+      seconds * 1000,
+    );
+  });
+  try {
+    return await Promise.race([call(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A Paseo agent as the room reads a seat. */
+function liveSeat(agent: Agent): LiveSeat {
+  const waiting = Array.isArray(agent.pendingPermissions) && agent.pendingPermissions.length > 0;
+  return {
+    id: agent.id,
+    provider: agent.provider ?? "",
+    title: agent.title ?? null,
+    cwd: agent.cwd ?? "",
+    workspaceId: agent.workspaceId ?? null,
+    status: agent.status ?? "unknown",
+    state: stateOf({ status: agent.status, archived: false, waiting }),
+    waiting,
+    updatedAt: agent.updatedAt ?? "",
+    turnStartedAt: agent.activeTurn?.startedAt ?? null,
+    error: agent.lastError ?? null,
+    usage: agent.lastUsage ?? null,
+    model: agent.model ?? null,
+    thinking: agent.thinkingOptionId ?? agent.effectiveThinkingOptionId ?? null,
+  };
+}
+
+/** A seat's state from what the daemon says of it; null is an agent the daemon answered it does not have. */
+function stateOf(agent: { status?: string; archived?: boolean; waiting: boolean } | null): SeatState {
+  if (!agent || agent.archived) return "gone";
+  if (agent.waiting) return "permission";
+  if (agent.status === "running") return "running";
+  if (agent.status === "idle" || agent.status === "closed" || agent.status === "error") return "idle";
+  // initializing: its session is still opening
+  return "unknown";
+}
+
+/** Text on one line: its runs of white space and control characters one space, trimmed. */
+function oneLine(text: string): string {
+  return text.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
+}
+
+export class PaseoHost implements Host {
+  private wakerLock: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly paseo: PaseoApi,
+    private readonly limits: HostLimits = callLimits,
+  ) {}
+
+  savedServers(agentId: string) {
+    return savedServers(agentId);
+  }
+
+  /** The daemon's listen address the way Paseo settles it: PASEO_LISTEN, then config.json, then PORT on 127.0.0.1. */
+  address(): string {
+    const set = process.env.PASEO_LISTEN?.trim();
+    if (set) return set;
+    try {
+      const listen = parseJson(readFileSync(join(PASEO_HOME, "config.json"), "utf8"))?.daemon?.listen;
+      if (typeof listen === "string" && listen.trim()) return listen.trim();
+    } catch {
+      // no config, or one being written: Paseo's default stands
+    }
+    return `127.0.0.1:${process.env.PORT ?? 6767}`;
+  }
+
+  async state(agentId: string): Promise<SeatState> {
+    const handle = this.paseo.agents.ref(agentId);
+    try {
+      await within(this.limits.readSeconds, `the state request for ${agentId}`, () => handle.refresh());
+    } catch {
+      // a lost connection or a timeout proves nothing about the seat
+      return "unknown";
+    }
+    const agent = handle.current() as Agent | null;
+    return stateOf(agent && { ...liveSeat(agent), archived: !!agent.archivedAt });
+  }
+
+  /** Paseo keeps the text until it lands and refuses one for an agent archived or gone, so no seat is woken from its archive; the text goes under the room's mark on its id, so the seat's timeline shows it as the room's; a refusal is read by its code, as REFUSALS names it in the room's words. */
+  async deliver(agentId: string, text: string, when: Landing, id: string): Promise<Handed> {
+    const handle = this.paseo.agents.ref(agentId);
+    try {
+      const receipt = await within(this.limits.writeSeconds, `the text for ${agentId}`, () =>
+        handle.deliver(text, { when, messageId: deliveryId(id) }),
+      );
+      return receipt.status;
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      const reason = typeof code === "string" ? REFUSALS[code] : undefined;
+      if (reason) throw new HandRefused(reason, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }
+
+  async reparent(child: string, parent: string): Promise<void> {
+    // Paseo's parent link is a label; moving it keeps the parent's archive from cascading to the adopted child
+    const handle = this.paseo.agents.ref(child);
+    await within(this.limits.writeSeconds, `the parent of ${child}`, () =>
+      handle.update({ labels: { "paseo.parent-agent-id": parent } }),
+    );
+  }
+
+  /** The app shows a title on one line: a title or label from any text is taken with its breaks as spaces. */
+  async renameSeat(agentId: string, title: string, labels: Record<string, string>): Promise<void> {
+    const name = oneLine(title);
+    labels = Object.fromEntries(Object.entries(labels).map(([key, value]) => [key, oneLine(value)]));
+    if (!name && Object.keys(labels).length === 0) return;
+    const handle = this.paseo.agents.ref(agentId);
+    await within(this.limits.writeSeconds, `the name of ${agentId}`, () =>
+      handle.update({ ...(name ? { name } : {}), labels }),
+    );
+  }
+
+  async openWorkspace(directory: string, title: string): Promise<string> {
+    const paseo = this.paseo;
+    const workspace = await within(this.limits.writeSeconds, `the workspace on ${directory}`, () =>
+      paseo.workspaces.open({ cwd: directory }),
+    );
+    // a name only helps the person find it: a workspace without one still serves
+    await within(this.limits.writeSeconds, `the name of the workspace on ${directory}`, () =>
+      workspace.setTitle(title),
+    ).catch(() => {});
+    return workspace.id;
+  }
+
+  async makeWorktree(
+    project: string,
+    branch: string,
+    title: string,
+  ): Promise<{ workspaceId: string; directory: string }> {
+    const paseo = this.paseo;
+    const workspace = await within(this.limits.startSeconds, `the worktree of ${project}`, () =>
+      paseo.workspaces.create({
+        title,
+        source: { kind: "worktree", cwd: project, action: "branch-off", branchName: branch },
+      }),
+    );
+    // the handle the app gives back for a workspace it made always names its folder
+    if (!workspace.directory)
+      throw new Error(`the app made workspace ${workspace.id} on ${project} but named no folder for it`);
+    return { workspaceId: workspace.id, directory: workspace.directory };
+  }
+
+  async dropWorktree(workspaceId: string, directory: string, project: string): Promise<Dropped> {
+    const paseo = this.paseo;
+    // Paseo 0.13 removes the folder before it answers, trying a held one for a few seconds and only logging one it could not
+    const result = await within(this.limits.writeSeconds, `the archive of workspace ${workspaceId}`, () =>
+      paseo.workspaces.archive(workspaceId),
+    ).catch((error) => {
+      if (error instanceof Late) return null;
+      throw error;
+    });
+    if (result?.error) throw new Error(`the app did not archive workspace ${workspaceId}: ${result.error}`);
+    if (!result) return "late";
+    if (existsSync(directory)) return "left";
+    // Paseo keeps each project's worktrees in a folder of their own, which it makes and never removes
+    const emptied = projectWorktreesOf(directory, project);
+    try {
+      if (emptied) rmdirSync(emptied);
+    } catch {
+      // another worktree of the project is still in it
+    }
+    return "gone";
+  }
+
+  async live(): Promise<Map<string, LiveSeat>> {
+    return within(this.limits.readSeconds, "the list of open seats", () => this.listOpen(this.paseo));
+  }
+
+  /** Every open agent, in background workspaces too, page by page. */
+  private async listOpen(paseo: PaseoApi): Promise<Map<string, LiveSeat>> {
+    const out = new Map<string, LiveSeat>();
+    let cursor: string | undefined;
+    for (let page = 0; page < LIST_PAGES; page += 1) {
+      const result = await paseo.agents.list({
+        // a seat in a background workspace is the room's as much as any: the app's lists hide those unless asked
+        filter: { includeArchived: false, includeBackground: true },
+        page: { limit: LIST_PAGE_SIZE, ...(cursor ? { cursor } : {}) },
+      });
+      for (const entry of result.entries) {
+        const agent = (entry as { agent: Agent }).agent;
+        out.set(agent.id, liveSeat(agent));
+      }
+      const info = (result as { pageInfo?: { nextCursor?: string | null; hasMore?: boolean } }).pageInfo;
+      cursor = info?.hasMore && info.nextCursor ? info.nextCursor : undefined;
+      if (!cursor) return out;
+    }
+    // a seat missing from a cut list would read as gone, and its heartbeats would be deleted
+    throw new Error(`Paseo lists more than ${LIST_PAGES * LIST_PAGE_SIZE} open agents`);
+  }
+
+  async seat(agentId: string): Promise<LiveSeat | null> {
+    const handle = this.paseo.agents.ref(agentId);
+    await within(this.limits.readSeconds, `the seat request for ${agentId}`, () => handle.refresh());
+    const agent = handle.current() as Agent | null;
+    return agent && !agent.archivedAt ? liveSeat(agent) : null;
+  }
+
+  /** A start cut off is asked once more under its key: the app hands back the seat it was starting, never a second. */
+  async create(seat: NewSeat): Promise<string> {
+    const options = {
+      idempotencyKey: seat.key,
+      agentId: agentIdOf(seat.key),
+      config: {
+        provider: `${seat.provider}/${seat.model}`,
+        ...(seat.thinking ? { thinkingOptionId: seat.thinking } : {}),
+      },
+      cwd: seat.cwd,
+      ...(seat.parent ? { parent: seat.parent } : {}),
+      title: seat.title,
+      ...(seat.spec ? { labels: { [SPEC_LABEL]: seat.spec } } : {}),
+      prompt: seat.prompt,
+    };
+    const start = () =>
+      within(this.limits.startSeconds, `the start of "${seat.title}"`, () => {
+        if (!seat.workspaceId) return this.paseo.agents.create(options);
+        const { cwd: _folder, ...inWorkspace } = options;
+        return this.paseo.workspaces.ref(seat.workspaceId).agents.create(inWorkspace);
+      });
+    const created = await start().catch((error: unknown) => {
+      if (error instanceof Late) return start();
+      throw error;
+    });
+    return created.id;
+  }
+
+  idOf(key: string): string {
+    return agentIdOf(key);
+  }
+
+  async archive(agentId: string): Promise<void> {
+    const handle = this.paseo.agents.ref(agentId);
+    await within(this.limits.writeSeconds, `the archive of ${agentId}`, () => handle.archive());
+  }
+
+  /** The prompts among the last entries: words typed or sent to the seat, the room's own texts among them, and messages other agents sent it; not Paseo's word that an agent finished. A history holds no word of which plugin delivered a text, so another plugin's reads as typed. */
+  async prompts(agentId: string, limit: number): Promise<string[] | null> {
+    try {
+      const page = await this.history(agentId, { direction: "tail", limit });
+      return page.entries.flatMap(({ item }) => {
+        const entry = item as { type?: unknown; text?: unknown };
+        if (entry.type === "user_message") return typeof entry.text === "string" ? [entry.text] : [];
+        const message = agentMessageOf(item);
+        return message?.event === "message" ? [message.text] : [];
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /** The entries of a turn's rows from its first, up to `most` of them and short of `before` (the first row the turn's result holds), page by page; null when unread, or when a page is of another epoch, since the timeline was replaced. */
+  async turnRows(agentId: string, rows: TurnRows, before: number, most: number): Promise<TurnEntry[] | null> {
+    const out: TurnEntry[] = [];
+    let cursor = { epoch: rows.epoch, seq: rows.startSeq - 1 };
+    try {
+      while (out.length < most && cursor.seq + 1 < Math.min(before, rows.endSeq + 1)) {
+        const page = await this.history(agentId, {
+          direction: "after",
+          cursor,
+          limit: Math.min(TURN_PAGE, most - out.length),
+        });
+        if (page.reset || page.epoch !== rows.epoch) return null;
+        const taken = page.entries.filter(
+          (entry) => (entry.seqStart ?? -1) > cursor.seq && (entry.seqStart ?? -1) < before,
+        );
+        out.push(...taken);
+        const last = page.entries.at(-1)?.seqEnd ?? page.entries.at(-1)?.seqStart;
+        if (typeof last !== "number" || last <= cursor.seq || !page.hasNewer) break;
+        cursor = { epoch: rows.epoch, seq: last };
+      }
+      return out.slice(0, most);
+    } catch {
+      return null;
+    }
+  }
+
+  /** A page of a seat's history; refused for a seat archived or gone, which Paseo's read would open again. */
+  private async history(
+    agentId: string,
+    options: { direction: "tail" | "after"; cursor?: { epoch: string; seq: number }; limit: number },
+  ): Promise<HistoryPage> {
+    const handle = this.paseo.agents.ref(agentId);
+    await within(this.limits.readSeconds, `the state request for ${agentId}`, () => handle.refresh());
+    const agent = handle.current() as Agent | null;
+    if (!agent || agent.archivedAt) throw new Error(`${agentId} is archived or gone`);
+    return (await within(this.limits.historySeconds, `the history request for ${agentId}`, () =>
+      handle.timeline.refetch({ projection: "projected", ...options }),
+    )) as HistoryPage;
+  }
+
+  async projects(): Promise<{ name: string; path: string }[]> {
+    const paseo = this.paseo;
+    const { projects } = await within(this.limits.readSeconds, "the list of projects", () => paseo.projects.list());
+    return projects.map((project) => ({ name: project.projectDisplayName, path: project.projectRootPath }));
+  }
+
+  /** A heartbeat is a Paseo schedule aimed at a seat; one pass at a time, and one that cannot be deleted does not stop the rest. */
+  dropWakers(seat: (agentId: string) => "gone" | "live" | null): Promise<{ deleted: string[]; failed: string[] }> {
+    const run = this.wakerLock.then(async () => {
+      const deleted: string[] = [];
+      const failed: string[] = [];
+      const schedules = await within(this.limits.readSeconds, "the list of schedules", () =>
+        this.paseo.schedules.list(),
+      );
+      for (const schedule of schedules) {
+        const target = schedule.target?.type === "agent" ? schedule.target.agentId : undefined;
+        const state = target ? seat(target) : null;
+        // a schedule aimed at an agent that is not the room's is the user's own, finished or not
+        if (!target || state === null || (state === "live" && schedule.status !== "completed")) continue;
+        const what = `heartbeat ${schedule.id} (${schedule.name ?? ""}) of ${target}`;
+        try {
+          await within(this.limits.writeSeconds, `the delete of ${what}`, () =>
+            this.paseo.schedules.delete(schedule.id),
+          );
+          deleted.push(what);
+        } catch (error) {
+          failed.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      return { deleted, failed };
+    });
+    this.wakerLock = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Paseo refuses a reload mid-turn with a PaseoAgentReloadError, read by its code: the plugin has no @getpaseo/client to import the class from. */
+  async reload(agentId: string, systemPrompt: string): Promise<"reloaded" | "running"> {
+    const handle = this.paseo.agents.ref(agentId);
+    try {
+      await within(this.limits.writeSeconds, `the reload of ${agentId}`, () => handle.reload({ systemPrompt }));
+      return "reloaded";
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === "agent_running") return "running";
+      throw error;
+    }
+  }
+}
