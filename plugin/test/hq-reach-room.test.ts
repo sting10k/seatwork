@@ -118,7 +118,7 @@ test("no other seat gains a way out of its own tree: a Supervisor or a Lead writ
   );
 });
 
-test("a Supervisor HQ opens tells HQ nothing when its first run ends; a first run that fails for good waits on the person's list, and HQ hears nothing of it either", async () => {
+test("the room sends HQ nothing at the turn ends of a Supervisor it opened; a first run that fails for good waits on the person's list, and the room tells HQ nothing of it either", async () => {
   const hq = await hqSeat("hq-first-run");
   const done = await seat("supervisor-first-done", "claude-supervisor", hq.agent.id, "[Supervisor] done");
   await turnEnds(done, "STATUS\nThe project is in; nothing asked of you yet.");

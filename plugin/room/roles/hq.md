@@ -31,7 +31,7 @@ Before any key, the `hillclimb` skill, and the `seat-law` skill for what a chang
 - Open a trace on the incident with your hypothesis.
 - Read the `log` around its times, and `seatwork_knowledge` for the seats' turns and mail (`kinds: ["owner"]`: where a person wrote to a seat themselves).
 - Add `evidence`, `eliminated` and `hypothesis` notes as you go.
-- The room samples its memory and stores every minute and tells you of a low point that keeps rising: read `host` and the digests for a trend, and set no wake to read it.
+- The room samples its memory and stores every minute; a low point that keeps rising is in `incidents` and the digests, never a wake: read `host` for a trend, and set no wake to read it.
 - A key answers it → tune for the trace.
 - Three undone changes, or the code at fault → write the trace to your Owner (what happens, how to see it again, the log lines, where in the code), then `close` it.
 
