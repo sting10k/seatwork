@@ -120,6 +120,20 @@ test("where the room sends a new seat's turns up to its creator, Paseo's finish 
   );
 });
 
+test("a room seat an agent outside the room creates keeps Paseo's finish notice as that agent asked it, and no one else is named", async () => {
+  const made = (await call(
+    "agent.create.before",
+    agentCreate({ provider: "claude-supervisor", cwd: PROJECT, title: "[Supervisor] outside" }, "agent-outside-room"),
+  )) as { notifyOnFinish: boolean; finishReportedBy?: string };
+  assert.deepEqual(
+    { notifyOnFinish: made.notifyOnFinish, finishReportedBy: made.finishReportedBy },
+    {
+      notifyOnFinish: true,
+      finishReportedBy: undefined,
+    },
+  );
+});
+
 test("a seat that knows its creator only as its Owner gets a first prompt that names the creator by id alone, without the title that tags its role; a seat that knows its creator's role reads it whole", async () => {
   const hq = await seat("hq-named", "claude-hq", null, "[HQ] room", roomProjectDir());
   const supervisor = await seat("supervisor-named", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
