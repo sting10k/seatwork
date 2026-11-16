@@ -65,6 +65,25 @@ test("registering writes the project's law in its home and nothing into its repo
   assert.deepEqual(readdirSync(PROJECT, { recursive: true }), repository);
 });
 
+test("the first registration of a room turns its project guard on, and its answer says so; a later one, or one after every project left, says the guard was on already", async () => {
+  const registry = join(ROOM_HOME, "projects.json");
+  rmSync(registry, { force: true });
+  const turnedOn = /this registration turned the room's project guard on/i;
+  const wasOn = /the room's project guard was on already/i;
+  const first = await registerProject(paseo, { path: PROJECT }, setUpSeats);
+  assert.ok(loadRegistry(), "the registration left the room in open mode");
+  assert.match(first, turnedOn);
+  assert.doesNotMatch(first, wasOn);
+  const again = await registerProject(paseo, { path: PROJECT }, setUpSeats);
+  assert.match(again, wasOn);
+  assert.doesNotMatch(again, turnedOn);
+  await unregisterProject("demo", async () => []);
+  assert.equal(loadRegistry()?.projects.length, 0);
+  const after = await registerProject(paseo, { path: PROJECT }, setUpSeats);
+  assert.match(after, wasOn);
+  assert.doesNotMatch(after, turnedOn);
+});
+
 test("a project is not registered under a name another holds with other case, which would share its home", async () => {
   const registry = join(ROOM_HOME, "projects.json");
   const other = join(PROJECT, "..", "other-demo");

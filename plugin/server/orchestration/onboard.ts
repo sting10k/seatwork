@@ -191,7 +191,7 @@ function claimOf(entries: readonly ProjectEntry[], name: string, path: string): 
   return { known };
 }
 
-/** Registers a project the app knows (its home's project.json, law and own table, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay. */
+/** Registers a project the app knows (its home's project.json, law and own table, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
 export async function registerProject(
   list: ProjectList,
   args: { path: string; name?: string; law?: string; models?: unknown },
@@ -214,6 +214,7 @@ export async function registerProject(
   if (!existsSync(homeFile(home, "settings"))) writeSettings(home, {});
   const law = args.law?.trim();
   if (law) writeFileSync(homeFile(home, "law"), `${law}\n`);
+  const guarded = loadRegistry() !== null;
   const raw = readRegistryFile();
   const { known } = claimOf(registryEntries(raw), name, project.path);
   if (!known) writeRegistryFile({ ...raw, projects: [...registryEntries(raw), { name, cwd: project.path }] });
@@ -223,7 +224,10 @@ export async function registerProject(
   const lawLine = existsSync(homeFile(home, "law"))
     ? "Its law is in place."
     : `Still missing: law (${homeFile(home, "law")}: give \`law\`).`;
-  return `${known ? "already registered" : "registered"}: ${name} at ${project.path}, its home ${home}. ${modelsLine(home)}.${seats} ${lawLine}`;
+  const guard = guarded
+    ? "The room's project guard was on already."
+    : "This registration turned the room's project guard on: from now on, project seats start only inside registered projects.";
+  return `${known ? "already registered" : "registered"}: ${name} at ${project.path}, its home ${home}. ${modelsLine(home)}.${seats} ${lawLine} ${guard}`;
 }
 
 /** Takes a project out of the registry, refused while a seat of it is open; the file is read and written after the open seats are asked, then `left` is told the project's root and what it says is added. */

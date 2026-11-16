@@ -13,6 +13,7 @@ import { KnowledgeStore } from "../server/knowledge/store";
 import { TimelineStore } from "../server/timeline/store";
 import { storeStats, type StoreStat } from "../server/sqlite";
 import { plansOf } from "./support/plans";
+import settings from "../shared/operations.json";
 
 shipSql();
 let homes = 0;
@@ -792,5 +793,68 @@ test("an event loop held under the host's load waits for the digest and wakes no
   await ops.tick();
   const digest = mailed.find((one) => one.subject === "DIGEST: the room in the last day");
   assert.match(digest?.body ?? "", /\[room\] room: the event loop was slow/, "the digest keeps the reading");
+  ops.close();
+});
+
+test("a low point that keeps rising opens its incident for the readings and wakes no one, nor sends a digest by itself; a slow store still wakes, and the digest it opens lists the rise", async () => {
+  const MB = 1024 * 1024;
+  const WINDOW = settings.vitals.trend.windowMinutes;
+  let minute = 0;
+  const vitals = new Vitals(
+    () => [],
+    () => ({}),
+    () => ({ heapUsed: (200 + 2 * minute) * MB, rss: 400 * MB }),
+  );
+  for (; minute < WINDOW - 1; minute += 1) vitals.minute();
+  const { ops, mailed, at } = operationsAt("operations-rising-wakes", {
+    start: "2026-10-15T00:00:00.000Z",
+    policy: {},
+    deps: { vitals },
+  });
+  // the window's last minute: the low point stands above the one at its start
+  await ops.tick();
+  const listed = (ops.act("hq-1", { do: "incidents" }) as { incidents: string[] }).incidents;
+  assert.ok(
+    listed.some((line) => /room heap MB did not come down/.test(line)),
+    `the rise is not in the incidents: ${listed.join(" | ")}`,
+  );
+  assert.deepEqual(
+    mailed.map((one) => one.subject),
+    [],
+    "the rise woke the operator",
+  );
+  at("2026-10-16T00:00:00.000Z");
+  await ops.tick();
+  assert.deepEqual(
+    mailed.map((one) => one.subject),
+    [],
+    "the rise alone sent a digest",
+  );
+
+  // a window later the low point has risen again, and a store was slow beside it
+  for (let more = 0; more < WINDOW; more += 1) {
+    minute += 1;
+    await ops.tick();
+  }
+  const dir = join(ROOM_HOME, "vitals-rising-slow", "knowledge");
+  rmSync(dirname(dir), { recursive: true, force: true });
+  const knowledge = new SlowKnowledge(dir, 1000);
+  knowledge.slowCall();
+  knowledge.close();
+  at("2026-10-16T00:20:00.000Z");
+  await ops.tick();
+  const incidents = mailed.filter((one) => one.subject.startsWith("INCIDENT: "));
+  assert.ok(
+    incidents.some((one) => /sqlite: the knowledge store was slow/.test(one.body)),
+    `the slow store woke no operator: ${mailed.map((one) => one.subject).join(" | ")}`,
+  );
+  assert.ok(
+    incidents.every((one) => !/did not come down/.test(one.body)),
+    "the rise is in an incident mail",
+  );
+  at("2026-10-17T00:00:00.000Z");
+  await ops.tick();
+  const digest = mailed.find((one) => one.subject === "DIGEST: the room in the last day");
+  assert.match(digest?.body ?? "", /room heap MB did not come down/, "the digest leaves the rise out");
   ops.close();
 });
