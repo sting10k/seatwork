@@ -101,7 +101,7 @@ test("a seat's spec is the label its create names, refused there when the room h
   assert.match(lead.inbox.at(-1)!, /subject="reply: peer/, "a title's tag makes no reviewer");
 });
 
-test("where the room sends a new seat's turns up to its creator, Paseo's finish notice is off and the room is named as who reports the finish; a creator the room sends nothing up to keeps Paseo's notice", async () => {
+test("where the room sends a new seat's turns up to its creator, Paseo's finish notice is off and the room is named as who reports the finish; a creator the room sends nothing up to is told of no finish, and no one is named", async () => {
   const hq = await seat("hq-finish", "claude-hq", null, "[HQ] room", roomProjectDir());
   const supervisor = await seat("supervisor-finish", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
   const lead = await seat("lead-finish", "claude-lead", supervisor.agent.id, "[Lead] finish");
@@ -115,8 +115,8 @@ test("where the room sends a new seat's turns up to its creator, Paseo's finish 
   assert.deepEqual(notice(await created("claude-lead", supervisor, "[Lead] next")), reported, "a Supervisor's Lead");
   assert.deepEqual(
     notice(await created("claude-supervisor", hq, "[Supervisor] next")),
-    { notifyOnFinish: true, finishReportedBy: undefined },
-    "nothing a Supervisor writes travels up to HQ",
+    { notifyOnFinish: false, finishReportedBy: undefined },
+    "nothing a Supervisor writes travels up to HQ, its finish included",
   );
 });
 
