@@ -305,12 +305,18 @@ export class PaseoHost implements Host {
     return "gone";
   }
 
-  /** Follows the open agents, background ones too, through the daemon's own stream of agent updates, the one the app follows: its snapshot at the start and after each reconnect of the plugin's client, then each upsert, and a removal for an agent archived or deleted; stopped, the subscription is released, also one still being opened. */
+  /** Follows the open agents, background ones too, through the daemon's own stream of agent updates, the one the app follows: its snapshot at the start and after each reconnect of the plugin's client, then each upsert, and a removal for an agent archived or deleted; a list or a subscription after a reconnect the daemon refuses ends it, which the client has released, with one line in the log; stopped, the subscription is released, also one still being opened. */
   follow(
     listed: (agents: readonly LiveSeat[]) => void,
     updated: (id: string, agent: LiveSeat | null) => void,
+    lost: () => void,
   ): () => void {
     let stopped = false;
+    const end = (error: unknown) => {
+      if (stopped) return;
+      console.error(`seatwork: the agents' updates are not followed: ${String(error)}`);
+      lost();
+    };
     let release: (() => Promise<void>) | null = null;
     void this.paseo.agents
       .list({
@@ -329,10 +335,11 @@ export class PaseoHost implements Host {
             if (change.kind === "upsert") updated(change.agent.id, liveSeat(change.agent as Agent));
             else updated(change.agentId, null);
           },
+          error: end,
         });
         return undefined;
       })
-      .catch((error) => console.error(`seatwork: the agents' updates are not followed: ${String(error)}`));
+      .catch(end);
     return () => {
       stopped = true;
       void release?.().catch(() => undefined);

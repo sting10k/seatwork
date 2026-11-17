@@ -8,6 +8,7 @@ import { PASEO_HOME } from "../../server/paths";
 import { deliveryId } from "../../server/paseo/timeline";
 import { agentMessage } from "./history";
 import { deliveredRow, type StandInApp } from "./stand-in-app";
+import { until } from "./until";
 
 /** What every Host owes the room, one clause per promise of its contract, by method; each runs on a Host over a fresh stand-in app. */
 
@@ -687,20 +688,17 @@ function writeRecord(file: string, record: object, windows = false): void {
 /** The names a read gave, none where it could not. */
 const namesOf = (read: ReturnType<Host["savedServers"]>): string[] => ("names" in read ? read.names : []);
 
-/** Turns the event loop until `holds` does, at most a few hundred turns. */
-async function turnsUntil(holds: () => boolean): Promise<void> {
-  for (let turn = 0; turn < 500 && !holds(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-}
-
-/** What a follower of the stream heard: each list's agents by id, and each update as id and status, null for one gone. */
+/** What a follower of the stream heard: each list's agents by id, each update as id and status, null for one gone, and how often it was told the stream was lost. */
 function follower(stream: AgentStream) {
   const lists: string[][] = [];
   const updates: [string, string | null][] = [];
+  let lost = 0;
   const stop = stream.follow(
     (agents: readonly LiveSeat[]) => lists.push(agents.map((agent) => agent.id).sort()),
     (id, agent) => updates.push([id, agent?.status ?? null]),
+    () => (lost += 1),
   );
-  return { lists, updates, stop };
+  return { lists, updates, lost: () => lost, stop };
 }
 
 /** What the screens' stream of agents owes them, run on a Host over a fresh stand-in app modelled on the fork's client (`client/src/index.ts` `agents.list({ subscribe })`, `connection/owned.ts`). */
@@ -715,7 +713,7 @@ export const STREAM_CONTRACT: {
       app.put({ id: "hidden", status: "idle", provider: "codex-scribe", background: true });
       const heard = follower(stream);
       app.put({ id: "seen", status: "running" });
-      await turnsUntil(() => heard.lists.length > 0);
+      await until("the stream's first list", () => heard.lists.length > 0);
       app.put({ id: "seen", status: "error" });
       app.put({ id: "hidden", archivedAt: LATER });
       assert.deepEqual(heard.lists, [["hidden", "seen"]]);
@@ -726,8 +724,7 @@ export const STREAM_CONTRACT: {
       ]);
       assert.equal(app.streaming(), 1);
       heard.stop();
-      await turnsUntil(() => app.streaming() === 0);
-      assert.equal(app.streaming(), 0, "a stopped follower still holds its subscription");
+      await until("the subscription of a stopped follower released", () => app.streaming() === 0);
       app.put({ id: "seen", status: "idle" });
       assert.equal(heard.updates.length, 3, "a stopped follower still hears updates");
     },
@@ -738,8 +735,7 @@ export const STREAM_CONTRACT: {
       const heard = follower(stream);
       heard.stop();
       assert.equal(app.streaming(), 1, "the daemon had not opened the subscription when the follower stopped");
-      await turnsUntil(() => app.streaming() === 0);
-      assert.equal(app.streaming(), 0);
+      await until("the subscription released once it opened", () => app.streaming() === 0);
       assert.deepEqual(heard.lists, []);
     },
   },
@@ -748,11 +744,32 @@ export const STREAM_CONTRACT: {
     async run({ stream, app }) {
       app.put({ id: "seen", status: "idle", provider: "claude-lead" });
       const heard = follower(stream);
-      await turnsUntil(() => heard.lists.length > 0);
+      await until("the stream's first list", () => heard.lists.length > 0);
       app.put({ id: "later", status: "idle", provider: "claude-peer" });
       app.reconnect();
       assert.deepEqual(heard.lists, [["seen"], ["later", "seen"]]);
+      assert.equal(heard.lost(), 0);
       heard.stop();
+    },
+  },
+  {
+    says: "a re-subscription the daemon refuses after a reconnect, or a list it refuses, is told as the stream lost, once; never to a follower stopped before it",
+    async run({ stream, app }) {
+      app.put({ id: "seen", status: "idle", provider: "claude-lead" });
+      const heard = follower(stream);
+      await until("the stream's first list", () => heard.lists.length > 0);
+      app.reconnect(new Error("the daemon refused the subscription"));
+      await until("the stream told lost", () => heard.lost() > 0);
+      heard.stop();
+      assert.equal(app.streaming(), 0);
+      app.refuse.add("list");
+      const refused = follower(stream);
+      await until("a refused list told as the stream lost", () => refused.lost() > 0);
+      const stopped = follower(stream);
+      stopped.stop();
+      const after = follower(stream);
+      await until("a later refused list told", () => after.lost() > 0);
+      assert.deepEqual([heard.lost(), refused.lost(), stopped.lost()], [1, 1, 0]);
     },
   },
 ];

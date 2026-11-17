@@ -4,9 +4,10 @@ import { join } from "node:path";
 import type { PaseoApi } from "../../server/paseo/api";
 import { PASEO_HOME } from "../../server/paths";
 import { gitShell } from "../../server/programs";
+import { AgentStreams } from "./agent-streams";
 import { History, type HistoryRead } from "./history";
 
-/** A stand-in of the Seatwork fork of Paseo as a plugin's client sees it, on the SDK's own types, each agent kept as a file: it takes the forms the fork takes and refuses those it refuses, keeps a plugin's texts for an agent in a turn until `settle` ends it and then hands them on in one turn, records each text that reaches a turn in the agent's history as the daemon does, and starts by key as the app does; a call can hang or answer late. */
+/** A stand-in of the Seatwork fork of Paseo as a plugin's client sees it, on the SDK's own types, each agent kept as a file: it takes the forms the fork takes and refuses those it refuses, keeps a plugin's texts for an agent in a turn until `settle` ends it and then hands them on in one turn, records each text that reaches a turn in the agent's history as the daemon does, and starts by key as the app does; a call can hang, answer late or be refused. */
 
 type Api = PaseoApi;
 type Agents = Api["agents"];
@@ -25,21 +26,7 @@ const answerOf = <T>(part: Part<T>): T => part as T;
 /** An agent as the stand-in keeps it: any of the SDK's fields. */
 export type StandInAgent = Partial<Agent> & { id: string };
 
-/** An observer of a subscription to the agents' updates, as the fork's client calls it. */
-interface StreamObserver {
-  snapshot(page: object): void;
-  update(message: { type: string; payload: object }): void;
-}
-
-/** A subscription the plugin holds: whether it asked for background agents, its observers, the updates that came before any, and its snapshot after a reconnect. */
-interface Stream {
-  background: boolean;
-  observers: Set<StreamObserver>;
-  buffered: { type: string; payload: object }[];
-  reopen(): object;
-}
-
-/** A call of the SDK the stand-in can make hang or answer late. */
+/** A call of the SDK the stand-in can make hang, answer late or refuse. */
 export type Call =
   | "refresh"
   | "deliver"
@@ -149,6 +136,7 @@ export class DeliveryRefused extends Error {
 
 export class StandInApp {
   readonly hang = new Set<Call>();
+  readonly refuse = new Set<Call>();
   readonly late = new Map<Call, number[]>();
   /** Each prompt the app reloaded a seat on, in order. */
   readonly reloads: { agentId: string; systemPrompt: string }[] = [];
@@ -177,8 +165,7 @@ export class StandInApp {
   >();
   private pages = 0;
   private made = 0;
-  private reconnects = 0;
-  private readonly streams = new Set<Stream>();
+  private readonly streams = new AgentStreams();
 
   constructor(readonly dir: string) {
     mkdirSync(join(dir, "agents"), { recursive: true });
@@ -190,16 +177,12 @@ export class StandInApp {
     this.ids.add(agent.id);
     writeFileSync(this.fileOf(agent.id), JSON.stringify(now));
     // the daemon emits the agent's state at each change of it, and sends it on to each subscription
-    for (const stream of this.streams) {
-      const message = {
-        type: "agent_update",
-        payload: this.listed(now, stream.background)
-          ? { kind: "upsert", agent: { ...now } }
-          : { kind: "remove", agentId: now.id },
-      };
-      if (stream.observers.size > 0) for (const observer of stream.observers) observer.update(message);
-      else if (stream.buffered.length < 128) stream.buffered.push(message);
-    }
+    this.streams.send((background) => ({
+      type: "agent_update",
+      payload: this.listed(now, background)
+        ? { kind: "upsert", agent: { ...now } }
+        : { kind: "remove", agentId: now.id },
+    }));
     return this;
   }
 
@@ -281,9 +264,10 @@ export class StandInApp {
     return [...this.arrivals];
   }
 
-  /** The time a call takes: forever when it hangs, else the next of its late answers. */
+  /** The time a call takes: forever when it hangs, else the next of its late answers; a refused one fails with nothing done. */
   private async answer<T>(call: Call, effect: () => T): Promise<T> {
     if (this.hang.has(call)) return never();
+    if (this.refuse.has(call)) throw new Error(`the daemon refused ${call}`);
     const done = effect();
     const delay = this.late.get(call)?.shift();
     if (delay) await wait(delay);
@@ -434,41 +418,20 @@ export class StandInApp {
     });
   }
 
-  /** A subscription to the agents' updates as the fork's client holds one (`connection/owned.ts`): the first page as its snapshot to each observer as it is added, then the updates that came before it, at most 128, then each update the daemon sends; a reconnect sends a fresh snapshot; released, it is dropped. */
+  /** A subscription to the agents' updates over the first page, as the fork's client holds one; a reconnect lists the page anew. */
   private subscribed(options: Parameters<Agents["list"]>[0]): ListResult {
-    const page = this.pageOf(options);
-    const stream: Stream = {
-      background: options?.filter?.includeBackground === true,
-      observers: new Set(),
-      buffered: [],
-      reopen: () => ({ ...this.pageOf(options), subscriptionId: `agents-${(this.reconnects += 1)}` }),
-    };
-    this.streams.add(stream);
-    const subscription = {
-      subscriptionId: "agents",
-      ready: Promise.resolve({ ...page, subscriptionId: "agents" }),
-      subscribe: (observer: StreamObserver) => {
-        stream.observers.add(observer);
-        observer.snapshot({ ...page, subscriptionId: "agents" });
-        for (const message of stream.buffered.splice(0)) observer.update(message);
-        return () => void stream.observers.delete(observer);
-      },
-      release: async () => {
-        this.streams.delete(stream);
-        stream.observers.clear();
-      },
-    };
-    return { ...page, subscriptionId: "agents", subscription } as never;
+    const background = options?.filter?.includeBackground === true;
+    return this.streams.subscribe(this.pageOf(options), background, () => this.pageOf(options)) as never;
   }
 
-  /** The plugin's client reconnects: each subscription is opened anew, and its observers get a fresh snapshot. */
-  reconnect(): void {
-    for (const stream of this.streams) for (const observer of stream.observers) observer.snapshot(stream.reopen());
+  /** The plugin's client reconnects: each subscription is opened anew, and its observers get a fresh snapshot, or the daemon's refusal where `refusal` is given. */
+  reconnect(refusal?: Error): void {
+    this.streams.reconnect(refusal);
   }
 
   /** How many subscriptions to the agents' updates the plugin holds. */
   streaming(): number {
-    return this.streams.size;
+    return this.streams.count();
   }
 
   /** A start, kept by its key, checked as the SDK checks it: the same request again is the same agent, another request under the key is refused, and so is an agent id the app has; in a workspace the agent works in the workspace's folder, whatever folder it was given; one asked as background is one for good, in a workspace too. */

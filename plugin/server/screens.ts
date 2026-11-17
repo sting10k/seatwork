@@ -11,10 +11,11 @@ export type Changed = (shown: Shown, project?: string | null) => void;
 
 /** The daemon's own stream of its open agents, background ones too, as the app follows it. */
 export interface AgentStream {
-  /** Follows the open agents: `listed` with them at the stream's start and again after each reconnect, `updated` with one as it is now, or null once it left the list; the function returned stops it. */
+  /** Follows the open agents: `listed` with them at the stream's start and again after each reconnect, `updated` with one as it is now, or null once it left the list, `lost` once if the daemon refuses the stream, which then is not followed, never once stopped; the function returned stops it. */
   follow(
     listed: (agents: readonly LiveSeat[]) => void,
     updated: (id: string, agent: LiveSeat | null) => void,
+    lost: () => void,
   ): () => void;
 }
 
@@ -71,7 +72,7 @@ export class Screens {
     watcher.tell([...watcher.shows]);
   }
 
-  /** Follows the stream from the first screen that shows the seats; after a reconnect what changed while it was down is unknown, so the screens read afresh. */
+  /** Follows the stream from the first screen that shows the seats; after a reconnect what changed while it was down is unknown, so the screens read afresh, and so they do when the stream is lost, which the next screen that shows the seats follows again. */
   private follow(): void {
     if (this.unfollow) return;
     let started = false;
@@ -88,6 +89,11 @@ export class Screens {
         if (now === undefined) this.seats.delete(id);
         else this.seats.set(id, now);
         if (now !== was) this.changed("status");
+      },
+      () => {
+        this.unfollow = null;
+        this.seats.clear();
+        this.changed("status");
       },
     );
   }
