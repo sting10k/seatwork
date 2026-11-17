@@ -6,9 +6,12 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
 /** The room's marks to the app's open screens: one per screen however much changed within the bound, only to a screen that shows what changed, and nothing held once no screen is open or the plugin stopped. */
 
-const { seat, call, context, subscribe, served, restart, stop } = pluginRoom(["claude-supervisor", "claude-lead"], {
-  policy: decisionsOn,
-});
+const { seat, call, context, subscribe, served, restart, stop, turnEnds } = pluginRoom(
+  ["claude-supervisor", "claude-lead"],
+  {
+    policy: decisionsOn,
+  },
+);
 
 const MARK_MS = settings.markSeconds * 1000;
 
@@ -89,6 +92,77 @@ test("each open screen is told once of what it shows that changed, however many 
     for (const one of screens) one.release();
   }
   assert.equal(served(), 0);
+});
+
+test("each change an open screen shows reaches it as one mark within the bound, whatever brings it: a seat created, its turn started and ended, a permission asked and answered, its session closed, its archive; a decision withdrawn; a follow-up closed", async () => {
+  const folder = projectFolder("screens-each");
+  const sup = await seat("sup-each", "claude-supervisor", null, "[Supervisor] each", folder);
+  const room = subscribe("room.changes", { shows: ["status"] });
+  const ruled = subscribe("room.changes", { shows: ["decisions"], folder });
+  const listed = subscribe("room.changes", { shows: ["followups"], folder });
+  const screens = [room, ruled, listed];
+  try {
+    await settled(() => screens.every((one) => one.events.length > 0));
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      /** `change` alone, then the bound: the screen is told once. */
+      const marked = async (what: string, screen: (typeof screens)[number], change: () => Promise<unknown>) => {
+        const before = screen.events.length;
+        await change();
+        await settled();
+        mock.timers.tick(MARK_MS);
+        await settled(() => screen.events.length > before);
+        assert.equal(screen.events.length, before + 1, `${what} did not reach the open screen as one mark`);
+      };
+      let lead: TestSeat | null = null;
+      await marked("a seat the app created", room, async () => {
+        lead = await seat("lead-each", "claude-lead", sup.agent.id, "[Lead] each", folder);
+      });
+      const agent = lead!.agent;
+      await marked("a turn started", room, () =>
+        call("agent.turn.before", { agent, turnId: "t-each", turn: turnOf("t-each") }, context),
+      );
+      await marked("a permission asked", room, () => asks(lead!, "r-each"));
+      await marked("a permission answered", room, () => call("agent.permission.after", { agent }, context));
+      await marked("a turn ended", room, () => turnEnds(lead!, "Done."));
+      await marked("a session the app closed", room, () => call("agent.close.after", { agent }, context));
+      await marked("an archive", room, () => call("agent.archive.after", { agent }, context));
+
+      await call(
+        "agent.turn.before",
+        { agent: sup.agent, turnId: "t-rule-each", turn: turnOf("t-rule-each") },
+        context,
+      );
+      const rule = { kind: "rule", topic: "review each", statement: "Every change gets one review." };
+      await marked("a decision recorded", ruled, () => sup.call("seatwork_knowledge", { do: "decide", ...rule }));
+      await marked("a decision withdrawn", ruled, () =>
+        sup.call("seatwork_knowledge", {
+          do: "withdraw",
+          kind: "rule",
+          topic: rule.topic,
+          reason: "The owner dropped it.",
+        }),
+      );
+      const made = JSON.parse(
+        await sup.call("seatwork_followups", {
+          do: "create",
+          kind: "finding",
+          title: "Each",
+          text: "Each: all of it.",
+        }),
+      ) as { id: string };
+      await settled();
+      mock.timers.tick(MARK_MS);
+      await settled(() => listed.events.length > 2);
+      await marked("a follow-up closed", listed, () =>
+        sup.call("seatwork_followups", { do: "close", id: made.id, reason: "fixed in 4f2a91c, npm test passed" }),
+      );
+    } finally {
+      mock.timers.reset();
+    }
+  } finally {
+    for (const one of screens) one.release();
+  }
 });
 
 test("once the last screen leaves, and once the plugin stops, the room holds no timer for a screen and no change starts one", async () => {
