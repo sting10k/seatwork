@@ -59,6 +59,7 @@ export class Lifecycle {
   readonly host: PaseoHost;
   private room: Room | null = null;
   private projectRetry: ReturnType<typeof setTimeout> | null = null;
+  private startRetry: ReturnType<typeof setTimeout> | null = null;
   private unhook = () => {};
   private behind: { why: string; at: number } | null = null;
   private busy: Promise<unknown> = Promise.resolve();
@@ -290,6 +291,8 @@ export class Lifecycle {
   async close(): Promise<void> {
     clearInterval(this.fileSweep);
     await this.busy;
+    if (this.startRetry) clearTimeout(this.startRetry);
+    this.startRetry = null;
     await this.stop();
     await this.leaveIfRemoved();
   }
@@ -442,14 +445,14 @@ export class Lifecycle {
     return `the room's files were set up by ${from} of the plugin and this is ${this.version}${behind}`;
   }
 
-  /** Starts a room set up and not running, its files brought to this version first after an update, on its saved choices; a failed try is repeated when the room is asked for, not at each poll. */
+  /** Starts a room set up and not running, its files brought to this version first after an update, on its saved choices; a failed try is repeated by the room itself a minute later, and when the room is asked for, not at each question of the app. */
   private bringUp(paseo: PaseoApi, asked: boolean): Promise<void> {
     if (this.room || this.missing.length || !isSetUp(ROOM_HOME)) return Promise.resolve();
     if (!asked && this.behind && Date.now() - this.behind.at < RETRY_BEHIND_MS) return Promise.resolve();
     return this.oneAtATime(() => this.startOn(paseo));
   }
 
-  /** Starts a room set up and not running, on its files brought to this version first; one that cannot stays down and says why. */
+  /** Starts a room set up and not running, on its files brought to this version first; one that cannot stays down, says why, and is tried again in a minute. */
   private async startOn(paseo: PaseoApi): Promise<void> {
     if (this.room || !isSetUp(ROOM_HOME)) return;
     let from: string | undefined;
@@ -467,6 +470,11 @@ export class Lifecycle {
       if (this.behind?.why !== why)
         console.error(`seatwork: the room does not run on the files of ${from ?? "an earlier version"}: ${why}`);
       this.behind = { why, at: Date.now() };
+      // the room tries again on its own, so mail held for its seats moves with no app open
+      this.startRetry ??= setTimeout(() => {
+        this.startRetry = null;
+        void this.bringUp(this.server.paseo, true);
+      }, RETRY_BEHIND_MS);
     }
   }
 

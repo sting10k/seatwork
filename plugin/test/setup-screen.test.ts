@@ -545,6 +545,29 @@ test("an update the room cannot finish keeps new seats out and says why; it is t
   assert.equal(stamp(), VERSION);
 });
 
+test("an update the room could not finish at its start is tried again by the room itself each minute: with no app open and no seat created, it comes up once Paseo takes it", async () => {
+  // the timeouts are the test's: the plugin's own work is waited for on a clock they do not stop
+  const settled = async (done: () => boolean) => {
+    for (const end = performance.now() + 5_000; !done() && performance.now() < end;)
+      await new Promise((resolve) => setImmediate(resolve));
+  };
+  daemon.refuses = "the daemon is busy";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await updated();
+    await settled(() => daemon.patches.length > 0);
+    assert.equal(stamp(), "0.1.0");
+    daemon.refuses = "";
+    mock.timers.tick(60_000);
+    await settled(() => names().includes("agent.turn.after"));
+    assert.ok(names().includes("agent.turn.after"), "the room did not come up by itself");
+    assert.equal(stamp(), VERSION);
+  } finally {
+    daemon.refuses = "";
+    mock.timers.reset();
+  }
+});
+
 test("while Paseo still lists the folder of the version before, the room is not brought up from it", async () => {
   const older = join(ROOM_HOME, "..", "the-checkout-before");
   for (const [file, text] of [
