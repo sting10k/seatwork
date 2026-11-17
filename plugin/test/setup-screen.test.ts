@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -568,6 +569,41 @@ test("a plugin stopped while its room could not come up leaves no try behind: Pa
     mock.timers.tick(60_000);
     await settled(() => daemon.patches.length > tried);
     assert.equal(daemon.patches.length, tried, "the stopped plugin tried its room again");
+    assert.equal(stamp(), "0.1.0");
+  } finally {
+    daemon.refuses = "";
+    mock.timers.reset();
+    await restart();
+    await until(() => stamp() === VERSION);
+  }
+});
+
+test("a try of the room's own that finds nothing changed since the last writes nothing, to the room home or to Paseo's config, and still asks Paseo again", async () => {
+  const settled = async (done: () => boolean = () => false) => {
+    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  /** Each entry under the room home as written: its inode and the time of its last change. */
+  const written = (dir = ROOM_HOME): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(dir, { withFileTypes: true, recursive: true }).map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        const { ino, mtimeMs, ctimeMs } = statSync(path);
+        return [path.slice(dir.length + 1), `${ino} ${mtimeMs} ${ctimeMs}`];
+      }),
+    );
+  daemon.refuses = "the daemon is busy";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await updated();
+    await settled(() => daemon.patches.length > 0);
+    const [home, config, tried] = [written(), structuredClone(daemon.config), daemon.patches.length];
+    mock.timers.tick(60_000);
+    await settled(() => daemon.patches.length > tried);
+    assert.ok(daemon.patches.length > tried, "the room did not ask Paseo again");
+    const now = written();
+    const changed = Object.keys({ ...home, ...now }).filter((path) => home[path] !== now[path]);
+    assert.deepEqual(changed, [], "a try that found nothing changed wrote the room home again");
+    assert.deepEqual(daemon.config, config);
     assert.equal(stamp(), "0.1.0");
   } finally {
     daemon.refuses = "";
