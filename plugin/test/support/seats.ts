@@ -410,7 +410,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     holding.delete(who.agent.id);
   };
 
-  /** The seat is stopped, as the fork reports a person's Stop and a seat's cancel alike: a running turn ends canceled, and a held seat is let go at once, its finish stopped. */
+  /** The seat is stopped, as the fork reports a person's Stop and a seat's cancel alike: a running turn ends canceled with its result, as any turn the fork owns, and a held seat is let go at once, its finish stopped. */
   const stops = async (who: { agent: { id: string } }) => {
     const turn = turns.get(who.agent.id);
     if (turn) {
@@ -421,7 +421,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
           turnId: turn.id,
           outcome: { kind: "canceled", reason: "stopped by the user" },
           turn: { ...turn, endedAt: new Date().toISOString() },
-          result: null,
+          result: resultOf(who, [], turn.id),
         },
         context,
       );
@@ -429,7 +429,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     if (turn || holding.has(who.agent.id)) await finish(who, { kind: "stopped" });
   };
 
-  /** The app cuts the seat's running turn, as the fork does when its runtime closes under it, the daemon restarts, or a reload takes it: the turn ends canceled with its typed cause and no result, and a reload, a Stop to the fork, finishes the seat stopped; a seat in no turn hears nothing. */
+  /** The app cuts the seat's running turn, as the fork does when its runtime closes under it, the daemon restarts, or a reload takes it: the turn ends canceled with its typed cause, with its result but for a restart's, which the fork holds none of, and a reload, a Stop to the fork, finishes the seat stopped; a seat in no turn hears nothing. */
   const cutTurn = async (who: { agent: { id: string } }, cause: string) => {
     const turn = turns.get(who.agent.id);
     if (!turn) return;
@@ -440,7 +440,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         turnId: turn.id,
         outcome: { kind: "canceled", reason: cause, cause },
         turn: { ...turn, endedAt: new Date().toISOString() },
-        result: null,
+        result: cause === "daemon_restarted" ? null : resultOf(who, [], turn.id),
       },
       context,
     );

@@ -235,6 +235,16 @@ test("a seat stopped counts on its run's card under its role and not as the owne
       ["peer", 1],
     ],
   );
+  assert.deepEqual(
+    cardsOf(lead.agent.id)[0]
+      .seats.map((one) => [one.role, one.turns])
+      .sort(),
+    [
+      ["lead", 1],
+      ["peer", 1],
+    ],
+    "a stopped turn was not kept as a turn its seat ran",
+  );
 
   await endTurn(lead, [person("Use the other parser."), { type: "assistant_message", text: "Switched." }]);
   assert.deepEqual(owners(), [["lead", "owner:prompt", 1]]);
