@@ -145,6 +145,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const plugins = new Map<string, string>();
   const background = new Set<string>();
   const holding = new Set<string>();
+  const died = new Set<string>();
   /** Each seat's opening as Paseo keeps it to open the seat again, and where its new tools go; the seats a plugin start left on a stopped instance's tools. */
   const openings = new Map<string, { request: Record<string, unknown>; attach(tools: AgentTool[]): void }>();
   const stale = new Set<string>();
@@ -204,7 +205,12 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     looks.set(id, { title, labels: {} });
     agents[id] = {
       refresh: async () => {},
-      current: () => ({ status: busy(id) ? "running" : "idle", provider, cwd, ...looks.get(id) }),
+      current: () => ({
+        status: busy(id) ? "running" : died.has(id) ? "error" : "idle",
+        provider,
+        cwd,
+        ...looks.get(id),
+      }),
       deliver: async (text: string, options: { when?: string; messageId?: string }) => {
         const messageId = options.messageId ?? randomUUID();
         const ids = answered.get(id) ?? new Map<string, "queued" | "dispatched">();
@@ -363,6 +369,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   /** The seat leaves running, as the fork reports it once and touches it, then the texts kept for it, the first of which Paseo opens a seat a plugin start left stale for. */
   const finish = async (who: { agent: { id: string } }, outcome: object) => {
     holding.delete(who.agent.id);
+    if ((outcome as { kind: string }).kind !== "error") died.delete(who.agent.id);
     touched.set(who.agent.id, new Date().toISOString());
     await call("agent.finish.after", { agent: who.agent, outcome }, context);
     if (stale.has(who.agent.id)) await reopen(who.agent.id);
@@ -373,6 +380,28 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const inBackground = (who: { agent: { id: string } }, running = true) => {
     if (running) background.add(who.agent.id);
     else background.delete(who.agent.id);
+  };
+
+  /** The seat's Claude process dies with no turn of it running, as the fork reports it (claude/agent.ts handleRuntimeExit, plugins/lifecycle/turns.ts end, agent-manager.ts onStreamTurnFailed and checkAndSetAttention): a failed turn no live turn owns, with no turn before it, no id of the provider's, no result and the exit code as its code, the seat in error after it; one its background work held finishes in error, one at rest hears no finish. */
+  const dies = async (who: { agent: { id: string } }, exitCode = 1) => {
+    const message = `Claude stopped unexpectedly (exit code ${exitCode}). Any background shells, monitors or other work it had running were terminated with it.`;
+    const held = holding.has(who.agent.id);
+    background.delete(who.agent.id);
+    holding.delete(who.agent.id);
+    died.add(who.agent.id);
+    const endedAt = new Date().toISOString();
+    await call(
+      "agent.turn.after",
+      {
+        agent: who.agent,
+        turnId: null,
+        outcome: { kind: "failed", error: { message, code: String(exitCode) } },
+        turn: { id: `${randomUUID()}@${endedAt}`, startedAt: endedAt, endedAt },
+        result: null,
+      },
+      context,
+    );
+    if (held) await finish(who, { kind: "error", error: { message } });
   };
 
   /** The daemon restarts under a seat its background work held: the work and the hold die with it, and no finish is reported, as the fork keeps neither across a restart. */
@@ -569,6 +598,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     restarted,
     inBackground,
     holdLost,
+    dies,
     stops,
   };
 }

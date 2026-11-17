@@ -113,7 +113,7 @@ async function stepsOf(host: PaseoHost, agentId: string, result: TurnResult): Pr
   return earlier && eventsOf([...earlier, ...result.items], false, plugins);
 }
 
-/** A seat's turn ended, told to the room with its last words, never the prompt that opened it: a turn the app cut is mended, and the steps are read where the result left some out. */
+/** A seat's turn ended, told to the room with its last words, never the prompt that opened it: a turn the app cut is mended, one it holds nothing of never began, and the steps are read where the result left some out. */
 async function turnEnded(room: Room, host: PaseoHost, event: PluginHookEvents["agent.turn.after"]): Promise<void> {
   const outcome = outcomeOf(event.outcome);
   if (outcome.kind === "canceled" && outcome.cut) return room.turnCut(event.agent.id, outcome.cut);
@@ -128,6 +128,7 @@ async function turnEnded(room: Room, host: PaseoHost, event: PluginHookEvents["a
       events: events ?? eventsOf(event.result?.items ?? [], false, otherPlugins(event.result?.prompts ?? [])),
     },
     event.turn.startedAt,
+    event.result !== null,
   );
 }
 

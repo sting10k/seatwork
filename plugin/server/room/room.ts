@@ -123,7 +123,7 @@ export interface Room {
   callTool: ToolCall;
   created(seat: SeatEvent): Promise<void>;
   turnStarted(seat: SeatEvent, turn: { id: string; startedAt: string }): void;
-  turnEnded(end: TurnEnd, startedAt: string): Promise<void>;
+  turnEnded(end: TurnEnd, startedAt: string, begun: boolean): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
   turnCut(agentId: string, cut: TurnCut): Promise<void>;
   archived(seat: SeatEvent): Promise<void>;
@@ -1090,8 +1090,10 @@ export function startRoom(input: {
       room.gate.turnStarted(seat.id);
       safety.turnStarted(seat.id);
     },
-    async turnEnded(end, startedAt) {
+    /** A turn of a seat ended; one that never began, on a seat that owes no finish, as when its process died at rest, is kept toward none, as no finish follows it. */
+    async turnEnded(end, startedAt, begun) {
       running.ended(end.seat.id);
+      if (!begun && !finishes.atWork(end.seat.id)) return;
       await turnEnded(room, end, startedAt);
     },
     /** A seat finished: mail the app kept for it is let go, before any wait, as the turn it starts may follow at once; one that waits for its changed prompt is reloaded before that mail can start another, and its turns since the last finish are reported once. */
