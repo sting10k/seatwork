@@ -39,12 +39,14 @@ const BY_CODE: Record<string, FailureKind> = {
   authentication_failed: "fatal",
   oauth_org_not_allowed: "fatal",
   account_on_hold: "fatal",
+  verification_required: "fatal",
   billing_error: "fatal",
   invalid_request: "fatal",
   model_not_found: "fatal",
   overloaded: "service",
   server_error: "service",
   max_output_tokens: "service",
+  cloud_credential_error: "fatal",
 };
 const UNITS: Record<string, number> = { s: 1, m: 60, h: 3600 };
 const MISS_WAIT_MS = 60_000;

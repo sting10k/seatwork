@@ -231,6 +231,12 @@ const BY_KIND = [
   ],
   ["PDF too large (max 100 pages). Try a smaller file.", "invalid_request", "refusal"],
   ["Auto mode is unavailable for your plan", "invalid_request", "refusal"],
+  ["API Error: organization verification required", "verification_required", "refusal"],
+  [
+    "API Error: Could not load AWS credentials \u00b7 The security token included in the request is expired. Check or refresh your AWS credentials and try again.",
+    "cloud_credential_error",
+    "refusal",
+  ],
   ["API Error: The model has reached its context window limit.", "max_output_tokens", "fault"],
 ] as const;
 
