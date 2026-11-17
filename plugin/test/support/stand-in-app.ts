@@ -25,6 +25,20 @@ const answerOf = <T>(part: Part<T>): T => part as T;
 /** An agent as the stand-in keeps it: any of the SDK's fields. */
 export type StandInAgent = Partial<Agent> & { id: string };
 
+/** An observer of a subscription to the agents' updates, as the fork's client calls it. */
+interface StreamObserver {
+  snapshot(page: object): void;
+  update(message: { type: string; payload: object }): void;
+}
+
+/** A subscription the plugin holds: whether it asked for background agents, its observers, the updates that came before any, and its snapshot after a reconnect. */
+interface Stream {
+  background: boolean;
+  observers: Set<StreamObserver>;
+  buffered: { type: string; payload: object }[];
+  reopen(): object;
+}
+
 /** A call of the SDK the stand-in can make hang or answer late. */
 export type Call =
   | "refresh"
@@ -163,6 +177,8 @@ export class StandInApp {
   >();
   private pages = 0;
   private made = 0;
+  private reconnects = 0;
+  private readonly streams = new Set<Stream>();
 
   constructor(readonly dir: string) {
     mkdirSync(join(dir, "agents"), { recursive: true });
@@ -173,6 +189,17 @@ export class StandInApp {
     const now = { ...this.agent(agent.id), ...agent };
     this.ids.add(agent.id);
     writeFileSync(this.fileOf(agent.id), JSON.stringify(now));
+    // the daemon emits the agent's state at each change of it, and sends it on to each subscription
+    for (const stream of this.streams) {
+      const message = {
+        type: "agent_update",
+        payload: this.listed(now, stream.background)
+          ? { kind: "upsert", agent: { ...now } }
+          : { kind: "remove", agentId: now.id },
+      };
+      if (stream.observers.size > 0) for (const observer of stream.observers) observer.update(message);
+      else if (stream.buffered.length < 128) stream.buffered.push(message);
+    }
     return this;
   }
 
@@ -366,7 +393,7 @@ export class StandInApp {
     this.put({ id: agentId, status: "running" });
   }
 
-  /** The open agents a page at a time, as `agents.list` gives them, a background agent and those of a background workspace only when asked, as the fork answers a client that declares it knows background agents; an endless list never says it is done. */
+  /** The open agents a page at a time, as `agents.list` gives them, a background agent and those of a background workspace only when asked, as the fork answers a client that declares it knows background agents; an endless list never says it is done; with `subscribe`, the first page and the daemon's stream of updates over it. */
   private list(options?: Parameters<Agents["list"]>[0]): Promise<ListResult> {
     return this.answer("list", () => {
       const limit = options?.page?.limit ?? PAGE_MOST;
@@ -379,21 +406,69 @@ export class StandInApp {
           pageInfo: { hasMore: true, nextCursor: `page-${this.pages}`, prevCursor: null },
         });
       }
-      const shown = (agent: StandInAgent) =>
-        options?.filter?.includeBackground === true ||
-        (!agent.background && !(agent.workspaceId && this.workspaces.get(agent.workspaceId)?.background));
-      const open = [...this.ids].map((id) => this.agent(id)!).filter((agent) => !agent.archivedAt && shown(agent));
-      const from = Number(options?.page?.cursor ?? 0);
-      const next = from + limit;
-      return answerOf<ListResult>({
-        entries: open.slice(from, next).map((agent) => ({ agent: { ...agent } })) as ListResult["entries"],
-        pageInfo: {
-          hasMore: next < open.length,
-          nextCursor: next < open.length ? String(next) : null,
-          prevCursor: from > 0 ? String(from) : null,
-        },
-      });
+      return options?.subscribe ? this.subscribed(options) : this.pageOf(options);
     });
+  }
+
+  /** Whether the list shows an agent: not archived, and a background one, or one of a background workspace, only when asked. */
+  private listed(agent: StandInAgent, background: boolean): boolean {
+    return (
+      !agent.archivedAt &&
+      (background || (!agent.background && !(agent.workspaceId && this.workspaces.get(agent.workspaceId)?.background)))
+    );
+  }
+
+  private pageOf(options?: Parameters<Agents["list"]>[0]): ListResult {
+    const limit = options?.page?.limit ?? PAGE_MOST;
+    const background = options?.filter?.includeBackground === true;
+    const open = [...this.ids].map((id) => this.agent(id)!).filter((agent) => this.listed(agent, background));
+    const from = Number(options?.page?.cursor ?? 0);
+    const next = from + limit;
+    return answerOf<ListResult>({
+      entries: open.slice(from, next).map((agent) => ({ agent: { ...agent } })) as ListResult["entries"],
+      pageInfo: {
+        hasMore: next < open.length,
+        nextCursor: next < open.length ? String(next) : null,
+        prevCursor: from > 0 ? String(from) : null,
+      },
+    });
+  }
+
+  /** A subscription to the agents' updates as the fork's client holds one (`connection/owned.ts`): the first page as its snapshot to each observer as it is added, then the updates that came before it, at most 128, then each update the daemon sends; a reconnect sends a fresh snapshot; released, it is dropped. */
+  private subscribed(options: Parameters<Agents["list"]>[0]): ListResult {
+    const page = this.pageOf(options);
+    const stream: Stream = {
+      background: options?.filter?.includeBackground === true,
+      observers: new Set(),
+      buffered: [],
+      reopen: () => ({ ...this.pageOf(options), subscriptionId: `agents-${(this.reconnects += 1)}` }),
+    };
+    this.streams.add(stream);
+    const subscription = {
+      subscriptionId: "agents",
+      ready: Promise.resolve({ ...page, subscriptionId: "agents" }),
+      subscribe: (observer: StreamObserver) => {
+        stream.observers.add(observer);
+        observer.snapshot({ ...page, subscriptionId: "agents" });
+        for (const message of stream.buffered.splice(0)) observer.update(message);
+        return () => void stream.observers.delete(observer);
+      },
+      release: async () => {
+        this.streams.delete(stream);
+        stream.observers.clear();
+      },
+    };
+    return { ...page, subscriptionId: "agents", subscription } as never;
+  }
+
+  /** The plugin's client reconnects: each subscription is opened anew, and its observers get a fresh snapshot. */
+  reconnect(): void {
+    for (const stream of this.streams) for (const observer of stream.observers) observer.snapshot(stream.reopen());
+  }
+
+  /** How many subscriptions to the agents' updates the plugin holds. */
+  streaming(): number {
+    return this.streams.size;
   }
 
   /** A start, kept by its key, checked as the SDK checks it: the same request again is the same agent, another request under the key is refused, and so is an agent id the app has; in a workspace the agent works in the workspace's folder, whatever folder it was given; one asked as background is one for good, in a workspace too. */

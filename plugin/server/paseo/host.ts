@@ -305,6 +305,40 @@ export class PaseoHost implements Host {
     return "gone";
   }
 
+  /** Follows the open agents, background ones too, through the daemon's own stream of agent updates, the one the app follows: its snapshot at the start and after each reconnect of the plugin's client, then each upsert, and a removal for an agent archived or deleted; stopped, the subscription is released, also one still being opened. */
+  follow(
+    listed: (agents: readonly LiveSeat[]) => void,
+    updated: (id: string, agent: LiveSeat | null) => void,
+  ): () => void {
+    let stopped = false;
+    let release: (() => Promise<void>) | null = null;
+    void this.paseo.agents
+      .list({
+        filter: { includeArchived: false, includeBackground: true },
+        page: { limit: LIST_PAGE_SIZE },
+        subscribe: {},
+      })
+      .then(({ subscription }) => {
+        release = () => subscription.release();
+        if (stopped) return release();
+        subscription.subscribe({
+          snapshot: (page) => listed(page.entries.map((entry) => liveSeat((entry as { agent: Agent }).agent))),
+          update: (message) => {
+            if (message.type !== "agent_update") return;
+            const change = message.payload;
+            if (change.kind === "upsert") updated(change.agent.id, liveSeat(change.agent as Agent));
+            else updated(change.agentId, null);
+          },
+        });
+        return undefined;
+      })
+      .catch((error) => console.error(`seatwork: the agents' updates are not followed: ${String(error)}`));
+    return () => {
+      stopped = true;
+      void release?.().catch(() => undefined);
+    };
+  }
+
   async live(): Promise<Map<string, LiveSeat>> {
     return within(this.limits.readSeconds, "the list of open seats", () => this.listOpen(this.paseo));
   }

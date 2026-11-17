@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { PaseoHost } from "./server/paseo/host";
 import { Lifecycle } from "./server/paseo/lifecycle";
 import { projectRootOf } from "./server/orchestration/registry";
 import { Screens } from "./server/screens";
@@ -18,7 +19,7 @@ const VERSION = "2.11.0";
 /** Seatwork on Paseo: the setup screen first; the room once it is set up, hooked to Paseo's events only while it runs; a seat's create and its sessions' openings are hooked from the start, so a session Paseo opens again after a reload gets the room's tools. */
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(roomSettings);
-  const screens = new Screens(projectRootOf);
+  const screens = new Screens(projectRootOf, new PaseoHost(server.paseo));
   const life = new Lifecycle(server, VERSION, screens.changed);
   const offCreate = server.addHook("agent.create.before", ({ request }, { paseo }) => life.seatCreated(paseo, request));
   const offOpen = server.addHook("agent.open.before", ({ request }, { paseo }) => life.sessionOpened(paseo, request));

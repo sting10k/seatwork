@@ -16,13 +16,14 @@ import { afterEach, mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { agentCreate, FORK_SEAMS, fakeServer } from "./support/server";
 import contribute from "../index.server";
+import settings from "../shared/settings.json";
 import { PASEO_HOME } from "../server/paths";
 import { SafetyStore } from "../server/safety/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
 
-const { call, names, restart, stop, client } = pluginRoom(null, {
+const { call, names, restart, stop, client, subscribe } = pluginRoom(null, {
   before: () => {
     // this machine keeps the room's mail server off the port the policy names
     writeFileSync(join(ROOM_HOME, "setup.json"), JSON.stringify({ mailPort: 0 }));
@@ -194,6 +195,7 @@ const paseo = {
 };
 Object.assign(client, paseo);
 const context = { paseo: client };
+const MARK_MS = settings.markSeconds * 1000;
 const init = (choices: object = {}) =>
   call("rpc setup.init", { models: {}, chime: true, ...choices }, context) as Promise<{
     seats: string[];
@@ -516,10 +518,9 @@ test("an update the room cannot finish keeps new seats out and says why; it is t
 });
 
 test("an update the room could not finish at its start is tried again by the room itself each minute: with no app open and no seat created, it comes up once Paseo takes it", async () => {
-  // the timeouts are the test's: the plugin's own work is waited for on a clock they do not stop
+  // the timeouts are the test's: the plugin's own work runs in this process, so it is waited for in turns of the event loop
   const settled = async (done: () => boolean) => {
-    for (const end = performance.now() + 5_000; !done() && performance.now() < end;)
-      await new Promise((resolve) => setImmediate(resolve));
+    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
   };
   daemon.refuses = "the daemon is busy";
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -527,11 +528,22 @@ test("an update the room could not finish at its start is tried again by the roo
     await updated();
     await settled(() => daemon.patches.length > 0);
     assert.equal(stamp(), "0.1.0");
-    daemon.refuses = "";
-    mock.timers.tick(60_000);
-    await settled(() => names().includes("agent.turn.after"));
-    assert.ok(names().includes("agent.turn.after"), "the room did not come up by itself");
-    assert.equal(stamp(), VERSION);
+    // a screen open while the room is down is told when it comes up: a start with no stop before it
+    const pills = subscribe("room.changes", { shows: ["waiting"] });
+    try {
+      await settled(() => pills.events.length > 0);
+      const told = pills.events.length;
+      daemon.refuses = "";
+      mock.timers.tick(60_000);
+      await settled(() => names().includes("agent.turn.after"));
+      assert.ok(names().includes("agent.turn.after"), "the room did not come up by itself");
+      assert.equal(stamp(), VERSION);
+      mock.timers.tick(MARK_MS);
+      await settled(() => pills.events.length > told);
+      assert.equal(pills.events.length, told + 1, "the room's start did not reach the open screen as one mark");
+    } finally {
+      pills.release();
+    }
   } finally {
     daemon.refuses = "";
     mock.timers.reset();
@@ -539,10 +551,9 @@ test("an update the room could not finish at its start is tried again by the roo
 });
 
 test("a plugin stopped while its room could not come up leaves no try behind: Paseo taking the update a minute later starts no room", async () => {
-  // the timeouts are the test's: the plugin's own work is waited for on a clock they do not stop
+  // the timeouts are the test's: the plugin's own work runs in this process, so it is waited for in turns of the event loop
   const settled = async (done: () => boolean) => {
-    for (const end = performance.now() + 5_000; !done() && performance.now() < end;)
-      await new Promise((resolve) => setImmediate(resolve));
+    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
   };
   daemon.refuses = "the daemon is busy";
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -866,6 +877,27 @@ test("what the owner changed by hand to what the room sets now stays theirs at R
   );
   daemon.config.enableTerminalAgentHooks = false;
   daemon.config.providers.claude = { enabled: true };
+});
+
+test("a screen open as the room is removed is told once that all it shows changed, with no seat or mail moving", async () => {
+  await init();
+  await state();
+  const pills = subscribe("room.changes", { shows: ["waiting"] });
+  const turned = async (done: () => boolean) => {
+    for (let turn = 0; turn < 50 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await turned(() => pills.events.length > 0);
+  const told = pills.events.length;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await call("rpc setup.remove", {}, context);
+    mock.timers.tick(MARK_MS);
+    await turned(() => pills.events.length > told);
+    assert.equal(pills.events.length, told + 1, "the room's stop did not reach the open screen as one mark");
+  } finally {
+    mock.timers.reset();
+    pills.release();
+  }
 });
 
 test("Paseo tools an agent of the owner's holds as the room set them, listed in another order or twice, are the room's: an update sets this version's and Remove gives them back", async () => {

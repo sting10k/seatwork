@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import limits from "../../shared/host.json";
 import { dirname, join } from "node:path";
-import { HandRefused, type Host } from "../../server/host";
+import { HandRefused, type Host, type LiveSeat } from "../../server/host";
+import type { AgentStream } from "../../server/screens";
 import { PASEO_HOME } from "../../server/paths";
 import { deliveryId } from "../../server/paseo/timeline";
 import { agentMessage } from "./history";
@@ -685,3 +686,73 @@ function writeRecord(file: string, record: object, windows = false): void {
 
 /** The names a read gave, none where it could not. */
 const namesOf = (read: ReturnType<Host["savedServers"]>): string[] => ("names" in read ? read.names : []);
+
+/** Turns the event loop until `holds` does, at most a few hundred turns. */
+async function turnsUntil(holds: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 500 && !holds(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** What a follower of the stream heard: each list's agents by id, and each update as id and status, null for one gone. */
+function follower(stream: AgentStream) {
+  const lists: string[][] = [];
+  const updates: [string, string | null][] = [];
+  const stop = stream.follow(
+    (agents: readonly LiveSeat[]) => lists.push(agents.map((agent) => agent.id).sort()),
+    (id, agent) => updates.push([id, agent?.status ?? null]),
+  );
+  return { lists, updates, stop };
+}
+
+/** What the screens' stream of agents owes them, run on a Host over a fresh stand-in app modelled on the fork's client (`client/src/index.ts` `agents.list({ subscribe })`, `connection/owned.ts`). */
+export const STREAM_CONTRACT: {
+  says: string;
+  run(subject: { stream: AgentStream; app: StandInApp }): Promise<void>;
+}[] = [
+  {
+    says: "the open agents at its start, background ones among them, then each agent the app changes as it is now, a change made before the daemon answered too, and one archived as gone; stopped, it holds no subscription",
+    async run({ stream, app }) {
+      app.put({ id: "seen", status: "idle", provider: "claude-lead" });
+      app.put({ id: "hidden", status: "idle", provider: "codex-scribe", background: true });
+      const heard = follower(stream);
+      app.put({ id: "seen", status: "running" });
+      await turnsUntil(() => heard.lists.length > 0);
+      app.put({ id: "seen", status: "error" });
+      app.put({ id: "hidden", archivedAt: LATER });
+      assert.deepEqual(heard.lists, [["hidden", "seen"]]);
+      assert.deepEqual(heard.updates, [
+        ["seen", "running"],
+        ["seen", "error"],
+        ["hidden", null],
+      ]);
+      assert.equal(app.streaming(), 1);
+      heard.stop();
+      await turnsUntil(() => app.streaming() === 0);
+      assert.equal(app.streaming(), 0, "a stopped follower still holds its subscription");
+      app.put({ id: "seen", status: "idle" });
+      assert.equal(heard.updates.length, 3, "a stopped follower still hears updates");
+    },
+  },
+  {
+    says: "stopped before the daemon answered, the subscription is released once it opens",
+    async run({ stream, app }) {
+      const heard = follower(stream);
+      heard.stop();
+      assert.equal(app.streaming(), 1, "the daemon had not opened the subscription when the follower stopped");
+      await turnsUntil(() => app.streaming() === 0);
+      assert.equal(app.streaming(), 0);
+      assert.deepEqual(heard.lists, []);
+    },
+  },
+  {
+    says: "after the plugin's client reconnects, the open agents again",
+    async run({ stream, app }) {
+      app.put({ id: "seen", status: "idle", provider: "claude-lead" });
+      const heard = follower(stream);
+      await turnsUntil(() => heard.lists.length > 0);
+      app.put({ id: "later", status: "idle", provider: "claude-peer" });
+      app.reconnect();
+      assert.deepEqual(heard.lists, [["seen"], ["later", "seen"]]);
+      heard.stop();
+    },
+  },
+];

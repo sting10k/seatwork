@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readJson, writeJson } from "../persisted";
 import { basename } from "node:path";
 import type { LiveSeat } from "../host";
@@ -178,39 +177,7 @@ interface StatusSeat {
 }
 
 /** A seat's state as the Room screen shows it. */
-const shownStatus = (agent: LiveSeat) => (agent.waiting ? "waiting" : agent.status);
-
-/** What the Room screen shows of the open seats as the room last listed them, kept as a digest: a reading by the room's pass that differs from the last marks the screen (`changed`), and the screen's own reading is taken with no mark. */
-export class SeatsSeen {
-  private last: string | null = null;
-
-  constructor(
-    private readonly engine: MailEngine,
-    private readonly changed: () => void,
-  ) {}
-
-  /** The room's pass listed the open seats: marks the screen when what it shows of them differs from the last reading. */
-  listed(live: ReadonlyMap<string, LiveSeat>): void {
-    const now = this.digest(live);
-    if (this.last !== null && now !== this.last) this.changed();
-    this.last = now;
-  }
-
-  /** The screen read the open seats itself: nothing to mark. */
-  read(live: ReadonlyMap<string, LiveSeat>): void {
-    this.last = this.digest(live);
-  }
-
-  private digest(live: ReadonlyMap<string, LiveSeat>): string {
-    const shown = [...live]
-      .flatMap(([id, agent]) => {
-        const record = this.engine.seat(id);
-        return record ? [[id, shownStatus(agent), record.title]] : [];
-      })
-      .sort(([a], [b]) => String(a).localeCompare(String(b)));
-    return createHash("sha256").update(JSON.stringify(shown)).digest("hex").slice(0, 32);
-  }
-}
+export const shownStatus = (agent: LiveSeat) => (agent.waiting ? "waiting" : agent.status);
 
 /** A group's seats as a tree, its top seats first, whoever opened it. */
 function treeOf(members: readonly SeatRecord[], live: ReadonlyMap<string, LiveSeat>, engine: MailEngine) {

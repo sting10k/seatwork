@@ -56,7 +56,7 @@ import { roomStats } from "../stats";
 import { Operations, OperationsRefused, writePolicyKey } from "../operations/index";
 import { addSkill, listSkills, removeSkill, SkillRefused, type SkillSource } from "../orchestration/local-skills";
 import { timed, Vitals } from "../operations/vitals";
-import { OwedList, roomStatus, SeatsSeen } from "./status";
+import { OwedList, roomStatus } from "./status";
 import { folderDecisions, folderFollowups, personClose, seatShown } from "./owner";
 import type { Changed } from "../screens";
 import { Knowledge } from "../knowledge/index";
@@ -359,13 +359,8 @@ async function findRunning(room: RoomContext): Promise<void> {
   }
 }
 
-/** The room's timers: the minute's sweep and the collector, and the reloads of changed prompts, looked at once a start, at its first minute; the open seats its own seat's keeping lists go to `seen`. */
-function startTimers(
-  room: RoomContext,
-  gc: Collector,
-  reloads: PromptReloads,
-  seen: SeatsSeen,
-): { stop(): void; keeping: Keeping } {
+/** The room's timers: the minute's sweep and the collector, and the reloads of changed prompts, looked at once a start, at its first minute. */
+function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): { stop(): void; keeping: Keeping } {
   const { engine, policy, log } = room;
   // a rotation left half-done by a stop of the plugin is said once, not repeated
   for (const [seat, asked] of room.rotations.interrupted) {
@@ -391,7 +386,6 @@ function startTimers(
         fit: fitAt,
         folder: roomProjectDir(),
         log,
-        listed: (live) => seen.listed(live),
       },
       room.operators,
       operator,
@@ -990,8 +984,7 @@ export function startRoom(input: {
     { what: "worktree folders the app had left on disk", went: "are removed", expire: () => finishWorktrees(room) },
   ]);
   const served = serve(room, safety, knowledge);
-  const seen = new SeatsSeen(engine, () => input.changed("status"));
-  const timers = startTimers(room, gc, reloads, seen);
+  const timers = startTimers(room, gc, reloads);
   const ownedNow = followOwned(policy);
   const pending = new Set<Promise<unknown>>();
   /** Work an event of the app or a seat's tool call started, kept until it ends so the room's stop waits for it. */
@@ -1164,11 +1157,7 @@ export function startRoom(input: {
     decisions: (folder, ended) => folderDecisions(room, folder, ended),
     followups: (folder, closed) => folderFollowups(room, folder, closed),
     closeFollowup: (folder, id, reason) => personClose(room, folder, id, reason),
-    status: async () => {
-      const live = await host.live();
-      seen.read(live);
-      return roomStatus(live, engine, room.owed);
-    },
+    status: async () => roomStatus(await host.live(), engine, room.owed),
     clean: () => gc.run(),
     async stop() {
       stopping = true;

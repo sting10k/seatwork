@@ -6,7 +6,7 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
 /** The room's marks to the app's open screens: one per screen however much changed within the bound, only to a screen that shows what changed, and nothing held once no screen is open or the plugin stopped. */
 
-const { seat, call, context, subscribe, served, restart, stop, turnEnds } = pluginRoom(
+const { seat, call, context, subscribe, served, restart, stop, turnEnds, agents, shows } = pluginRoom(
   ["claude-supervisor", "claude-lead"],
   {
     policy: decisionsOn,
@@ -15,10 +15,9 @@ const { seat, call, context, subscribe, served, restart, stop, turnEnds } = plug
 
 const MARK_MS = settings.markSeconds * 1000;
 
-/** Turns the event loop until `done` holds or a few seconds pass, on a clock the mocked timeouts do not stop. */
-const settled = async (done: () => boolean = () => false, ms = 200) => {
-  for (const end = performance.now() + ms; !done() && performance.now() < end;)
-    await new Promise((resolve) => setImmediate(resolve));
+/** Turns the event loop until `done` holds, at most `turns` times: what a step set going runs in this process, so it needs turns, not time. */
+const settled = async (done: () => boolean = () => false, turns = 50) => {
+  for (let turn = 0; turn < turns && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
 /** A seat stops on a permission, which mails the seat above it: what the room screen shows changes. */
@@ -125,7 +124,13 @@ test("each change an open screen shows reaches it as one mark within the bound, 
       await marked("a permission asked", room, () => asks(lead!, "r-each"));
       await marked("a permission answered", room, () => call("agent.permission.after", { agent }, context));
       await marked("a turn ended", room, () => turnEnds(lead!, "Done."));
-      await marked("a session the app closed", room, () => call("agent.close.after", { agent }, context));
+      // the daemon emits the closed agent's state, which its stream of agent updates brings
+      await marked("a session the app closed", room, async () => {
+        const handle = agents[agent.id] as { current: () => Record<string, unknown> };
+        const before = handle.current;
+        handle.current = () => ({ ...before(), status: "closed" });
+        shows(agent.id);
+      });
       await marked("an archive", room, () => call("agent.archive.after", { agent }, context));
 
       await call(
@@ -157,6 +162,63 @@ test("each change an open screen shows reaches it as one mark within the bound, 
       await marked("a follow-up closed", listed, () =>
         sup.call("seatwork_followups", { do: "close", id: made.id, reason: "fixed in 4f2a91c, npm test passed" }),
       );
+    } finally {
+      mock.timers.reset();
+    }
+  } finally {
+    for (const one of screens) one.release();
+  }
+});
+
+test("what the room's clean-up drops reaches an open screen that shows it as one mark: a held mail withdrawn unread, a closed decision and a closed follow-up past their days", async () => {
+  const folder = projectFolder("screens-clean");
+  const sup = await seat("sup-clean", "claude-supervisor", null, "[Supervisor] clean", folder);
+  const lead = await seat("lead-clean", "claude-lead", sup.agent.id, "[Lead] clean", folder);
+  await sup.mail({ to: lead.agent.id, signal: "NOTED", subject: "noted", body: "Noted." });
+  await call("agent.turn.before", { agent: sup.agent, turnId: "t-clean", turn: turnOf("t-clean") }, context);
+  const rule = { kind: "rule", topic: "clean each", statement: "Every change is cleaned." };
+  await sup.call("seatwork_knowledge", { do: "decide", ...rule });
+  await sup.call("seatwork_knowledge", { do: "withdraw", kind: "rule", topic: rule.topic, reason: "Dropped." });
+  const made = JSON.parse(
+    await sup.call("seatwork_followups", { do: "create", kind: "finding", title: "Clean", text: "Clean: all." }),
+  ) as { id: string };
+  await sup.call("seatwork_followups", { do: "close", id: made.id, reason: "fixed in 4f2a91c, npm test passed" });
+  const held = async () =>
+    (
+      (await call("rpc room.status", {}, context)) as {
+        projects: { seats: { agentId: string; held: number }[] }[];
+      }
+    ).projects
+      .flatMap((project) => project.seats)
+      .find((one) => one.agentId === lead.agent.id)?.held;
+  assert.equal(await held(), 1, "the NOTED is not held for the Lead");
+
+  const room = subscribe("room.changes", { shows: ["status"] });
+  const ruled = subscribe("room.changes", { shows: ["decisions"], folder });
+  const listed = subscribe("room.changes", { shows: ["followups"], folder });
+  const screens = [room, ruled, listed];
+  try {
+    await settled(() => screens.every((one) => one.events.length > 0));
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    try {
+      /** The clock moves on by `days` and the room cleans up: `screen` is told once, the others not at all. */
+      const dropped = async (what: string, screen: (typeof screens)[number], days: number) => {
+        const before = screens.map((one) => one.events.length);
+        mock.timers.setTime(Date.now() + days * 86_400_000);
+        await call("rpc room.clean", {}, context);
+        await settled();
+        mock.timers.tick(MARK_MS);
+        await settled(() => screen.events.length > before[screens.indexOf(screen)]);
+        assert.deepEqual(
+          screens.map((one, at) => one.events.length - before[at]),
+          screens.map((one) => (one === screen ? 1 : 0)),
+          `${what} did not reach the open screen that shows it, alone, as one mark`,
+        );
+      };
+      await dropped("a held mail withdrawn unread", room, 3);
+      assert.equal(await held(), 0);
+      await dropped("a closed follow-up past its days", listed, 30);
+      await dropped("a closed decision past its days", ruled, 30);
     } finally {
       mock.timers.reset();
     }

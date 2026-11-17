@@ -16,10 +16,9 @@ const { agents, call, context, restart, seat, startsSeats, turnEnds } = pluginRo
   },
 );
 
-/** Turns the event loop until `until` holds or `ms` pass on a clock the mocked Date does not stop. */
-const settle = async (until: () => boolean, ms = 5_000) => {
-  for (const end = performance.now() + ms; !until() && performance.now() < end;)
-    await new Promise((resolve) => setImmediate(resolve));
+/** Turns the event loop until `until` holds, at most `turns` times: the room's work runs in this process, so it needs turns, not time. */
+const settle = async (until: () => boolean, turns = 2_000) => {
+  for (let turn = 0; turn < turns && !until(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
 const narrates = (one: SeatStart) => one.request.config.provider.startsWith("codex-scribe/");

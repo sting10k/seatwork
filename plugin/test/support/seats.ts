@@ -74,6 +74,12 @@ export function turnOf(providerTurnId: string) {
   return { id: `${providerTurnId}@${startedAt}`, startedAt };
 }
 
+/** An observer of a subscription to the agents' updates, as the fork's client calls it. */
+interface StreamObserver {
+  snapshot(page: object): void;
+  update(message: { type: string; payload: object }): void;
+}
+
 /** The seats of a room served through a stand-in Paseo: the app's handles of them, the context the hooks are given, and the verbs a test needs; a handle's reload, as the fork's, never cuts a turn under way, a pending permission included, and its refusal carries its code. As the fork's S6, a seat whose turn ends with work still running in the background stays running, its idle texts kept, until a turn ends with none or a person stops it; then it finishes once. */
 export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeServer>, "call" | "client" | "turns">) {
   const agents: Record<string, object> = {};
@@ -86,14 +92,48 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   /** When the daemon last touched each seat, as it does at a turn's start and end and at each event a running turn streams: a tool call, a message or a thought. */
   const touched = new Map<string, string>();
   /** What the daemon lists of the stand-in agents: every one not archived, touched last at its turn's start or later, and at its finish. */
-  const listed = async () => ({
+  const page = () => ({
     entries: Object.entries(agents).flatMap(([id, handle]) => {
       const now = (handle as { current?: () => { archivedAt?: string } | null }).current?.();
       const updatedAt = [touched.get(id) ?? "", turns.get(id)?.startedAt ?? ""].sort().at(-1);
       return now && !now.archivedAt ? [{ agent: { id, updatedAt, ...now } }] : [];
     }),
   });
+  /** The observers of each subscription to the agents' updates the plugin's client holds, as the fork's client keeps them (`connection/owned.ts`). */
+  const streams = new Set<Set<StreamObserver>>();
+  /** The list, and with `subscribe` the daemon's stream of agent updates over it: its snapshot to each observer as it is added and again at a reconnect, then the updates the daemon emits, until it is released. */
+  const listed = async (options?: { subscribe?: object }) => {
+    if (!options?.subscribe) return page();
+    const observers = new Set<StreamObserver>();
+    streams.add(observers);
+    const subscription = {
+      subscribe: (observer: StreamObserver) => {
+        observers.add(observer);
+        observer.snapshot({ ...page(), subscriptionId: "agents" });
+        return () => observers.delete(observer);
+      },
+      release: async () => {
+        streams.delete(observers);
+        observers.clear();
+      },
+    };
+    return { ...page(), subscriptionId: "agents", subscription };
+  };
   client.agents = { ...client.agents, ref: (id: string) => agents[id], list: listed };
+  /** The daemon emits an agent's state, as it does at each change of it (`agent-manager.ts` `emitState`, sent on by `agent-updates-service.ts`): each subscription gets it as listed now, or its removal once it is archived or gone. */
+  const shows = (id: string) => {
+    const entry = page().entries.find((one) => one.agent.id === id);
+    const payload = entry ? { kind: "upsert", agent: entry.agent } : { kind: "remove", agentId: id };
+    for (const observers of streams)
+      for (const observer of observers) observer.update({ type: "agent_update", payload });
+  };
+  /** The plugin's client reconnects: each subscription is opened anew and its observers get a fresh snapshot. */
+  const reconnect = () => {
+    for (const observers of streams)
+      for (const observer of observers) observer.snapshot({ ...page(), subscriptionId: "agents-again" });
+  };
+  /** How many subscriptions to the agents' updates the plugin holds. */
+  const streaming = () => streams.size;
   client.projects ??= { list: async () => ({ projects: [] }) };
   const context = { paseo: client };
   /** What the app shows of each seat: its title and labels, as the room's updates leave them. */
@@ -510,6 +550,9 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
 
   return {
     agents,
+    shows,
+    reconnect,
+    streaming,
     context,
     history,
     seat,

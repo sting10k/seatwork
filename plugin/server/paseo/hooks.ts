@@ -184,10 +184,6 @@ export function connect(
       await room.archived(seatOf(event.agent));
       seatsChanged(event.agent);
     }),
-    // a seat's session the app closed shows as closed: nothing of the room's changes with it
-    server.addHook("agent.close.after", async (event) => {
-      if (parseSeat(event.agent.provider)) changed("status");
-    }),
     server.addHook("agent.permission.before", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
       await room.permissionAsked(seatOf(event.agent), event.request);
