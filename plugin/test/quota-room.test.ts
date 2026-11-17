@@ -233,9 +233,9 @@ const BY_KIND = [
   ["Auto mode is unavailable for your plan", "invalid_request", "refusal"],
   ["API Error: organization verification required", "verification_required", "refusal"],
   [
-    "API Error: Could not load AWS credentials \u00b7 The security token included in the request is expired. Check or refresh your AWS credentials and try again.",
+    "API Error: Could not load Google Cloud credentials \u00b7 Could not load the default credentials. Browse to https://cloud.google.com/docs/authentication/getting-started for more information. Check or refresh your Google Cloud credentials and try again.",
     "cloud_credential_error",
-    "refusal",
+    "fault",
   ],
   ["API Error: The model has reached its context window limit.", "max_output_tokens", "fault"],
 ] as const;

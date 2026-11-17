@@ -46,7 +46,7 @@ const BY_CODE: Record<string, FailureKind> = {
   overloaded: "service",
   server_error: "service",
   max_output_tokens: "service",
-  cloud_credential_error: "fatal",
+  cloud_credential_error: "service",
 };
 const UNITS: Record<string, number> = { s: 1, m: 60, h: 3600 };
 const MISS_WAIT_MS = 60_000;
