@@ -362,6 +362,36 @@ test("on a Paseo without a seam the room calls, the set-up room does not start: 
   }
 });
 
+test("the fork on 0.15.4, which advertises S1 to S9, is refused in words that name S10; one that advertises S1 to S8 and S10 runs the room", async () => {
+  const output = { log: console.log, error: console.error };
+  console.log = console.error = () => {};
+  const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
+  const fork = (seams: string[]) => {
+    const paseo = fakeServer(seams);
+    return { paseo, dispose: contribute(paseo.server) };
+  };
+  const forkCheck = async (paseo: ReturnType<typeof fakeServer>) =>
+    ((await paseo.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>).checks.find(
+      (check) => check.id === "paseo-fork",
+    );
+  const old = fork(["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"]);
+  try {
+    await assert.rejects(old.paseo.call("agent.create.before", peer, context), /This Paseo lacks S10\b/);
+    assert.match((await forkCheck(old.paseo))?.detail ?? "", /lacks S10\b/);
+    assert.equal((await forkCheck(old.paseo))?.ok, false);
+  } finally {
+    await old.dispose();
+  }
+  const fresh = fork(["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S10"]);
+  try {
+    await fresh.paseo.call("agent.create.before", peer, context);
+    assert.equal(await forkCheck(fresh.paseo), undefined, "the screen names a seam this fork has");
+  } finally {
+    await fresh.dispose();
+    Object.assign(console, output);
+  }
+});
+
 test("the screen names the room's seats and profiles Paseo lacks, as an uninstall cut off midway left them, and Apply puts them back", async () => {
   delete daemon.config.providers["claude-hq"];
   daemon.config.agentProfiles = daemon.config.agentProfiles.filter((p) => p.id !== "agent_profile_seatwork_hq");
