@@ -28,21 +28,22 @@ const minutes = async (count: number, until: () => boolean = () => false) => {
 const waiting = async () =>
   ((await call("rpc room.waiting", {}, context)) as { waiting: { agentId: string; what: string }[] }).waiting;
 
-/** What each harness ends a turn with when its plan's limit is spent, as the fork hands it over: a failed turn whose error is the harness's own words. */
+/** What each harness ends a turn with when its plan's limit is spent, as the fork hands it over: a failed turn whose error is the harness's own words, and Claude's kind of error as its code. */
 const LIMITS = [
-  ["claude-peer", "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)"],
+  ["claude-peer", "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit"],
   [
     "codex-peer",
     "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:59 PM.",
+    undefined,
   ],
 ] as const;
 
-for (const [provider, limit] of LIMITS)
+for (const [provider, limit, code] of LIMITS)
   test(`a ${provider} seat out of quota takes no mail until a turn of it works: the room knocks alone every few minutes, the person sees it wait, and the mail follows the first turn that works`, async () => {
     const lead = await seat(`lead-quota-${provider}`, "claude-lead", null, "[Lead] stream");
     const peer = await seat(`peer-quota-${provider}`, provider, lead.agent.id, "[Peer] store");
 
-    await fails(peer, limit);
+    await fails(peer, limit, code);
     assert.match(
       (await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "",
       /^out of quota; the room tries it again at \d\d:\d\d, the service names \d\d:\d\d$/,
@@ -61,7 +62,7 @@ for (const [provider, limit] of LIMITS)
     assert.equal(peer.inbox.length, 1);
     assert.match(peer.inbox[0], /^Your last turn stopped because the model service was out of quota/);
     assert.doesNotMatch(peer.inbox[0], /Seconds/);
-    await fails(peer, limit);
+    await fails(peer, limit, code);
     assert.equal(peer.inbox.length, 1);
 
     // the person restored the quota by hand: the next knock works, and the mail follows that turn
@@ -80,7 +81,7 @@ for (const [provider, limit] of LIMITS)
 test("a seat out of quota reads no mail for now at a tool call in the room's knock: it takes it as any mail once a turn of it works", async () => {
   const lead = await seat("lead-quota-now", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-quota-now", "claude-peer", lead.agent.id, "[Peer] store");
-  await fails(peer, LIMITS[0][1]);
+  await fails(peer, LIMITS[0][1], LIMITS[0][2]);
   const sent = JSON.parse(
     await lead.mail({ to: peer.agent.id, now: true, subject: "port", body: "Use port 9876.", needs: "nothing" }),
   );
@@ -94,65 +95,23 @@ test("a seat out of quota reads no mail for now at a tool call in the room's kno
   assert.match(peer.inbox[1], /Use port 9876\./);
 });
 
-/** Every failed turn the room's kept records hold, in its harness's words (a model's name made up), and how the room must read it: a quota with the time it names (UTC hour and minute) or none, a refusal, a passing fault. */
-const SEEN = [
-  ["claude-peer", "You've reached your Fable limit. Switch to another model to continue.", "quota", null],
-  ["claude-peer", "You've hit your 5-hour limit · resets 5:10pm (Asia/Ho_Chi_Minh)", "quota", [10, 10]],
-  ["claude-peer", "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "quota", [15, 10]],
-  ["claude-peer", "API Error: Connection lost mid-response. The response above may be incomplete.", "fault", null],
-  [
-    "claude-peer",
-    "Claude stopped unexpectedly (exit code 1). Any background shells, monitors or other work it had running were terminated with it.",
-    "fault",
-    null,
-  ],
-  [
-    "codex-peer",
-    `{"error":{"code":"model_not_found","message":"The 'gpt-made-up' model is not supported when using Codex with a ChatGPT account."}}`,
-    "refusal",
-    null,
-  ],
-] as const;
-
-for (const [index, [provider, words, kind, lifts]] of SEEN.entries())
-  test(`a failed turn the records hold is read by its words alone: ${provider} "${words.slice(0, 48)}…" is a ${kind}`, async () => {
-    const lead = await seat(`lead-seen-${index}`, "claude-lead", null, "[Lead] stream");
-    const peer = await seat(`peer-seen-${index}`, provider, lead.agent.id, "[Peer] store");
-    const now = new Date();
-    const named = lifts
-      ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), lifts[0], lifts[1]))
-      : null;
-    await fails(peer, words);
-    const what = (await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "";
-    await minutes(10, () => peer.inbox.length > 0 || lead.inbox.length > 0);
-    if (kind === "quota") {
-      assert.match(what, /^out of quota; the room tries it again at \d\d:\d\d/);
-      if (named) assert.match(what, new RegExp(`, the service names ${named.toTimeString().slice(0, 5)}$`));
-      else assert.doesNotMatch(what, /the service names/);
-      assert.match(peer.inbox[0] ?? "", /^Your last turn stopped because the model service was out of quota/);
-      assert.deepEqual(lead.inbox, [], "the seat above was told of a quota the room waits out");
-    } else if (kind === "fault") {
-      assert.equal(what, "", "a passing fault was shown as a quota");
-      assert.match(peer.inbox[0] ?? "", /^Your last turn stopped on an error of the model service/);
-      assert.deepEqual(lead.inbox, [], "the seat above was told of a fault the room mends");
-    } else {
-      assert.deepEqual(peer.inbox, [], "a refused seat was resumed into the same refusal");
-      assert.equal(lead.inbox.length, 1);
-      assert.match(lead.inbox[0], /subject="FAILED: [^"]*model_not_found[^"]*"/);
-    }
-  });
-
-test("a Claude seat whose model Claude Code says may not exist or be open to it is given up at once, by those words", async () => {
-  const lead = await seat("lead-model-room", "claude-lead", null, "[Lead] stream");
-  const peer = await seat("peer-model-room", "claude-peer", lead.agent.id, "[Peer] store");
-  await fails(
-    peer,
-    "There's an issue with the selected model (claude-astra). It may not exist or you may not have access to it. Run /model to pick a different model.",
-  );
+test("a Claude seat's failed turn is read by the kind of error Claude Code names, its words only for when a quota lifts: a model it may not use is given up at once", async () => {
+  const lead = await seat("lead-code-room", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-code-room", "claude-peer", lead.agent.id, "[Peer] store");
+  const words =
+    "There's an issue with the selected model (claude-astra). It may not exist or you may not have access to it. Run /model to pick a different model.";
+  await fails(peer, words, "model_not_found");
   await minutes(10, () => peer.inbox.length > 0);
   assert.deepEqual(peer.inbox, [], "a seat whose model is refused was resumed into the same refusal");
   assert.equal(lead.inbox.length, 1);
   assert.match(lead.inbox[0], /FAILED: There's an issue with the selected model/);
+});
+
+test("a Claude seat's failed turn whose kind Claude Code leaves unknown is read by its words: a quota they name is waited out, not resumed as a passing fault", async () => {
+  const lead = await seat("lead-unknown-room", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-unknown-room", "claude-peer", lead.agent.id, "[Peer] store");
+  await fails(peer, LIMITS[0][1], "unknown");
+  assert.match((await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "", /^out of quota/);
 });
 
 test("a turn cut off when its seat's session closed is resumed, in words the seat can follow", async () => {
@@ -211,3 +170,64 @@ test("a seat whose turn streams nothing for silentMinutes is named to the seat a
     [],
   );
 });
+
+/** Claude Code's texts whose words read otherwise than the kind it names with them, one of each group it sends (read from its binary): by the kind, a quota is waited out, a refusal given up at once to the seat above, and a passing fault, the context limit among them, resumed. */
+const BY_KIND = [
+  ["You're out of usage credits · resets 5:10pm (Asia/Ho_Chi_Minh)", "rate_limit", "quota"],
+  ["Your org is out of usage · contact your admin", "rate_limit", "quota"],
+  ["Opus is experiencing high load, please use /model to switch to Sonnet", "rate_limit", "quota"],
+  ["Opus is currently unavailable.", "rate_limit", "quota"],
+  ["API Error: Usage credits required for 1M context · run /usage-credits to turn them on", "rate_limit", "quota"],
+  ["Fable 5 requires usage credits.", "rate_limit", "quota"],
+  ["Your seat type doesn't include usage credits", "rate_limit", "quota"],
+  ["API Error: Request rejected (429) · this may be a temporary capacity issue.", "rate_limit", "quota"],
+  [
+    "The model claude-astra-5 is not available on your firstParty deployment. Try switching to claude-astra-4, or ask your admin to enable this model.",
+    "model_not_found",
+    "refusal",
+  ],
+  ["Login expired · Please run /login", "authentication_failed", "refusal"],
+  [
+    "Your organization has disabled Claude subscription access for Claude Code · contact your admin",
+    "oauth_org_not_allowed",
+    "refusal",
+  ],
+  [
+    "Claude Opus is not available with the Claude Pro plan. Run /logout and /login with another account.",
+    "invalid_request",
+    "refusal",
+  ],
+  [
+    "API Error: 400 due to tool use concurrency issues. Run /rewind to recover the conversation.",
+    "invalid_request",
+    "refusal",
+  ],
+  ["PDF too large (max 100 pages). Try a smaller file.", "invalid_request", "refusal"],
+  ["Auto mode is unavailable for your plan", "invalid_request", "refusal"],
+  ["API Error: The model has reached its context window limit.", "max_output_tokens", "fault"],
+] as const;
+
+for (const [index, [words, kind, reading]] of BY_KIND.entries())
+  test(`a Claude seat's failed turn of kind ${kind} is read as a ${reading}, whatever its words: "${words.slice(0, 40)}…"`, async () => {
+    const lead = await seat(`lead-kind-${index}`, "claude-lead", null, "[Lead] stream");
+    const peer = await seat(`peer-kind-${index}`, "claude-peer", lead.agent.id, "[Peer] store");
+    await fails(peer, words, kind);
+    const what = (await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "";
+    await minutes(1, () => peer.inbox.length > 0 || lead.inbox.length > 0);
+    if (reading === "quota") {
+      assert.match(what, /^out of quota/, "a quota by its kind was not waited out");
+      assert.deepEqual(
+        [peer.inbox, lead.inbox],
+        [[], []],
+        "a quota by its kind was resumed into the limit or told above",
+      );
+    } else if (reading === "refusal") {
+      assert.deepEqual(peer.inbox, [], "a refusal by its kind was resumed");
+      assert.equal(lead.inbox.length, 1, "a refusal by its kind did not reach the seat above at once");
+      assert.match(lead.inbox[0], /FAILED: /);
+    } else {
+      assert.equal(peer.inbox.length, 1, "a passing fault by its kind was not resumed");
+      assert.match(peer.inbox[0], /^Your last turn stopped on an error of the model service/);
+      assert.deepEqual(lead.inbox, [], "a passing fault by its kind was told above");
+    }
+  });

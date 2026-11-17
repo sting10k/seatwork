@@ -471,7 +471,11 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
       finish.kind === "stopped"
         ? { kind: "canceled" }
         : finish.kind === "error"
-          ? { kind: "failed", error: finish.error || (failed?.error ?? "") }
+          ? {
+              kind: "failed",
+              error: finish.error || (failed?.error ?? ""),
+              ...(failed?.code ? { code: failed.code } : {}),
+            }
           : run.outcome,
     text: run.text,
     events: run.events,
@@ -684,7 +688,7 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
     room.recovery.forget(id);
     return null;
   }
-  const failure = room.recovery.failed(id, outcome.error, Date.now());
+  const failure = room.recovery.failed(id, outcome.error, Date.now(), outcome.code);
   if ("retry" in failure) room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
   // a quota is the person's to know of: the app lists the seat waiting, once for each time it ran out
   if ("retry" in failure && failure.retry.kind === "limited")

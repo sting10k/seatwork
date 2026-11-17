@@ -33,7 +33,19 @@ type Outcome = { retry: Retry } | { gaveUpAfter: number; kind: FailureKind | "cu
 const LIMITED =
   /rate[\s._-]?limit|too many requests|quota exceeded|insufficient_quota|usage limit|plan limit|limit (?:reached|will reset)|(?:hit|reached) your [^·.\n]{0,40}\blimit\b|RESOURCE_EXHAUSTED|throttl|requests? per min|(?:status|error|code|http)\D{0,12}429\b/i;
 const FATAL =
-  /unauthori[sz]ed|(?:status|error|code|http)\D{0,12}40[13]\b|invalid (?:api )?key|not logged in|log ?in again|authenticat|credit balance|billing|prompt is too long|context (?:length|window)|too many tokens|model_not_found|model\b.{0,60}\b(?:not found|does not exist|is not supported)|issue with the selected model \([^)\n]{1,100}\)\. It may not exist or you may not have access to it/i;
+  /unauthori[sz]ed|(?:status|error|code|http)\D{0,12}40[13]\b|invalid (?:api )?key|not logged in|log ?in again|authenticat|credit balance|billing|prompt is too long|context (?:length|window)|too many tokens|model_not_found|model\b.{0,60}\b(?:not found|does not exist|is not supported)/i;
+const BY_CODE: Record<string, FailureKind> = {
+  rate_limit: "limited",
+  authentication_failed: "fatal",
+  oauth_org_not_allowed: "fatal",
+  account_on_hold: "fatal",
+  billing_error: "fatal",
+  invalid_request: "fatal",
+  model_not_found: "fatal",
+  overloaded: "service",
+  server_error: "service",
+  max_output_tokens: "service",
+};
 const UNITS: Record<string, number> = { s: 1, m: 60, h: 3600 };
 const MISS_WAIT_MS = 60_000;
 const MISS_WAIT_MAX_MS = 30 * 60_000;
@@ -100,9 +112,11 @@ function liftsAt(message: string, now: number): number | undefined {
   }
 }
 
-/** What a failure is, by its harness's words: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault. */
-function classify(message: string, now: number): { kind: FailureKind; liftsAt?: number } {
-  const kind = LIMITED.test(message) ? "limited" : FATAL.test(message) ? "fatal" : "service";
+/** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; told by the kind of error its harness names (Claude Code's) where it is one the room knows, else by the message's words. */
+function classify(message: string, now: number, code?: string): { kind: FailureKind; liftsAt?: number } {
+  const kind =
+    (code ? BY_CODE[code] : undefined) ??
+    (LIMITED.test(message) ? "limited" : FATAL.test(message) ? "fatal" : "service");
   return kind === "limited" ? { kind, liftsAt: liftsAt(message, now) } : { kind };
 }
 
@@ -128,10 +142,10 @@ export class Recovery {
       this.seats.set(agentId, state);
   }
 
-  /** A turn failed with `message`, its harness's words: the retry the room plans, or after how many tries it gives the seat up. */
-  failed(agentId: string, message: string, now: number): Outcome {
+  /** A turn failed with `message` and, where its harness names one, the kind of error `code`: the retry the room plans, or after how many tries it gives the seat up. */
+  failed(agentId: string, message: string, now: number, code?: string): Outcome {
     const state = this.seats.get(agentId) ?? { attempts: 0 };
-    const { kind, liftsAt: lifts } = classify(message, now);
+    const { kind, liftsAt: lifts } = classify(message, now, code);
     const of = this.policy.delaysSeconds.length;
     let at: number | null = null;
     state.resuming = false;
