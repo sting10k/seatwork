@@ -142,6 +142,19 @@ for (const [index, [provider, words, kind, lifts]] of SEEN.entries())
     }
   });
 
+test("a Claude seat whose model Claude Code says may not exist or be open to it is given up at once, by those words", async () => {
+  const lead = await seat("lead-model-room", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-model-room", "claude-peer", lead.agent.id, "[Peer] store");
+  await fails(
+    peer,
+    "There's an issue with the selected model (claude-astra). It may not exist or you may not have access to it. Run /model to pick a different model.",
+  );
+  await minutes(10, () => peer.inbox.length > 0);
+  assert.deepEqual(peer.inbox, [], "a seat whose model is refused was resumed into the same refusal");
+  assert.equal(lead.inbox.length, 1);
+  assert.match(lead.inbox[0], /FAILED: There's an issue with the selected model/);
+});
+
 test("a turn cut off when its seat's session closed is resumed, in words the seat can follow", async () => {
   const lead = await seat("lead-cut-room", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-cut-room", "claude-peer", lead.agent.id, "[Peer] store");

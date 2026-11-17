@@ -33,7 +33,7 @@ type Outcome = { retry: Retry } | { gaveUpAfter: number; kind: FailureKind | "cu
 const LIMITED =
   /rate[\s._-]?limit|too many requests|quota exceeded|insufficient_quota|usage limit|plan limit|limit (?:reached|will reset)|(?:hit|reached) your [^·.\n]{0,40}\blimit\b|RESOURCE_EXHAUSTED|throttl|requests? per min|(?:status|error|code|http)\D{0,12}429\b/i;
 const FATAL =
-  /unauthori[sz]ed|(?:status|error|code|http)\D{0,12}40[13]\b|invalid (?:api )?key|not logged in|log ?in again|authenticat|credit balance|billing|prompt is too long|context (?:length|window)|too many tokens|model_not_found|model\b.{0,60}\b(?:not found|does not exist|is not supported)/i;
+  /unauthori[sz]ed|(?:status|error|code|http)\D{0,12}40[13]\b|invalid (?:api )?key|not logged in|log ?in again|authenticat|credit balance|billing|prompt is too long|context (?:length|window)|too many tokens|model_not_found|model\b.{0,60}\b(?:not found|does not exist|is not supported)|issue with the selected model \([^)\n]{1,100}\)\. It may not exist or you may not have access to it/i;
 const UNITS: Record<string, number> = { s: 1, m: 60, h: 3600 };
 const MISS_WAIT_MS = 60_000;
 const MISS_WAIT_MAX_MS = 30 * 60_000;
