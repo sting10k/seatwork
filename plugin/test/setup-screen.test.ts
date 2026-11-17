@@ -325,6 +325,32 @@ test("Init sets the room up and starts it without a reload; Apply restarts it on
   const screen = await state();
   assert.deepEqual(screen.applied?.models, { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } });
   assert.ok(screen.applied?.seats.includes("pi-lead"));
+  // the room's own table, by which it fits its seats, takes the choice too, though no other file of the room changed
+  const table = JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8"));
+  assert.deepEqual(
+    [table.seats.lead.provider, table.seats.lead.thinking],
+    ["pi-lead/m", "high"],
+    "the room's table kept the Lead of before",
+  );
+});
+
+test("the room's policy, its rights opened or made read-only by hand, is its owner's alone again at the next Apply", async () => {
+  // the choices the room has, applied again: nothing but the rights differs
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  await init(same);
+  const file = join(ROOM_HOME, "policy.json");
+  // Windows keeps only whether a file is read-only
+  const ownerOnly = () =>
+    process.platform === "win32" ? (statSync(file).mode & 0o200) !== 0 : (statSync(file).mode & 0o777) === 0o600;
+  try {
+    for (const opened of [0o644, 0o444]) {
+      chmodSync(file, opened);
+      await init(same);
+      assert.ok(ownerOnly(), `the policy was left at ${opened.toString(8)}`);
+    }
+  } finally {
+    chmodSync(file, 0o600);
+  }
 });
 
 test("a seat Paseo holds without its home, as one added before the room laid homes first, gets its home when the plugin starts again, and Paseo reads it again", async () => {
