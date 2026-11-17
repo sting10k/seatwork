@@ -231,3 +231,16 @@ for (const [index, [words, kind, reading]] of BY_KIND.entries())
       assert.deepEqual(lead.inbox, [], "a passing fault by its kind was told above");
     }
   });
+
+test("a failed turn's code that is no kind the room knows, as upstream's own (the digits of a code in the words, a JSON-RPC number) or a word no harness names, reads by the words as an absent one does", async () => {
+  for (const [index, code] of ["1", "-32603", "unknown", "constructor", "__proto__", "toString"].entries()) {
+    const lead = await seat(`lead-foreign-${index}`, "claude-lead", null, "[Lead] stream");
+    const peer = await seat(`peer-foreign-${index}`, "claude-peer", lead.agent.id, "[Peer] store");
+    await fails(peer, LIMITS[0][1], code);
+    assert.match(
+      (await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "",
+      /^out of quota; the room tries it again at \d\d:\d\d, the service names \d\d:\d\d$/,
+      `a quota in words with the code ${code} was not read by its words`,
+    );
+  }
+});

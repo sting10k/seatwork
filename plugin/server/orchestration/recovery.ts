@@ -112,10 +112,10 @@ function liftsAt(message: string, now: number): number | undefined {
   }
 }
 
-/** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; told by the kind of error its harness names (Claude Code's) where it is one the room knows, else by the message's words. */
+/** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; told by the kind of error its harness names (Claude Code's, by the fork's S9) where it is one the room knows, else by the message's words, as with a code of upstream's own. */
 function classify(message: string, now: number, code?: string): { kind: FailureKind; liftsAt?: number } {
   const kind =
-    (code ? BY_CODE[code] : undefined) ??
+    (code && Object.hasOwn(BY_CODE, code) ? BY_CODE[code] : undefined) ??
     (LIMITED.test(message) ? "limited" : FATAL.test(message) ? "fatal" : "service");
   return kind === "limited" ? { kind, liftsAt: liftsAt(message, now) } : { kind };
 }
