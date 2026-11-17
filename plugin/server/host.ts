@@ -71,9 +71,9 @@ export type TurnEvent =
 /** Why the app cut a turn it was running: its session `closed` under it, the app `restarted`, a `reloaded` session took it, or a new turn `superseded` it. */
 export type TurnCut = "closed" | "restarted" | "reloaded" | "superseded";
 
-/** How a turn ended; a canceled one the app cut names why in `cut`, one a person or the agent canceled has none; a failed one's `code` is the kind of error its harness names, absent where it names none. */
+/** How a turn ended; a canceled one the app cut names why in `cut`, one a person or the agent canceled has none; a failed one's `error` is its harness's words. */
 export type TurnOutcome =
-  { kind: "completed" } | { kind: "canceled"; cut?: TurnCut } | { kind: "failed"; error: string; code?: string };
+  { kind: "completed" } | { kind: "canceled"; cut?: TurnCut } | { kind: "failed"; error: string };
 
 /** What became of a worktree's folder as the app let it go: gone; left on disk, held by a program; or late, the app still at it past the room's wait. */
 export type Dropped = "gone" | "left" | "late";

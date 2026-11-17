@@ -91,12 +91,7 @@ export async function seatRequest(room: Room, request: CreateRequest): Promise<C
 
 /** How a turn ended, in the room's words: a cut is read by its typed cause, never by the reason's text. */
 function outcomeOf(outcome: PluginHookEvents["agent.turn.after"]["outcome"]): TurnOutcome {
-  if (outcome.kind === "failed")
-    return {
-      kind: "failed",
-      error: outcome.error.message,
-      ...(outcome.error.code ? { code: outcome.error.code } : {}),
-    };
+  if (outcome.kind === "failed") return { kind: "failed", error: outcome.error.message };
   if (outcome.kind === "completed") return { kind: "completed" };
   const cut = outcome.cause ? CUTS[outcome.cause] : undefined;
   return cut ? { kind: "canceled", cut } : { kind: "canceled" };

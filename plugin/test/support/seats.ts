@@ -304,7 +304,6 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         agent: who.agent,
         turnId: turn.id,
         outcome,
-        timeline: [],
         turn: { ...turn, endedAt: new Date().toISOString() },
         result,
       },
@@ -351,7 +350,6 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
           agent: who.agent,
           turnId: turn.id,
           outcome: { kind: "canceled", reason: "stopped by the user" },
-          timeline: [],
           turn: { ...turn, endedAt: new Date().toISOString() },
           result: null,
         },
@@ -371,7 +369,6 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         agent: who.agent,
         turnId: turn.id,
         outcome: { kind: "canceled", reason: cause, cause },
-        timeline: [],
         turn: { ...turn, endedAt: new Date().toISOString() },
         result: null,
       },
@@ -392,7 +389,6 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         agent: who.agent,
         turnId: turn.id,
         outcome: { kind: "canceled", reason: "interrupted" },
-        timeline: [],
         turn: { ...turn, endedAt: new Date().toISOString() },
         result: resultOf(who, items, turn.id),
       },
@@ -423,9 +419,11 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     ]);
   };
 
-  /** Ends `who`'s turn failed with `message`, and the error's kind as `code` where its harness names one (Claude's, by the fork's S9). */
-  const fails = (who: TestSeat, message: string, code?: string) =>
-    endTurn(who, [], null, { kind: "failed", error: { message, ...(code ? { code } : {}) } });
+  /** Ends `who`'s turn failed with `message`, its harness's words, as the fork hands such a turn over: with the number after "code" in them as its `code`, where there is one. */
+  const fails = (who: TestSeat, message: string) => {
+    const code = /\bcode\s+(\d+)\b/i.exec(message)?.[1];
+    return endTurn(who, [], null, { kind: "failed", error: { message, ...(code ? { code } : {}) } });
+  };
 
   const keyed = new StartsByKey<Promise<{ id: string }>>();
   /** The folder of each workspace the app opened, by id. */

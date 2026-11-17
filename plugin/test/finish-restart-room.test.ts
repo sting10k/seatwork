@@ -75,7 +75,6 @@ test("a finish Paseo sends right behind a turn's end, before the room has read t
       agent: peer.agent,
       turnId: turn.id,
       outcome: { kind: "completed" },
-      timeline: [],
       turn: { ...turn, endedAt: new Date().toISOString() },
       result: {
         finalText: item.text,

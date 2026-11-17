@@ -42,7 +42,6 @@ test("a turn whose end leaves steps out is read whole: the room pages its earlie
       agent: peer.agent,
       turnId: turn.id,
       outcome: { kind: "completed" },
-      timeline: [],
       turn: { ...turn, endedAt: new Date().toISOString() },
       result: {
         finalText: "DONE: the scan is done",
