@@ -255,6 +255,13 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
     {
+      says: "a background agent is listed with the rest",
+      async run({ host, app }) {
+        app.put({ id: "open", status: "idle" }).put({ id: "hidden", status: "idle", background: true });
+        assert.deepEqual([...(await host.live()).keys()].sort(), ["hidden", "open"]);
+      },
+    },
+    {
       says: "an archived agent is not listed",
       async run({ host, app }) {
         app.put({ id: "open", status: "idle" }).put({ id: "old", status: "idle", archivedAt: "2026-10-14T00:00:00Z" });
@@ -370,6 +377,33 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
         const [start] = app.started();
         assert.deepEqual([start.workspaceId, start.request.cwd], [workspaceId, undefined]);
         assert.equal(app.workspaces.size, 1);
+      },
+    },
+    {
+      says: "a seat asked as background starts as one of the app's background agents, in its workspace, and stays in the room's list; a seat not asked so is no background agent",
+      async run({ host, app }) {
+        const workspaceId = await host.openWorkspace("/work/timeline", "Scribe");
+        const quiet = await host.create({
+          key: "start-quiet",
+          provider: "codex-scribe",
+          model: "m",
+          cwd: "/work/timeline",
+          workspaceId,
+          title: "Scribe",
+          prompt: "p",
+          background: true,
+        });
+        const shown = await host.create({
+          key: "start-shown",
+          provider: "claude-lead",
+          model: "m",
+          cwd: "/work/p",
+          title: "[Lead] p",
+          prompt: "p",
+        });
+        assert.equal(app.agent(quiet)?.background, true);
+        assert.equal(app.agent(shown)?.background, undefined);
+        assert.deepEqual([...(await host.live()).keys()].sort(), [quiet, shown].sort());
       },
     },
     {

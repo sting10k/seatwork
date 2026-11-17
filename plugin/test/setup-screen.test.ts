@@ -169,8 +169,11 @@ const paseo = {
     archive: async (id: string) => void (daemon.workspaces = daemon.workspaces.filter((dir) => dir !== id)),
   },
   agents: {
-    list: async ({ filter }: { filter?: { includeArchived?: boolean } } = {}) => ({
-      entries: [...daemon.open, ...(filter?.includeArchived ? daemon.archived : [])].map((agent) => ({ agent })),
+    // a background agent is listed only when asked, as the fork lists for a client that knows background agents
+    list: async ({ filter }: { filter?: { includeArchived?: boolean; includeBackground?: boolean } } = {}) => ({
+      entries: [...daemon.open, ...(filter?.includeArchived ? daemon.archived : [])]
+        .filter((agent) => filter?.includeBackground === true || agent.background !== true)
+        .map((agent) => ({ agent })),
     }),
     ref: (id: string) => ({
       refresh: async () => {},
@@ -669,6 +672,8 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   daemon.archived = [
     { id: "z1", provider: "claude-hq", cwd: hqDir, archivedAt: "2026-10-17", persistence: { sessionId: "hq-session" } },
     { id: "z2", provider: "claude", cwd: hqDir, archivedAt: "2026-10-17", persistence: { sessionId: "own-session" } },
+    // a project's narrator, which the room starts as a background agent
+    { id: "z3", provider: "codex-scribe", cwd: PROJECT, archivedAt: "2026-10-17", background: true },
   ];
   // a seat the app created a moment before: the room still notes where it starts as the room stops
   const late = { id: "late-1", provider: "claude-peer", cwd: PROJECT, title: "[Peer] late", parentAgentId: null };

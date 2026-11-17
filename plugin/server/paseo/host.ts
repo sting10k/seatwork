@@ -309,13 +309,13 @@ export class PaseoHost implements Host {
     return within(this.limits.readSeconds, "the list of open seats", () => this.listOpen(this.paseo));
   }
 
-  /** Every open agent, in background workspaces too, page by page. */
+  /** Every open agent, background ones and those of background workspaces too, page by page. */
   private async listOpen(paseo: PaseoApi): Promise<Map<string, LiveSeat>> {
     const out = new Map<string, LiveSeat>();
     let cursor: string | undefined;
     for (let page = 0; page < LIST_PAGES; page += 1) {
       const result = await paseo.agents.list({
-        // a seat in a background workspace is the room's as much as any: the app's lists hide those unless asked
+        // a background seat, or one in a background workspace, is the room's as much as any: the app's lists hide those unless asked
         filter: { includeArchived: false, includeBackground: true },
         page: { limit: LIST_PAGE_SIZE, ...(cursor ? { cursor } : {}) },
       });
@@ -351,6 +351,7 @@ export class PaseoHost implements Host {
       ...(seat.parent ? { parent: seat.parent } : {}),
       title: seat.title,
       ...(seat.spec ? { labels: { [SPEC_LABEL]: seat.spec } } : {}),
+      ...(seat.background ? { background: true } : {}),
       prompt: seat.prompt,
     };
     const start = () =>

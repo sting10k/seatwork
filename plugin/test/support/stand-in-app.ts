@@ -366,7 +366,7 @@ export class StandInApp {
     this.put({ id: agentId, status: "running" });
   }
 
-  /** The open agents a page at a time, as `agents.list` gives them, those of a background workspace only when asked; an endless list never says it is done. */
+  /** The open agents a page at a time, as `agents.list` gives them, a background agent and those of a background workspace only when asked, as the fork answers a client that declares it knows background agents; an endless list never says it is done. */
   private list(options?: Parameters<Agents["list"]>[0]): Promise<ListResult> {
     return this.answer("list", () => {
       const limit = options?.page?.limit ?? PAGE_MOST;
@@ -381,7 +381,7 @@ export class StandInApp {
       }
       const shown = (agent: StandInAgent) =>
         options?.filter?.includeBackground === true ||
-        !(agent.workspaceId && this.workspaces.get(agent.workspaceId)?.background);
+        (!agent.background && !(agent.workspaceId && this.workspaces.get(agent.workspaceId)?.background));
       const open = [...this.ids].map((id) => this.agent(id)!).filter((agent) => !agent.archivedAt && shown(agent));
       const from = Number(options?.page?.cursor ?? 0);
       const next = from + limit;
@@ -396,7 +396,7 @@ export class StandInApp {
     });
   }
 
-  /** A start, kept by its key, checked as the SDK checks it: the same request again is the same agent, another request under the key is refused, and so is an agent id the app has; in a workspace the agent works in the workspace's folder, whatever folder it was given. */
+  /** A start, kept by its key, checked as the SDK checks it: the same request again is the same agent, another request under the key is refused, and so is an agent id the app has; in a workspace the agent works in the workspace's folder, whatever folder it was given; one asked as background is one for good, in a workspace too. */
   private create(options: Parameters<Agents["create"]>[0] | Record<string, unknown>, workspaceId: string | null) {
     return this.answer("create", () => {
       const { idempotencyKey: key, ...request } = options as { idempotencyKey?: string } & Record<string, unknown>;
@@ -422,6 +422,7 @@ export class StandInApp {
           title,
           status: "idle",
           ...(workspaceId && { workspaceId }),
+          ...(request.background === true && { background: true }),
         });
         if (key) this.starts.push({ key, id: made, request, cwd, workspaceId });
         return made;
