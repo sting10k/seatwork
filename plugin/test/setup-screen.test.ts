@@ -172,7 +172,9 @@ const paseo = {
     // a background agent is listed only when asked, as the fork lists for a client that knows background agents
     list: async ({ filter }: { filter?: { includeArchived?: boolean; includeBackground?: boolean } } = {}) => ({
       entries: [...daemon.open, ...(filter?.includeArchived ? daemon.archived : [])]
-        .filter((agent) => filter?.includeBackground === true || agent.background !== true)
+        .filter(
+          (agent) => filter?.includeBackground === true || (agent as { background?: boolean }).background !== true,
+        )
         .map((agent) => ({ agent })),
     }),
     ref: (id: string) => ({

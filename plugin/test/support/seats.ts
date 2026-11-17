@@ -35,6 +35,7 @@ export interface StartRequest {
   title: string;
   labels?: Record<string, string>;
   prompt: string;
+  background?: boolean;
 }
 
 /** A start the app took: its key, the room's request, the workspace it was made in (null for none), the folder its seat works in, the seat once it stands or the error it failed with (both null while it is under way), and the app's word that it was created, once given. */
