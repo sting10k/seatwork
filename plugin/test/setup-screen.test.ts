@@ -237,6 +237,8 @@ async function updated(): Promise<void> {
   daemon.patches.length = 0;
   await restart();
 }
+/** The timers this process holds. */
+const timeouts = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
 /** A question to the stopped instance's setup screen, as a test alone can still ask it: it waits behind each start a timer put on that instance before it, so a try that ran has changed Paseo's config by its answer; under a stop that leaves the instance open it would try a start of its own too. */
 const askedAfterTries = () => call("rpc setup.state", {}, context);
 
@@ -586,17 +588,20 @@ test("an update the room could not finish at its start is tried again by the roo
   }
 });
 
-test("a plugin stopped while its room could not come up leaves no try behind: Paseo taking the update a minute later starts no room", async () => {
+test("a plugin stopped while its room could not come up leaves no try behind: no timer of its own is left, and Paseo taking the update a minute later starts no room", async () => {
   daemon.refuses = "the daemon is busy";
-  mock.timers.enable({ apis: ["setTimeout"] });
   try {
+    // the plugin's timers run on the process's own clock while it lives, so the process counts them
+    await stop();
+    const none = timeouts();
     await updated();
     await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
     await stop();
-    daemon.refuses = "";
+    assert.equal(timeouts(), none, "the stopped plugin left a timer behind");
     const tried = daemon.patches.length;
+    mock.timers.enable({ apis: ["setTimeout"] });
+    daemon.refuses = "";
     mock.timers.tick(60_000);
-    await askedAfterTries();
     assert.equal(daemon.patches.length, tried, "the stopped plugin tried its room again");
     assert.equal(stamp(), "0.1.0");
   } finally {
