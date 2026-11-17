@@ -12,9 +12,10 @@ function writePrivate(file: string, text: string): void {
   ownerOnly(file, 0o600);
 }
 
-/** Gives `path` the rights `mode` where it has others. */
+/** Gives `path` the rights `mode` where it has others; on Windows, whose rights are only read-only or not, where it is read-only. */
 function ownerOnly(path: string, mode: number): void {
-  if ((statSync(path).mode & 0o777) !== mode) chmodSync(path, mode);
+  const now = statSync(path).mode & 0o777;
+  if (process.platform === "win32" ? (now & 0o200) === 0 : now !== mode) chmodSync(path, mode);
 }
 
 /** Whether `file` is there and holds `text`. */
