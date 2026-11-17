@@ -65,6 +65,7 @@ export class Lifecycle {
   private unhook = () => {};
   private behind: { why: string; at: number } | null = null;
   private busy: Promise<unknown> = Promise.resolve();
+  private closed = false;
   private readonly fileSweep: ReturnType<typeof setInterval>;
   private readonly missing: string[];
   private readonly tools = new AgentTools((name, input, agentId) => this.callTool(name, input, agentId));
@@ -290,8 +291,9 @@ export class Lifecycle {
     });
   }
 
-  /** The plugin stops: the sweep ends, work under way finishes, the room stops, and an uninstall leaves Paseo as it was. */
+  /** The plugin stops: the sweep ends, work under way finishes and no start is begun after it, the room stops, and an uninstall leaves Paseo as it was. */
   async close(): Promise<void> {
+    this.closed = true;
     clearInterval(this.fileSweep);
     await this.busy;
     if (this.startRetry) clearTimeout(this.startRetry);
@@ -463,9 +465,9 @@ export class Lifecycle {
     return this.oneAtATime(() => this.startOn(paseo));
   }
 
-  /** Starts a room set up and not running, on its files brought to this version first; one that cannot stays down, says why, and is tried again in a minute. */
+  /** Starts a room set up and not running, on its files brought to this version first, unless the plugin is stopping; one that cannot stays down, says why, and is tried again in a minute. */
   private async startOn(paseo: PaseoApi): Promise<void> {
-    if (this.room || !isSetUp(ROOM_HOME)) return;
+    if (this.closed || this.room || !isSetUp(ROOM_HOME)) return;
     let from: string | undefined;
     try {
       from = readSetup(ROOM_HOME).version;

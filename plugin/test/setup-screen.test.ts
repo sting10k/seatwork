@@ -56,6 +56,7 @@ const daemon = {
   refuses: "",
   refusesPatch: 0,
   removing: null as Promise<void> | null,
+  patching: null as Promise<void> | null,
   homeless: [] as string[],
   reread: [] as string[][],
 };
@@ -122,6 +123,7 @@ const paseo = {
     patch: async (raw: unknown) => {
       daemon.patches.push(raw as object);
       daemon.homeless.push(...homeless(raw));
+      await daemon.patching;
       if (daemon.refuses) throw new Error(daemon.refuses);
       if (daemon.patches.length === daemon.refusesPatch) {
         daemon.refusesPatch = 0;
@@ -568,6 +570,45 @@ test("a plugin stopped while its room could not come up leaves no try behind: Pa
     assert.equal(daemon.patches.length, tried, "the stopped plugin tried its room again");
     assert.equal(stamp(), "0.1.0");
   } finally {
+    daemon.refuses = "";
+    mock.timers.reset();
+    await restart();
+    await until(() => stamp() === VERSION);
+  }
+});
+
+test("the room's own try that comes due while the plugin stops, behind a start still under way, does not run once the plugin stopped", async () => {
+  const settled = async (done: () => boolean = () => false) => {
+    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  daemon.refuses = "the daemon is busy";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let release = () => {};
+  try {
+    await updated();
+    await settled(() => daemon.patches.length > 0);
+    // a seat asked for starts the room again, and Paseo answers its first change late
+    daemon.patching = new Promise((done) => (release = done));
+    const asked = daemon.patches.length;
+    const creating = Promise.resolve(createPeer()).catch(() => undefined);
+    await settled(() => daemon.patches.length > asked);
+    const stopping = stop();
+    await settled();
+    // the minute's try comes due while the plugin waits for that start to end
+    mock.timers.tick(60_000);
+    await settled();
+    const before = daemon.patches.length;
+    release();
+    await stopping;
+    await creating;
+    await settled();
+    mock.timers.tick(60_000);
+    await settled();
+    assert.equal(daemon.patches.length, before, "a try of the room ran after the plugin stopped");
+    assert.equal(stamp(), "0.1.0");
+  } finally {
+    release();
+    daemon.patching = null;
     daemon.refuses = "";
     mock.timers.reset();
     await restart();
