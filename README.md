@@ -85,7 +85,7 @@ plugin API gives the room what upstream Paseo's does not yet, and the
 Seatwork screen names what an upstream daemon lacks. Only the daemon is
 forked; the official Paseo app is the client. A fork release is the tag
 `v<upstream>-sw.<n>`, the upstream release it is built on and its number
-on top. This version of the plugin runs on `v0.15.4-sw.3` or a later
+on top. This version of the plugin runs on `v0.16.0-sw.1` or a later
 release.
 
 1. Clone the fork (here `~/projects/seatwork-paseo`; on Windows
@@ -95,7 +95,7 @@ release.
    ```
    git clone https://github.com/nghiant0704/paseo ~/projects/seatwork-paseo
    cd ~/projects/seatwork-paseo
-   git worktree add ../paseo-v0.15.4-sw.3 v0.15.4-sw.3
+   git worktree add ../paseo-v0.16.0-sw.1 v0.16.0-sw.1
    ```
 
 2. Build it there, installing only the daemon's packages (no app, desktop
