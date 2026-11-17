@@ -32,6 +32,7 @@ const deps = (host: ReturnType<typeof app>["host"], provider: string | null = "c
       : { ok: false, listed: [] },
   folder: "/room-home/hq-seatwork",
   log: () => {},
+  listed: () => {},
 });
 
 test("the room's own seat, when none is open, is started once on the provider set up for it and the model and thinking its table gives, in the room's folder", async () => {

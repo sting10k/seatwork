@@ -159,13 +159,14 @@ const sum = (counts: readonly number[]) => counts.reduce((total, count) => total
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 
-/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `waits`, `stored` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, and `refused` each text the app refused for a seat, by its code. */
+/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
 export class MailEngine implements Directory {
   appendix: ((agentId: string) => { text: string; told(): void } | null) | null = null;
   holds: ((agentId: string) => string | null) | null = null;
   runs: ((agentId: string) => boolean) | null = null;
   waits: ((agentId: string) => boolean) | null = null;
   stored: ((mail: Mail, deliveries: readonly Delivery[], about: string | undefined) => void) | null = null;
+  expired: (() => void) | null = null;
   refused: ((agentId: string, code: string) => void) | null = null;
 
   private readonly seats = new Map<string, SeatRecord>();
@@ -353,7 +354,9 @@ export class MailEngine implements Directory {
 
   /** Withdraws unread mail sent only to be read, before `before`, in every store. */
   expire(before: string): number {
-    return sum(this.across("expiring unread mail", (store) => store.expire(before)));
+    const expired = sum(this.across("expiring unread mail", (store) => store.expire(before)));
+    if (expired > 0) this.expired?.();
+    return expired;
   }
 
   /** How the room answers its asks since `since`, and the refusals of its mail tools by code. */
