@@ -1090,10 +1090,10 @@ export function startRoom(input: {
       room.gate.turnStarted(seat.id);
       safety.turnStarted(seat.id);
     },
-    /** A turn of a seat ended; one that never began, on a seat that owes no finish, as when its process died at rest, is kept toward none, as no finish follows it. */
+    /** A turn of a seat ended; one that never began, as when its process died between turns, is kept toward no finish: a seat at rest hears none, and a held seat's finish reports the turns it ran. */
     async turnEnded(end, startedAt, begun) {
       running.ended(end.seat.id);
-      if (!begun && !finishes.atWork(end.seat.id)) return;
+      if (!begun) return;
       await turnEnded(room, end, startedAt);
     },
     /** A seat finished: mail the app kept for it is let go, before any wait, as the turn it starts may follow at once; one that waits for its changed prompt is reloaded before that mail can start another, and its turns since the last finish are reported once. */
