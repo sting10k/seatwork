@@ -6,6 +6,7 @@ import { chime } from "../client/chime";
 import { watchWaiting } from "../client/waiting";
 import { MailEngine } from "../server/coordination/engine";
 import { withPlugin } from "./support/plugin";
+import { until } from "./support/until";
 
 shipSql();
 
@@ -45,8 +46,7 @@ test("mail that was held when the daemon stopped moves at the room's first minut
     await withPlugin(
       async ({ call, client }) => {
         mock.timers.tick(60_000);
-        for (let waited = 0; inbox.length === 0 && waited < 100; waited += 1)
-          await new Promise((resolve) => setTimeout(resolve, 10));
+        await until("the mail of the room's first minute", () => inbox.length > 0);
         const before = listed;
         await call("rpc room.waiting", {}, { paseo: client });
         assert.equal(
@@ -107,8 +107,6 @@ function marks() {
   };
 }
 
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-
 test("the app asks the room once at each mark it pushes and at no other time: a chime for a turn that newly waits, none for what waited when it opened, and each answer to whoever shows it", async () => {
   mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const answers = [
@@ -129,12 +127,12 @@ test("the app asks the room once at each mark it pushes and at no other time: a 
     (answer) => void counts.push(answer.waiting.length),
   );
   try {
+    // the app asks at a mark as it hears it: a question with no mark would come before the answer to the first mark
     mock.timers.tick(60_000);
-    await settle();
     assert.equal(asked, 0, "the app asked the room with no mark from it");
     // the room marks all changed as the subscription is acknowledged
     room.mark();
-    await settle();
+    await until("the answer to the first mark", () => counts.length > 0);
     assert.deepEqual([asked, sounds, counts.at(-1)], [1, 0, 1], "what waited when the app opened is not news");
     for (const [chimed, count] of [
       [1, 2],
@@ -143,9 +141,9 @@ test("the app asks the room once at each mark it pushes and at no other time: a 
       [1, 0],
     ]) {
       mock.timers.tick(60_000);
-      await settle();
+      const seen = counts.length;
       room.mark();
-      await settle();
+      await until("the answer to the mark", () => counts.length > seen);
       assert.deepEqual([sounds, counts.at(-1)], [chimed, count]);
     }
     assert.equal(asked, 5, "one question to the room for each mark");
@@ -159,6 +157,7 @@ test("the app asks the room once at each mark it pushes and at no other time: a 
 
 test("marks that come while a question to the room is unanswered are asked once more when it is answered, not at once", async () => {
   let asked = 0;
+  let told = 0;
   let answer = () => {};
   const room = marks();
   const stop = watchWaiting(
@@ -169,17 +168,19 @@ test("marks that come while a question to the room is unanswered are asked once 
         answer = () => resolve({ chime: false, waiting: [] });
       }),
     async () => {},
+    () => void (told += 1),
   );
   try {
+    // a mark is asked of the room as it is heard, and one that comes while it is asked waits
     room.mark();
     for (let beat = 0; beat < 4; beat += 1) room.mark();
-    await settle();
     assert.equal(asked, 1);
     answer();
-    await settle();
+    await until("the marks that came while the room was asked, asked once more", () => asked > 1);
     assert.equal(asked, 2, "a mark that came while the room was asked was lost");
+    // an answer with no chime is told in the step that decides whether to ask again
     answer();
-    await settle();
+    await until("the second answer told", () => told > 1);
     assert.equal(asked, 2);
   } finally {
     stop();
@@ -201,7 +202,7 @@ async function watched(answers: { chime: boolean; waiting: { key: string }[] }[]
   try {
     for (let beat = 0; beat < answers.length; beat += 1) {
       room.mark();
-      await settle();
+      await until("the answer to the mark", () => told.length > beat);
     }
     return { asked, sounds, told };
   } finally {

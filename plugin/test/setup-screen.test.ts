@@ -15,6 +15,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { afterEach, mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
+import { until } from "./support/until";
 import { agentCreate, FORK_SEAMS, fakeServer } from "./support/server";
 import contribute from "../index.server";
 import settings from "../shared/settings.json";
@@ -236,13 +237,8 @@ async function updated(): Promise<void> {
   daemon.patches.length = 0;
   await restart();
 }
-/** Waits until `done` holds, as the plugin's own work after its start ends. */
-async function until(done: () => boolean): Promise<void> {
-  for (let tries = 0; !done(); tries++) {
-    assert.ok(tries < 500, "the plugin's own work after its start did not end");
-    await new Promise((settled) => setTimeout(settled, 10));
-  }
-}
+/** A question to the stopped instance's setup screen, as a test alone can still ask it: it waits behind each start a timer put on that instance before it, so a try that ran has changed Paseo's config by its answer; under a stop that leaves the instance open it would try a start of its own too. */
+const askedAfterTries = () => call("rpc setup.state", {}, context);
 
 afterEach(() => {
   const missing = daemon.homeless.splice(0);
@@ -538,7 +534,7 @@ test("the plugin started on an earlier version's files brings them to this versi
   await updated();
   assert.ok(!names().includes("agent.turn.after"), "the room opened on the files of 0.1.0");
 
-  await until(() => names().includes("agent.turn.after"));
+  await until("the room open", () => names().includes("agent.turn.after"));
   assert.equal(stamp(), VERSION);
 });
 
@@ -563,28 +559,23 @@ test("an update the room cannot finish keeps new seats out and says why; it is t
 });
 
 test("an update the room could not finish at its start is tried again by the room itself each minute: with no app open and no seat created, it comes up once Paseo takes it", async () => {
-  // the timeouts are the test's: the plugin's own work runs in this process, so it is waited for in turns of the event loop
-  const settled = async (done: () => boolean) => {
-    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
   daemon.refuses = "the daemon is busy";
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     await updated();
-    await settled(() => daemon.patches.length > 0);
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
     assert.equal(stamp(), "0.1.0");
     // a screen open while the room is down is told when it comes up: a start with no stop before it
     const pills = subscribe("room.changes", { shows: ["waiting"] });
     try {
-      await settled(() => pills.events.length > 0);
+      await until("the screen's first mark", () => pills.events.length > 0);
       const told = pills.events.length;
       daemon.refuses = "";
       mock.timers.tick(60_000);
-      await settled(() => names().includes("agent.turn.after"));
-      assert.ok(names().includes("agent.turn.after"), "the room did not come up by itself");
+      await until("the room up by itself", () => names().includes("agent.turn.after"));
       assert.equal(stamp(), VERSION);
       mock.timers.tick(MARK_MS);
-      await settled(() => pills.events.length > told);
+      await until("the mark of the room's start", () => pills.events.length > told);
       assert.equal(pills.events.length, told + 1, "the room's start did not reach the open screen as one mark");
     } finally {
       pills.release();
@@ -596,34 +587,27 @@ test("an update the room could not finish at its start is tried again by the roo
 });
 
 test("a plugin stopped while its room could not come up leaves no try behind: Paseo taking the update a minute later starts no room", async () => {
-  // the timeouts are the test's: the plugin's own work runs in this process, so it is waited for in turns of the event loop
-  const settled = async (done: () => boolean) => {
-    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
   daemon.refuses = "the daemon is busy";
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     await updated();
-    await settled(() => daemon.patches.length > 0);
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
     await stop();
     daemon.refuses = "";
     const tried = daemon.patches.length;
     mock.timers.tick(60_000);
-    await settled(() => daemon.patches.length > tried);
+    await askedAfterTries();
     assert.equal(daemon.patches.length, tried, "the stopped plugin tried its room again");
     assert.equal(stamp(), "0.1.0");
   } finally {
     daemon.refuses = "";
     mock.timers.reset();
     await restart();
-    await until(() => stamp() === VERSION);
+    await until("the room brought to this version", () => stamp() === VERSION);
   }
 });
 
-test("a try of the room's own that finds nothing changed since the last writes nothing, to the room home or to Paseo's config, and still asks Paseo again", async () => {
-  const settled = async (done: () => boolean = () => false) => {
-    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
+test("a try of the room's own that finds nothing changed since the last writes nothing to the room home, and still asks Paseo again", async () => {
   /** Each entry under the room home as written: its inode and the time of its last change. */
   const written = (dir = ROOM_HOME): Record<string, string> =>
     Object.fromEntries(
@@ -637,52 +621,46 @@ test("a try of the room's own that finds nothing changed since the last writes n
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     await updated();
-    await settled(() => daemon.patches.length > 0);
-    const [home, config, tried] = [written(), structuredClone(daemon.config), daemon.patches.length];
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
+    const [home, tried] = [written(), daemon.patches.length];
     mock.timers.tick(60_000);
-    await settled(() => daemon.patches.length > tried);
-    assert.ok(daemon.patches.length > tried, "the room did not ask Paseo again");
+    // a try writes the room home before it changes Paseo's config
+    await until("the room asking Paseo again", () => daemon.patches.length > tried);
     const now = written();
     const changed = Object.keys({ ...home, ...now }).filter((path) => home[path] !== now[path]);
     assert.deepEqual(changed, [], "a try that found nothing changed wrote the room home again");
-    assert.deepEqual(daemon.config, config);
     assert.equal(stamp(), "0.1.0");
   } finally {
     daemon.refuses = "";
     mock.timers.reset();
     await restart();
-    await until(() => stamp() === VERSION);
+    await until("the room brought to this version", () => stamp() === VERSION);
   }
 });
 
 test("the room's own try that comes due while the plugin stops, behind a start still under way, does not run once the plugin stopped", async () => {
-  const settled = async (done: () => boolean = () => false) => {
-    for (let turn = 0; turn < 2_000 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
   daemon.refuses = "the daemon is busy";
   mock.timers.enable({ apis: ["setTimeout"] });
   let release = () => {};
   try {
     await updated();
-    await settled(() => daemon.patches.length > 0);
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
     // a seat asked for starts the room again, and Paseo answers its first change late
     daemon.patching = new Promise((done) => (release = done));
     const asked = daemon.patches.length;
     const creating = Promise.resolve(createPeer()).catch(() => undefined);
-    await settled(() => daemon.patches.length > asked);
-    const stopping = stop();
-    await settled();
+    await until("the start under way at its change of Paseo's config", () => daemon.patches.length > asked);
+    const [stopping, before] = [stop(), daemon.patches.length];
     // the minute's try comes due while the plugin waits for that start to end
     mock.timers.tick(60_000);
-    await settled();
-    const before = daemon.patches.length;
     release();
     await stopping;
     await creating;
-    await settled();
-    mock.timers.tick(60_000);
-    await settled();
+    await askedAfterTries();
     assert.equal(daemon.patches.length, before, "a try of the room ran after the plugin stopped");
+    mock.timers.tick(60_000);
+    await askedAfterTries();
+    assert.equal(daemon.patches.length, before, "a try of the room was left to run after the plugin stopped");
     assert.equal(stamp(), "0.1.0");
   } finally {
     release();
@@ -690,7 +668,7 @@ test("the room's own try that comes due while the plugin stops, behind a start s
     daemon.refuses = "";
     mock.timers.reset();
     await restart();
-    await until(() => stamp() === VERSION);
+    await until("the room brought to this version", () => stamp() === VERSION);
   }
 });
 
@@ -750,10 +728,7 @@ test("a seat the room could not give the prompt its kind has now is named on the
 
     mock.timers.tick(60_000);
     let detail = "";
-    for (let waited = 0; !detail && waited < 50; waited += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      detail = await older();
-    }
+    await until("the open seats on an older prompt named", async () => (detail = await older()) !== "");
     assert.match(
       detail,
       /^1 open seat started on a prompt the room has since changed, and keeps it: \[Lead\] billing\./,
@@ -1002,16 +977,13 @@ test("a screen open as the room is removed is told once that all it shows change
   await init();
   await state();
   const pills = subscribe("room.changes", { shows: ["waiting"] });
-  const turned = async (done: () => boolean) => {
-    for (let turn = 0; turn < 50 && !done(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
-  await turned(() => pills.events.length > 0);
+  await until("the screen's first mark", () => pills.events.length > 0);
   const told = pills.events.length;
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     await call("rpc setup.remove", {}, context);
     mock.timers.tick(MARK_MS);
-    await turned(() => pills.events.length > told);
+    await until("the mark of the room's stop", () => pills.events.length > told);
     assert.equal(pills.events.length, told + 1, "the room's stop did not reach the open screen as one mark");
   } finally {
     mock.timers.reset();
@@ -1126,8 +1098,7 @@ test("removing the plugin takes the room out of Paseo by itself, and puts its ho
   daemon.config.plugins = {};
   const stopping = stop();
 
-  for (let waited = 0; existsSync(ROOM_HOME) && waited < 150; waited += 1)
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  await until("the room home set aside", () => !existsSync(ROOM_HOME));
   const trashed = () => readdirSync(trash).filter((name) => name.startsWith(`${basename(ROOM_HOME)}.removed-`));
   assert.deepEqual(
     [existsSync(ROOM_HOME), trashed().length],

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf } from "./support/seats";
+import { until } from "./support/until";
 
 /** A seat's finish as Paseo reports it (S6): right behind the turn's end, and across a restart of the plugin or the daemon under the work that held it; each is reported once. */
 
@@ -11,14 +12,6 @@ const { agents, call, context, seat, turnEnds, inBackground, holdLost, restart }
     timers: "minute",
   },
 );
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-
-/** The room's first minute after a start, and the work it sets going. */
-async function firstMinute(): Promise<void> {
-  mock.timers.tick(60_000);
-  for (let waited = 0; waited < 10; waited += 1) await settle();
-}
 
 test("a seat held across a restart is reported once: at its finish while the hold lasts, and at the room's first minute where the restart ended the hold", async () => {
   const lead = await seat("lead-restart", "claude-lead", null, "[Lead] restart");
@@ -32,15 +25,21 @@ test("a seat held across a restart is reported once: at its finish while the hol
 
   holdLost(lost);
   await restart();
-  await firstMinute();
-  assert.equal(lead.inbox.length, 1, "the seat the restart let go was not reported, or the held one was");
-  assert.match(lead.inbox[0], /subject="reply: peer[^"]*"[^>]*>\nWatching the build\./);
-  await firstMinute();
-  assert.equal(lead.inbox.length, 1, "a finish was reported twice");
+  // the room's first minute after its start
+  mock.timers.tick(60_000);
+  await until("the report of the seat the restart let go", () => lead.inbox.length > 0);
+  assert.match(
+    lead.inbox[0],
+    /subject="reply: peer[^"]*"[^>]*>\nWatching the build\./,
+    "the seat the restart let go was not reported, or the held one was",
+  );
+  mock.timers.tick(60_000);
 
+  // a finish reported twice, or the held seat reported early, would come before the held seat's report
   inBackground(held, false);
   await turnEnds(held, "The e2e run passed.");
-  assert.equal(lead.inbox.length, 2);
+  await until("the held seat's report", () => lead.inbox.length > 1);
+  assert.equal(lead.inbox.length, 2, "a finish was reported twice");
   assert.match(
     lead.inbox[1],
     /subject="reply: peer[^"]*"[^>]*>\nStarted the e2e run in the background\.\n\nThe e2e run passed\./,
@@ -58,7 +57,8 @@ test("a held seat whose last turn failed while the room was down, closed since, 
   const before = handle.current;
   handle.current = () => ({ ...before(), status: "closed", lastError: "Invalid API key" });
   await restart();
-  await firstMinute();
+  mock.timers.tick(60_000);
+  await until("the report of the held seat", () => lead.inbox.length > 0);
   assert.equal(lead.inbox.length, 1);
   assert.match(lead.inbox[0], /subject="FAILED: Invalid API key"/);
 });

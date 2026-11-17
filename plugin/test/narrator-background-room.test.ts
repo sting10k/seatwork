@@ -4,6 +4,7 @@ import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { roomProjectDir } from "../server/orchestration/registry";
+import { until } from "./support/until";
 
 /** Which seats the room starts as background agents: a project's narrator, on every path that starts one, and no other. */
 
@@ -16,11 +17,6 @@ const { agents, call, context, restart, seat, startsSeats, turnEnds } = pluginRo
   },
 );
 
-/** Turns the event loop until `until` holds, at most `turns` times: the room's work runs in this process, so it needs turns, not time. */
-const settle = async (until: () => boolean, turns = 2_000) => {
-  for (let turn = 0; turn < turns && !until(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
-};
-
 const narrates = (one: SeatStart) => one.request.config.provider.startsWith("codex-scribe/");
 
 /** A turn of `lead` that ends with `report`, and the narrator that turn reaches answering it: the start it took when the room started one for it. */
@@ -32,7 +28,7 @@ async function narratedTurn(starts: SeatStart[], lead: TestSeat, turnId: string,
   await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
   await turnEnds(lead, `Report of ${turnId}.`);
   const fresh = () => starts.filter(narrates).length > before && Boolean(starts.findLast(narrates)?.seat);
-  await settle(() => fresh() || (standing?.inbox.length ?? 0) > seen);
+  await until(`the narrator reached by ${turnId}`, () => fresh() || (standing?.inbox.length ?? 0) > seen);
   const narrator = starts.findLast((one) => narrates(one) && one.seat)!.seat!;
   const handle = agents[narrator.agent.id] as { current(): object; archive?: () => Promise<void> };
   const shown = handle.current.bind(handle);
@@ -74,7 +70,7 @@ test("the room starts a project's narrator as a background agent at its first st
   });
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
   await turnEnds(lead, "HANDOFF\nCURRENT TASK: the parser\nPROGRESS: none\nBLOCKERS: none");
-  await settle(() => starts.some((one) => !narrates(one) && one.seat));
+  await until("the Lead's successor", () => starts.some((one) => !narrates(one) && one.seat));
   assert.ok(
     starts.some((one) => !narrates(one) && one.seat),
     "the room started no successor",

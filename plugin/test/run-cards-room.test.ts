@@ -10,6 +10,7 @@ import { editPolicy, pluginRoom } from "./support/plugin";
 import { git } from "./support/git";
 import { registerProject, ROOM_HOME } from "./support/room";
 import { parserRepo, projectFolder, turnOf, type TestSeat } from "./support/seats";
+import { until } from "./support/until";
 import { startsNoted } from "./support/start";
 import { FORK_SEAMS } from "./support/server";
 
@@ -181,14 +182,12 @@ test("a run the plugin restarts under keeps its card: the turns after count on i
   editPolicy((policy) => (policy.mail.port = Number(new URL(opened.env.SEATWORK_GATE_URL).port)));
   t.after(() => editPolicy((policy) => (policy.mail.port = 0)));
   await restart();
-  for (let tries = 0; ; tries += 1)
-    try {
-      await lead.held();
-      break;
-    } catch (error) {
-      if (tries === 100) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+  await until("the gate of the room started again", () =>
+    lead.held().then(
+      () => true,
+      () => false,
+    ),
+  );
   await turnEnds(peer, "DONE: the rest.");
   await done(lead, "all of it");
   const cards = cardsOf(lead.agent.id);

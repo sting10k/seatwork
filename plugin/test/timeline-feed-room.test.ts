@@ -5,6 +5,7 @@ import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { TimelineStore } from "../server/timeline/store";
+import { until } from "./support/until";
 
 /** What the narrator is given of a Lead's work, through the room's turn end and its minute's pass, with episodes gathered for batchSeconds: a Lead's turns as it comes to rest, whatever their outcome, and a report from below as it comes. */
 
@@ -17,17 +18,6 @@ const { call, context, endTurn, fails, inBackground, interrupted, restart, seat,
     timers: "timeouts",
   },
 );
-
-/** A bound on a wait that only says what was awaited never came: far past any machine's load. */
-const NEVER_MS = 60_000;
-
-/** Turns the event loop until `holds` does; past NEVER_MS the test fails, saying `what` never came. */
-async function until(what: string, holds: () => boolean): Promise<void> {
-  for (const end = performance.now() + NEVER_MS; !holds();) {
-    if (performance.now() > end) assert.fail(`${what} never came`);
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
 
 /** Lets what a move of the room's clock set going run as far as it needs no answer from outside the process: the microtasks it queued, over a few turns of the event loop. */
 async function turned(): Promise<void> {

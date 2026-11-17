@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { type TestSeat, turnOf } from "./support/seats";
+import { until } from "./support/until";
 
 /** A seat's turn as Paseo reports it at its end (S1): the steps a turn's end leaves to be paged. */
 
 const { call, context, seat, history } = pluginRoom(["claude-lead", "claude-peer"]);
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 let calls = 0;
 /** One run of a failing check, as the app's timeline holds it. */
 const failing = () => ({
@@ -58,10 +58,11 @@ test("a turn whose end leaves steps out is read whole: the room pages its earlie
     context,
   );
   await call("agent.finish.after", { agent: peer.agent, outcome: { kind: "idle" } }, context);
-  for (let waited = 0; waited < 10; waited += 1) await settle();
-  const found = JSON.parse(await lead.call("seatwork_knowledge", { do: "search", q: "session refresh timeout" }));
-  assert.ok(
-    found.hits.some((hit: { kind: string }) => hit.kind === "shell"),
-    JSON.stringify(found),
+  const search = async () =>
+    JSON.parse(await lead.call("seatwork_knowledge", { do: "search", q: "session refresh timeout" })) as {
+      hits: { kind: string }[];
+    };
+  await until("the finished turn's shell step found", async () =>
+    (await search()).hits.some((hit) => hit.kind === "shell"),
   );
 });

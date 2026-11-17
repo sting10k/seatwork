@@ -15,6 +15,12 @@ export const USER_HOME = join(base, "home");
 
 export const PLUGIN_DIR = join(__dirname, "..", "..");
 
+/** The seats the room keeps a retry or a count of tries for, as it writes them while it reads a failed turn: a resume rests on one. */
+export const keptRetries = (): string[] =>
+  existsSync(join(ROOM_HOME, "recovery.json"))
+    ? Object.keys(JSON.parse(readFileSync(join(ROOM_HOME, "recovery.json"), "utf8")) as object)
+    : [];
+
 /** Puts the stores' layout scripts where a store looks for them: they ship with the room files. */
 export function shipSql(): void {
   cpSync(join(PLUGIN_DIR, "room", "sql"), join(ROOM_HOME, "room", "sql"), { recursive: true });
