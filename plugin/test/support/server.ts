@@ -118,6 +118,19 @@ export function agentCreate(
   };
 }
 
+/** A subscription's contract as the plugin defines it: its input and event schemas. */
+type Subscription = {
+  name: string;
+  input: { parse(value: unknown): unknown };
+  event: { parse(value: unknown): unknown };
+};
+
+/** A subscription's handler, as the plugin gives it to `handle`. */
+type Served = (
+  input: unknown,
+  context: { paseo: unknown; push(event: unknown): Promise<void>; signal: AbortSignal },
+) => unknown;
+
 /** Paseo's side of a plugin as far as the room uses it: the seams the daemon advertises, the client it hands the plugin at its start (`client`, which a test fills in), the hooks the plugin added, and a way to fire one; a request hook is handed a copy of the request, an opening's with no tools of other plugins, and its result is checked as the fork checks it. */
 export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
   const client: Record<string, any> = {
@@ -130,6 +143,8 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
     schedules: { list: async () => [], delete: async () => {} },
   };
   const registered = new Map<string, Hook[]>();
+  const subscriptions = new Map<string, { contract: Subscription; handler: Served }>();
+  const served = new Set<AbortController>();
   const turns = new Map<string, { id: string; startedAt: string }>();
   let usage: UsageSource | undefined;
   const add = (key: string, hook: Hook) => {
@@ -149,7 +164,10 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
     }),
     addHook: (name: string, hook: Hook) => add(name, hook),
     registerUsageSource: (source: UsageSource) => void (usage = source),
-    handle: (contract: { name: string }, handler: Hook) => void registered.set(`rpc ${contract.name}`, [handler]),
+    handle: (contract: { name: string; event?: unknown }, handler: Hook | Served) =>
+      void ("event" in contract
+        ? subscriptions.set(contract.name, { contract: contract as Subscription, handler: handler as Served })
+        : registered.set(`rpc ${contract.name}`, [handler as Hook])),
   };
   return {
     server: server as never,
@@ -157,6 +175,45 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
     /** The turn each seat runs, as the events fired so far say. */
     turns,
     usage: () => usage,
+    /** A screen subscribes as the daemon serves it (its plugins/subscription-handlers.ts): one handler call per subscriber with its input parsed, each event checked against the contract and sent only once the subscription is acknowledged and while it is held; a handler that throws refuses it, one whose promise settles closes it. */
+    subscribe(name: string, input: unknown): { events: unknown[]; release(): void } {
+      const entry = subscriptions.get(name);
+      if (!entry) throw new Error(`Unknown subscription: ${name}`);
+      const parsed = entry.contract.input.parse(input);
+      const controller = new AbortController();
+      const { signal } = controller;
+      served.add(controller);
+      signal.addEventListener("abort", () => void served.delete(controller), { once: true });
+      const events: unknown[] = [];
+      let acknowledge = () => {};
+      const acknowledged = new Promise<void>((resolve) => (acknowledge = resolve));
+      const push = async (event: unknown) => {
+        if (signal.aborted) return;
+        entry.contract.event.parse(event);
+        await acknowledged;
+        if (!signal.aborted) events.push(event);
+      };
+      let result: unknown;
+      try {
+        result = entry.handler(parsed, { paseo: client, push, signal });
+      } catch (error) {
+        controller.abort();
+        throw error;
+      }
+      acknowledge();
+      if (result instanceof Promise)
+        result.then(
+          () => controller.abort(),
+          () => controller.abort(),
+        );
+      return { events, release: () => controller.abort() };
+    },
+    /** How many subscriptions the daemon still serves. */
+    served: () => served.size,
+    /** The plugin stops: the daemon releases every subscription before it runs the plugin's cleanup. */
+    releaseAll(): void {
+      for (const controller of [...served]) controller.abort();
+    },
     /** Every hook the plugin still has registered, by name. */
     names: () =>
       [...registered]

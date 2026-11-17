@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import work from "./work.json";
 
@@ -113,6 +113,18 @@ export const roomStatus = defineRpc({
       }),
     ),
   }),
+});
+
+export const SHOWN = ["waiting", "status", "decisions", "followups"] as const;
+
+/** What of the room an open screen shows and is told of when it changes: what waits on the Owner and the room's seats, the seats' states, a project's decisions, its follow-ups. */
+export type Shown = (typeof SHOWN)[number];
+
+/** A screen follows the room: it names what it shows, and a workspace's panel its folder; it is told, at once and then at each change, which of those changed, and reads them again. */
+export const roomChanges = defineSubscription({
+  name: "room.changes",
+  input: z.object({ shows: z.array(z.enum(SHOWN)).min(1).max(SHOWN.length), folder: z.string().max(4096).optional() }),
+  event: z.object({ changed: z.array(z.enum(SHOWN)) }),
 });
 
 export const roomClean = defineRpc({

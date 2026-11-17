@@ -47,6 +47,7 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
   });
   after(async () => {
     if (around.timers) mock.timers.reset();
+    paseo.releaseAll();
     await dispose();
     around.after?.();
     Object.assign(console, output);
@@ -57,12 +58,14 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
     ...seats,
     /** The plugin as Paseo starts it again: stopped, then contributed anew, and the seats open given the new instance's tools as Paseo opens each again. */
     async restart(): Promise<void> {
+      paseo.releaseAll();
       await dispose();
       dispose = contribute(paseo.server);
       await seats.restarted();
     },
     /** The plugin stopped for good: the file's end has nothing left to stop. */
     async stop(): Promise<void> {
+      paseo.releaseAll();
       await dispose();
       dispose = async () => {};
     },
@@ -82,6 +85,7 @@ export async function withPlugin<T>(
   try {
     return await work(paseo);
   } finally {
+    paseo.releaseAll();
     await dispose();
     Object.assign(console, output);
   }

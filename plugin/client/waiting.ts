@@ -1,4 +1,4 @@
-/** What waits on the Owner, asked of the room on a timer: a sound for each turn that newly waits, and each answer for whoever shows it. */
+/** What waits on the Owner, asked of the room at each mark it pushes: a sound for each turn that newly waits, and each answer for whoever shows it. */
 
 interface Answer {
   chime: boolean;
@@ -7,19 +7,23 @@ interface Answer {
 
 const MAX_HEARD = 200;
 
-/** Asks the room every `everyMs`, one question at a time; `play` sounds the chime, `told` hears each answer. Returns what stops it. */
+/** Asks the room at each mark `follow` hears, one question at a time and once more for a mark that came while it asked; `play` sounds the chime, `told` hears each answer. Returns what stops it. */
 export function watchWaiting<A extends Answer>(
+  follow: (marked: () => void) => () => void,
   ask: () => Promise<A>,
   play: () => Promise<void>,
-  everyMs: number,
   told?: (answer: A) => void,
 ): () => void {
   const heard = new Set<string>();
   let first = true;
   let stopped = false;
   let asking = false;
-  const look = async () => {
-    if (asking) return;
+  let again = false;
+  const look = async (): Promise<void> => {
+    if (asking) {
+      again = true;
+      return;
+    }
     asking = true;
     try {
       const answer = await ask();
@@ -33,15 +37,18 @@ export function watchWaiting<A extends Answer>(
       if (answer.chime && fresh.length > 0 && !first) await play();
       first = false;
     } catch {
-      // the daemon is away or the plugin is reloading: the next look asks again
+      // the daemon is away or the plugin is reloading: the subscription made again marks all changed
     } finally {
       asking = false;
     }
+    if (again && !stopped) {
+      again = false;
+      await look();
+    }
   };
-  void look();
-  const timer = setInterval(() => void look(), everyMs);
+  const release = follow(() => void look());
   return () => {
     stopped = true;
-    clearInterval(timer);
+    release();
   };
 }

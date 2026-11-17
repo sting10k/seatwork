@@ -1,11 +1,11 @@
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { roomDecisions } from "../shared/room";
+import { roomChanges, roomDecisions } from "../shared/room";
 import { tint, useWorkspaceFolder, type Colors } from "./kit";
 
 /** The decisions a workspace's seats follow, as a tab of the right panel: its project's and the room's in force, and the ended ones on request. */
@@ -60,6 +60,8 @@ function Item(props: { decision: Shown; mixed: boolean; colors: Colors; key?: nu
   );
 }
 
+const DECISIONS: "decisions"[] = ["decisions"];
+
 /** The panel for one workspace, for its folder. */
 export function decisionsPanel(client: PluginClientContext) {
   return function DecisionsPanel({ theme, workspaceId }: PluginWorkspacePanelProps) {
@@ -67,12 +69,21 @@ export function decisionsPanel(client: PluginClientContext) {
     const read = useRpc(roomDecisions);
     const folder = useWorkspaceFolder(client, workspaceId);
     const [ended, setEnded] = useState(false);
+    const queries = useQueryClient();
+    const key = ["seatwork", "room.decisions", folder];
     const decisions = useQuery({
-      queryKey: ["seatwork", "room.decisions", folder, ended],
+      queryKey: [...key, ended],
       queryFn: () => read({ folder: folder!, earlier: ended }),
       enabled: folder !== null,
-      refetchInterval: 30_000,
     });
+    // read again at each mark the room pushes for this folder's project or the room, at once on subscribing too
+    useSubscription(
+      roomChanges,
+      useMemo(() => ({ shows: DECISIONS, ...(folder ? { folder } : {}) }), [folder]),
+      () => {
+        void queries.invalidateQueries({ queryKey: key });
+      },
+    );
     const muted = { color: c.foregroundMuted, fontSize: 12, lineHeight: 17 };
     const data = decisions.data as Decisions | undefined;
     const mixed = data?.project != null;

@@ -195,6 +195,7 @@ test("the stores of the projects a room names expire their closed follow-ups; a 
     (root) => root,
     () => {},
     () => null,
+    () => {},
   );
   const [one, two, none] = ["one", "two", "none"].map(dirFor);
   for (const root of [one, two]) {
@@ -218,6 +219,7 @@ test("a project's policy.json beside its store overrides the room's work rules, 
     (root) => root,
     () => {},
     () => null,
+    () => {},
   );
   const root = dirFor("policy");
   mkdirSync(join(root, "work"), { recursive: true });
@@ -516,6 +518,7 @@ test("a store with the rows a room keeps today opens with each row as it was, an
       (at) => at,
       () => {},
       shown,
+      () => {},
     );
   const stores = open();
   const { store } = stores.of(root);

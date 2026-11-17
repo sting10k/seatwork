@@ -36,6 +36,7 @@ function recorded(texts: string[]) {
     threadsOf: () => [],
     followupsOpen: () => 0,
     busyTimeoutMs: 1000,
+    decided: () => {},
     log: () => {},
   });
   const add = (more: string[]) =>

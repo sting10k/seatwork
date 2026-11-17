@@ -12,6 +12,8 @@ import { ROOM_HOME } from "../paths";
 import { decisionsOn, loadPolicy } from "../policy";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
 import { startRoom, type Room } from "../room/room";
+import type { Changed } from "../screens";
+import { SHOWN } from "../../shared/room";
 import { closeStoresUnder } from "../sqlite";
 import { AgentTools } from "./agent-tools";
 import type { PaseoApi } from "./api";
@@ -70,6 +72,7 @@ export class Lifecycle {
   constructor(
     private readonly server: PluginServerContext,
     private readonly version: string,
+    private readonly changed: Changed,
   ) {
     this.host = new PaseoHost(server.paseo);
     this.missing = missingSeams(server.seams);
@@ -310,9 +313,11 @@ export class Lifecycle {
       seams: this.server.seams,
       addSeats: (providers) => this.addSeats(providers),
       reread: (providers) => void this.reread(providers),
+      changed: this.changed,
     });
-    this.unhook = connect(this.server, started, this.host);
+    this.unhook = connect(this.server, started, this.host, this.changed);
     this.openProject(callLimits.projectRetryFirstSeconds);
+    this.changedAll();
     return started;
   }
 
@@ -335,6 +340,12 @@ export class Lifecycle {
     this.unhook = () => {};
     await this.room?.stop();
     this.room = null;
+    this.changedAll();
+  }
+
+  /** The room started or stopped: all an open screen shows changed. */
+  private changedAll(): void {
+    for (const shown of SHOWN) this.changed(shown);
   }
 
   /** A room on new files or choices, this version's. A room that fails to start leaves none, and its seats are refused. */

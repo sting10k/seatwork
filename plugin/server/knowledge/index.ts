@@ -43,6 +43,7 @@ interface KnowledgeDeps {
   homeOf(root: string): string | null;
   threadsOf(agentId: string): string[];
   followupsOpen(agentId: string): number;
+  decided(project: string | null): void;
   busyTimeoutMs: number;
   now?: () => Date;
   log(line: string): void;
@@ -246,6 +247,7 @@ export class Knowledge {
       projects: deps.projects,
       projectsNamed: deps.projectsNamed,
       rootOf: deps.rootOf,
+      decided: deps.decided,
       now: () => this.now(),
     });
   }
@@ -726,7 +728,11 @@ export class Knowledge {
         const store = this.existing(root);
         if (!store) continue;
         // a closed decision is kept as long as the record
-        if (root === null) gone += store.expireDecisions(before);
+        if (root === null) {
+          const ended = store.expireDecisions(before);
+          if (ended > 0) this.deps.decided(null);
+          gone += ended;
+        }
         gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES);
         // a search lives as long as the entries it found
         gone += store.expireMeasures(before);

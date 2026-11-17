@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+import settings from "../shared/settings.json";
+import { decisionsOn, pluginRoom } from "./support/plugin";
+import { projectFolder, turnOf, type TestSeat } from "./support/seats";
+
+/** The room's marks to the app's open screens: one per screen however much changed within the bound, only to a screen that shows what changed, and nothing held once no screen is open or the plugin stopped. */
+
+const { seat, call, context, subscribe, served, restart, stop } = pluginRoom(["claude-supervisor", "claude-lead"], {
+  policy: decisionsOn,
+});
+
+const MARK_MS = settings.markSeconds * 1000;
+
+/** Turns the event loop until `done` holds or a few seconds pass, on a clock the mocked timeouts do not stop. */
+const settled = async (done: () => boolean = () => false, ms = 200) => {
+  for (const end = performance.now() + ms; !done() && performance.now() < end;)
+    await new Promise((resolve) => setImmediate(resolve));
+};
+
+/** A seat stops on a permission, which mails the seat above it: what the room screen shows changes. */
+const asks = (who: TestSeat, id: string) =>
+  call("agent.permission.before", { agent: who.agent, request: { id, kind: "tool", name: "Bash" } }, context);
+
+const changed = (events: unknown[]) => events.map((event) => (event as { changed: string[] }).changed);
+
+/** The timers this process holds. */
+const timeouts = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+
+test("each open screen is told once of what it shows that changed, however many changes came within the bound, and at once again when it subscribes anew; a screen that shows something else, or another project's, is not told", async () => {
+  const here = projectFolder("screens-here");
+  const there = projectFolder("screens-there");
+  const sup = await seat("sup-screens", "claude-supervisor", null, "[Supervisor] screens", here);
+  const lead = await seat("lead-screens", "claude-lead", sup.agent.id, "[Lead] screens", here);
+
+  const room = subscribe("room.changes", { shows: ["status"] });
+  const pill = subscribe("room.changes", { shows: ["waiting"] });
+  const ours = subscribe("room.changes", { shows: ["followups"], folder: here });
+  const theirs = subscribe("room.changes", { shows: ["followups"], folder: there });
+  const ruled = subscribe("room.changes", { shows: ["decisions"], folder: here });
+  const unruled = subscribe("room.changes", { shows: ["decisions"], folder: there });
+  const screens = [room, pill, ours, theirs, ruled, unruled];
+  try {
+    await settled(() => unruled.events.length > 0);
+    assert.deepEqual(
+      [room, pill, ours, theirs, ruled, unruled].map((one) => changed(one.events)),
+      [[["status"]], [["waiting"]], [["followups"]], [["followups"]], [["decisions"]], [["decisions"]]],
+      "a screen was not told at its subscription to read what it shows",
+    );
+
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      for (const id of ["r1", "r2", "r3"]) await asks(lead, id);
+      for (const title of ["The parser drops tabs", "The lexer is slow"])
+        await sup.call("seatwork_followups", { do: "create", kind: "finding", title, text: `${title}: all of it.` });
+      await call("agent.turn.before", { agent: sup.agent, turnId: "t-rule", turn: turnOf("t-rule") }, context);
+      await sup.call("seatwork_knowledge", {
+        do: "decide",
+        kind: "rule",
+        topic: "review depth",
+        statement: "Every change gets one review from another family.",
+      });
+      await sup.call("seatwork_owner", { do: "ask", question: "Ship the parser today?" });
+      await settled();
+      assert.equal(room.events.length, 1, "a change was told before the bound");
+      mock.timers.tick(MARK_MS);
+      await settled(() => ours.events.length > 1);
+      assert.deepEqual(changed(room.events), [["status"], ["status"]]);
+      assert.deepEqual(changed(ours.events), [["followups"], ["followups"]]);
+      assert.deepEqual(changed(theirs.events), [["followups"]], "another project's follow-ups were told");
+      assert.deepEqual(changed(pill.events), [["waiting"], ["waiting"]]);
+      assert.deepEqual(changed(ruled.events), [["decisions"], ["decisions"]]);
+      assert.deepEqual(changed(unruled.events), [["decisions"]], "another project's decisions were told");
+
+      mock.timers.tick(MARK_MS * 10);
+      await settled();
+      assert.equal(room.events.length, 2, "a mark came with nothing changed");
+    } finally {
+      mock.timers.reset();
+    }
+
+    // the app subscribes again after a reconnect, and the screen reads afresh
+    room.release();
+    const again = subscribe("room.changes", { shows: ["status"] });
+    screens.push(again);
+    await settled(() => again.events.length > 0);
+    assert.deepEqual(changed(again.events), [["status"]]);
+  } finally {
+    for (const one of screens) one.release();
+  }
+  assert.equal(served(), 0);
+});
+
+test("once the last screen leaves, and once the plugin stops, the room holds no timer for a screen and no change starts one", async () => {
+  const folder = projectFolder("screens-left");
+  const sup = await seat("sup-left", "claude-supervisor", null, "[Supervisor] left", folder);
+  const lead = await seat("lead-left", "claude-lead", sup.agent.id, "[Lead] left", folder);
+  await settled();
+  const none = timeouts();
+  await asks(lead, "r4");
+  await settled();
+  assert.equal(timeouts(), none, "a change with no screen open started a timer");
+
+  const room = subscribe("room.changes", { shows: ["status"] });
+  await asks(lead, "r5");
+  await settled();
+  assert.equal(timeouts(), none + 1, "the change was not marked for the open screen");
+  room.release();
+  assert.equal(timeouts(), none, "the screen gone, its mark's timer stayed");
+  await asks(lead, "r6");
+  await settled();
+  assert.equal(timeouts(), none, "a change after the last screen left started a timer");
+
+  // a plugin stopped with no screen open, then one stopped while a screen waits for its mark: they leave the same
+  await stop();
+  const stopped = timeouts();
+  await restart();
+  const open = subscribe("room.changes", { shows: ["status"] });
+  await asks(lead, "r7");
+  await settled();
+  await stop();
+  assert.equal(timeouts(), stopped, "the plugin stopped with a screen open left a timer behind");
+  assert.equal(served(), 0);
+  assert.ok(open.events.length > 0);
+});

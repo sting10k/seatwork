@@ -97,8 +97,10 @@ function words(field: string, value: string, most: number): string {
   return trimmed;
 }
 
-/** A project's work store: `dir` holds its database. */
+/** A project's work store: `dir` holds its database; `changed`, where the room sets it, hears each change of its follow-ups. */
 export class WorkStore extends Sqlite {
+  changed: (() => void) | null = null;
+
   constructor(
     dir: string,
     policy: Pick<WorkPolicy, "busyTimeoutMs">,
@@ -144,7 +146,7 @@ export class WorkStore extends Sqlite {
     const title = words("title", input.title, config.titleChars);
     const text = words("text", input.text, config.textChars);
     if (!KINDS.includes(input.kind)) throw new WorkError("VALIDATION_FAILED", `\`kind\` is one of ${KINDS.join(", ")}`);
-    return this.transaction("write", () => {
+    const result = this.transaction("write", () => {
       const open = this.row<{ n: number }>(
         "SELECT count(*) AS n FROM followups INDEXED BY followups_open WHERE closed_at IS NULL",
       )!.n;
@@ -174,6 +176,8 @@ export class WorkStore extends Sqlite {
       );
       return this.find(id)!;
     });
+    this.changed?.();
+    return result;
   }
 
   /** Closes a follow-up with its reason, none where the rules ask for none and none is given, under the closer's run card. */
@@ -188,7 +192,7 @@ export class WorkStore extends Sqlite {
         "POLICY_VIOLATION",
         `a close reason has at least ${rules.minReasonChars} characters: what became of it, and the commit or the evidence`,
       );
-    return this.transaction("write", () => {
+    const result = this.transaction("write", () => {
       const followup = this.get(id);
       if (followup.closed_at)
         throw new WorkError(
@@ -205,6 +209,8 @@ export class WorkStore extends Sqlite {
       );
       return this.find(followup.id)!;
     });
+    this.changed?.();
+    return result;
   }
 
   /** The open follow-ups oldest first, or the closed ones newest closed first, of one kind if given: a page of at most listMost, with the count of all that match. */
@@ -246,7 +252,7 @@ export class WorkStore extends Sqlite {
 
   /** Gives the follow-ups that hold no name or label of the seat they came from what `shown` says of that seat, by its task key or else their maker; one it knows nothing of stays without. Returns how many it named. */
   nameSeats(shown: (seat: string) => { name: string | null; label: string } | null): number {
-    return this.transaction("write", () => {
+    const result = this.transaction("write", () => {
       let named = 0;
       const rows = this.rows<{ id: string; seat: string }>(
         "SELECT id, coalesce(from_task, created_by) AS seat FROM followups WHERE from_name IS NULL AND from_label IS NULL",
@@ -259,16 +265,20 @@ export class WorkStore extends Sqlite {
       }
       return named;
     });
+    if (result > 0) this.changed?.();
+    return result;
   }
 
   /** Drops the follow-ups closed before `before`, in slices; an open one stays however old. Returns how many. */
   expire(before: Date): number {
-    return this.deleteInSlices(
+    const result = this.deleteInSlices(
       `DELETE FROM followups WHERE id IN (
          SELECT id FROM followups INDEXED BY followups_closed WHERE closed_at IS NOT NULL AND closed_at < ?1 LIMIT ?2)`,
       [before.toISOString()],
       EXPIRE_SLICE,
     );
+    if (result > 0) this.changed?.();
+    return result;
   }
 
   /** Notes a worktree the room had the app make; refused when its name or folder is held by one still known. */

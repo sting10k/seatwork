@@ -70,6 +70,7 @@ function district(
     threadsOf: options.threadsOf ?? (() => []),
     followupsOpen: () => 0,
     busyTimeoutMs: 1000,
+    decided: () => {},
     now: options.now,
     log: (line) => lines.push(line),
   });

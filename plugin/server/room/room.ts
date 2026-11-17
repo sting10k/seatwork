@@ -58,6 +58,7 @@ import { addSkill, listSkills, removeSkill, SkillRefused, type SkillSource } fro
 import { timed, Vitals } from "../operations/vitals";
 import { OwedList, roomStatus } from "./status";
 import { folderDecisions, folderFollowups, personClose, seatShown } from "./owner";
+import type { Changed } from "../screens";
 import { Knowledge } from "../knowledge/index";
 import { Safety } from "../safety/index";
 import { render, SKILLS_ENV, type Cli } from "../safety/hooks";
@@ -168,6 +169,7 @@ function startKnowledge(
   policy: RuntimePolicy,
   room: () => RoomContext,
   log: (message: string) => void,
+  changed: Changed,
 ): Knowledge {
   return new Knowledge({
     roomDir: KNOWLEDGE_DIR,
@@ -196,6 +198,7 @@ function startKnowledge(
       return room().works.existing(engine.projectOf(id))?.list({ limit: 1 }).total ?? 0;
     },
     busyTimeoutMs: policy.room.work.busyTimeoutMs,
+    decided: (project) => changed("decisions", project),
     log,
   });
 }
@@ -778,13 +781,14 @@ export function tempEnv(dir: string, platform: NodeJS.Platform = process.platfor
   return platform === "win32" ? { TMPDIR: dir, TEMP: dir, TMP: dir } : { TMPDIR: dir };
 }
 
-/** Starts the room on this machine's files, which are this version's, on a daemon that advertises `seams`: its districts, its loopback server and its timers; `addSeats` sets up seats the room lacks, as the app's own setup does, and `reread` has the app read again the seats whose home the room laid anew, which it may have read without one. */
+/** Starts the room on this machine's files, which are this version's, on a daemon that advertises `seams`: its districts, its loopback server and its timers; `addSeats` sets up seats the room lacks, as the app's own setup does, and `reread` has the app read again the seats whose home the room laid anew, which it may have read without one; `changed` hears each change of what the app's open screens show. */
 export function startRoom(input: {
   host: Host;
   version: string;
   seams: readonly string[];
   addSeats(providers: string[]): Promise<void>;
   reread(providers: string[]): void;
+  changed: Changed;
 }): Room {
   const { host, version } = input;
   // the room home holds mail bodies and copies of the user's harness config: its owner only
@@ -804,14 +808,17 @@ export function startRoom(input: {
     projectsAt: (project) => (project === "all" ? registeredRoots() : projectsNamed(project)),
     mailChars: policy.room.params.mailChars,
   });
-  const knowledge = startKnowledge(engine, policy, () => room, log);
+  const knowledge = startKnowledge(engine, policy, () => room, log, input.changed);
   engine.appendix = (agentId) => knowledge.appendix(agentId);
   const safety = startSafety(engine, policy, log);
   const operators = new Set<string>();
   operations = startOperations(policy, version, input.seams, operators, () => room);
   engine.holds = (seat) => operations.holds(seat);
-  engine.stored = (mail, deliveries, about) =>
+  engine.stored = (mail, deliveries, about) => {
     operations.cards.posted({ sender: mail.sender, signal: mail.signal, about, deliveries });
+    // mail that waits for a seat shows on the room screen as held
+    input.changed("status");
+  };
   engine.refused = (seat, code) => operations.cards.refused(seat, code);
   const running = new RunningTurns();
   const finishes = new Finishes(join(ROOM_HOME, "finishes.json"), join(ROOM_HOME, "finishes-at-work.json"));
@@ -836,13 +843,18 @@ export function startRoom(input: {
     log,
     engine,
     // a follow-up from before names were kept is named by its seat, or the newest seat of its task, while the room still holds one
-    works: new WorkStores(policy.room.work, projectHomeOf, log, (seat) =>
-      seatShown(
-        room,
-        engine.seat(seat)
-          ? seat
-          : (engine.allSeats().findLast((one) => taskOf(room, one.agentId) === seat)?.agentId ?? seat),
-      ),
+    works: new WorkStores(
+      policy.room.work,
+      projectHomeOf,
+      log,
+      (seat) =>
+        seatShown(
+          room,
+          engine.seat(seat)
+            ? seat
+            : (engine.allSeats().findLast((one) => taskOf(room, one.agentId) === seat)?.agentId ?? seat),
+        ),
+      (root) => input.changed("followups", root),
     ),
     rounds: new Rounds(join(ROOM_HOME, "rounds.json")),
     taskKeys: new TaskKeys(join(ROOM_HOME, "task-keys.json"), log),
@@ -852,7 +864,10 @@ export function startRoom(input: {
     finishes,
     rotations: new Rotations(join(ROOM_HOME, "rotations.json")),
     draws: new Draws(),
-    owed: new OwedList(join(ROOM_HOME, "owed.json")),
+    owed: new OwedList(join(ROOM_HOME, "owed.json"), () => {
+      input.changed("waiting");
+      input.changed("status");
+    }),
     safety,
     knowledge,
     operations,

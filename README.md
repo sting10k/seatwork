@@ -86,7 +86,8 @@ Seatwork screen names what an upstream daemon lacks. Only the daemon is
 forked; the official Paseo app is the client. A fork release is the tag
 `v<upstream>-sw.<n>`, the upstream release it is built on and its number
 on top. This version of the plugin runs on `v0.16.0-sw.1` or a later
-release.
+release, and its screens on the Paseo app 0.16 or later: an older app
+does not load them.
 
 1. Clone the fork (here `~/projects/seatwork-paseo`; on Windows
    a folder such as `C:\Users\<you>\seatwork-paseo`) and give the release a worktree of

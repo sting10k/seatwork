@@ -27,7 +27,7 @@ export function projectPolicy(dir: string, room: WorkPolicy): WorkPolicy {
   return merged;
 }
 
-/** One open work store per project, made on first use. */
+/** One open work store per project, made on first use; `changed` hears each change of a project's follow-ups, by its root. */
 export class WorkStores {
   private readonly open = new Map<string, WorkStore>();
   private closed = false;
@@ -37,6 +37,7 @@ export class WorkStores {
     private readonly homeOf: (root: string) => string | null,
     private readonly log: (message: string) => void,
     private readonly seatShown: (seat: string) => { name: string | null; label: string } | null,
+    private readonly changed: (root: string) => void,
   ) {}
 
   /** The work folder of a project, in its home; null where it has none. */
@@ -54,6 +55,7 @@ export class WorkStores {
     let store = this.open.get(root);
     if (!store) {
       store = new WorkStore(dir, rules);
+      store.changed = () => this.changed(root);
       this.open.set(root, store);
       if (store.startedOver) this.log(`work: the store of ${root} was damaged; it was set aside and starts empty`);
       // the follow-ups from before names were kept get those the room can still tell, once, as the layout that keeps them is laid

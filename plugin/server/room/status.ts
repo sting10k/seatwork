@@ -23,13 +23,16 @@ const QUESTIONS_MOST = 3;
 /** A question the Owner's list does not take, and why. */
 export class OwnerAskRefused extends Error {}
 
-/** What waits on the Owner, kept on disk across reloads and restarts: one turn per seat, and the questions each seat asked. */
+/** What waits on the Owner, kept on disk across reloads and restarts: one turn per seat, and the questions each seat asked; `changed` hears each change. */
 export class OwedList {
   private readonly turns = new Map<string, Owed>();
   private readonly questions = new Map<string, Owed>();
   private readonly beforeTurn = new Set<string>();
 
-  constructor(private readonly file: string) {
+  constructor(
+    private readonly file: string,
+    private readonly changed: () => void,
+  ) {
     for (const item of readJson<Owed[]>(file, [])) {
       if (item.question === undefined) this.turns.set(item.agentId, item);
       else {
@@ -134,6 +137,7 @@ export class OwedList {
 
   private save(): void {
     writeJson(this.file, [...this.turns.values(), ...this.questions.values()]);
+    this.changed();
   }
 }
 

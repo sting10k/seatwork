@@ -10,6 +10,7 @@ import type { TurnCut, TurnEvent, TurnOutcome } from "../host";
 import { parseSeat } from "../orchestration/seats";
 import { SPEC_LABEL } from "../../shared/workflow";
 import type { Room, SeatEvent } from "../room/room";
+import type { Changed } from "../screens";
 import type { PaseoHost } from "./host";
 import { eventsOf, otherPlugins } from "./timeline";
 
@@ -141,38 +142,61 @@ function serial(): (agentId: string, run: () => unknown) => Promise<void> {
   };
 }
 
-/** Wires Paseo's events to a running room; returns what takes them back. A turn the app cut is mended, not reported, since its seat did not end it; what a seat's work sends up goes at its finish, once its turns and the work they left running are over, not at each turn's end. */
-export function connect(server: Pick<PluginServerContext, "addHook">, room: Room, host: PaseoHost): () => void {
+/** Wires Paseo's events to a running room; returns what takes them back. A turn the app cut is mended, not reported, since its seat did not end it; what a seat's work sends up goes at its finish, once its turns and the work they left running are over, not at each turn's end; `changed` hears each change of a seat an open screen shows. */
+export function connect(
+  server: Pick<PluginServerContext, "addHook">,
+  room: Room,
+  host: PaseoHost,
+  changed: Changed,
+): () => void {
   const inOrder = serial();
+  // a seat opened or archived changes the room's seats as well as their states
+  const seatsChanged = (agent: { provider: string }) => {
+    if (!parseSeat(agent.provider)) return;
+    changed("status");
+    changed("waiting");
+  };
   const off = [
     server.addHook("agent.create.after", async (event) => {
       await room.created(seatOf(event.agent));
+      seatsChanged(event.agent);
     }),
     // the app runs the user's own agents too: only the room's seats are the room's business
     server.addHook("agent.turn.before", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
       await inOrder(event.agent.id, () => room.turnStarted(seatOf(event.agent), event.turn));
+      changed("status");
     }),
     server.addHook("agent.turn.after", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
       await inOrder(event.agent.id, () => turnEnded(room, host, event));
+      changed("status");
     }),
     server.addHook("agent.finish.after", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
       const { outcome } = event;
       const finish = outcome.kind === "error" ? { kind: "error" as const, error: outcome.error.message } : outcome;
       await inOrder(event.agent.id, () => room.finished(seatOf(event.agent), finish));
+      changed("status");
     }),
     server.addHook("agent.archive.after", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
       await room.archived(seatOf(event.agent));
+      seatsChanged(event.agent);
+    }),
+    // a seat's session the app closed shows as closed: nothing of the room's changes with it
+    server.addHook("agent.close.after", async (event) => {
+      if (parseSeat(event.agent.provider)) changed("status");
     }),
     server.addHook("agent.permission.before", async (event) => {
-      if (parseSeat(event.agent.provider)) await room.permissionAsked(seatOf(event.agent), event.request);
+      if (!parseSeat(event.agent.provider)) return;
+      await room.permissionAsked(seatOf(event.agent), event.request);
+      changed("status");
     }),
     // a permission answered in Paseo, by anyone, settles the PERMISSION mail that asked for it
     server.addHook("agent.permission.after", async (event) => {
       room.permissionAnswered(event.agent.id);
+      if (parseSeat(event.agent.provider)) changed("status");
     }),
   ];
   return () => {
