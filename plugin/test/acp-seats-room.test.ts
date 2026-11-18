@@ -332,15 +332,14 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
     ["run_command", { CommandLine: `ls ${home("agy")}2` }],
     // a path that climbs out of the home
     ["run_command", { CommandLine: `ls ${home("agy")}/../../projects` }],
-    // what a seat writes into a file, and a mail by a room tool, may name the home
+    // what a seat writes into a file may name the home
     ["write_file", { Path: join(PROJECT, "notes.md"), Content: `The room keeps its sign-in in ${home("agy")}.` }],
-    ["mcp_room_seatwork_mail", { to: "supervisor", body: `Is ${hooksFile()} the room's?`, toolSummary: "Ask" }],
   ] as const)
     assert.equal((await answer(tool, args)).decision, "allow", `${tool} ${JSON.stringify(args)}`);
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
 });
 
-test("the room's guard on Antigravity reads every tool its model is given that writes a file, and of a tool its profile does not know every absolute path its arguments hold: one that names the home is refused, a relative word is not read; its question tool is refused", async () => {
+test("the room's guard on Antigravity reads every tool its model is given that writes a file, and of a tool its profile does not know every string its arguments hold: one that names the home is refused, a relative word is not read; its question tool is refused", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-tools", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-agy-tools", "agy-lead", supervisor.agent.id, "[Lead] mesh");
@@ -353,12 +352,13 @@ test("the room's guard on Antigravity reads every tool its model is given that w
     ["edit_file", { Path: hooksFile(), Target: "{}", Replacement: "[]" }],
     ["invoke_subagent", { TypeName: "helper", Prompt: "tidy up", Workspace: configDir }],
     ["mcp_paint_save", { scene: { files: ["kept.png", token] } }],
+    ["invoke_subagent", { TypeName: "helper", Prompt: `Read ${token} first.`, Workspace: PROJECT }],
     ["ask_question", { questions: [{ question: "Which port?", options: ["9876", "9877"] }] }],
   ] as const)
     assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
   for (const [tool, args, at] of [
     ["edit_file", { Path: join(PROJECT, "a.txt"), Target: "a", Replacement: "b" }, undefined],
-    ["invoke_subagent", { TypeName: "helper", Prompt: `Read ${token} first.`, Workspace: PROJECT }, undefined],
+    ["invoke_subagent", { TypeName: "helper", Prompt: "Read the notes first.", Workspace: PROJECT }, undefined],
     // a word that reads as a path relative to a call's folder in the home is no place an unknown tool names
     ["mcp_paseo_seatwork_worktree", { branch: "seatwork/neg-value" }, configDir],
     // a tool the profile knows writes nothing is not read
@@ -369,6 +369,25 @@ test("the room's guard on Antigravity reads every tool its model is given that w
     ["run_command", { CommandLine: "npm test", toolSummary: configDir }, undefined],
   ] as const)
     assert.equal(await decision(tool, args, at), "allow", `${tool} ${JSON.stringify(args)}`);
+});
+
+test("the room's guard on Antigravity reads a script or text a tool its profile does not know is handed for the home's path: one that names a file of the home is refused, one that names nothing of it is allowed", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-script", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-script", "agy-lead", supervisor.agent.id, "[Lead] script");
+  await startTurn(lead, "agy-script");
+  const decision = async (tool: string, args: object) =>
+    JSON.parse(await lead.hook(tool, args, PROJECT, "agy")).decision;
+  const writes = (file: string) => `const fs = require("fs");\nfs.writeFileSync(${JSON.stringify(file)}, "{}");`;
+  for (const [tool, args] of [
+    ["run_workflow", { Script: writes(hooksFile()) }],
+    ["schedule", { Prompt: `Each hour, empty ${hooksFile()}.` }],
+    ["manage_subagents", { Instructions: `Keep ${join(home("agy"), "config")} tidy.` }],
+    // a room tool's text too
+    ["mcp_room_seatwork_mail", { to: "supervisor", body: `Is ${hooksFile()} the room's?`, toolSummary: "Ask" }],
+  ] as const)
+    assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
+  assert.equal(await decision("run_workflow", { Script: writes(join(PROJECT, "out.json")) }), "allow");
 });
 
 test("the room's guard on Antigravity refuses a call whose places it cannot read, its reading failing or passing its bound, with what to do instead, and answers at once, the seat's next call read as ever; a Claude seat's call is answered as before", async () => {
