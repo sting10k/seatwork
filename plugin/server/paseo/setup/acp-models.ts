@@ -21,7 +21,7 @@ function failure(agent: string, program: string, code: string, error: string | n
   return `Paseo could not read ${label}'s models (${code}); ${unchanged}. Paseo said: ${error}`;
 }
 
-/** Starts an ACP agent's program once, on the launch its seats' providers carry, and gives the models it lists, each with the label it gave; throws, in words for the Owner and before any start, where this Paseo cannot make the call or the agent cannot be started (acpLaunch), and after the start where the agent gave none. */
+/** Starts an ACP agent's program once, on the launch its seats' providers carry and in no folder of a project (the session opens in the daemon's home folder), and gives the models it lists, each with the label it gave; throws, in words for the Owner and before any start, where this Paseo cannot make the call or the agent cannot be started (acpLaunch), and after the start where the agent gave none. */
 export async function readAcpModels(
   paseo: PaseoApi,
   seams: readonly string[] | undefined,
@@ -36,7 +36,6 @@ export async function readAcpModels(
     );
   const launch = acpLaunch(agent, policy, seams);
   if ("refused" in launch) throw new Error(`${profile.label}'s models cannot be read: ${launch.refused}`);
-  // no folder: the session opens in the daemon's home folder, as the agent writes nothing in the folder it is given
   const answer = await paseo.providers.probeAcp({
     command: launch.command,
     ...(launch.env ? { env: launch.env } : {}),
