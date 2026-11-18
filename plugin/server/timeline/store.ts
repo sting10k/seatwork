@@ -8,7 +8,7 @@ import { keptOutOfGit, Sqlite } from "../sqlite";
 export type Tier = "store" | "now";
 export type LineKind = "narrated" | "fact" | "course" | "ask" | "objection" | "missed" | "degraded" | "back";
 
-/** A line as kept; `sources` are record addresses, `reasonVerified` true for a quoted reason found word for word in its sources, null where none was quoted, `knownTo` the seats that sent or were sent every mail it rests on, or were shown it by a read. */
+/** A line as kept; `sources` are record addresses, `knownTo` the seats that sent or were sent every mail it rests on, or were shown it by a read. */
 export interface Line {
   id: number;
   at: string;
@@ -17,7 +17,6 @@ export interface Line {
   role: string;
   text: string;
   sources: string[];
-  reasonVerified: true | null;
   byCode: boolean;
   kind: LineKind;
   tier: Tier;
@@ -89,7 +88,7 @@ export interface LineQuery {
 
 const SLICE = 2000;
 const PASS_SLICES = 10;
-const LINE = `id, at, seat, name, role, text, sources, reason_verified, by_code, kind, tier, merged_count, truncated, model, known_to`;
+const LINE = `id, at, seat, name, role, text, sources, by_code, kind, tier, merged_count, truncated, model, known_to`;
 const WAKE = "id, at, tier, reason, line_ids, sent, acted, seat, mail_id";
 
 const flag01 = (value: unknown): boolean | null => (value === null || value === undefined ? null : value === 1);
@@ -102,7 +101,6 @@ const toLine = (row: Record<string, unknown>): Line => ({
   role: String(row.role),
   text: String(row.text),
   sources: JSON.parse(String(row.sources)) as string[],
-  reasonVerified: row.reason_verified === 1 ? true : null,
   byCode: row.by_code === 1,
   kind: row.kind as LineKind,
   tier: row.tier as Tier,
@@ -154,15 +152,14 @@ export class TimelineStore extends Sqlite {
         }
       }
       const { lastInsertRowid } = this.run(
-        `INSERT INTO timeline_lines (at, seat, name, role, text, sources, reason_verified, by_code, kind, tier, truncated, model, known_to)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO timeline_lines (at, seat, name, role, text, sources, by_code, kind, tier, truncated, model, known_to)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         line.at,
         line.seat,
         line.name,
         line.role,
         line.text,
         JSON.stringify(line.sources),
-        line.reasonVerified ? 1 : null,
         line.byCode ? 1 : 0,
         line.kind,
         line.tier,

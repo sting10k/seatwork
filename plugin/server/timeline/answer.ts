@@ -5,13 +5,12 @@ import { numbering, type Ask, type Episode, type Item } from "./episodes";
 /** What a Lead did with an objection: took it, set it aside, or left it open. */
 export type Outcome = "taken" | "set aside" | "open";
 
-/** A line that holds: its episode, the addresses it rests on; `reasonVerified` true for a quote found in its sources, null where it quoted none. */
+/** A line that holds: its episode and the addresses it rests on. */
 export interface CheckedLine {
   episode: number;
   text: string;
   sources: string[];
   numbers: number[];
-  reasonVerified: true | null;
   truncated: boolean;
 }
 
@@ -159,7 +158,6 @@ export function checkAnswer(
       text,
       sources: items.map((item) => item.address),
       numbers,
-      reasonVerified: quote ? true : null,
       truncated: items.some((item) => item.truncated),
     });
   });

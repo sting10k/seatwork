@@ -34,7 +34,6 @@ function fact(
     role: about.role,
     text,
     sources,
-    reasonVerified: null,
     byCode: true,
     kind: "fact",
     tier: departs ? "now" : "store",

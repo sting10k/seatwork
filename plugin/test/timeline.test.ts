@@ -315,7 +315,6 @@ test("a Lead's turn reaches the narrator as one numbered episode with the mail a
   const [line] = linesOf(r);
   assert.equal(line.name, "Payments");
   assert.equal(line.kind, "narrated");
-  assert.equal(line.reasonVerified, null);
   assert.match(line.sources[0], /^mail:\d+#0$/);
   assert.equal(line.model, "claude-scribe/claude-haiku-5-5");
   assert.ok(ref);
@@ -428,7 +427,7 @@ test("a line names a seat by the name it drew, not by the task in its title", ()
   assert.equal(seatName({ agentId: "9f8e7d6c5b4a", role: "supervisor" }), "supervisor 9f8e7d6c");
 });
 
-test("a reason the narrator quotes that its sources do not hold word for word is refused; one they hold, case and spacing aside, is kept verified", async () => {
+test("a reason the narrator quotes that its sources do not hold word for word is refused; one they hold, case and spacing aside, is kept", async () => {
   const r = room();
   r.leadTurn(["Switching to the  streaming parser because the BATCH one runs out of memory."]);
   await r.fire();
@@ -443,9 +442,12 @@ test("a reason the narrator quotes that its sources do not hold word for word is
     /lines\[1\]: its reason_quote is not in the items it cites word for word/,
   );
   await r.answer({ lines: [kept, { ...invented, reason_quote: "" }], courses: [SET] });
-  const [quoted, plain] = linesOf(r);
-  assert.equal(quoted.reasonVerified, true);
-  assert.equal(plain.reasonVerified, null);
+  assert.deepEqual(
+    linesOf(r)
+      .filter((line) => line.kind === "narrated")
+      .map((line) => line.text),
+    [kept.text, invented.text],
+  );
 });
 
 test("a course's reason is quoted from its Lead's own words: words only another seat's mail holds are refused as its reason", async () => {
@@ -457,8 +459,8 @@ test("a course's reason is quoted from its Lead's own words: words only another 
   await assert.rejects(r.narrate({ lines: [], courses: [course] }), /courses\[0\]: its reason_quote/);
   await r.answer({ lines: [], courses: [{ ...course, reason_quote: "we move to the streaming parser" }] });
   assert.deepEqual(
-    linesOf(r).map((line) => line.reasonVerified),
-    [true],
+    linesOf(r).map((line) => line.kind),
+    ["course"],
   );
 });
 
@@ -742,8 +744,8 @@ test("a narrator past scribeRotateTokens is let go, and the next prompt starts a
   assert.deepEqual(r.scribe.archived, ["scribe-1"]);
   const course = linesOf(r).find((line) => line.kind === "course")!;
   assert.deepEqual(
-    [told(course, ["streaming parser"]), course.text.includes("batch runs out of memory"), course.reasonVerified],
-    ["streaming parser", true, true],
+    [told(course, ["streaming parser"]), course.text.includes("batch runs out of memory")],
+    ["streaming parser", true],
   );
   r.leadTurn(["Next step."]);
   await r.fire();
@@ -1426,7 +1428,7 @@ test("a prompt in flight to a standing narrator the app archived while no plugin
   assert.equal(r.posted.length, 0, "no one is woken");
 });
 
-test("a reason_quote left empty is no reason, and its line carries no verification mark", async () => {
+test("a reason_quote left empty is no reason: the answer is taken", async () => {
   const r = room();
   r.leadTurn(["I split the importer in two."]);
   await r.fire();
@@ -1435,11 +1437,8 @@ test("a reason_quote left empty is no reason, and its line carries no verificati
     courses: [{ episode: 1, same: false, now: "two importers", reason_quote: "", asked: null }],
   });
   assert.deepEqual(
-    linesOf(r).map((line) => [line.kind === "course" ? told(line, ["two importers"]) : line.text, line.reasonVerified]),
-    [
-      ["Payments split the importer in two.", null],
-      ["two importers", null],
-    ],
+    linesOf(r).map((line) => (line.kind === "course" ? told(line, ["two importers"]) : line.text)),
+    ["Payments split the importer in two.", "two importers"],
   );
 });
 
