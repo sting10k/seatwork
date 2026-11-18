@@ -703,11 +703,10 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
   return failure;
 }
 
-/** A seat nobody above reads by mail: the Owner reads its final message, the app lists a turn that failed for good, and the Owner's words in the turn answer what it asked before; what it asks of them it puts on the list itself. */
+/** A seat nobody above reads by mail: the Owner reads its final message, and the app lists a turn that failed for good; what it asks of them it puts on the list itself, and settles itself. */
 function oweOwner(room: RoomContext, turn: Gathered): void {
   const { end, failure } = turn;
   const id = end.seat.id;
-  if (end.events.some((event) => event.kind === "prompt" && event.from === "person")) room.owed.ownerWrote(id);
   if (end.outcome.kind !== "failed" || (failure && "retry" in failure)) return;
   room.owed.set({
     key: `${id}:${Date.now()}`,

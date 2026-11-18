@@ -1346,7 +1346,7 @@ test("a turn that failed for good is listed for the app until that seat works ag
   assert.deepEqual(await waiting(), [], "a seat the daemon no longer has");
 });
 
-test("a question a seat puts on its Owner's list stays through its turns the room starts, and goes when the Owner next writes to it, when the seat settles it, or with the seat", async () => {
+test("a question a seat puts on its Owner's list stays through its turns, those its Owner writes in among them, and goes when the seat settles it, or with the seat", async () => {
   const supervisor = await seat("supervisor-asks", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-asks", "claude-lead", supervisor.agent.id, "[Lead] stream");
   const waiting = async () => {
@@ -1380,13 +1380,14 @@ test("a question a seat puts on its Owner's list stays through its turns the roo
     assert.deepEqual(await waiting(), ["Which region goes first?"], turnId);
   }
 
-  // the Owner writes: what was asked before settles, what the seat asks after their words stays
+  // the Owner writes: whatever their words answer, the seat that reads them settles
   await startTurn(supervisor, "s4");
   const scratch = await ask("May the reviewer write scratch files in /tmp?");
   await ownerWrites("s4", "Europe first.");
-  assert.deepEqual(await waiting(), ["May the reviewer write scratch files in /tmp?"]);
+  assert.deepEqual(await waiting(), ["Which region goes first?", "May the reviewer write scratch files in /tmp?"]);
 
   await startTurn(supervisor, "s5");
+  await supervisor.call("seatwork_owner", { do: "settle", id: region });
   const settled = JSON.parse(await supervisor.call("seatwork_owner", { do: "settle", id: scratch })) as {
     open: object[];
   };

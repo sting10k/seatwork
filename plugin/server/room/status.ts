@@ -7,7 +7,7 @@ import { inRoom, rolesWhere, traits } from "../../shared/workflow";
 
 /** What the app shows of the room: what waits on its Owner, and its seats by project. */
 
-/** What waits on the Owner: a turn that failed for good, kept until its seat works again; or, with `question` its number among the seat's, a question the seat asked, kept until the Owner next writes to that seat or the seat settles it. */
+/** What waits on the Owner: a turn that failed for good, kept until its seat works again; or, with `question` its number among the seat's, a question the seat asked, kept until the seat settles it or goes. */
 interface Owed {
   key: string;
   agentId: string;
@@ -49,7 +49,7 @@ export class OwedList {
     this.save();
   }
 
-  /** A seat works again: its last turn's entry goes, and what it asked so far waits for the Owner's words in this turn. */
+  /** A seat works again: its last turn's entry goes, and what it asked so far counts as asked before this turn. */
   turnStarted(agentId: string): void {
     for (const item of this.asked(agentId)) this.beforeTurn.add(item.key);
     if (this.turns.delete(agentId)) this.save();
@@ -94,11 +94,6 @@ export class OwedList {
     if (!item) return false;
     this.drop([item.key]);
     return true;
-  }
-
-  /** The Owner wrote to a seat in the turn that just ended: what it asked before that turn is answered. */
-  ownerWrote(agentId: string): void {
-    this.drop(this.asked(agentId).flatMap((item) => (this.beforeTurn.has(item.key) ? [item.key] : [])));
   }
 
   /** The seat was archived. */

@@ -377,7 +377,7 @@
     },
     "seatwork_owner": {
       "callers": "personal",
-      "description": "Your Owner's list in the app: `ask` puts a question there, and the app chimes; it stays until your Owner next writes to you, or you `settle` it, answered another way or no longer needed. Only for what the work cannot go on without. The question is the list's one line; what your Owner needs to answer it goes in your final message.",
+      "description": "Your Owner's list in the app: `ask` puts a question there, and the app chimes; it stays until you `settle` it, once your Owner has answered it or it is no longer needed. Only for what the work cannot go on without. The question is the list's one line; what your Owner needs to answer it goes in your final message.",
       "inputSchema": {
         "type": "object",
         "properties": {
