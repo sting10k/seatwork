@@ -641,7 +641,7 @@
                   "description": "The Lead's reason word for word, from what it said or mailed in the episode; empty for none."
                 }
               },
-              "required": ["episode", "now"]
+              "required": ["episode"]
             }
           },
           "objections": {

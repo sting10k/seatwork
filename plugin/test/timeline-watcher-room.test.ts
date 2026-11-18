@@ -258,6 +258,31 @@ test("a digest of more lines than one mail shows whole goes as the lines it show
   for (const tag of tags) assert.equal(handed.split(`${tag} `).length - 1, 1, `${tag} was handed over other than once`);
 });
 
+test("a narrator's course entry that gives no course is refused in the room's own words, which say an episode that changes none has no entry", async () => {
+  const root = join(PROJECT, "..", "no-course");
+  registerProject(root, "no-course");
+  const sup = await seat("sup-no-course", "claude-supervisor", null, "[Supervisor] no course", root);
+  const lead = await seat("lead-no-course", "claude-lead", sup.agent.id, "[Lead] Atlas", root);
+  narratorStarts();
+  const standing = scribe();
+  const seen = standing?.inbox.length ?? 0;
+  mock.timers.tick(1000);
+  const turnId = `${lead.agent.id}-${(turns += 1)}`;
+  await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
+  await lead.mail({ action: "wake", in_minutes: 600, note: "look at the work" });
+  await turnEnds(lead, "The atlas renders its first page.");
+  await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
+  const narrator = scribe();
+  assert.ok(narrator, "the narrator was not started");
+  const lines = [{ text: "Atlas rendered its first page.", sources: [1] }];
+  await assert.rejects(
+    narrator.call("seatwork_narrate", { lines, courses: [{ episode: 1 }] }),
+    /courses\[0\]: `now` is the course in one line; an episode that sets or changes no course has no entry/,
+  );
+  await narrator.call("seatwork_narrate", { lines, courses: [] });
+  await turnEnds(narrator, "Narrated.");
+});
+
 for (const harness of ["claude", "codex"])
   test(`a ${harness} Supervisor's turn its Owner opens while three lines wait carries them as a digest at its first shell call, once; the digest mailed later for the threshold leaves them out, and the next turn repeats none of its own`, async () => {
     const root = join(PROJECT, "..", `riding-${harness}`);
