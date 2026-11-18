@@ -866,8 +866,8 @@ test("a room has no seat on an ACP agent until its owner chooses one for a role"
   );
 });
 
-test("a Lead on Antigravity is written as Paseo's ACP provider running the program the owner named, in the home its seats share, with the options the fork's S10 reads and the Paseo tools of the role's Claude seat", async () => {
-  await withAcpProgram("agy", "/opt/agy/agy-acp");
+test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S10, the room's hook folder handed to its sessions, and the Paseo tools of the role's Claude seat", async () => {
+  await withAcpProgram("agy", "/opt/agy/agy");
   const patches: unknown[] = [];
   const paseo = {
     config: {
@@ -875,28 +875,39 @@ test("a Lead on Antigravity is written as Paseo's ACP provider running the progr
       patch: async (patch: unknown) => void patches.push(patch),
     },
   };
-  await setUpRoom(source, { seats: ["claude-lead", "agy-lead"] }, (planned) =>
-    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
-  );
-  const written = patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).find((patch) => patch.providers)!
-    .providers as Record<string, Record<string, unknown>>;
+  const apply = () =>
+    setUpRoom(source, { seats: ["claude-lead", "agy-lead"] }, (planned) =>
+      applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
+    );
+  const writtenLast = () =>
+    patches
+      .map((patch) => MutableDaemonConfigPatchSchema.parse(patch))
+      .filter((patch) => patch.providers)
+      .at(-1)!.providers as Record<string, Record<string, unknown>>;
   const home = join(ROOM_HOME, "acp", "agy");
+
+  const unsigned = await apply();
+  assert.equal(writtenLast()["agy-lead"], undefined, "a provider was laid on a home with no sign-in");
+  assert.ok(
+    unsigned.warnings.some(
+      (w) => w.includes("agy-lead") && w.includes(`/opt/agy/agy acp --gemini_dir ${home} --login`),
+    ),
+    unsigned.warnings.join("\n"),
+  );
+
+  mkdirSync(join(home, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
+  await apply();
+  const written = writtenLast();
   const { description, ...entry } = written["agy-lead"];
   assert.deepEqual(entry, {
     extends: "acp",
     label: "Antigravity Lead",
-    command: ["/opt/agy/agy-acp", "--uid=", `--log_dir=${home}/logs`],
+    command: ["/opt/agy/agy", "acp", "--dangerously-skip-permissions", "--gemini_dir", home],
     paseoTools: written["claude-lead"].paseoTools,
-    env: { GEMINI_HOME: home },
     options: {
       systemPromptMeta: "antigravity.systemPrompt.append",
-      sessionMeta: {
-        antigravity: {
-          eagerMcpServers: ["paseo"],
-          disabledTools: ["run_workflow", "invoke_subagent", "ask_question", "generate_image", "schedule"],
-        },
-      },
-      failOnStopReasons: ["refusal"],
+      additionalDirectories: [join(home, "room")],
     },
   });
   assert.equal(typeof description, "string");

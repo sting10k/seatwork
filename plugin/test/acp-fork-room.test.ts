@@ -10,16 +10,16 @@ import { agentCreate, FORK_SEAMS } from "./support/server";
 
 const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead", "agy-lead"], {
   seams: FORK_SEAMS.filter((id) => id !== "S10"),
-  policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy-acp" }),
+  policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy" }),
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
     const models = JSON.parse(readFileSync(table, "utf8"));
     models.seats.lead.alternatives = ["agy-lead/agy-model"];
     writeFileSync(table, JSON.stringify(models));
     // its home signed in, so only the seam is lacking
-    const home = join(ROOM_HOME, "acp", "agy", "antigravity-acp");
+    const home = join(ROOM_HOME, "acp", "agy", "antigravity-cli");
     mkdirSync(home, { recursive: true });
-    for (const file of ["settings.json", "acp_token.json"]) writeFileSync(join(home, file), "{}");
+    writeFileSync(join(home, "antigravity-oauth-token"), "{}");
   },
 });
 

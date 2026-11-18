@@ -17,6 +17,7 @@ import { join, sep } from "node:path";
 import { test } from "node:test";
 import settings from "../shared/settings.json";
 import operations from "../shared/operations.json";
+import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { incidentOf } from "../server/operations/lines";
 import {
   collectFiles,
@@ -682,7 +683,7 @@ test("a GC step of the room's own that holds the event loop past its bound is sa
   assert.match(faults[0], /slow rows/);
 });
 
-test("GC deletes the log files an ACP agent's home keeps once unwritten past the keep, and leaves the home's sign-in and newer logs", () => {
+test("GC deletes the log files an ACP agent's home keeps once unwritten past the keep, and its sessions' files only while no seat of the agent is open; the home's sign-in and newer files stay", () => {
   const acp = join(ROOM_HOME, "acp-swept");
   const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
   const put = (path: string, aged: boolean) => {
@@ -690,10 +691,28 @@ test("GC deletes the log files an ACP agent's home keeps once unwritten past the
     writeFileSync(join(acp, path), "x");
     if (aged) utimesSync(join(acp, path), old, old);
   };
-  put("agy/logs/old.log", true);
-  put("agy/logs/new.log", false);
-  put("agy/antigravity-acp/acp_token.json", true);
-  sweepAcpLogs(acp, Date.now() - KEEP_LOG_DAYS * 86_400_000);
-  assert.deepEqual(readdirSync(join(acp, "agy", "logs")), ["new.log"]);
-  assert.ok(existsSync(join(acp, "agy", "antigravity-acp", "acp_token.json")));
+  // a made-up agent that keeps a logs folder, as no shipped profile does
+  (ACP_AGENTS as Record<string, AcpAgent>).kite = { ...ACP_AGENTS.agy, logs: "logs", sessions: [] };
+  try {
+    put("kite/logs/old.log", true);
+    put("kite/logs/new.log", false);
+    put("agy/antigravity-cli/antigravity-oauth-token", true);
+    put("agy/antigravity-cli/brain/s1/task.md", true);
+    put("agy/antigravity-cli/brain/s2/task.md", false);
+    put("agy/antigravity-cli/conversations/s1.pb", true);
+    const before = Date.now() - KEEP_LOG_DAYS * 86_400_000;
+    sweepAcpLogs(acp, before, new Set(["claude-lead", "agy-peer", "kite-lead"]));
+    assert.deepEqual(readdirSync(join(acp, "kite", "logs")), ["new.log"]);
+    assert.ok(
+      existsSync(join(acp, "agy", "antigravity-cli", "brain", "s1", "task.md")),
+      "a session was swept under an open seat",
+    );
+    sweepAcpLogs(acp, before, new Set(["claude-lead"]));
+    assert.ok(!existsSync(join(acp, "agy", "antigravity-cli", "brain", "s1", "task.md")));
+    assert.ok(!existsSync(join(acp, "agy", "antigravity-cli", "conversations", "s1.pb")));
+    assert.ok(existsSync(join(acp, "agy", "antigravity-cli", "brain", "s2", "task.md")));
+    assert.ok(existsSync(join(acp, "agy", "antigravity-cli", "antigravity-oauth-token")));
+  } finally {
+    delete (ACP_AGENTS as Record<string, AcpAgent>).kite;
+  }
 });

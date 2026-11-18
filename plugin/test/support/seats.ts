@@ -4,7 +4,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoWith } from "./git";
 import room from "../../shared/host.json";
-import { harnessAsks } from "./harness-hooks";
+import { acpAsksAt, harnessAsks } from "./harness-hooks";
+import { acpHome } from "../../server/orchestration/runtimes";
 import { History } from "./history";
 import { PROJECT, registerProject } from "./room";
 import { parseSeat } from "../../server/orchestration/seats";
@@ -25,6 +26,7 @@ export interface TestSeat {
   held(): Promise<string>;
   adopt(agentId: string): Promise<string>;
   hook(tool: string, input: object, cwd?: string, cli?: string): Promise<string>;
+  invocation(cli: string, invocationNum: number): Promise<string>;
 }
 
 /** What the room asks the app to start a seat with, as `PaseoHost.create` asks it: no folder of its own in a workspace. */
@@ -253,15 +255,33 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       held: () => tool("seatwork_inbox", {}),
       adopt: (agentId) => tool("seatwork_adopt", { agent_id: agentId }),
       // the harness asks the room only where the hook the room laid in the seat's home names the tool
-      // an ACP agent's hook sends what Antigravity's server gives a PreToolUse command (hooks.py, read and not run)
+      // an ACP agent's hook sends what Antigravity CLI's ACP server gave a PreToolUse command at a run (report-cli.md, R3-3)
       hook: async (tool_name, tool_input, at = cwd, cli = "claude") =>
         harnessAsks(cli, parseSeat(provider)?.role ?? "", tool_name)
           ? (
               await post(
                 `${gate}?cli=${cli}`,
                 acpAgent(cli)
-                  ? { toolCall: { name: tool_name, args: tool_input }, conversationId: id, workspacePaths: [at] }
+                  ? {
+                      hookEventName: "PreToolUse",
+                      toolCall: { id: "call-1", name: tool_name, args: tool_input },
+                      conversationId: id,
+                      cwd: at,
+                      workspacePaths: [at],
+                      artifactDirectoryPath: join(acpHome(cli), "antigravity-cli", "brain", id),
+                    }
                   : { tool_name, tool_input, cwd: at },
+                { "x-seat": id },
+              )
+            ).text()
+          : "",
+      // as Antigravity CLI's ACP server asks before each model call of a turn, where the room laid a hook for it
+      invocation: async (cli, invocationNum) =>
+        acpAsksAt(cli, "PreInvocation")
+          ? (
+              await post(
+                `${gate}?cli=${cli}`,
+                { hookEventName: "PreInvocation", invocationNum, conversationId: id, cwd, workspacePaths: [cwd] },
                 { "x-seat": id },
               )
             ).text()
