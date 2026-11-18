@@ -81,7 +81,6 @@ const REPORTS: Record<
     priority: Priority;
     needs: Needs;
     quiet?: true;
-    progress?: true;
     why(tries: number): string;
   }
 > = {
@@ -108,7 +107,6 @@ const REPORTS: Record<
     priority: "fyi",
     needs: "nothing",
     quiet: true,
-    progress: true,
     why: () => "progress only; it asks nothing of you",
   },
   rests: {
@@ -254,7 +252,6 @@ async function reportOf(
     needs: shape.needs,
     why: shape.why(failure && "gaveUpAfter" in failure ? failure.gaveUpAfter : 0),
     ...(shape.quiet ? { quiet: true as const } : {}),
-    ...(shape.progress ? { progress: true as const } : {}),
     ...(answered ? { replyTo: answered.id, thread: answered.thread } : {}),
   };
 }

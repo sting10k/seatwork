@@ -60,7 +60,6 @@ export interface NewMail {
   needs: Needs;
   why?: string;
   quiet?: boolean;
-  progress?: boolean;
   urgent?: boolean;
   round?: string | null;
   heldUntil?: string | null;
@@ -766,7 +765,6 @@ export class MailEngine implements Directory {
                 needs: mail.needs,
                 why: mail.why,
                 quiet: mail.quiet,
-                progress: mail.progress,
                 urgent: mail.urgent,
                 files: mail.files,
               },
@@ -863,7 +861,6 @@ export class MailEngine implements Directory {
     const flags = {
       priority: input.priority,
       state,
-      progress: input.progress === true,
       urgent: input.urgent === true,
       round: input.round ?? null,
       heldUntil: input.heldUntil ?? null,
@@ -1120,7 +1117,6 @@ export class MailEngine implements Directory {
       needs: kept.needs,
       why: kept.why,
       quiet: kept.quiet,
-      progress: kept.progress,
       urgent: kept.urgent,
       thread: kept.thread,
     };
