@@ -1,4 +1,4 @@
-import { numbering, type Ask, type Episode, type Item } from "./episodes";
+import { numbering, type Episode, type Item } from "./episodes";
 
 /** The narrator's answer as its tool takes it: held to what its prompt showed, each way it falls short said back to the narrator, so it fixes its call in the same turn. */
 
@@ -14,12 +14,11 @@ export interface CheckedLine {
   truncated: boolean;
 }
 
-/** A course the narrator stated for a Lead in one episode, with the quote its items hold and the ask it named among those shown; null for none. */
+/** A course the narrator stated for a Lead in one episode, with the quote its items hold, null for none. */
 export interface CheckedCourse {
   episode: number;
   now: string;
   quote: string | null;
-  asked: Ask | null;
 }
 
 /** A mail of an episode the narrator named as an ask for permission or a decision. */
@@ -90,7 +89,7 @@ const outcomeOf = (value: unknown): Outcome | undefined =>
         .replace(/[_-]/g, " "),
   );
 
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown, quotes only words they hold and stays within its bounds; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a same stands where a course is recorded and a `now` beside it states one where none is, an ask on a mail that may ask, an objection on another seat's mail; an ask on a mail that asks nothing and a course's asked that none of its episode's asks is are left out, the course kept. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown and stays within its bounds; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a same stands where a course is recorded and a `now` beside it states one where none is, an ask on a mail that may ask, an objection on another seat's mail; an ask on a mail that asks nothing is left out. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
@@ -141,14 +140,6 @@ export function checkAnswer(
     if (numbers.some((n) => at(n).episode !== episode))
       return problems.push(`${label} cites items of more than one episode; a line rests on the items of one`);
     const items = numbers.map((n) => at(n).item);
-    const quote = quoteOf(raw.reason_quote);
-    if (quote === undefined) problems.push(`${label}: \`reason_quote\` is a string, empty for none`);
-    else if (quote !== null && quote.length > limits.quoteChars)
-      problems.push(`${label}: its reason_quote is ${quote.length} characters; at most ${limits.quoteChars}`);
-    else if (quote !== null && !norm(items.map((item) => item.text).join("\n")).includes(norm(quote)))
-      problems.push(
-        `${label}: its reason_quote is not in the items it cites word for word: copy the words as a seat wrote them, or leave it empty`,
-      );
     const count = (perEpisode.get(episode) ?? 0) + 1;
     perEpisode.set(episode, count);
     if (count === limits.linesMost + 1)
@@ -208,16 +199,7 @@ export function checkAnswer(
       problems.push(
         `${label}: its reason_quote is not in ${lead.name}'s own items of episode ${index + 1} word for word: copy the Lead's words, or leave it empty`,
       );
-    const claim = said(raw.asked);
-    const id = claim ? mailId(claim) : null;
-    const asked = id ? (episode.asks.find((ask) => String(ask.id) === id) ?? null) : null;
-    if (claim && !asked) {
-      const shown = episode.asks.map((ask) => `m${ask.id}`).join(", ");
-      left.push(
-        `${label}: asked ${claim} is none of the recent asks episode ${index + 1} lists (${shown || "it lists none"})`,
-      );
-    }
-    courses.push({ episode: index, now, quote: quote ?? null, asked });
+    courses.push({ episode: index, now, quote: quote ?? null });
   });
 
   const asks: CheckedAsk[] = [];

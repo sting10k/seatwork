@@ -175,7 +175,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
         visible()
           .filter((mail) => mail.sender === seat && mail.id > afterId)
           .map(item),
-      asks: () => [],
       after: (_root, afterId) =>
         visible()
           .filter((mail) => mail.id > afterId)
@@ -231,13 +230,13 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       if (at.some((one) => !one) || new Set(at.map((one) => one!.episode)).size !== 1) continue;
       unsaid.delete(line.line);
       if (line.kind === "ask") asks.push({ episode: at[0]!.episode + 1, mail: line.mail });
-      else lines.push({ text: line.text, sources: at.map((one) => one!.n), reason_quote: null });
+      else lines.push({ text: line.text, sources: at.map((one) => one!.n) });
     }
     const courses = episodeTurns.map((ref, index) => {
       const course = run.narration.find((line) => line.kind === "course" && ref && line.turn === ref);
       if (!course) return { episode: index + 1, same: true };
       unsaid.delete(course.line);
-      return { episode: index + 1, same: false, now: course.now, reason_quote: null, asked: null };
+      return { episode: index + 1, same: false, now: course.now, reason_quote: null };
     });
     return JSON.stringify({ lines, courses, asks, objections: [] });
   };

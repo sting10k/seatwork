@@ -16,7 +16,6 @@ import {
   toldOf,
   turnItems,
   unreadOf,
-  type Ask,
   type Episode,
   type Item,
   type MailItem,
@@ -46,7 +45,6 @@ export interface TimelinePolicy {
   digestLines: number;
   digestMinutes: number;
   quietMinutes: number;
-  asksHours: number;
   paceHoursMost: number;
   spendWakeUsd: number;
   flagsShown: number;
@@ -65,7 +63,6 @@ export interface TimelineMail {
   received(seat: string, afterMs: number, untilMs: number, limit: number): MailItem[];
   waiting(seat: string, limit: number): MailItem[];
   sent(seat: string, afterId: number, limit: number): MailItem[];
-  asks(seat: string, since: string, limit: number): Ask[];
   after(root: string, afterId: number, limit: number): MailItem[];
   posted(root: string, afterId: number, before: string, limit: number): (MailItem & { answered: boolean })[];
   reached(root: string, id: number): { reached: string[]; waiting: string[] };
@@ -441,10 +438,6 @@ export class Timeline {
     at: string | NonNullable<Episode["turn"]>,
     flushed: boolean,
   ): Episode {
-    const since = new Date(this.now().getTime() - this.policy.asksHours * 3_600_000).toISOString();
-    const asks = this.deps.mail
-      .asks(lead.seat, since, table.asksMost)
-      .filter((ask) => ask.to.some((to) => !this.below(lead.seat, to)));
     return {
       lead,
       at: typeof at === "string" ? at : at.startedAt,
@@ -453,7 +446,6 @@ export class Timeline {
       items: fitItems(raw, this.policy.episodeChars),
       course: null,
       closed: null,
-      asks,
       flushed,
     };
   }
@@ -484,7 +476,7 @@ export class Timeline {
       before.set(seat, { until, closed: episode.closed });
     }
     const flags = this.flagsFor(project);
-    return promptOf(job.episodes, (seat) => this.named(seat), { flags, bounds: LIMITS });
+    return promptOf(job.episodes, { flags, bounds: LIMITS });
   }
 
   /** The narrator `seat` calls its tool with its answer to the prompt in flight: held to the prompt's episodes and kept whole, or refused with what to fix and nothing kept. */
@@ -604,18 +596,17 @@ export class Timeline {
         !before &&
         !!episode.closed &&
         this.unaskedSince(lead.seat, episode.closed, episode.turn?.endedAt ?? episode.at);
-      // beside the narrator's reading the line says only what the room holds: the Lead's own words, claiming no cause, and the ask named
+      // beside the narrator's reading the line says only what the room holds: the Lead's own words, claiming no cause
       const reason = course.quote ? ` Its words: "${course.quote}".` : "";
-      const asked = course.asked ? ` Asked first (${hhmm(course.asked.at)}, m${course.asked.id}).` : "";
       const since = this.atOf(episode, []);
       const id = keep(
         episode,
         {
           at: since,
           text: before
-            ? `${lead.name} may have changed course, ${READING}: ${before} → ${sentence(course.now)}${reason}${asked}`
+            ? `${lead.name} may have changed course, ${READING}: ${before} → ${sentence(course.now)}${reason}`
             : unasked
-              ? `${lead.name}'s work closed with its report at ${hhmm(episode.closed!)} and no mail from above reached it since; it set a new course, ${READING}: ${sentence(course.now)}${reason}${asked}`
+              ? `${lead.name}'s work closed with its report at ${hhmm(episode.closed!)} and no mail from above reached it since; it set a new course, ${READING}: ${sentence(course.now)}${reason}`
               : `${lead.name} set its course, ${READING}: ${sentence(course.now)}${reason}`,
           sources: addressesOf([episode]).slice(0, 10),
           byCode: true,

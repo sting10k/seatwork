@@ -15,16 +15,6 @@ export interface MailItem {
   to: string[];
 }
 
-/** An ask a Lead sent up, with the answer it got. */
-export interface Ask {
-  id: number;
-  at: string;
-  signal: string;
-  subject: string;
-  to: string[];
-  answer: { id: number; text: string } | null;
-}
-
 /** One entry of a turn as the record keeps it. */
 export interface RecordEntry {
   ordinal: number;
@@ -75,7 +65,6 @@ export interface Episode {
   items: Item[];
   course: string | null;
   closed: string | null;
-  asks: Ask[];
   flushed: boolean;
 }
 
@@ -87,10 +76,7 @@ export interface ShownFlag {
 }
 
 const MIN_SHARE = 40;
-const ASK_SUBJECT = 160;
-const ANSWER_CHARS = 200;
 
-const hhmm = (at: string): string => at.slice(11, 16);
 const hhmmss = (at: string): string => at.slice(11, 19);
 
 /** How a turn's report tells what the turn said and sent to the seats it went to, `reportedTo`: at once, or, sent `quiet`, once it reached them. */
@@ -178,15 +164,6 @@ function itemHead(item: Item): string {
   }
 }
 
-/** An ask as the narrator reads it, with its id to name as `asked`. */
-function askLine(ask: Ask, named: (seat: string) => Named): string {
-  const to = ask.to.map((seat) => named(seat).name).join(", ");
-  const answer = ask.answer
-    ? `answered by m${ask.answer.id}: "${ask.answer.text.slice(0, ANSWER_CHARS)}"`
-    : "unanswered";
-  return `- m${ask.id} (${hhmm(ask.at)}) to ${to}: "${ask.subject.slice(0, ASK_SUBJECT)}"; ${answer}`;
-}
-
 /** The numbers items are shown under across one prompt: the first item of the first episode is 1. */
 export function numbering(episodes: readonly Episode[]): { episode: number; item: Item }[] {
   return episodes.flatMap((episode, index) => episode.items.map((item) => ({ episode: index, item })));
@@ -210,7 +187,6 @@ function partHead(episode: Episode, part: string, ref: string | undefined, same:
 /** One prompt to the narrator: the episodes, each with its course and the course it must state when none is recorded, then the flags to learn from. */
 export function promptOf(
   episodes: readonly Episode[],
-  named: (seat: string) => Named,
   options: { flags: readonly ShownFlag[]; bounds?: { linesMost: number; lineChars: number; courseChars: number } },
 ): string {
   const out: string[] = ["Narrate the episodes below and answer their questions with one call of seatwork_narrate."];
@@ -226,7 +202,6 @@ export function promptOf(
       `## Episode ${index + 1}: ${episode.lead.name} (${episode.lead.role})${episode.flushed ? ": reports from below as they came; the Lead's answer comes with a later episode" : episode.turn?.goesOn ? ": its turns so far; it has not come to rest, and its turns after come with a later episode" : ""}`,
       `Current course: ${episode.course ?? (episode.closed ? "none: its last work closed with its report; state a course only if this episode starts new work" : statesCourse(episode) ? "none recorded yet: state the Lead's course" : "none recorded yet")}`,
     );
-    if (episode.asks.length) out.push("Recent asks it sent up:", ...episode.asks.map((ask) => askLine(ask, named)));
     out.push("Items:");
     let part = "got";
     let shown: string | undefined;

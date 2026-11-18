@@ -54,10 +54,8 @@ async function narrated(course: { now: string } | null, told = "The Lead went on
   const narrator = scribe();
   assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
-    lines: course ? [] : [{ text: told, sources: [1], reason_quote: null }],
-    courses: [
-      course ? { episode: 1, same: false, ...course, reason_quote: null, asked: null } : { episode: 1, same: true },
-    ],
+    lines: course ? [] : [{ text: told, sources: [1] }],
+    courses: [course ? { episode: 1, same: false, ...course, reason_quote: null } : { episode: 1, same: true }],
   });
   await turnEnds(narrator, "Narrated.");
 }

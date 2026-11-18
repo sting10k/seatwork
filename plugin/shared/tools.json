@@ -620,10 +620,6 @@
                   "type": "array",
                   "items": { "type": "integer" },
                   "description": "The numbers of the items it rests on, all of one episode."
-                },
-                "reason_quote": {
-                  "type": "string",
-                  "description": "The reason as a seat wrote it, word for word in its own language; empty when no item states one."
                 }
               },
               "required": ["text", "sources"]
@@ -647,10 +643,6 @@
                 "reason_quote": {
                   "type": "string",
                   "description": "same false: the Lead's reason word for word, from what it said or mailed in the episode; empty for none."
-                },
-                "asked": {
-                  "type": "string",
-                  "description": "same false: the id of the recent ask in which the Lead asked before it changed, as m412; empty when it did not ask."
                 }
               },
               "required": ["episode", "same"]

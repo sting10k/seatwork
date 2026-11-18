@@ -56,7 +56,7 @@ async function narrated(now: string): Promise<void> {
   assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
     lines: [],
-    courses: [{ episode: 1, same: false, now, reason_quote: null, asked: null }],
+    courses: [{ episode: 1, same: false, now, reason_quote: null }],
   });
   await turnEnds(narrator, "Narrated.");
 }
