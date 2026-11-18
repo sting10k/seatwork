@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
+import { isAbsolute, join, resolve } from "node:path";
+import { acpAgent, capabilitiesOf, type Hook, type Shell } from "../../shared/harness";
+import { ACP_DIR } from "../paths";
 
 /** The thin hooks each agent CLI runs before every tool call, and the answer each reads: the room's own lines ride on it inside a seat's turn; a hook finds the room by GATE_ENV. */
 
-export type Cli = "claude" | "codex" | "pi" | "opencode";
+/** A CLI by the name shared/harnesses.json or shared/acp-agents.json gives it, as its hook names it to the room. */
+export type Cli = string;
 
 export const GATE_ENV = {
   url: "SEATWORK_GATE_URL",
@@ -10,34 +14,183 @@ export const GATE_ENV = {
   seconds: "SEATWORK_GATE_SECONDS",
 } as const;
 
-const QUESTION_TOOLS = new Set(["request_user_input", "request_user_input_async"]);
 const ASK_BY_MAIL =
   "Ask in your final message, or by mail with seatwork_mail: a question asked here keeps you in your turn, and nobody in the room sees it.";
 const ASK_ME = "Ask me in your final message: a question asked here keeps you in your turn, and nobody sees it.";
 
-/** Answers one hook in the shape its CLI reads: Codex's question tool is refused, since nobody sees a question asked there, in plain words to a seat told nothing of the room (`plain`); any other call runs, with `note` riding on it; `noted` says it did. Nothing of the call but its tool's name is read. */
+/** The value at a dotted path of a hook's payload; undefined where a part of the way is not there. */
+const at = (body: Record<string, unknown>, path: string): unknown =>
+  path.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], body);
+
+/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`), and one whose places that guard cannot read, its reading passing its bound or failing, the failure in `fault`, in plain words too to such a seat; any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
 export function answerHook(
   cli: Cli,
   body: Record<string, unknown>,
   plain: boolean,
-  note?: string,
-): { type: string; text: string; noted: boolean } {
-  if (QUESTION_TOOLS.has(String(body.tool_name ?? body.tool ?? "")))
+  note?: () => string | undefined,
+): { type: string; text: string; noted: boolean; fault?: string } {
+  const capabilities = capabilitiesOf(cli);
+  const hook = capabilities?.hook;
+  if (hook?.event && hook.noteEvent && at(body, hook.event) === hook.noteEvent) {
+    const carried = capabilities!.carriers.includes("invocationNote") ? note?.() : undefined;
+    return { ...renderNote(carried), noted: Boolean(carried) };
+  }
+  const tool = String(at(body, hook?.toolName ?? "tool_name") ?? "");
+  if (capabilities?.questionTools.includes(tool))
     return { ...render(cli, { refused: plain ? ASK_ME : ASK_BY_MAIL }), noted: false };
-  return { ...render(cli, { note }), noted: Boolean(note) };
+  let home: string | null = null;
+  try {
+    home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, tool, body) : null;
+  } catch (error) {
+    return {
+      ...render(cli, { refused: plain ? UNREAD_PLAIN : UNREAD }),
+      noted: false,
+      ...(error instanceof PastBound ? {} : { fault: error instanceof Error ? error.message : String(error) }),
+    };
+  }
+  if (home) return { ...render(cli, { refused: plain ? notYours(home) : roomsOwn(home) }), noted: false };
+  const carried = capabilities?.carriers.includes("hookNote") ? note?.() : undefined;
+  return { ...render(cli, { note: carried }), noted: Boolean(carried) };
 }
 
-/** An answer in the shape its CLI reads: hook JSON for Claude and Codex, the note alone for Pi's extension and OpenCode's plugin, which ask about no question tool. */
+const UNREAD =
+  "The room could not read this command, so this one call is refused. Run it again written more simply: no shell or program handed a command inside it (sh -c, bash -lc, python3 -c, node -e, powershell -Command, cmd /c), one step per call.";
+const UNREAD_PLAIN =
+  "This command could not be checked before it runs, so this one call is refused. Run it again written more simply: no shell or program handed a command inside it (sh -c, bash -lc, python3 -c, node -e, powershell -Command, cmd /c), one step per call.";
+
+const notYours = (home: string) =>
+  `This call names ${home}, a folder that is not yours to read or change. Work in your own folders.`;
+const roomsOwn = (home: string) =>
+  `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
+
+const READ_FACTOR = 16;
+
+/** A command whose reading would cut out more than `READ_FACTOR` times its length. */
+class PastBound extends Error {}
+const SHELLS: readonly Shell[] = ["sh", "powershell"];
+
+/** The words a shell reads in a command before it runs it, expanding nothing, and the words of every command handed on inside it. Quotes group and are taken off ('…' as written, PowerShell's with '' for a quote; "…" with sh's \ before $ ` " \ or PowerShell's ` before any character, PowerShell's with "" for a quote), an escape outside quotes keeps the next character (sh's \, PowerShell's `), and a blank or ; | & < > ( ) = ends a word, as sh's ` does and PowerShell's comma; a PowerShell -Name:value gives its value too. Any word that holds a blank or a quote (what `sh -c`, `python3 -c`, `powershell -Command` or `cmd /c` is handed, or a text) is read again as a command of its own, in each shell's grammar, and so is a $(…) inside double quotes or sh's `…` there, cut out of its word, each text once, while what is cut out stays within `READ_FACTOR` times the command's length (`budget`, shared by one command's reading): a cut past it throws `PastBound`, as text that nests one in each level would otherwise cost without end; a word read again is shorter than its text, so the reading ends. */
+function shellWords(
+  command: string,
+  shell: Shell,
+  budget = { chars: READ_FACTOR * command.length, cuts: new Set<string>() },
+): string[] {
+  const escape = shell === "sh" ? "\\" : "`";
+  const ends = shell === "sh" ? /[\s;|&<>()`=]/ : /[\s;|&<>()=,]/;
+  const words: string[] = [];
+  const inner: string[] = [];
+  let word = "";
+  let started = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (ch === escape) {
+      i += 1;
+      if (i < command.length && command[i] !== "\n") word += command[i];
+      started = true;
+    } else if (ch === "'") {
+      started = true;
+      for (i += 1; i < command.length; i += 1) {
+        if (command[i] !== "'") word += command[i];
+        else if (shell === "powershell" && command[i + 1] === "'") word += command[(i += 1)];
+        else break;
+      }
+    } else if (ch === '"') {
+      started = true;
+      for (i += 1; i < command.length; i += 1) {
+        const c = command[i];
+        if (c === escape && (shell === "powershell" || /[$`"\\\n]/.test(command[i + 1] ?? ""))) {
+          i += 1;
+          if (i < command.length && command[i] !== "\n") word += command[i];
+        } else if (c === '"' && shell === "powershell" && command[i + 1] === '"') word += command[(i += 1)];
+        else if (c === '"') break;
+        else {
+          const sub = c === "$" && command[i + 1] === "(" ? ")" : c === "`" && shell === "sh" ? "`" : null;
+          if (sub) {
+            const from = i + (sub === ")" ? 2 : 1);
+            const to = command.indexOf(sub, from);
+            const cut = command.slice(from, to < 0 ? undefined : to);
+            if (!budget.cuts.has(cut)) {
+              if (budget.chars <= 0) throw new PastBound(`it cuts out more than ${READ_FACTOR} times its length`);
+              budget.cuts.add(cut);
+              budget.chars -= cut.length;
+              inner.push(cut);
+            }
+          }
+          word += c;
+        }
+      }
+    } else if (ends.test(ch)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  const values = shell === "powershell" ? words.flatMap((one) => /^-[A-Za-z][\w-]*:(.+)$/s.exec(one)?.[1] ?? []) : [];
+  const again = [...inner, ...words.filter((one) => /[\s'"]/.test(one))];
+  return [...words, ...values, ...again.flatMap((text) => SHELLS.flatMap((other) => shellWords(text, other, budget)))];
+}
+
+/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a room tool's, the text a seat writes into a file, a read's. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell), bash's $'…' and $"…" quoting, a path glued to what goes before it in one word (a short option's -o<path> or -C<dir>, a file:// URL, scp's host:<path>); nor cmd.exe's ^ escape; nor, on Windows, read from this code and never run there, an 8.3 short name (as PROGRA~1), the \\?\ prefix or a UNC path (\\localhost\c$\…). */
+function namesHome(home: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
+  const windows = process.platform === "win32";
+  const plainPath = (path: string) => {
+    const slashed = resolve(path).replaceAll("\\", "/").replace(/\/+$/, "");
+    return windows ? slashed.toLowerCase() : slashed;
+  };
+  const within = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
+  const root = plainPath(home);
+  const cwd = hook.cwd ? at(body, hook.cwd) : undefined;
+  const base = typeof cwd === "string" && isAbsolute(cwd) ? cwd : null;
+  const own = hook.ownDir ? at(body, hook.ownDir) : undefined;
+  const ownPath = typeof own === "string" && isAbsolute(own) ? plainPath(own) : null;
+  const left = ownPath && ownPath !== root && within(ownPath, root) ? ownPath : null;
+  const names = (text: string) => {
+    if (!text || text.length > 4096 || (!isAbsolute(text) && !base)) return false;
+    const path = plainPath(isAbsolute(text) ? text : resolve(base!, text));
+    return within(path, root) && !(left && within(path, left));
+  };
+  const args = at(body, hook.args ?? "");
+  const texts = (keys: readonly string[] | undefined) =>
+    (keys ?? []).flatMap((key) => {
+      const value = args && typeof args === "object" ? (args as Record<string, unknown>)[key] : undefined;
+      return typeof value === "string" ? [value] : [];
+    });
+  const shell = hook.shell?.[process.platform] ?? "sh";
+  const words = texts(hook.commands?.[tool])
+    .flatMap((command) => shellWords(command, shell))
+    .filter((word) => /^[.\\/]|[\\/]/.test(word));
+  return [...texts(hook.writes?.[tool]), ...words].some(names) ? home : null;
+}
+
+/** An answer in the shape its CLI reads (shared/harnesses.json): hook JSON for Claude and Codex, the note alone for the room's extension or plugin, which ask about no question tool, an allow or a refusal with its reason, each said outright, for a hook that carries no note. */
 export function render(cli: Cli, answer: { refused?: string; note?: string }): { type: string; text: string } {
-  if (cli === "pi" || cli === "opencode")
+  const shape = capabilitiesOf(cli)?.hook?.answer ?? "hookSpecificOutput";
+  if (shape === "note")
     return answer.note
       ? { type: "application/json", text: JSON.stringify({ note: answer.note }) }
       : { type: "text/plain", text: "" };
+  if (shape === "decision")
+    return {
+      type: "application/json",
+      text: JSON.stringify(answer.refused ? { decision: "deny", reason: answer.refused } : { decision: "allow" }),
+    };
   if (!answer.refused && !answer.note) return { type: "text/plain", text: "" };
   const output = answer.refused
     ? { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: answer.refused }
     : { hookEventName: "PreToolUse", additionalContext: answer.note };
   return { type: "application/json", text: JSON.stringify({ hookSpecificOutput: output }) };
+}
+
+/** The answer of the hook that puts a note before a model call (`noteAnswer` injectSteps): the note as a system message, or nothing to add. */
+function renderNote(note: string | undefined): { type: string; text: string } {
+  return {
+    type: "application/json",
+    text: JSON.stringify(note ? { injectSteps: [{ systemMessage: { systemMessage: note } }] } : {}),
+  };
 }
 
 const ASK_SECONDS = 4;
@@ -171,6 +324,45 @@ function canonical(value: unknown): string {
       .map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`)
       .join(",")}}`;
   return JSON.stringify(value);
+}
+
+/** The script an ACP agent's hook runs: it hands the payload to the room, once, and prints the answer; where the room gives none, it prints its second argument, the answer that lets the agent go on as the room's own allow does. */
+export function acpGateScript(): string {
+  return `# The room's hook: tells the room of this call and prints its answer, or, where the room gives none, the second argument.
+url="\${${GATE_ENV.url}:-}"
+answer=""
+[ -z "$url" ] || answer=$(curl --silent --fail --max-time "\${${GATE_ENV.seconds}:-${ASK_SECONDS}}" --header "Content-Type: application/json" --header "X-Seat: \${${GATE_ENV.seat}:-}" --data-binary @- "$url?cli=$1" 2>/dev/null)
+[ -n "$answer" ] || answer="\${2:-}"
+printf '%s' "$answer"
+exit 0
+`;
+}
+
+/** The line an ACP agent's hook runs for the room, which its agent runs through a shell: the script inline, or on Windows Git's sh.exe `sh` on the script laid at `script`; its words name the agent to the room, then the answer to print where the room gives none (`silent`). */
+export function acpHookCommand(cli: Cli, silent?: string, windows?: { sh: string; script: string }): string {
+  if (!windows)
+    return shLine(
+      acpGateScript(),
+      "room-guard",
+      cli,
+      ...(silent === undefined ? [] : [`'${silent.replace(/'/g, "'\\''")}'`]),
+    );
+  const quoted = (text: string) => `"${text.replace(/["$`\\]/g, "\\$&")}"`;
+  const path = (file: string) => quoted(file.replaceAll("\\", "/"));
+  return [path(windows.sh), path(windows.script), cli, ...(silent === undefined ? [] : [quoted(silent)])].join(" ");
+}
+
+/** What the room writes into an ACP agent's hooks file: the profile's form with each `{command:<event>}` filled by `line(event)` and `{command}` by `line(null)`, wherever it stands. */
+export function acpHooks(laid: unknown, line: (event: string | null) => string): string {
+  const fill = (value: unknown): unknown =>
+    typeof value === "string"
+      ? value.replace(/\{command(?::([A-Za-z]+))?\}/g, (_, event?: string) => line(event ?? null))
+      : Array.isArray(value)
+        ? value.map(fill)
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one)]))
+          : value;
+  return `${JSON.stringify(fill(laid), null, 2)}\n`;
 }
 
 /** The call Pi's extension and OpenCode's plugin make, once: the room's answer, or null when none comes. */

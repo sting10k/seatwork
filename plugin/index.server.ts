@@ -1,14 +1,26 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { PaseoHost } from "./server/paseo/host";
 import { Lifecycle } from "./server/paseo/lifecycle";
-import { roomClean, roomDecisions, roomFollowupClose, roomFollowups, roomStatus, roomWaiting } from "./shared/room";
+import { projectRootOf } from "./server/orchestration/registry";
+import { Screens } from "./server/screens";
+import {
+  roomChanges,
+  roomClean,
+  roomDecisions,
+  roomFollowupClose,
+  roomFollowups,
+  roomStatus,
+  roomWaiting,
+} from "./shared/room";
 import { roomSettings, setupInit, setupProject, setupRemove, setupState } from "./shared/setup";
 
-const VERSION = "2.10.9";
+const VERSION = "2.12.0";
 
 /** Seatwork on Paseo: the setup screen first; the room once it is set up, hooked to Paseo's events only while it runs; a seat's create and its sessions' openings are hooked from the start, so a session Paseo opens again after a reload gets the room's tools. */
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(roomSettings);
-  const life = new Lifecycle(server, VERSION);
+  const screens = new Screens(projectRootOf, new PaseoHost(server.paseo));
+  const life = new Lifecycle(server, VERSION, screens.changed);
   const offCreate = server.addHook("agent.create.before", ({ request }, { paseo }) => life.seatCreated(paseo, request));
   const offOpen = server.addHook("agent.open.before", ({ request }, { paseo }) => life.sessionOpened(paseo, request));
 
@@ -35,6 +47,9 @@ export default function contribute(server: PluginServerContext) {
     const room = life.standing;
     return room ? room.status() : { waiting: [], projects: [] };
   });
+  server.handle(roomChanges, ({ shows, folder }, { push, signal }) =>
+    screens.watch(shows, folder ?? null, (changed) => push({ changed }), signal),
+  );
   server.handle(roomClean, () => life.clean());
   server.handle(setupState, (_input, { paseo }) => life.state(paseo));
   server.handle(setupInit, (choices, { paseo }) => life.init(paseo, choices));

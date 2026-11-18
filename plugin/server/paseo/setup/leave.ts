@@ -130,7 +130,7 @@ async function archivedSeats(paseo: PaseoApi): Promise<{ id: string; cwd: string
   let cursor: string | undefined;
   for (let page = 0; page < LIST_PAGES; page += 1) {
     const result = await paseo.agents.list({
-      filter: { includeArchived: true },
+      filter: { includeArchived: true, includeBackground: true },
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     for (const entry of result.entries) {

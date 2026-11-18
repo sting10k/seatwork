@@ -1,11 +1,11 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme, RpcOutput } from "@getpaseo/plugin";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { roomStatus } from "../shared/room";
+import { roomChanges, roomStatus } from "../shared/room";
 
 type Room = RpcOutput<typeof roomStatus>;
 
@@ -24,9 +24,13 @@ const clock = (at: string) =>
 
 const DOTS = 8;
 
+const SHOWS = { shows: ["status" as const] };
+
 export function RoomScreen({ theme, layout, navigation }: PluginScreenProps) {
   const read = useRpc(roomStatus);
-  const room = useQuery({ queryKey: ["seatwork", "room.status"], queryFn: () => read({}), refetchInterval: 10_000 });
+  const room = useQuery({ queryKey: ["seatwork", "room.status"], queryFn: () => read({}) });
+  // read again at each mark the room pushes, at once on subscribing and after a reconnect too
+  useSubscription(roomChanges, SHOWS, () => void room.refetch());
   const [opened, setOpened] = useState({} as Record<string, boolean>);
   const c = theme.colors;
   const pad = layout.compact ? 16 : 24;

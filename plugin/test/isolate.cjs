@@ -4,6 +4,13 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
 const base = mkdtempSync(join(tmpdir(), "seatwork-test-"));
+// a test file named *.blank-home.test.ts runs in a room home whose path holds a blank, as a Windows user folder's may, and one named *.apostrophe-home.test.ts in one whose path holds an apostrophe too
+const named = (end) => process.argv.some((arg) => arg.endsWith(end));
+const roomHome = named(".apostrophe-home.test.ts")
+  ? "owner's room home"
+  : named(".blank-home.test.ts")
+    ? "room home"
+    : "room-home";
 // Windows keeps a file a store still holds open, so what cannot go stays in the temp folder
 process.on("exit", () => {
   try {
@@ -12,14 +19,14 @@ process.on("exit", () => {
     if (process.platform !== "win32") throw error;
   }
 });
-for (const dir of ["room-home", "codex", "pi", "project", "home"]) mkdirSync(join(base, dir));
+for (const dir of [roomHome, "codex", "pi", "project", "home"]) mkdirSync(join(base, dir));
 const windows = process.platform === "win32";
 
 Object.assign(process.env, {
   SEATWORK_TEST_BASE: base,
   HOME: join(base, "home"),
   XDG_DATA_HOME: join(base, "home", ".local", "share"),
-  SEATWORK_ROOM_HOME: join(base, "room-home"),
+  SEATWORK_ROOM_HOME: join(base, roomHome),
   PASEO_HOME: join(base, "paseo-home"),
   CODEX_HOME: join(base, "codex"),
   CLAUDE_CONFIG_DIR: join(base, "claude"),

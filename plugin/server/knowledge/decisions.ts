@@ -101,7 +101,10 @@ export function promptBlock(
   ].join("\n");
 }
 
-/** What the book takes from the district: its stores, the room's seats and projects. */
+/** The project root a scope's key names; null for the room's own, which binds every project. */
+const projectOfScope = (key: string) => (key.startsWith("project:") ? key.slice("project:".length) : null);
+
+/** What the book takes from the district: its stores, the room's seats and projects, and `decided`, told of each decision recorded or withdrawn, by its project. */
 interface DecisionDeps {
   book(): KnowledgeStore;
   isRoomSeat(agent: string): boolean;
@@ -111,6 +114,7 @@ interface DecisionDeps {
   projects(): string[];
   projectsNamed(word: string): string[];
   rootOf(cwd: string): string | null;
+  decided(project: string | null): void;
   now(): Date;
 }
 
@@ -175,6 +179,7 @@ export class DecisionBook {
       if (why) throw new KnowledgeRefused(`reason: ${why}`);
       const ended = book.withdraw(key, topic, agent, reason);
       if (!ended) throw new KnowledgeRefused(`nothing is in force on ${name} to withdraw`, IN_FORCE);
+      this.deps.decided(projectOfScope(key));
       book.tally("decision-applied");
       return { state: "withdrawn", ...named, line: `Withdrawn: ${name} v${ended.version}: ${ended.statement}` };
     }
@@ -187,6 +192,7 @@ export class DecisionBook {
         IN_FORCE,
       );
     const { decision, replaced } = book.decide({ scopeKey: key, topic, statement, recordedBy: agent });
+    this.deps.decided(projectOfScope(key));
     book.tally("decision-active");
     return {
       state: "active",

@@ -4,9 +4,10 @@ import { join } from "node:path";
 import type { PaseoApi } from "../../server/paseo/api";
 import { PASEO_HOME } from "../../server/paths";
 import { gitShell } from "../../server/programs";
+import { AgentStreams } from "./agent-streams";
 import { History, type HistoryRead } from "./history";
 
-/** A stand-in of the Seatwork fork of Paseo as a plugin's client sees it, on the SDK's own types, each agent kept as a file: it takes the forms the fork takes and refuses those it refuses, keeps a plugin's texts for an agent in a turn until `settle` ends it and then hands them on in one turn, records each text that reaches a turn in the agent's history as the daemon does, and starts by key as the app does; a call can hang or answer late. */
+/** A stand-in of the Seatwork fork of Paseo as a plugin's client sees it, on the SDK's own types, each agent kept as a file: it takes the forms the fork takes and refuses those it refuses, keeps a plugin's texts for an agent in a turn until `settle` ends it and then hands them on in one turn, records each text that reaches a turn in the agent's history as the daemon does, and starts by key as the app does; a call can hang, answer late or be refused. */
 
 type Api = PaseoApi;
 type Agents = Api["agents"];
@@ -25,7 +26,7 @@ const answerOf = <T>(part: Part<T>): T => part as T;
 /** An agent as the stand-in keeps it: any of the SDK's fields. */
 export type StandInAgent = Partial<Agent> & { id: string };
 
-/** A call of the SDK the stand-in can make hang or answer late. */
+/** A call of the SDK the stand-in can make hang, answer late or refuse. */
 export type Call =
   | "refresh"
   | "deliver"
@@ -135,6 +136,7 @@ export class DeliveryRefused extends Error {
 
 export class StandInApp {
   readonly hang = new Set<Call>();
+  readonly refuse = new Set<Call>();
   readonly late = new Map<Call, number[]>();
   /** Each prompt the app reloaded a seat on, in order. */
   readonly reloads: { agentId: string; systemPrompt: string }[] = [];
@@ -163,6 +165,7 @@ export class StandInApp {
   >();
   private pages = 0;
   private made = 0;
+  private readonly streams = new AgentStreams();
 
   constructor(readonly dir: string) {
     mkdirSync(join(dir, "agents"), { recursive: true });
@@ -173,6 +176,13 @@ export class StandInApp {
     const now = { ...this.agent(agent.id), ...agent };
     this.ids.add(agent.id);
     writeFileSync(this.fileOf(agent.id), JSON.stringify(now));
+    // the daemon emits the agent's state at each change of it, and sends it on to each subscription
+    this.streams.send((background) => ({
+      type: "agent_update",
+      payload: this.listed(now, background)
+        ? { kind: "upsert", agent: { ...now } }
+        : { kind: "remove", agentId: now.id },
+    }));
     return this;
   }
 
@@ -254,9 +264,10 @@ export class StandInApp {
     return [...this.arrivals];
   }
 
-  /** The time a call takes: forever when it hangs, else the next of its late answers. */
+  /** The time a call takes: forever when it hangs, else the next of its late answers; a refused one fails with nothing done. */
   private async answer<T>(call: Call, effect: () => T): Promise<T> {
     if (this.hang.has(call)) return never();
+    if (this.refuse.has(call)) throw new Error(`the daemon refused ${call}`);
     const done = effect();
     const delay = this.late.get(call)?.shift();
     if (delay) await wait(delay);
@@ -366,7 +377,7 @@ export class StandInApp {
     this.put({ id: agentId, status: "running" });
   }
 
-  /** The open agents a page at a time, as `agents.list` gives them, those of a background workspace only when asked; an endless list never says it is done. */
+  /** The open agents a page at a time, as `agents.list` gives them, a background agent and those of a background workspace only when asked, as the fork answers a client that declares it knows background agents; an endless list never says it is done; with `subscribe`, the first page and the daemon's stream of updates over it. */
   private list(options?: Parameters<Agents["list"]>[0]): Promise<ListResult> {
     return this.answer("list", () => {
       const limit = options?.page?.limit ?? PAGE_MOST;
@@ -379,24 +390,51 @@ export class StandInApp {
           pageInfo: { hasMore: true, nextCursor: `page-${this.pages}`, prevCursor: null },
         });
       }
-      const shown = (agent: StandInAgent) =>
-        options?.filter?.includeBackground === true ||
-        !(agent.workspaceId && this.workspaces.get(agent.workspaceId)?.background);
-      const open = [...this.ids].map((id) => this.agent(id)!).filter((agent) => !agent.archivedAt && shown(agent));
-      const from = Number(options?.page?.cursor ?? 0);
-      const next = from + limit;
-      return answerOf<ListResult>({
-        entries: open.slice(from, next).map((agent) => ({ agent: { ...agent } })) as ListResult["entries"],
-        pageInfo: {
-          hasMore: next < open.length,
-          nextCursor: next < open.length ? String(next) : null,
-          prevCursor: from > 0 ? String(from) : null,
-        },
-      });
+      return options?.subscribe ? this.subscribed(options) : this.pageOf(options);
     });
   }
 
-  /** A start, kept by its key, checked as the SDK checks it: the same request again is the same agent, another request under the key is refused, and so is an agent id the app has; in a workspace the agent works in the workspace's folder, whatever folder it was given. */
+  /** Whether the list shows an agent: not archived, and a background one, or one of a background workspace, only when asked. */
+  private listed(agent: StandInAgent, background: boolean): boolean {
+    return (
+      !agent.archivedAt &&
+      (background || (!agent.background && !(agent.workspaceId && this.workspaces.get(agent.workspaceId)?.background)))
+    );
+  }
+
+  private pageOf(options?: Parameters<Agents["list"]>[0]): ListResult {
+    const limit = options?.page?.limit ?? PAGE_MOST;
+    const background = options?.filter?.includeBackground === true;
+    const open = [...this.ids].map((id) => this.agent(id)!).filter((agent) => this.listed(agent, background));
+    const from = Number(options?.page?.cursor ?? 0);
+    const next = from + limit;
+    return answerOf<ListResult>({
+      entries: open.slice(from, next).map((agent) => ({ agent: { ...agent } })) as ListResult["entries"],
+      pageInfo: {
+        hasMore: next < open.length,
+        nextCursor: next < open.length ? String(next) : null,
+        prevCursor: from > 0 ? String(from) : null,
+      },
+    });
+  }
+
+  /** A subscription to the agents' updates over the first page, as the fork's client holds one; a reconnect lists the page anew. */
+  private subscribed(options: Parameters<Agents["list"]>[0]): ListResult {
+    const background = options?.filter?.includeBackground === true;
+    return this.streams.subscribe(this.pageOf(options), background, () => this.pageOf(options)) as never;
+  }
+
+  /** The plugin's client reconnects: each subscription is opened anew, and its observers get a fresh snapshot, or the daemon's refusal where `refusal` is given. */
+  reconnect(refusal?: Error): void {
+    this.streams.reconnect(refusal);
+  }
+
+  /** How many subscriptions to the agents' updates the plugin holds. */
+  streaming(): number {
+    return this.streams.count();
+  }
+
+  /** A start, kept by its key, checked as the SDK checks it: the same request again is the same agent, another request under the key is refused, and so is an agent id the app has; in a workspace the agent works in the workspace's folder, whatever folder it was given; one asked as background is one for good, in a workspace too. */
   private create(options: Parameters<Agents["create"]>[0] | Record<string, unknown>, workspaceId: string | null) {
     return this.answer("create", () => {
       const { idempotencyKey: key, ...request } = options as { idempotencyKey?: string } & Record<string, unknown>;
@@ -422,6 +460,7 @@ export class StandInApp {
           title,
           status: "idle",
           ...(workspaceId && { workspaceId }),
+          ...(request.background === true && { background: true }),
         });
         if (key) this.starts.push({ key, id: made, request, cwd, workspaceId });
         return made;

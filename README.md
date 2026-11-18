@@ -28,7 +28,9 @@ speaks up while its word can still change a Lead's next move, not while the
 work goes as planned.
 
 Each role runs on the agent CLI and model you choose: Claude Code, Codex, Pi
-or OpenCode.
+or OpenCode, or an ACP agent the room has a profile for (it ships one,
+Antigravity's `agy acp`, offered on the Seatwork screen once the room's policy
+names its program).
 
 What the plugin adds to Paseo:
 
@@ -85,8 +87,9 @@ plugin API gives the room what upstream Paseo's does not yet, and the
 Seatwork screen names what an upstream daemon lacks. Only the daemon is
 forked; the official Paseo app is the client. A fork release is the tag
 `v<upstream>-sw.<n>`, the upstream release it is built on and its number
-on top. This version of the plugin runs on `v0.15.4-sw.3` or a later
-release.
+on top. This version of the plugin runs on `v0.16.0-sw.1` or a later
+release, and its screens on the Paseo app 0.16 or later: an older app
+does not load them.
 
 1. Clone the fork (here `~/projects/seatwork-paseo`; on Windows
    a folder such as `C:\Users\<you>\seatwork-paseo`) and give the release a worktree of
@@ -95,7 +98,7 @@ release.
    ```
    git clone https://github.com/nghiant0704/paseo ~/projects/seatwork-paseo
    cd ~/projects/seatwork-paseo
-   git worktree add ../paseo-v0.15.4-sw.3 v0.15.4-sw.3
+   git worktree add ../paseo-v0.16.0-sw.1 v0.16.0-sw.1
    ```
 
 2. Build it there, installing only the daemon's packages (no app, desktop

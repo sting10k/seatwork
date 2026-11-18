@@ -28,7 +28,8 @@ A seat does not run on your personal agent setup. Claude seats use your sign-in 
 
 Press Seatwork at the top of Paseo's sidebar, choose what each role runs on, and press Init. Press Apply after changing a choice. Init creates the room's folder (`~/.config/seatwork`), the seats and four profiles in Paseo, and the `hq-seatwork` project. Open HQ there to add a project: it asks for the project's law and purpose, then opens its Supervisor with the purpose in its brief (and records it as a project decision while decisions are on).
 
-- The Seatwork fork of Paseo's daemon, `v0.15.4-sw.3` or later, on macOS, Linux or Windows; the screen names the fork's seams a daemon lacks. On Windows, turn on Developer Mode (Settings > System > For developers), which lets the room link folders; seats there run on Claude Code or Codex, and a Codex seat needs Git for Windows on PATH.
+- The Seatwork fork of Paseo's daemon, `v0.16.0-sw.1` or later, on macOS, Linux or Windows; the screen names the fork's seams a daemon lacks. On Windows, turn on Developer Mode (Settings > System > For developers), which lets the room link folders; seats there run on Claude Code or Codex, and a Codex seat needs Git for Windows on PATH.
+- The Paseo app 0.16 or later, whose plugin kit lets the Seatwork screens follow the room as it changes: an older app does not load them.
 - At least one of Claude Code, Codex, Pi (0.99 or later) or OpenCode, signed in. The screen lists what it finds on the host.
 - Paseo's own tools for agents must be on. This is Paseo's default.
 
@@ -57,5 +58,5 @@ Press Seatwork at the top of Paseo's sidebar, choose what each role runs on, and
 ## Limits
 
 - The room's prompts, skills and stored data are in English.
-- Antigravity, Copilot and other providers cannot hold a seat.
+- Beyond Claude Code, Codex, Pi and OpenCode, an agent Paseo runs through its ACP provider holds a seat only by a profile of the room's (`shared/acp-agents.json`); the room ships one, Antigravity's (`agy acp`), never run with a seat through Paseo yet. Copilot and other ACP agents have none.
 - A seat is billed however its agent CLI is billed. Spend is capped per project only where a cap is set.

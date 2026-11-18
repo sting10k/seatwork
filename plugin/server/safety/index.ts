@@ -69,16 +69,21 @@ export class Safety {
     return { [GATE_ENV.url]: url, [GATE_ENV.seat]: agentId };
   }
 
-  /** One hook's question, answered in its CLI's shape; `note` rides on the answer, and `noted` says it did. */
+  /** One hook's question, answered in its CLI's shape; `note` is asked for what rides on the answer only where the answer carries it, and `noted` says it did; a call refused because reading its places failed is logged. */
   answer(
     cli: Cli,
     body: Record<string, unknown>,
     agentId: string | null,
-    note?: string,
+    note?: () => string | undefined,
   ): { type: string; text: string; noted: boolean } {
     if (!this.on) return { type: "text/plain", text: "", noted: false };
     const role = agentId ? this.deps.seat(agentId)?.role : undefined;
-    return answerHook(cli, body, unaware(role), note);
+    const answered = answerHook(cli, body, unaware(role), note);
+    if (answered.fault)
+      this.deps.log(
+        `safety: a ${cli} call of ${agentId ?? "a seat"} was refused, its places not read: ${answered.fault}`,
+      );
+    return answered;
   }
 
   /** A turn of a seat opens: the seat is noted as seen, and for a seat that hands work in, the HEAD its tree stands at, which its turn's end is read against, unless its last turn did not complete and its work's first HEAD stands. */

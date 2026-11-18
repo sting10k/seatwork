@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { ACP_AGENTS, acpAgent } from "../../shared/harness";
 import { join } from "node:path";
 import type { PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import callLimits from "../../shared/host.json";
@@ -6,12 +7,14 @@ import { collectFiles } from "../gc";
 import { projectTables, writeProjectModels } from "../orchestration/onboard";
 import fork from "../../shared/seams.json";
 import { ROOM_ROLE } from "../../shared/workflow";
-import { layHomes, type HomesLaid } from "../orchestration/runtimes";
-import { enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
+import { acpUnready, layHomes, type HomesLaid } from "../orchestration/runtimes";
+import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
 import { decisionsOn, loadPolicy } from "../policy";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
 import { startRoom, type Room } from "../room/room";
+import type { Changed } from "../screens";
+import { SHOWN } from "../../shared/room";
 import { closeStoresUnder } from "../sqlite";
 import { AgentTools } from "./agent-tools";
 import type { PaseoApi } from "./api";
@@ -41,9 +44,34 @@ export function missingSeams(advertised: readonly string[] | undefined): string[
   return fork.seams.filter((id) => !advertised?.includes(id));
 }
 
+/** The seams the ACP agents of `providers` need beyond the room's that a daemon does not advertise, by agent; empty for seats of any other harness. */
+export function acpSeamsLacking(
+  providers: readonly string[],
+  advertised: readonly string[] | undefined,
+): Map<string, string[]> {
+  const lacking = new Map<string, string[]>();
+  for (const provider of providers) {
+    const agent = parseSeat(provider)?.agent;
+    const missing = agent ? (acpAgent(agent)?.seams ?? []).filter((id) => !advertised?.includes(id)) : [];
+    if (agent && missing.length) lacking.set(acpAgent(agent)!.label, missing);
+  }
+  return lacking;
+}
+
+const GET_FORK = "See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+
+/** What the Owner reads of seats on an ACP agent a daemon lacks seams for: one line, with where to get the fork. */
+const acpForkLine = (lacking: Map<string, string[]>) =>
+  [...lacking]
+    .map(
+      ([label, ids]) =>
+        `This Paseo lacks ${ids.join(", ")}, which the room's seats on ${label} need; they are refused until it runs a Seatwork fork build that has it.`,
+    )
+    .join(" ") + ` ${GET_FORK}`;
+
 /** What the Owner reads of a daemon without the fork's seams: one line, with where to get the fork. */
 const forkLine = (missing: readonly string[]) =>
-  `This Paseo lacks ${missing.join(", ")}: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/nghiant0704/seatwork#install`;
+  `This Paseo lacks ${missing.join(", ")}: the room runs only on the Seatwork fork of Paseo. ${GET_FORK}`;
 
 /** Whether a seat opening now is offered the room's decisions: by the running room's policy, else by the policy on file; off where neither reads. */
 function decisionsIn(room: Room | null): boolean {
@@ -59,9 +87,11 @@ export class Lifecycle {
   readonly host: PaseoHost;
   private room: Room | null = null;
   private projectRetry: ReturnType<typeof setTimeout> | null = null;
+  private startRetry: ReturnType<typeof setTimeout> | null = null;
   private unhook = () => {};
   private behind: { why: string; at: number } | null = null;
   private busy: Promise<unknown> = Promise.resolve();
+  private closed = false;
   private readonly fileSweep: ReturnType<typeof setInterval>;
   private readonly missing: string[];
   private readonly tools = new AgentTools((name, input, agentId) => this.callTool(name, input, agentId));
@@ -69,6 +99,7 @@ export class Lifecycle {
   constructor(
     private readonly server: PluginServerContext,
     private readonly version: string,
+    private readonly changed: Changed,
   ) {
     this.host = new PaseoHost(server.paseo);
     this.missing = missingSeams(server.seams);
@@ -112,6 +143,8 @@ export class Lifecycle {
     }
     await this.bringUp(paseo, true);
     if (this.missing.length) throw new Error(`seatwork: ${provider} refused: ${forkLine(this.missing)}`);
+    const lacking = acpSeamsLacking([provider], this.server.seams);
+    if (lacking.size) throw new Error(`seatwork: ${provider} refused: ${acpForkLine(lacking)}`);
     if (!isSetUp(ROOM_HOME))
       throw new Error(
         `seatwork: ${provider} is a room seat and no room is set up on this daemon; set it up on the Seatwork screen (in the sidebar)`,
@@ -185,6 +218,7 @@ export class Lifecycle {
     const pluginDir = await this.ownFolder(paseo);
     const setup = isSetUp(ROOM_HOME) ? readSetup(ROOM_HOME) : null;
     const seats = setup ? enabledSeats().map((seat) => seat.provider) : [];
+    const chosen = setup ? chosenSeats() : [];
     const room = this.room;
     const [states, checks] = await Promise.all([
       harnessStates(paseo, HARNESSES),
@@ -192,6 +226,7 @@ export class Lifecycle {
         pluginDir,
         setup,
         seats,
+        chosen,
         version: this.version,
         olderSeats: room ? await room.olderSeats() : [],
         behind: this.behind?.why,
@@ -199,6 +234,9 @@ export class Lifecycle {
         projectConfig: room ? room.projectConfig() : [],
       }),
     ]);
+    const lacking = acpSeamsLacking(chosen, this.server.seams);
+    if (lacking.size)
+      checks.unshift({ id: "paseo-fork-acp", label: "Paseo fork", ok: false, detail: acpForkLine(lacking) });
     if (this.missing.length)
       checks.unshift({ id: "paseo-fork", label: "Paseo fork", ok: false, detail: forkLine(this.missing) });
     const harnesses = states.map((h) => ({
@@ -210,6 +248,21 @@ export class Lifecycle {
         defaultThinking: m.defaultThinking ?? "",
       })),
     }));
+    // an ACP agent whose program this machine's policy names is offered as the CLIs are, ready once a seat of it can run
+    const policy = setup ? loadPolicy() : null;
+    const agents = policy ? Object.keys(ACP_AGENTS).filter((agent) => policy.acp.agents[agent]?.command?.trim()) : [];
+    for (const agent of agents) {
+      const profile = acpAgent(agent)!;
+      const missing = profile.seams.filter((id) => !this.server.seams?.includes(id));
+      const why = missing.length ? acpForkLine(new Map([[profile.label, missing]])) : acpUnready(agent, policy!);
+      harnesses.push({
+        id: agent as never,
+        label: profile.label,
+        available: !why,
+        why: why ?? "",
+        models: (profile.models ?? []).map((id) => ({ id, label: id, thinking: [], defaultThinking: "" })),
+      });
+    }
     return {
       version: this.version,
       home: ROOM_HOME,
@@ -286,10 +339,13 @@ export class Lifecycle {
     });
   }
 
-  /** The plugin stops: the sweep ends, work under way finishes, the room stops, and an uninstall leaves Paseo as it was. */
+  /** The plugin stops: the sweep ends, work under way finishes and no start is begun after it, the room stops, and an uninstall leaves Paseo as it was. */
   async close(): Promise<void> {
+    this.closed = true;
     clearInterval(this.fileSweep);
     await this.busy;
+    if (this.startRetry) clearTimeout(this.startRetry);
+    this.startRetry = null;
     await this.stop();
     await this.leaveIfRemoved();
   }
@@ -307,9 +363,11 @@ export class Lifecycle {
       seams: this.server.seams,
       addSeats: (providers) => this.addSeats(providers),
       reread: (providers) => void this.reread(providers),
+      changed: this.changed,
     });
-    this.unhook = connect(this.server, started, this.host);
+    this.unhook = connect(this.server, started, this.host, this.changed);
     this.openProject(callLimits.projectRetryFirstSeconds);
+    this.changedAll();
     return started;
   }
 
@@ -332,6 +390,12 @@ export class Lifecycle {
     this.unhook = () => {};
     await this.room?.stop();
     this.room = null;
+    this.changedAll();
+  }
+
+  /** The room started or stopped: all an open screen shows changed. */
+  private changedAll(): void {
+    for (const shown of SHOWN) this.changed(shown);
   }
 
   /** A room on new files or choices, this version's. A room that fails to start leaves none, and its seats are refused. */
@@ -442,16 +506,16 @@ export class Lifecycle {
     return `the room's files were set up by ${from} of the plugin and this is ${this.version}${behind}`;
   }
 
-  /** Starts a room set up and not running, its files brought to this version first after an update, on its saved choices; a failed try is repeated when the room is asked for, not at each poll. */
+  /** Starts a room set up and not running, its files brought to this version first after an update, on its saved choices; a failed try is repeated by the room itself a minute later, and when the room is asked for, not at each question of the app. */
   private bringUp(paseo: PaseoApi, asked: boolean): Promise<void> {
     if (this.room || this.missing.length || !isSetUp(ROOM_HOME)) return Promise.resolve();
     if (!asked && this.behind && Date.now() - this.behind.at < RETRY_BEHIND_MS) return Promise.resolve();
     return this.oneAtATime(() => this.startOn(paseo));
   }
 
-  /** Starts a room set up and not running, on its files brought to this version first; one that cannot stays down and says why. */
+  /** Starts a room set up and not running, on its files brought to this version first, unless the plugin is stopping; one that cannot stays down, says why, and is tried again in a minute. */
   private async startOn(paseo: PaseoApi): Promise<void> {
-    if (this.room || !isSetUp(ROOM_HOME)) return;
+    if (this.closed || this.room || !isSetUp(ROOM_HOME)) return;
     let from: string | undefined;
     try {
       from = readSetup(ROOM_HOME).version;
@@ -467,6 +531,11 @@ export class Lifecycle {
       if (this.behind?.why !== why)
         console.error(`seatwork: the room does not run on the files of ${from ?? "an earlier version"}: ${why}`);
       this.behind = { why, at: Date.now() };
+      // the room tries again on its own, so mail held for its seats moves with no app open
+      this.startRetry ??= setTimeout(() => {
+        this.startRetry = null;
+        void this.bringUp(this.server.paseo, true);
+      }, RETRY_BEHIND_MS);
     }
   }
 

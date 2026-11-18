@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stamp } from "../../gc";
 import { parseJson, readText, renameRetrying } from "../../persisted";
@@ -6,10 +6,42 @@ import { checkSetup, type RoomPlan, type Setup } from "./plan";
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-/** Writes a file of the room home for its owner only, even if it was there with wider rights. */
+/** Writes a file of the room home for its owner only, even if it was there with wider rights; one that holds `text` already is not written again. */
 function writePrivate(file: string, text: string): void {
-  writeFileSync(file, text, { mode: 0o600 });
-  chmodSync(file, 0o600);
+  if (!holds(file, text)) writeFileSync(file, text, { mode: 0o600 });
+  ownerOnly(file, 0o600);
+}
+
+/** Gives `path` the rights `mode` where it has others; on Windows, whose rights are only read-only or not, where it is read-only. */
+function ownerOnly(path: string, mode: number): void {
+  const now = statSync(path).mode & 0o777;
+  if (process.platform === "win32" ? (now & 0o200) === 0 : now !== mode) chmodSync(path, mode);
+}
+
+/** Whether `file` is there and holds `text`. */
+function holds(file: string, text: string): boolean {
+  try {
+    return readFileSync(file, "utf8") === text;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `to` holds the room tree `from` lays, `models` as its models.json, file for file and no entry more. */
+function holdsTree(from: string, to: string, models?: string): boolean {
+  try {
+    const source = readdirSync(from, { withFileTypes: true });
+    if (readdirSync(to).length !== source.length) return false;
+    return source.every((entry) => {
+      const [one, laid] = [join(from, entry.name), join(to, entry.name)];
+      if (entry.isDirectory()) return holdsTree(one, laid);
+      return (
+        !entry.isFile() || holds(laid, models !== undefined && entry.name === "models.json" ? models : readText(one))
+      );
+    });
+  } catch {
+    return false;
+  }
 }
 
 /** Lays the plugin's room tree, all text, at `to`, each file as plain text: a checkout with CRLF line ends lays what one with LF does. */
@@ -84,16 +116,18 @@ export function writeRoomHome(input: {
   const { version } = readSetup(roomHome);
   // the room home holds mail and copies of the user's harness config: its owner only
   mkdirSync(roomHome, { recursive: true, mode: 0o700 });
-  chmodSync(roomHome, 0o700);
+  ownerOnly(roomHome, 0o700);
 
   if (!input.seatsOnly) {
-    // the room tree is replaced in one move, so a file dropped from the plugin is dropped here
+    // the room tree is replaced in one move, so a file dropped from the plugin is dropped here; one that holds it already is left
     const room = join(roomHome, "room");
     const next = `${room}.next`;
     for (const stale of [next, `${room}.previous`]) rmSync(stale, { recursive: true, force: true });
-    layRoomTree(join(pluginDir, "room"), next);
-    writeFileSync(join(next, "models.json"), json(plan.models));
-    swapIn(next, room);
+    if (!holdsTree(join(pluginDir, "room"), room, json(plan.models))) {
+      layRoomTree(join(pluginDir, "room"), next);
+      writeFileSync(join(next, "models.json"), json(plan.models));
+      swapIn(next, room);
+    }
     writePrivate(join(roomHome, "policy.json"), json(plan.policy));
     writePrivate(join(roomHome, "policy.shipped.json"), json(plan.shipped));
   }
@@ -115,10 +149,7 @@ export function writeRoomHome(input: {
       }
     }
   }
-  if (!existsSync(join(roomHome, "projects.json"))) {
-    writeFileSync(
-      join(roomHome, "projects.json.example"),
-      json({ projects: [{ name: "example", cwd: exampleCwd() }] }),
-    );
-  }
+  const example = json({ projects: [{ name: "example", cwd: exampleCwd() }] });
+  if (!existsSync(join(roomHome, "projects.json")) && !holds(join(roomHome, "projects.json.example"), example))
+    writeFileSync(join(roomHome, "projects.json.example"), example);
 }

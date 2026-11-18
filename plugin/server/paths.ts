@@ -30,6 +30,7 @@ export const ROOM_HOME = roomHomeOf(process.env, USER_HOME, process.platform);
 export const ROOM_DIR = join(ROOM_HOME, "room");
 export const SQL_DIR = join(ROOM_DIR, "sql");
 export const RUNTIMES_DIR = join(ROOM_HOME, "runtimes");
+export const ACP_DIR = join(ROOM_HOME, "acp");
 export const ROLE_SKILLS_DIR = join(ROOM_HOME, "role-skills");
 export const LOCAL_SKILLS_DIR = join(ROOM_HOME, "skills-local");
 export const CONTROLS_DIR = join(ROOM_HOME, "controls");

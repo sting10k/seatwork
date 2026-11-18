@@ -10,16 +10,27 @@ import { editPolicy, pluginRoom } from "./support/plugin";
 import { git } from "./support/git";
 import { registerProject, ROOM_HOME } from "./support/room";
 import { parserRepo, projectFolder, turnOf, type TestSeat } from "./support/seats";
+import { until } from "./support/until";
 import { startsNoted } from "./support/start";
 import { FORK_SEAMS } from "./support/server";
 
 /** The run cards a room keeps of each Lead run, read from its operations store, over every path a Lead run takes. */
 
-const { call, agents, context, seat, endTurn, turnEnds, startsSeats, rotatable, stops, restart, history } = pluginRoom([
-  "claude-supervisor",
-  "claude-lead",
-  "claude-peer",
-]);
+const {
+  call,
+  agents,
+  context,
+  seat,
+  endTurn,
+  turnEnds,
+  startsSeats,
+  rotatable,
+  stops,
+  restart,
+  history,
+  inBackground,
+  dies,
+} = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"]);
 
 /** A Supervisor and its Lead in a project of their own. */
 async function chain(name: string): Promise<{ dir: string; sup: TestSeat; lead: TestSeat }> {
@@ -171,14 +182,12 @@ test("a run the plugin restarts under keeps its card: the turns after count on i
   editPolicy((policy) => (policy.mail.port = Number(new URL(opened.env.SEATWORK_GATE_URL).port)));
   t.after(() => editPolicy((policy) => (policy.mail.port = 0)));
   await restart();
-  for (let tries = 0; ; tries += 1)
-    try {
-      await lead.held();
-      break;
-    } catch (error) {
-      if (tries === 100) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+  await until("the gate of the room started again", () =>
+    lead.held().then(
+      () => true,
+      () => false,
+    ),
+  );
   await turnEnds(peer, "DONE: the rest.");
   await done(lead, "all of it");
   const cards = cardsOf(lead.agent.id);
@@ -212,6 +221,19 @@ test("a Lead's verdicts count on its own run's card, under the Peer they went to
   ]);
 });
 
+test("a seat its background work held, whose Claude process dies, counts on its run's card the turns it ran, not the death as one", async () => {
+  const { dir, lead } = await chain("died");
+  const peer = await seat("peer-died", "claude-peer", lead.agent.id, "[Peer] died", dir);
+  inBackground(peer);
+  await turnEnds(peer, "Started the build in the background.");
+  await dies(peer);
+  assert.equal(
+    cardsOf(lead.agent.id)[0].seats.find((one) => one.seat === peer.agent.id)?.turns,
+    1,
+    "a process that died between turns counted as a turn of the seat",
+  );
+});
+
 test("a seat stopped counts on its run's card under its role and not as the owner's, as the app reports a person's Stop and a seat's cancel alike; the owner's words to a Lead a seat owns count as the owner's", async () => {
   const { dir, lead } = await chain("stepped");
   const peer = await seat("peer-stepped", "claude-peer", lead.agent.id, "[Peer] stepped", dir);
@@ -234,6 +256,16 @@ test("a seat stopped counts on its run's card under its role and not as the owne
       ["lead", 1],
       ["peer", 1],
     ],
+  );
+  assert.deepEqual(
+    cardsOf(lead.agent.id)[0]
+      .seats.map((one) => [one.role, one.turns])
+      .sort(),
+    [
+      ["lead", 1],
+      ["peer", 1],
+    ],
+    "a stopped turn was not kept as a turn its seat ran",
   );
 
   await endTurn(lead, [person("Use the other parser."), { type: "assistant_message", text: "Switched." }]);

@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import limits from "../../shared/host.json";
 import { dirname, join } from "node:path";
-import { HandRefused, type Host } from "../../server/host";
+import { HandRefused, type Host, type LiveSeat } from "../../server/host";
+import type { AgentStream } from "../../server/screens";
 import { PASEO_HOME } from "../../server/paths";
 import { deliveryId } from "../../server/paseo/timeline";
 import { agentMessage } from "./history";
 import { deliveredRow, type StandInApp } from "./stand-in-app";
+import { until } from "./until";
 
 /** What every Host owes the room, one clause per promise of its contract, by method; each runs on a Host over a fresh stand-in app. */
 
@@ -255,6 +257,13 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
     {
+      says: "a background agent is listed with the rest",
+      async run({ host, app }) {
+        app.put({ id: "open", status: "idle" }).put({ id: "hidden", status: "idle", background: true });
+        assert.deepEqual([...(await host.live()).keys()].sort(), ["hidden", "open"]);
+      },
+    },
+    {
       says: "an archived agent is not listed",
       async run({ host, app }) {
         app.put({ id: "open", status: "idle" }).put({ id: "old", status: "idle", archivedAt: "2026-10-14T00:00:00Z" });
@@ -370,6 +379,33 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
         const [start] = app.started();
         assert.deepEqual([start.workspaceId, start.request.cwd], [workspaceId, undefined]);
         assert.equal(app.workspaces.size, 1);
+      },
+    },
+    {
+      says: "a seat asked as background starts as one of the app's background agents, in its workspace, and stays in the room's list; a seat not asked so is no background agent",
+      async run({ host, app }) {
+        const workspaceId = await host.openWorkspace("/work/timeline", "Scribe");
+        const quiet = await host.create({
+          key: "start-quiet",
+          provider: "codex-scribe",
+          model: "m",
+          cwd: "/work/timeline",
+          workspaceId,
+          title: "Scribe",
+          prompt: "p",
+          background: true,
+        });
+        const shown = await host.create({
+          key: "start-shown",
+          provider: "claude-lead",
+          model: "m",
+          cwd: "/work/p",
+          title: "[Lead] p",
+          prompt: "p",
+        });
+        assert.equal(app.agent(quiet)?.background, true);
+        assert.equal(app.agent(shown)?.background, undefined);
+        assert.deepEqual([...(await host.live()).keys()].sort(), [quiet, shown].sort());
       },
     },
     {
@@ -651,3 +687,89 @@ function writeRecord(file: string, record: object, windows = false): void {
 
 /** The names a read gave, none where it could not. */
 const namesOf = (read: ReturnType<Host["savedServers"]>): string[] => ("names" in read ? read.names : []);
+
+/** What a follower of the stream heard: each list's agents by id, each update as id and status, null for one gone, and how often it was told the stream was lost. */
+function follower(stream: AgentStream) {
+  const lists: string[][] = [];
+  const updates: [string, string | null][] = [];
+  let lost = 0;
+  const stop = stream.follow(
+    (agents: readonly LiveSeat[]) => lists.push(agents.map((agent) => agent.id).sort()),
+    (id, agent) => updates.push([id, agent?.status ?? null]),
+    () => (lost += 1),
+  );
+  return { lists, updates, lost: () => lost, stop };
+}
+
+/** What the screens' stream of agents owes them, run on a Host over a fresh stand-in app modelled on the fork's client (`client/src/index.ts` `agents.list({ subscribe })`, `connection/owned.ts`). */
+export const STREAM_CONTRACT: {
+  says: string;
+  run(subject: { stream: AgentStream; app: StandInApp }): Promise<void>;
+}[] = [
+  {
+    says: "the open agents at its start, background ones among them, then each agent the app changes as it is now, a change made before the daemon answered too, and one archived as gone; stopped, it holds no subscription",
+    async run({ stream, app }) {
+      app.put({ id: "seen", status: "idle", provider: "claude-lead" });
+      app.put({ id: "hidden", status: "idle", provider: "codex-scribe", background: true });
+      const heard = follower(stream);
+      app.put({ id: "seen", status: "running" });
+      await until("the stream's first list", () => heard.lists.length > 0);
+      app.put({ id: "seen", status: "error" });
+      app.put({ id: "hidden", archivedAt: LATER });
+      assert.deepEqual(heard.lists, [["hidden", "seen"]]);
+      assert.deepEqual(heard.updates, [
+        ["seen", "running"],
+        ["seen", "error"],
+        ["hidden", null],
+      ]);
+      assert.equal(app.streaming(), 1);
+      heard.stop();
+      await until("the subscription of a stopped follower released", () => app.streaming() === 0);
+      app.put({ id: "seen", status: "idle" });
+      assert.equal(heard.updates.length, 3, "a stopped follower still hears updates");
+    },
+  },
+  {
+    says: "stopped before the daemon answered, the subscription is released once it opens",
+    async run({ stream, app }) {
+      const heard = follower(stream);
+      heard.stop();
+      assert.equal(app.streaming(), 1, "the daemon had not opened the subscription when the follower stopped");
+      await until("the subscription released once it opened", () => app.streaming() === 0);
+      assert.deepEqual(heard.lists, []);
+    },
+  },
+  {
+    says: "after the plugin's client reconnects, the open agents again",
+    async run({ stream, app }) {
+      app.put({ id: "seen", status: "idle", provider: "claude-lead" });
+      const heard = follower(stream);
+      await until("the stream's first list", () => heard.lists.length > 0);
+      app.put({ id: "later", status: "idle", provider: "claude-peer" });
+      app.reconnect();
+      assert.deepEqual(heard.lists, [["seen"], ["later", "seen"]]);
+      assert.equal(heard.lost(), 0);
+      heard.stop();
+    },
+  },
+  {
+    says: "a re-subscription the daemon refuses after a reconnect, or a list it refuses, is told as the stream lost, once; never to a follower stopped before it",
+    async run({ stream, app }) {
+      app.put({ id: "seen", status: "idle", provider: "claude-lead" });
+      const heard = follower(stream);
+      await until("the stream's first list", () => heard.lists.length > 0);
+      app.reconnect(new Error("the daemon refused the subscription"));
+      await until("the stream told lost", () => heard.lost() > 0);
+      heard.stop();
+      assert.equal(app.streaming(), 0);
+      app.refuse.add("list");
+      const refused = follower(stream);
+      await until("a refused list told as the stream lost", () => refused.lost() > 0);
+      const stopped = follower(stream);
+      stopped.stop();
+      const after = follower(stream);
+      await until("a later refused list told", () => after.lost() > 0);
+      assert.deepEqual([heard.lost(), refused.lost(), stopped.lost()], [1, 1, 0]);
+    },
+  },
+];

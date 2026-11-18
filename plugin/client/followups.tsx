@@ -1,11 +1,11 @@
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { roomFollowupClose, roomFollowups } from "../shared/room";
+import { roomChanges, roomFollowupClose, roomFollowups } from "../shared/room";
 import { Btn, tint, useWorkspaceFolder, type Colors } from "./kit";
 
 /** What a workspace's project has left for later, as a tab of the right panel: its open follow-ups, each opened whole and closed with a reason or none, and the closed ones on request. */
@@ -117,6 +117,8 @@ function Item(props: { followup: Shown; close?: (reason: string) => Promise<unkn
   );
 }
 
+const FOLLOWUPS: "followups"[] = ["followups"];
+
 /** The panel for one workspace, for its folder. */
 export function followupsPanel(client: PluginClientContext) {
   return function FollowupsPanel({ theme, workspaceId }: PluginWorkspacePanelProps) {
@@ -131,8 +133,15 @@ export function followupsPanel(client: PluginClientContext) {
       queryKey: [...key, showClosed],
       queryFn: () => read({ folder: folder!, closed: showClosed }),
       enabled: folder !== null,
-      refetchInterval: 30_000,
     });
+    // read again at each mark the room pushes for this folder's project, at once on subscribing too
+    useSubscription(
+      roomChanges,
+      useMemo(() => ({ shows: FOLLOWUPS, ...(folder ? { folder } : {}) }), [folder]),
+      () => {
+        void queries.invalidateQueries({ queryKey: key });
+      },
+    );
     const close = (id: string) => async (reason: string) => {
       await write({ folder: folder!, id, reason });
       await queries.invalidateQueries({ queryKey: key });

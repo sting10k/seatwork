@@ -1,4 +1,5 @@
 import { handsIn, narrates, reviews, REVIEW_STALL, routeOpen, traits, unaware } from "../../shared/workflow";
+import { failureWords } from "../orchestration/recovery";
 import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination/engine";
 import type { SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
@@ -688,7 +689,7 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
     room.recovery.forget(id);
     return null;
   }
-  const failure = room.recovery.failed(id, outcome.error, Date.now(), outcome.code);
+  const failure = room.recovery.failed(id, outcome.error, Date.now(), outcome.code, failureWords(end.seat.provider));
   if ("retry" in failure) room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
   // a quota is the person's to know of: the app lists the seat waiting, once for each time it ran out
   if ("retry" in failure && failure.retry.kind === "limited")

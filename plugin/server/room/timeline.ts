@@ -157,6 +157,8 @@ function scribeHost(room: TimelineRoom): ScribeHost {
         workspaceId,
         title: input.title,
         prompt: input.prompt,
+        // the narrator is the room's own: the person reads its lines through the room, not its seat
+        background: true,
       });
     },
     send: async (seat, text, id) => {

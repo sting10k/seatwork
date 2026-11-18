@@ -1,9 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { allowed, layModels, tiersOf, type Models } from "../../orchestration/models";
+import { allowed, layModels, modeOf, tiersOf, type Models } from "../../orchestration/models";
 import { PASEO_HOME } from "../../paths";
-import { claudeDisallowed } from "../../policy";
-import { HARNESSES, parseSeat, type Harness } from "../../orchestration/seats";
+import { claudeDisallowed, type RuntimePolicy } from "../../policy";
+import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
+import { acpCommand, acpHome, acpHookDir, acpRefusal } from "../../orchestration/runtimes";
+import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
 import { claudeRoomPlugins } from "../../orchestration/runtimes";
 import { ownTables } from "../../orchestration/onboard";
 import { toolNamesOf } from "../../room/tool-table";
@@ -37,14 +39,19 @@ export type Catalog = (harness: Harness) => Promise<Record<string, CatalogModel>
 /** The Paseo tools a provider gives its agents: all of them but `disabledTools`, or none when not `enabled`. */
 type PaseoTools = { enabled: boolean; disabledTools?: string[] };
 
-/** A seat's provider as Paseo's config holds it. */
+/** A seat's provider as Paseo's config holds it; `command` only for an ACP agent's, whose `options` carry the fork's S10 session options. */
 interface ProviderEntry {
   extends: string;
   label: string;
   description: string;
+  command?: string[];
   paseoTools: PaseoTools;
-  env: Record<string, string>;
+  env?: Record<string, string>;
   options?: {
+    systemPromptMeta?: string;
+    sessionMeta?: Record<string, unknown>;
+    failOnStopReasons?: readonly string[];
+    additionalDirectories?: string[];
     extraArgs?: Record<string, string | null>;
     permission?: Record<string, unknown>;
     sandbox_mode?: string;
@@ -86,8 +93,8 @@ export interface RoomPlan {
   warnings: string[];
 }
 
-const LABEL: Record<Harness, string> = { claude: "Claude", codex: "Codex", pi: "Pi", opencode: "OpenCode" };
-const ISOLATION: Record<Harness, string> = {
+const LABEL: Record<BuiltIn, string> = { claude: "Claude", codex: "Codex", pi: "Pi", opencode: "OpenCode" };
+const ISOLATION: Record<BuiltIn, string> = {
   claude: "on the user's Claude sign-in with the user's settings file switched off",
   codex: "on an isolated Codex runtime (CODEX_HOME per role)",
   pi: "on an isolated Pi runtime (PI_CODING_AGENT_DIR per role)",
@@ -161,6 +168,43 @@ function profileSeat(models: Models, role: string): { entry: string; thinking: s
   return tier ? { entry: tier.providers[0], thinking: tier.thinking } : null;
 }
 
+/** A role's part of a model table: its seat's, or its tiers' for a role of tiers. */
+const partOf = (models: Models, role: string): Record<string, unknown> =>
+  traits(role).models === "one" ? models.seats : models;
+
+/** Gives back, in `models`, each role whose own seat is a seat on an ACP agent the room cannot lay (no program, no sign-in) what it ran on at the last Apply, read from `applied`, or else the room's own part, so that Apply goes through and the role keeps working until that seat is set up; says so, and names those seats (`unlaid`), which stay chosen, so the screen says what they lack. */
+function keepLaidSeats(
+  models: Models,
+  policy: Pick<RuntimePolicy, "acp">,
+  base: Models,
+  applied: string,
+): { said: string[]; unlaid: string[] } {
+  const said: string[] = [];
+  const unlaid: string[] = [];
+  const layable = (provider: string) => {
+    const agent = parseSeat(provider)?.agent;
+    return !agent || acpRefusal(agent, policy) === null;
+  };
+  const seatOf = (table: Models, role: string) => {
+    const seat = profileSeat(table, role);
+    return seat ? splitModel(seat.entry)[0] : null;
+  };
+  let before: Models | null = null;
+  for (const role of ROLES) {
+    const provider = seatOf(models, role);
+    if (!provider || layable(provider)) continue;
+    if (before === null && existsSync(applied)) before = parseJson(readFileSync(applied, "utf8")) as Models;
+    const ran = before ? seatOf(before, role) : null;
+    const back = before && ran && layable(ran) ? before : base;
+    partOf(models, role)[role] = structuredClone(partOf(back, role)[role]);
+    unlaid.push(provider);
+    said.push(
+      `the ${role} role keeps ${seatOf(models, role)} until ${provider} is set up: see the ${acpAgent(parseSeat(provider)!.agent!)!.label} check on the Seatwork screen`,
+    );
+  }
+  return { said, unlaid };
+}
+
 /** paseo/seats.json: the seats every install has, and whether a seat lists only the models the table gives it. */
 type Seats = { seats?: Record<string, string[]>; restrictModels?: boolean };
 /** paseo/policy.json's Paseo tools: the ones each role may use. */
@@ -174,13 +218,13 @@ function enabledSeats(
 ): { seats: Record<string, string[]>; enabled: string[]; used: Assigned } {
   const seats: Record<string, string[]> = {};
   const enabled: string[] = [];
-  const enable = (harness: string, role: string, where: string) => {
+  const known = [...HARNESSES, ...Object.keys(ACP_AGENTS)].join(", ");
+  const enable = (cli: string, role: string, where: string) => {
     if (!ROLES.includes(role)) throw new Error(`${where}: unknown role ${role}; roles are ${ROLES.join(", ")}`);
-    if (!(HARNESSES as readonly string[]).includes(harness))
-      throw new Error(`${where}: unknown harness ${harness}; harnesses are ${HARNESSES.join(", ")}`);
-    if (enabled.includes(`${harness}-${role}`)) return;
-    enabled.push(`${harness}-${role}`);
-    (seats[role] ??= []).push(harness);
+    if (!parseSeat(`${cli}-${role}`)) throw new Error(`${where}: unknown harness ${cli}; harnesses are ${known}`);
+    if (enabled.includes(`${cli}-${role}`)) return;
+    enabled.push(`${cli}-${role}`);
+    (seats[role] ??= []).push(cli);
   };
   for (const [role, harnesses] of Object.entries(listed.seats ?? {}))
     for (const harness of harnesses ?? []) enable(harness, role, "paseo/seats.json");
@@ -188,11 +232,11 @@ function enabledSeats(
   for (const provider of used.keys()) {
     const seat = parseSeat(provider);
     if (!seat) throw new Error(`the model table names "${provider}", which is not a seat (<harness>-<role>)`);
-    enable(seat.harness, seat.role, "the model table");
+    enable(cliOf(seat), seat.role, "the model table");
   }
   for (const provider of setup.seats ?? []) {
     const seat = parseSeat(provider);
-    if (seat) enable(seat.harness, seat.role, "setup.json");
+    if (seat) enable(cliOf(seat), seat.role, "setup.json");
   }
   if (enabled.length === 0) throw new Error("paseo/seats.json: no seats enabled");
   return { seats, enabled, used };
@@ -247,10 +291,60 @@ export function claudeReadRules(secret: string, platform: NodeJS.Platform = proc
   return platform === "win32" && path.toLowerCase() !== path ? [rule(path), rule(path.toLowerCase())] : [rule(path)];
 }
 
+/** The Paseo tools a seat of `role` is given: the room's tools come on Paseo's server, so a role with none of them and no Paseo tool allowed is kept off it. */
+function paseoToolsOf(role: string, tools: Tools): PaseoTools {
+  const allow = tools.allow[role] ?? [];
+  return allow.length || toolNamesOf(role).length
+    ? { enabled: true, disabledTools: PASEO_TOOLS.tools.filter((tool) => !allow.includes(tool)) }
+    : { enabled: false };
+}
+
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10, its hook folder among the session's directories; the models the tables give it, by their ids, where they restrict it; null, with a warning, where this machine's policy names no program or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
+  const { policy, tools, restrictModels, used, warnings } = context;
+  const agent = seat.agent!;
+  const profile = acpAgent(agent)!;
+  const acp = { acp: { agents: policy.acp?.agents ?? {} } };
+  const refused = acpRefusal(agent, acp);
+  const command = acpCommand(agent, acp);
+  if (refused || !command) {
+    warnings.push(`${id} is not set up: ${refused}`);
+    return null;
+  }
+  const allow = tools.allow[seat.role] ?? [];
+  const hookDir = acpHookDir(agent);
+  const options = {
+    ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
+    ...(profile.sessionMeta ? { sessionMeta: profile.sessionMeta } : {}),
+    ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
+    ...(hookDir ? { additionalDirectories: [hookDir] } : {}),
+  };
+  const entry: ProviderEntry = {
+    extends: "acp",
+    label: `${profile.label} ${traits(seat.role).profile}`,
+    description: `${traits(seat.role).profile} seat on ${profile.label}, through Paseo's ACP provider, in the home its seats share (${acpHome(agent)}); Paseo tools: ${allow.join(", ") || "none"}`,
+    command,
+    paseoTools: paseoToolsOf(seat.role, tools),
+    ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
+  };
+  const assigned = used.get(id);
+  if (restrictModels && assigned?.size)
+    entry.models = [...assigned.keys()].map((model, at) => ({
+      id: model,
+      label: model,
+      ...(at ? {} : { isDefault: true }),
+    }));
+  return entry;
+}
+
 /** A seat's provider in Paseo's config: its launch environment, its Paseo tools, its denied tools, its models, and on Claude the room's own plugins kept on. */
-async function providerFor(id: string, context: ProviderContext): Promise<ProviderEntry> {
+async function providerFor(id: string, context: ProviderContext): Promise<ProviderEntry | null> {
   const { roomHome, policy, tools, restrictModels, used, catalogOf, warnings } = context;
-  const { harness, role } = parseSeat(id)!;
+  const seat = parseSeat(id)!;
+  if (seat.agent) return acpProvider(id, seat, context);
+  const role = seat.role;
+  const harness = seat.harness as BuiltIn;
   const allow = tools.allow[role] ?? [];
   const launch = policy[harness].launch as {
     env: Record<string, string>;
@@ -263,11 +357,7 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     extends: harness,
     label: `${LABEL[harness]} ${traits(role).profile}`,
     description: `${traits(role).profile} seat ${ISOLATION[harness]}; Paseo tools: ${allow.join(", ") || "none"}`,
-    // the room's tools come on Paseo's server: a role with none of them and no Paseo tool allowed is kept off it
-    paseoTools:
-      allow.length || toolNamesOf(role).length
-        ? { enabled: true, disabledTools: PASEO_TOOLS.tools.filter((tool) => !allow.includes(tool)) }
-        : { enabled: false },
+    paseoTools: paseoToolsOf(role, tools),
     // the seat's isolation is part of its provider: it holds for a session the plugin did not open
     env: Object.fromEntries(
       Object.entries(launch.env).map(([name, value]) => [name, value.replaceAll("{runtime}", runtime)]),
@@ -332,7 +422,7 @@ async function profilesFor(
     const harness = parseSeat(provider)!.harness;
     const known = (await catalogOf(harness))?.[model];
     // a harness without session modes, or a model without that thinking option, takes no such setting
-    const mode = models.modes[harness];
+    const mode = modeOf(models, provider);
     const thinking =
       seat.thinking && seat.thinking !== "default" && (!known || known.thinking.includes(seat.thinking))
         ? seat.thinking
@@ -348,6 +438,21 @@ async function profilesFor(
   return profiles;
 }
 
+/** The policy this machine's room runs on: the plugin's, with the screen's keys and the changes made to the room's policy since the last setup, except a key the room cannot run without; `shipped` is the plugin's, and `warnings` say what was put back. */
+export function machinePolicy(
+  pluginDir: string,
+  roomHome: string,
+  setup: Setup,
+): { policy: Record<string, any>; shipped: Record<string, any>; warnings: string[] } {
+  const policy = readJson(join(pluginDir, "paseo", "policy.json")) as Record<string, any>;
+  if (setup.chime !== undefined) policy.owner.chime = setup.chime;
+  if (setup.mailPort !== undefined) policy.mail.port = setup.mailPort;
+  const shipped = structuredClone(policy);
+  const bySetup = [setup.chime !== undefined && "owner.chime", setup.mailPort !== undefined && "mail.port"];
+  const changes = keptChanges(roomHome).filter((change) => !bySetup.includes(change.path.join(".")));
+  return { policy, shipped, warnings: [...layOver(policy, changes), ...putBackRequired(policy, shipped)] };
+}
+
 /** Works out the seats, providers, profiles, model table and policy for this machine; writes nothing. */
 export async function planRoom(input: {
   pluginDir: string;
@@ -357,18 +462,16 @@ export async function planRoom(input: {
 }): Promise<RoomPlan> {
   const { pluginDir, roomHome, setup, catalog } = input;
   const seatsFile = readJson(join(pluginDir, "paseo", "seats.json")) as Seats;
-  const policy = readJson(join(pluginDir, "paseo", "policy.json")) as Record<string, any>;
   const shown = readJson(join(pluginDir, "paseo", "profiles.json")) as ProfileSpec[];
   const models = machineModels(roomModels(pluginDir), setup);
-  const warnings: string[] = [];
-  if (setup.chime !== undefined) policy.owner.chime = setup.chime;
-  if (setup.mailPort !== undefined) policy.mail.port = setup.mailPort;
-  // changes made to the room's policy since the last setup stay, except the screen's keys and a key the room cannot run without
-  const shipped = structuredClone(policy);
-  const bySetup = [setup.chime !== undefined && "owner.chime", setup.mailPort !== undefined && "mail.port"];
-  const changes = keptChanges(roomHome).filter((change) => !bySetup.includes(change.path.join(".")));
-  warnings.push(...layOver(policy, changes), ...putBackRequired(policy, shipped));
-  const { seats, enabled, used } = enabledSeats(seatsFile, models, setup);
+  const { policy, shipped, warnings } = machinePolicy(pluginDir, roomHome, setup);
+  const acp = { acp: { agents: policy.acp?.agents ?? {} } };
+  const kept = keepLaidSeats(models, acp, roomModels(pluginDir), join(roomHome, "room", "models.json"));
+  warnings.push(...kept.said);
+  const { seats, enabled, used } = enabledSeats(seatsFile, models, {
+    ...setup,
+    seats: [...(setup.seats ?? []), ...kept.unlaid],
+  });
   // a model a registered project's own table names joins the list of a seat the room's table restricts; a seat it gives none keeps its harness's whole list
   const restricted = [...used.keys()];
   for (const { file, models: own } of ownTables()) {
@@ -404,7 +507,10 @@ export async function planRoom(input: {
     warnings,
   };
   const providers: Record<string, ProviderEntry> = {};
-  for (const id of enabled) providers[id] = await providerFor(id, context);
+  for (const id of enabled) {
+    const entry = await providerFor(id, context);
+    if (entry) providers[id] = entry;
+  }
   const profiles = await profilesFor(shown, models, providers, catalogOf);
 
   return { seats, providers, profiles, models, policy, shipped, warnings, ownTools: ownAgentTools(policy) };

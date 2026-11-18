@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { inRoom, narrates, toldOf, unaware } from "../../shared/workflow";
 import type { Host } from "../host";
-import { fitSeat, loadModels, projectModels, stepUp, type Models, type SeatFit } from "../orchestration/models";
+import { fitSeat, loadModels, modeOf, projectModels, stepUp, type Models, type SeatFit } from "../orchestration/models";
 import { atOrMain, checkPlacement, findProject, homeFile, loadRegistry, projectBlock } from "../orchestration/registry";
 import {
   claudeRoleDir,
@@ -12,6 +12,7 @@ import {
   toollessRefusal,
   roleSkillNames,
   skillsPrompt,
+  acpRefusal,
 } from "../orchestration/runtimes";
 import {
   instructionText,
@@ -293,6 +294,8 @@ export async function launch(
   log: (message: string) => void,
 ): Promise<Launched> {
   const seat = parseSeat(request.provider)!;
+  const acp = seat.agent ? acpRefusal(seat.agent, policy) : null;
+  if (acp) throw new Error(`seatwork: ${seat.provider} refused: ${acp}`);
   if (!enabledSeats().some((s) => s.provider === seat.provider))
     throw new Error(
       `seatwork: ${seat.provider} is not a seat the room has set up (the room's setup screen gives a role its seats; the room's own seat sets one up when a project's model table names it)`,
@@ -330,7 +333,7 @@ export async function launch(
     );
   }
   const systemPrompt = seatPrompt(seat, request.cwd, project, models, spec, request.systemPrompt, policy, log);
-  const mode = toollessMode(seat.role, seat.harness) ?? models.modes[seat.harness];
+  const mode = toollessMode(seat.role, seat.harness) ?? modeOf(models, seat.provider);
   return {
     ...(mode ? { mode } : {}),
     ...(fit.model

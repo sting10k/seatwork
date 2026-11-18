@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSeat } from "../../orchestration/seats";
-import { planRoom, type Catalog, type RoomPlan, type Setup } from "./plan";
+import { laySignInLink } from "../../orchestration/runtimes";
+import { ACP_AGENTS } from "../../../shared/harness";
+import { machinePolicy, planRoom, type Catalog, type RoomPlan, type Setup } from "./plan";
 import { readSetup, stampVersion, writeRoomHome } from "./room-home";
 import { parseJson } from "../../persisted";
 
@@ -19,11 +21,18 @@ export async function setUpRoom(
   setup: Setup,
   tell: (plan: RoomPlan) => void | Promise<unknown>,
 ): Promise<RoomPlan> {
+  laySignIns(source, setup);
   const plan = await planRoom({ ...source, setup });
   writeRoomHome({ ...source, plan, setup });
   await tell(plan);
   stampVersion(source.roomHome, source.version);
   return plan;
+}
+
+/** Makes or takes each ACP agent's sign-in link as the policy this setup lays has it, before the plan reads which homes are signed in. */
+function laySignIns(source: RoomSource, setup: Setup): void {
+  const { policy } = machinePolicy(source.pluginDir, source.roomHome, setup);
+  for (const agent of Object.keys(ACP_AGENTS)) laySignInLink(agent, { acp: { agents: policy.acp?.agents ?? {} } });
 }
 
 /** The plugin folder a room home was last set up from. */
@@ -40,6 +49,7 @@ export async function addSeats(source: RoomSource, providers: string[]): Promise
     if (!parseSeat(provider)) throw new Error(`"${provider}" is not a seat: a seat is <harness>-<role>`);
   const before = readSetup(source.roomHome);
   const setup = { ...before, seats: [...new Set([...(before.seats ?? []), ...providers])] };
+  laySignIns(source, setup);
   const plan = await planRoom({ ...source, setup });
   writeRoomHome({ ...source, plan, setup, seatsOnly: true });
   return plan;

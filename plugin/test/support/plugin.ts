@@ -24,6 +24,7 @@ export const decisionsOn = (policy: Record<string, any>): void => {
 /** What a file sets around the plugin's start: a change to the policy, mock timers (the minute's intervals, the clock as well, from now, or the clock and every timeout too), and its own steps before the start and after the stop. */
 interface Around {
   policy?: (policy: Record<string, any>) => void;
+  seams?: readonly string[];
   timers?: "minute" | "clock" | "timeouts";
   before?: () => void;
   after?: () => void;
@@ -31,7 +32,7 @@ interface Around {
 
 /** Starts the plugin before a file's tests on a room set up with `providers` (none set up for null) and stops it after them; the stand-in Paseo, the room's seats, and a restart and a stop for a test that needs them. */
 export function pluginRoom(providers: string[] | null, around: Around = {}) {
-  const paseo = fakeServer();
+  const paseo = fakeServer(around.seams);
   const output = { log: console.log, error: console.error };
   let dispose = async () => {};
   before(() => {
@@ -47,6 +48,7 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
   });
   after(async () => {
     if (around.timers) mock.timers.reset();
+    paseo.releaseAll();
     await dispose();
     around.after?.();
     Object.assign(console, output);
@@ -57,12 +59,14 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
     ...seats,
     /** The plugin as Paseo starts it again: stopped, then contributed anew, and the seats open given the new instance's tools as Paseo opens each again. */
     async restart(): Promise<void> {
+      paseo.releaseAll();
       await dispose();
       dispose = contribute(paseo.server);
       await seats.restarted();
     },
     /** The plugin stopped for good: the file's end has nothing left to stop. */
     async stop(): Promise<void> {
+      paseo.releaseAll();
       await dispose();
       dispose = async () => {};
     },
@@ -82,6 +86,7 @@ export async function withPlugin<T>(
   try {
     return await work(paseo);
   } finally {
+    paseo.releaseAll();
     await dispose();
     Object.assign(console, output);
   }

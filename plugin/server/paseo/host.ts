@@ -305,17 +305,58 @@ export class PaseoHost implements Host {
     return "gone";
   }
 
+  /** Follows the open agents, background ones too, through the daemon's own stream of agent updates, the one the app follows: its snapshot at the start and after each reconnect of the plugin's client, then each upsert, and a removal for an agent archived or deleted; a list or a subscription after a reconnect the daemon refuses ends it, which the client has released, with one line in the log; stopped, the subscription is released, also one still being opened. */
+  follow(
+    listed: (agents: readonly LiveSeat[]) => void,
+    updated: (id: string, agent: LiveSeat | null) => void,
+    lost: () => void,
+  ): () => void {
+    let stopped = false;
+    const end = (error: unknown) => {
+      if (stopped) return;
+      console.error(`seatwork: the agents' updates are not followed: ${String(error)}`);
+      lost();
+    };
+    let release: (() => Promise<void>) | null = null;
+    void this.paseo.agents
+      .list({
+        filter: { includeArchived: false, includeBackground: true },
+        page: { limit: LIST_PAGE_SIZE },
+        subscribe: {},
+      })
+      .then(({ subscription }) => {
+        release = () => subscription.release();
+        if (stopped) return release();
+        subscription.subscribe({
+          snapshot: (page) => listed(page.entries.map((entry) => liveSeat((entry as { agent: Agent }).agent))),
+          update: (message) => {
+            if (message.type !== "agent_update") return;
+            const change = message.payload;
+            if (change.kind === "upsert") updated(change.agent.id, liveSeat(change.agent as Agent));
+            else updated(change.agentId, null);
+          },
+          error: end,
+        });
+        return undefined;
+      })
+      .catch(end);
+    return () => {
+      stopped = true;
+      void release?.().catch(() => undefined);
+    };
+  }
+
   async live(): Promise<Map<string, LiveSeat>> {
     return within(this.limits.readSeconds, "the list of open seats", () => this.listOpen(this.paseo));
   }
 
-  /** Every open agent, in background workspaces too, page by page. */
+  /** Every open agent, background ones and those of background workspaces too, page by page. */
   private async listOpen(paseo: PaseoApi): Promise<Map<string, LiveSeat>> {
     const out = new Map<string, LiveSeat>();
     let cursor: string | undefined;
     for (let page = 0; page < LIST_PAGES; page += 1) {
       const result = await paseo.agents.list({
-        // a seat in a background workspace is the room's as much as any: the app's lists hide those unless asked
+        // a background seat, or one in a background workspace, is the room's as much as any: the app's lists hide those unless asked
         filter: { includeArchived: false, includeBackground: true },
         page: { limit: LIST_PAGE_SIZE, ...(cursor ? { cursor } : {}) },
       });
@@ -351,6 +392,7 @@ export class PaseoHost implements Host {
       ...(seat.parent ? { parent: seat.parent } : {}),
       title: seat.title,
       ...(seat.spec ? { labels: { [SPEC_LABEL]: seat.spec } } : {}),
+      ...(seat.background ? { background: true } : {}),
       prompt: seat.prompt,
     };
     const start = () =>

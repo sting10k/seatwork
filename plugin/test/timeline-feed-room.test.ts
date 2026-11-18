@@ -1,10 +1,11 @@
 import { PROJECT, registerProject } from "./support/room";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { mock, test } from "node:test";
+import { after, mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { TimelineStore } from "../server/timeline/store";
+import { until } from "./support/until";
 
 /** What the narrator is given of a Lead's work, through the room's turn end and its minute's pass, with episodes gathered for batchSeconds: a Lead's turns as it comes to rest, whatever their outcome, and a report from below as it comes. */
 
@@ -18,26 +19,21 @@ const { call, context, endTurn, fails, inBackground, interrupted, restart, seat,
   },
 );
 
-/** A bound on a wait that only says what was awaited never came: far past any machine's load. */
-const NEVER_MS = 60_000;
-
-/** Turns the event loop until `holds` does; past NEVER_MS the test fails, saying `what` never came. */
-async function until(what: string, holds: () => boolean): Promise<void> {
-  for (const end = performance.now() + NEVER_MS; !holds();) {
-    if (performance.now() > end) assert.fail(`${what} never came`);
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
-
-/** Lets what a move of the room's clock set going run as far as it needs no answer from outside the process: the microtasks it queued, over a few turns of the event loop. */
-async function turned(): Promise<void> {
-  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-}
-
-/** One test's project: the folder its narrators work in. */
+/** One test's project: the folder its narrators work in, and the room's record of the turns it gave them, read to know what a move of the clock set going there has happened. */
 interface Desk {
   folder: string;
+  kept: TimelineStore;
 }
+
+const desks: Desk[] = [];
+after(() => desks.forEach((desk) => desk.kept.close()));
+
+/** The turns the room keeps for the desk's narrator, each as queued for its batch or sent in a prompt. */
+const keptFor = (desk: Desk): string =>
+  JSON.stringify(desk.kept.waiting(100).map((row) => [row.id, row.sent?.job ?? null]));
+
+/** Whether the room keeps a prompt to the desk's narrator as sent: the app has it or is taking it, on the app's time, which the room's clock moving on would cut. */
+const sentFor = (desk: Desk): boolean => desk.kept.waiting(100).some((row) => row.sent !== null);
 
 /** The starts the app made since a test first let the narrator start, every test's narrators among them. */
 let starts: SeatStart[] | null = null;
@@ -58,23 +54,25 @@ const startsEnded = () => until("the end of a narrator's start", () => !starts?.
 const given = (desk: Desk): string[] =>
   (starts ?? []).flatMap((one) => (one.cwd === desk.folder && one.seat ? [one.request.prompt, ...one.seat.inbox] : []));
 
-/** The prompts the desk was given since `seen` of them, once the room's clock moved on minute by minute, at most `minutes`; the clock moves only while no narrator start is under way, as a start ends on the app's answer, not on the room's clock. */
-async function promptsAfter(desk: Desk, seen: number, minutes = 3): Promise<string[]> {
-  for (let minute = 0; minute < minutes && given(desk).length <= seen; minute += 1) {
-    await startsEnded();
-    mock.timers.tick(60_000);
-    await turned();
-    await startsEnded();
-  }
-  return given(desk).slice(seen);
+/** The room's clock moves on `count` minutes while no narrator start is under way, as a start ends on the app's answer, not on the room's clock; what the minutes set going is waited on where a test claims it. */
+async function minutesPass(count = 1): Promise<void> {
+  await startsEnded();
+  for (let minute = 0; minute < count; minute += 1) mock.timers.tick(60_000);
 }
 
-/** The room's clock moves on a minute, and what that sets going runs. */
-async function minutePasses(): Promise<void> {
-  await startsEnded();
-  mock.timers.tick(60_000);
-  await turned();
-  await startsEnded();
+/** The room's clock moves on a minute, once what the last set going for the desk has happened: a turn its pass gave the narrator is kept, a batch that fell due is sent, or a prompt came. */
+async function minuteFor(desk: Desk, seen: number): Promise<void> {
+  const before = keptFor(desk);
+  await minutesPass();
+  await until("the minute's work for the narrator", () => given(desk).length > seen || keptFor(desk) !== before);
+}
+
+/** The prompts the desk was given since `seen` of them, once the first of them came, the room's clock moving on minute by minute until the room sent it, at most `minutes`. */
+async function promptsAfter(desk: Desk, seen: number, minutes = 3): Promise<string[]> {
+  for (let minute = 0; minute < minutes && given(desk).length <= seen && !sentFor(desk); minute += 1)
+    await minuteFor(desk, seen);
+  await until("a prompt to the narrator", () => given(desk).length > seen);
+  return given(desk).slice(seen);
 }
 
 /** The desk's narrator answers the prompt it was given last with `lines` and ends its turn. */
@@ -84,10 +82,10 @@ async function answered(desk: Desk, lines: object[] = []): Promise<void> {
   await turnEnds(narrator, "Narrated.");
 }
 
-/** Every prompt the desk is given from now until the room's clock moves on with none, each answered as it comes. */
-async function everyPrompt(desk: Desk): Promise<string[]> {
+/** Every prompt the desk is given from now until one holds `last`, each answered as it comes. */
+async function everyPrompt(desk: Desk, last: string): Promise<string[]> {
   const seen = given(desk).length;
-  while ((await promptsAfter(desk, given(desk).length)).length) await answered(desk);
+  while (!(await promptsAfter(desk, given(desk).length)).some((prompt) => prompt.includes(last))) await answered(desk);
   return given(desk).slice(seen);
 }
 
@@ -131,13 +129,12 @@ const itemNumber = (prompt: string, text: string): number => {
 async function team(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat; peer: TestSeat; desk: Desk }> {
   const root = `${PROJECT}-${name}`;
   const home = registerProject(root, name);
-  const desk: Desk = { folder: join(home, "timeline") };
+  const desk: Desk = { folder: join(home, "timeline"), kept: new TimelineStore(join(home, "knowledge"), 1000) };
+  desks.push(desk);
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
   const peer = await seat(`peer-${name}`, "claude-peer", lead.agent.id, "[Peer] pages", root);
-  const known = new TimelineStore(join(home, "knowledge"), 1000);
-  known.setCourse(lead.agent.id, "the docs site", new Date().toISOString(), null);
-  known.close();
+  desk.kept.setCourse(lead.agent.id, "the docs site", new Date().toISOString(), null);
   narratorStarts();
   return { supervisor, lead, peer, desk };
 }
@@ -177,15 +174,15 @@ test("a Lead's turn that did nothing of its own, failed however often, is given 
   await supervisor.mail({ to: lead.agent.id, body: "Build the search page next.", needs: "nothing" });
   await fails(lead, LIMIT);
   await fails(lead, LIMIT);
-  const quiet = await promptsAfter(desk, 0);
-  assert.equal(
-    holding(quiet, "Build the search page next."),
-    0,
-    `a mail from above its Lead was given at the minute's pass as a report from below${shown(quiet)}`,
-  );
-  count(quiet, 0, "a turn with nothing of its own reached the narrator");
+  await minutesPass(3);
   await turnEnds(lead, "I built the search page.");
+  // what is claimed not to come is read once the turn that works has come, which a prompt of the quiet minutes would go before
   const worked = await promptsAfter(desk, 0);
+  holds(
+    worked[0],
+    ["I built the search page."],
+    "a turn with nothing of its own, or a mail from above its Lead taken as a report from below, reached the narrator",
+  );
   count(worked, 1, "the turn that works was not given once");
   holds(worked[0], ["Build the search page next.", "I built the search page."], "the turn that works lacks");
   assert.equal(holding(given(desk), "Build the search page next."), 1);
@@ -235,12 +232,17 @@ test("a report the minute's pass gave while it opened its Lead's turn is not giv
   count(await promptsAfter(desk, 0), 1, "the report was not given at the minute's pass");
   await answered(desk);
   await endTurn(lead, [], null, { kind: "failed", error: { message: LIMIT } });
-  count(await promptsAfter(desk, 1), 0, "the report was given again after a turn that held nothing");
+  await minutesPass(3);
   await turnEnds(lead, "The terms page reads well.");
+  // what is claimed not to come is read once the turn that works has come, which a prompt of the minutes before would go before
   const worked = await promptsAfter(desk, 1);
+  assert.equal(
+    holding(given(desk), "forty entries"),
+    1,
+    `the report was given again after a turn that held nothing${shown(given(desk))}`,
+  );
   count(worked, 1, "the turn that works was not given once");
   holds(worked[0], ["The terms page reads well."], "the turn that works lacks");
-  assert.equal(holding(given(desk), "forty entries"), 1, `the report was told twice${shown(given(desk))}`);
   await answered(desk);
 });
 
@@ -249,7 +251,7 @@ test("a report and the Lead's turn that answers it inside one batch go to the na
   await turnEnds(peer, "The about page is written: three photos.");
   await startTurn(lead, "about");
   // the minute's pass falls inside this minute, and the batch it starts gathers for a minute after it
-  await minutePasses();
+  await minuteFor(desk, 0);
   await turnEnds(lead, "I sent the about page to review.");
   const one = await promptsAfter(desk, 0);
   count(one, 1, "the report and the turn went in two prompts");
@@ -261,11 +263,13 @@ test("a report and the Lead's turn that answers it inside one batch go to the na
 });
 
 test("a restart between the minute's pass that gave a report and the Lead's turn that takes it tells the report once and loses nothing", async () => {
-  const { lead, peer, desk } = await team("restart");
+  const { supervisor, lead, peer, desk } = await team("restart");
   await turnEnds(peer, "The contact page is written: two forms.");
   await startTurn(lead, "contact");
-  await minutePasses();
+  await minuteFor(desk, 0);
   await restart();
+  // the Supervisor reads its timeline: opening the project there takes up what the last run left for the narrator, as the next minute's pass would
+  await supervisor.call("seatwork_timeline", { do: "read" });
   const before = await promptsAfter(desk, 0);
   count(before, 1, "the report given before the restart was lost");
   holds(before[0], ["two forms"], "the report's episode lacks");
@@ -283,14 +287,29 @@ test("a restart between the minute's pass that gave a report and the Lead's turn
 });
 
 test("a Lead archived after its turn took a report is given nothing of it again at the minute's passes that follow", async () => {
-  const { lead, peer, desk } = await team("archived");
+  const { supervisor, lead, peer, desk } = await team("archived");
   await turnEnds(peer, "The license page is written: one table.");
   await turnEnds(lead, "The license page is fine.");
   count(await promptsAfter(desk, 0), 1, "the Lead's turn was not given once");
   await answered(desk);
   await call("agent.archive.after", { agent: lead.agent, archivedAt: new Date().toISOString() }, context);
-  count(await promptsAfter(desk, 1), 0, "a report its turn told was told again once its Lead was archived");
-  assert.equal(holding(given(desk), "one table"), 1);
+  await minutesPass(3);
+  const next = await seat(
+    "lead-archived-next",
+    "claude-lead",
+    supervisor.agent.id,
+    "[Lead] Next",
+    `${PROJECT}-archived`,
+  );
+  await turnEnds(next, "The credits page is fine.");
+  // what is claimed not to come is read once the next Lead's turn has come, which a prompt of the passes before would go before
+  const later = await promptsAfter(desk, 1);
+  assert.equal(
+    holding(given(desk), "one table"),
+    1,
+    `a report its turn told was told again once its Lead was archived${shown(given(desk))}`,
+  );
+  holds(later[0], ["The credits page is fine."], "the next Lead's turn lacks");
 });
 
 test("mail that comes to a Lead while its turn runs stands after that turn's steps", async () => {
@@ -310,7 +329,7 @@ test("mail that comes to a Lead while its turn runs stands after that turn's ste
 test("a Lead's turn a STOP cut, and the turn the STOP opened a minute later, are given to the narrator once it comes to rest: the steps and sent mail of each under its own turn, a line from the later turn's step at that turn's time", async () => {
   const { supervisor, lead, peer, desk } = await team("stopped");
   await startTurn(lead, "sort");
-  await minutePasses();
+  await minutesPass();
   await supervisor.mail({
     to: lead.agent.id,
     signal: "STOP",
@@ -426,7 +445,9 @@ test("a restart between the turns a Lead's long run gave so far and its rest tel
   await longRun(lead, peer, 1, 21);
   await restart();
   await comesToRest(lead, 22);
-  const told = await everyPrompt(desk);
+  await turnEnds(lead, "The guide is done.");
+  // what is claimed not to come is read once the Lead's turn after its rest has come, which a prompt the restart left owing would go before
+  const told = await everyPrompt(desk, "The guide is done.");
   for (let n = 1; n <= 22; n += 1)
     assert.equal(holding(told, stepOf(n)), 1, `turn ${n}'s step was not given once across the restart${shown(told)}`);
 });

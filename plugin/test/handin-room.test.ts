@@ -156,7 +156,7 @@ test("the acceptance copy holds the commit a turn of the writer's own last moved
   const sha = git(tree, "rev-parse", "HEAD").trim();
   appendFileSync(file, "const n10 = 10;\n");
   const said = await lead.call("seatwork_safety", { seat: peer.agent.id });
-  const copy = /at (\S+): the commit/.exec(said)?.[1];
+  const copy = /at (.+?): the commit/.exec(said)?.[1];
   assert.ok(copy, said);
   assert.match(said, new RegExp(`the commit ${sha.slice(0, 8)} `));
   const text = readFileSync(join(copy, "src", "parse.js"), "utf8");

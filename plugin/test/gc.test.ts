@@ -13,10 +13,11 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import settings from "../shared/settings.json";
 import operations from "../shared/operations.json";
+import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { incidentOf } from "../server/operations/lines";
 import {
   collectFiles,
@@ -24,6 +25,7 @@ import {
   dropSeatTmp,
   KEEP_LOG_DAYS,
   REVIEWS_SWEPT_MOST,
+  sweepAcpLogs,
   sweepRuntimes,
   type DistrictRecords,
 } from "../server/gc";
@@ -679,4 +681,48 @@ test("a GC step of the room's own that holds the event loop past its bound is sa
   const faults = lines.filter((line) => incidentOf(line)?.startsWith("gc|"));
   assert.equal(faults.length, 1, lines.join("\n"));
   assert.match(faults[0], /slow rows/);
+});
+
+test("GC deletes the log files an ACP agent's home keeps once unwritten past the keep, and its sessions' files only while no seat of the agent is open; the home's sign-in and newer files stay", () => {
+  const acp = join(ROOM_HOME, "acp-swept");
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  const put = (path: string, aged: boolean) => {
+    mkdirSync(join(acp, path, ".."), { recursive: true });
+    writeFileSync(join(acp, path), "x");
+    if (aged) utimesSync(join(acp, path), old, old);
+  };
+  // a made-up agent that keeps a logs folder, as no shipped profile does
+  (ACP_AGENTS as Record<string, AcpAgent>).kite = { ...ACP_AGENTS.agy, logs: "logs", sessions: [] };
+  try {
+    put("kite/logs/old.log", true);
+    put("kite/logs/new.log", false);
+    put("agy/antigravity-cli/antigravity-oauth-token", true);
+    put("agy/antigravity-cli/brain/s1/task.md", true);
+    put("agy/antigravity-cli/brain/s2/task.md", false);
+    put("agy/antigravity-cli/conversations/s1.pb", true);
+    // links to the user's own login, old as it is, at the token's place and inside a session the sweep ends
+    const own = join(ROOM_HOME, "user-home", ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    mkdirSync(dirname(own), { recursive: true });
+    writeFileSync(own, "the user's own login");
+    utimesSync(own, old, old);
+    const ownWas = () => [readFileSync(own, "utf8"), statSync(own).mtimeMs, statSync(own).ino];
+    const was = ownWas();
+    symlinkSync(own, join(acp, "agy", "antigravity-cli", "antigravity-oauth-token.link"), "file");
+    symlinkSync(own, join(acp, "agy", "antigravity-cli", "brain", "s1", "login"), "file");
+    const before = Date.now() - KEEP_LOG_DAYS * 86_400_000;
+    sweepAcpLogs(acp, before, new Set(["claude-lead", "agy-peer", "kite-lead"]));
+    assert.deepEqual(readdirSync(join(acp, "kite", "logs")), ["new.log"]);
+    assert.ok(
+      existsSync(join(acp, "agy", "antigravity-cli", "brain", "s1", "task.md")),
+      "a session was swept under an open seat",
+    );
+    sweepAcpLogs(acp, before, new Set(["claude-lead"]));
+    assert.ok(!existsSync(join(acp, "agy", "antigravity-cli", "brain", "s1", "task.md")));
+    assert.ok(!existsSync(join(acp, "agy", "antigravity-cli", "conversations", "s1.pb")));
+    assert.ok(existsSync(join(acp, "agy", "antigravity-cli", "brain", "s2", "task.md")));
+    assert.ok(existsSync(join(acp, "agy", "antigravity-cli", "antigravity-oauth-token")));
+    assert.deepEqual(ownWas(), was, "the sweep reached through a link into the user's own login");
+  } finally {
+    delete (ACP_AGENTS as Record<string, AcpAgent>).kite;
+  }
 });

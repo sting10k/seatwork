@@ -1,33 +1,67 @@
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
+import { loginStoreOn } from "./support/acp";
+import fs from "node:fs";
 import assert from "node:assert/strict";
 import {
   appendFileSync,
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
+import { until } from "./support/until";
 import { agentCreate, FORK_SEAMS, fakeServer } from "./support/server";
 import contribute from "../index.server";
+import settings from "../shared/settings.json";
 import { PASEO_HOME } from "../server/paths";
 import { SafetyStore } from "../server/safety/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
+import { chooseSeat } from "../shared/model-choices";
+import { ACP_AGENTS } from "../shared/harness";
 
-const { call, names, restart, stop, client } = pluginRoom(null, {
+/** The user's own login, as Antigravity keeps it in the user's home, which a room's link may point at and nothing of the room may reach through: its bytes, time and inode as the test laid it. */
+const ownLogin = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+const loginLink = join(ROOM_HOME, "acp", "agy", "antigravity-cli", "antigravity-oauth-token");
+const ownLoginNow = () => {
+  const found = statSync(ownLogin);
+  return [readFileSync(ownLogin, "utf8"), found.mtimeMs, found.ino, found.mode & 0o777];
+};
+let ownLoginWas: unknown[] = [];
+/** Whether this system lets the test make a symbolic link, as Windows does only for a user with that right. */
+let linkable = true;
+
+const { call, names, restart, stop, client, subscribe } = pluginRoom(null, {
   before: () => {
+    mkdirSync(dirname(ownLogin), { recursive: true });
+    writeFileSync(ownLogin, "the user's own login");
+    utimesSync(ownLogin, new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
+    ownLoginWas = ownLoginNow();
+    // a room set aside long ago whose home a link of the room's signed in
+    const aside = join(`${ROOM_HOME}.removed-20260101-000000`, "acp", "agy", "antigravity-cli");
+    mkdirSync(aside, { recursive: true });
+    try {
+      symlinkSync(ownLogin, join(aside, "antigravity-oauth-token"), "file");
+    } catch {
+      linkable = false;
+    }
     // this machine keeps the room's mail server off the port the policy names
     writeFileSync(join(ROOM_HOME, "setup.json"), JSON.stringify({ mailPort: 0 }));
     // a folder Remove set aside long ago: the plugin deletes it as it starts, room or no room
-    mkdirSync(`${ROOM_HOME}.removed-20260101-000000`);
   },
 });
 
@@ -55,6 +89,7 @@ const daemon = {
   refuses: "",
   refusesPatch: 0,
   removing: null as Promise<void> | null,
+  patching: null as Promise<void> | null,
   homeless: [] as string[],
   reread: [] as string[][],
 };
@@ -121,6 +156,7 @@ const paseo = {
     patch: async (raw: unknown) => {
       daemon.patches.push(raw as object);
       daemon.homeless.push(...homeless(raw));
+      await daemon.patching;
       if (daemon.refuses) throw new Error(daemon.refuses);
       if (daemon.patches.length === daemon.refusesPatch) {
         daemon.refusesPatch = 0;
@@ -169,8 +205,13 @@ const paseo = {
     archive: async (id: string) => void (daemon.workspaces = daemon.workspaces.filter((dir) => dir !== id)),
   },
   agents: {
-    list: async ({ filter }: { filter?: { includeArchived?: boolean } } = {}) => ({
-      entries: [...daemon.open, ...(filter?.includeArchived ? daemon.archived : [])].map((agent) => ({ agent })),
+    // a background agent is listed only when asked, as the fork lists for a client that knows background agents
+    list: async ({ filter }: { filter?: { includeArchived?: boolean; includeBackground?: boolean } } = {}) => ({
+      entries: [...daemon.open, ...(filter?.includeArchived ? daemon.archived : [])]
+        .filter(
+          (agent) => filter?.includeBackground === true || (agent as { background?: boolean }).background !== true,
+        )
+        .map((agent) => ({ agent })),
     }),
     ref: (id: string) => ({
       refresh: async () => {},
@@ -189,16 +230,18 @@ const paseo = {
 };
 Object.assign(client, paseo);
 const context = { paseo: client };
+const MARK_MS = settings.markSeconds * 1000;
 const init = (choices: object = {}) =>
   call("rpc setup.init", { models: {}, chime: true, ...choices }, context) as Promise<{
     seats: string[];
     removed: string[];
+    notes: string[];
   }>;
 const state = () =>
   call("rpc setup.state", {}, context) as Promise<{
     applied: { models: unknown; version: string; seats: string[] } | null;
-    harnesses: { id: string; available: boolean; why: string }[];
-    checks: { id: string; ok: boolean | null; detail: string }[];
+    harnesses: { id: string; available: boolean; why: string; models: { id: string; defaultThinking: string }[] }[];
+    checks: { id: string; ok: boolean | null; detail: string; applies?: boolean }[];
     table: unknown;
   }>;
 const createPeer = () =>
@@ -226,13 +269,10 @@ async function updated(): Promise<void> {
   daemon.patches.length = 0;
   await restart();
 }
-/** Waits until `done` holds, as the plugin's own work after its start ends. */
-async function until(done: () => boolean): Promise<void> {
-  for (let tries = 0; !done(); tries++) {
-    assert.ok(tries < 500, "the plugin's own work after its start did not end");
-    await new Promise((settled) => setTimeout(settled, 10));
-  }
-}
+/** The timers this process holds. */
+const timeouts = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+/** A question to the stopped instance's setup screen, as a test alone can still ask it: it waits behind each start a timer put on that instance before it, so a try that ran has changed Paseo's config by its answer; under a stop that leaves the instance open it would try a start of its own too. */
+const askedAfterTries = () => call("rpc setup.state", {}, context);
 
 afterEach(() => {
   const missing = daemon.homeless.splice(0);
@@ -248,6 +288,7 @@ function olderOwnTools(): { enabled: boolean; disabledTools: string[] } {
 
 test("a daemon that only downloaded the plugin: nothing is created, a room seat is refused, the app is told there is no room", async () => {
   assert.equal(existsSync(`${ROOM_HOME}.removed-20260101-000000`), false);
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "deleting a room set aside reached through its link");
   assert.deepEqual(readdirSync(ROOM_HOME), ["setup.json"]);
   await assert.rejects(createPeer(), /no room is set up on this daemon.*the Seatwork screen/);
   const own = agentCreate({ provider: "claude", cwd: PROJECT });
@@ -315,6 +356,289 @@ test("Init sets the room up and starts it without a reload; Apply restarts it on
   const screen = await state();
   assert.deepEqual(screen.applied?.models, { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } });
   assert.ok(screen.applied?.seats.includes("pi-lead"));
+  // the room's own table, by which it fits its seats, takes the choice too, though no other file of the room changed
+  const table = JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8"));
+  assert.deepEqual(
+    [table.seats.lead.provider, table.seats.lead.thinking],
+    ["pi-lead/m", "high"],
+    "the room's table kept the Lead of before",
+  );
+});
+
+test("the room's policy, its rights opened or made read-only by hand, is its owner's alone again at the next Apply", async () => {
+  // the choices the room has, applied again: nothing but the rights differs
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  await init(same);
+  const file = join(ROOM_HOME, "policy.json");
+  // Windows keeps only whether a file is read-only
+  const ownerOnly = () =>
+    process.platform === "win32" ? (statSync(file).mode & 0o200) !== 0 : (statSync(file).mode & 0o777) === 0o600;
+  try {
+    for (const opened of [0o644, 0o444]) {
+      chmodSync(file, opened);
+      await init(same);
+      assert.ok(ownerOnly(), `the policy was left at ${opened.toString(8)}`);
+    }
+  } finally {
+    chmodSync(file, 0o600);
+  }
+});
+
+test("a Lead chosen on an ACP agent whose program is not named, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  await init(same);
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  // no program named: Apply goes through, the Lead keeps its seat, and the screen says what to set
+  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "" }));
+  await init(agy);
+  assert.equal(
+    JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider,
+    "pi-lead/m",
+    "the Lead lost the seat it ran on",
+  );
+  const unnamed = (await state()).checks.find((one) => one.id === "acp-agy");
+  assert.equal(unnamed?.ok, false, "the screen said nothing of the seat chosen");
+  assert.ok(unnamed?.detail.includes("set acp.agents.agy.command"), unnamed?.detail);
+  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
+  const { notes } = await init(agy);
+  const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
+  assert.equal(lead(), "pi-lead/m", "the Lead lost the seat it ran on");
+  assert.ok(
+    notes.includes(
+      "the lead role keeps pi-lead until agy-lead is set up: see the Antigravity check on the Seatwork screen",
+    ),
+    notes.join("\n"),
+  );
+  assert.ok(!("agy-lead" in daemon.config.providers), "a provider was laid on a home with no sign-in");
+  const home = join(ROOM_HOME, "acp", "agy");
+  const check = (await state()).checks.find((one) => one.id === "acp-agy");
+  assert.equal(check?.ok, false);
+  assert.ok(check?.detail.includes(`/opt/agy/agy acp --gemini_dir ${home} --login`), check?.detail);
+  const create = call(
+    "agent.create.before",
+    agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }),
+    context,
+  );
+  await assert.rejects(Promise.resolve(create), (error: Error) => {
+    const words = error.message.slice(error.message.indexOf("refused: ") + "refused: ".length);
+    assert.ok(check?.detail.includes(words), `${check?.detail}\n${error.message}`);
+    return true;
+  });
+
+  const token = join(home, "antigravity-cli", "antigravity-oauth-token");
+  mkdirSync(dirname(token), { recursive: true });
+  writeFileSync(token, "{}");
+  try {
+    await init(agy);
+    assert.equal(lead(), "agy-lead/agy-model");
+    assert.ok("agy-lead" in daemon.config.providers);
+  } finally {
+    rmSync(token);
+    await init(same);
+  }
+});
+
+test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: once this machine's policy names its program the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  await init(same);
+  const way = (signIn: string) =>
+    editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn }));
+  const home = join(ROOM_HOME, "acp", "agy");
+  const token = join(home, "antigravity-cli", "antigravity-oauth-token");
+  const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
+  const listed = async () => {
+    const screen = await state();
+    return {
+      screen,
+      agy: screen.harnesses.find((h) => h.id === "agy"),
+      check: screen.checks.find((c) => c.id === "acp-agy"),
+    };
+  };
+  way("own");
+  try {
+    // the program named, the home not signed in: listed, not ready, the words with the command on the screen
+    const before = await listed();
+    assert.equal(before.agy?.available, false, "Antigravity was not listed, or listed ready");
+    const login = `/opt/agy/agy acp --gemini_dir ${home} --login`;
+    assert.ok(before.agy?.why.includes(login), before.agy?.why);
+    assert.equal(before.check?.ok, false);
+    assert.ok(before.check?.detail.includes(login), before.check?.detail);
+
+    // signed in: ready, with the models its profile lists
+    mkdirSync(dirname(token), { recursive: true });
+    writeFileSync(token, "{}");
+    const ready = await listed();
+    assert.equal(ready.agy?.available, true);
+    assert.deepEqual(
+      ready.agy?.models.map((m) => m.id),
+      ACP_AGENTS.agy.models,
+    );
+
+    // the Lead given its first model on the screen, as the screen writes the choice, and Apply
+    const model = ready.agy!.models[0];
+    const models = chooseSeat(ready.screen.applied!.models as Record<string, unknown>, "lead", {
+      harness: "agy",
+      model: model.id,
+      thinking: model.defaultThinking,
+    });
+    await init({ models, chime: true });
+    assert.equal(lead(), `agy-lead/${model.id}`);
+    assert.ok("agy-lead" in daemon.config.providers);
+    await call(
+      "agent.create.before",
+      agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }),
+      context,
+    );
+
+    // by a link to the owner's own login: ready before the link is made, Apply set to make it, and Apply makes it
+    rmSync(token);
+    way("link");
+    if (linkable) {
+      const linkWay = await listed();
+      assert.equal(linkWay.agy?.available, true, linkWay.agy?.why);
+      assert.equal(linkWay.check?.ok, false);
+      assert.equal(linkWay.check?.applies, true, "the screen offers no Apply that makes the link");
+      await init({ models, chime: true });
+      assert.ok(lstatSync(token).isSymbolicLink());
+      assert.equal(lead(), `agy-lead/${model.id}`);
+    }
+  } finally {
+    rmSync(token, { force: true });
+    way("own");
+    await init(same);
+  }
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "the room touched the user's own login");
+});
+
+test("a way of signing in this machine's policy names that the room does not know is said on the screen, with what is in force, never taken silently", async () => {
+  const home = join(ROOM_HOME, "acp", "agy");
+  const token = join(home, "antigravity-cli", "antigravity-oauth-token");
+  editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn: "Link" }));
+  mkdirSync(dirname(token), { recursive: true });
+  writeFileSync(token, "{}");
+  try {
+    const check = (await state()).checks.find((c) => c.id === "acp-agy");
+    assert.equal(check?.ok, false);
+    assert.ok(check?.detail.includes('acp.agents.agy.signIn is "Link"'), check?.detail);
+    assert.ok(check?.detail.includes('"own" is in force'), check?.detail);
+  } finally {
+    rmSync(token, { force: true });
+    editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn: "own" }));
+  }
+});
+
+test("a home the policy has the room sign in by a link: Apply links it to the user's own login where that is there, and the screen says the room and the user share one login file; with no login of the user's, the screen and a create say to sign in with the program itself; a dangling link is no sign-in; a login of the home's own is left in force; back to its own sign-in, Apply takes the link away; the user's login is never touched", async (t) => {
+  if (!linkable) return t.skip("this system lets the test make no symbolic link");
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
+  const check = async () => (await state()).checks.find((one) => one.id === "acp-agy");
+  const way = (signIn: string) =>
+    editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn }));
+  const hidden = `${ownLogin}.hidden`;
+  way("link");
+  try {
+    // no login of the user's: no link is made, and both the screen and a create say what to do
+    renameSync(ownLogin, hidden);
+    await init(agy);
+    assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "a link was made to no file");
+    const missing = await check();
+    assert.equal(missing?.ok, false);
+    assert.ok(missing?.detail.includes(`${ownLogin} is not there: sign in with Antigravity itself`), missing?.detail);
+    assert.ok(missing?.detail.includes("(in a terminal: /opt/agy/agy acp --login)"), missing?.detail);
+    const create = call(
+      "agent.create.before",
+      agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] t" }),
+      context,
+    );
+    await assert.rejects(Promise.resolve(create), (error: Error) => {
+      assert.ok(missing?.detail.includes(error.message.slice(error.message.indexOf("refused: ") + 9)), error.message);
+      return true;
+    });
+    renameSync(hidden, ownLogin);
+
+    // the user's login there: Apply links the home to it, and the Lead gets its seat; while the room does so its
+    // owner alone may read it, so a read or a copy through the link fails, and a change of its rights shows
+    const rights = statSync(ownLogin).mode & 0o777;
+    const shut = process.platform !== "win32";
+    if (shut) chmodSync(ownLogin, 0o000);
+    let linked: Awaited<ReturnType<typeof check>>;
+    try {
+      await init(agy);
+      assert.ok(lstatSync(loginLink).isSymbolicLink());
+      assert.equal(readlinkSync(loginLink), ownLogin);
+      linked = await check();
+      if (shut) assert.equal(statSync(ownLogin).mode & 0o777, 0, "the room changed the rights of the user's own login");
+    } finally {
+      chmodSync(ownLogin, rights);
+    }
+    assert.equal(linked?.ok, true);
+    assert.ok(
+      linked?.detail.includes(
+        "The room's seats and your own Antigravity share one login file. Antigravity rewrites that file each time it renews the login, and two renewals at the same moment can break it: then the room's seats and your own Antigravity are signed out until you sign in again. signIn \"own\" keeps the two apart.",
+      ),
+      linked?.detail,
+    );
+    assert.equal(lead(), "agy-lead/agy-model");
+
+    // a link whose file is gone is no sign-in
+    renameSync(ownLogin, hidden);
+    assert.equal((await check())?.ok, false);
+    renameSync(hidden, ownLogin);
+
+    // the home's own sign-in again: Apply takes the room's link away and leaves the user's login
+    way("own");
+    await init(same);
+    assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "the room's link was left");
+
+    // a system that refuses the link, as Windows does a user without the right: no link and no copy in its place,
+    // the Lead keeps the seat it ran on, and Antigravity is no longer offered as ready: the screen says the system
+    // refused the link, with Apply offered to try it again
+    way("link");
+    const refused = mock.method(fs, "symlinkSync", () => {
+      throw Object.assign(new Error("EPERM: operation not permitted, symlink"), { code: "EPERM" });
+    });
+    try {
+      await init(agy);
+    } finally {
+      refused.mock.restore();
+    }
+    assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "the room made a copy for a refused link");
+    assert.equal(lead(), "pi-lead/m", "the Lead was given a seat on a home with no sign-in");
+    const unmade = await check();
+    assert.equal(unmade?.ok, false);
+    assert.equal(unmade?.applies, true, "Apply is not offered to try the link again");
+    assert.ok(unmade?.detail.includes(`refused to make it at ${loginLink} (EPERM)`), unmade?.detail);
+    const offered = (await state()).harnesses.find((h) => h.id === "agy");
+    assert.equal(offered?.available, false, "Antigravity is offered as ready where its link was refused");
+    assert.ok(offered?.why.includes(`refused to make it at ${loginLink}`), offered?.why);
+    // the right given: the next Apply makes the link, and Antigravity is ready again
+    await init(same);
+    assert.ok(lstatSync(loginLink).isSymbolicLink());
+    rmSync(loginLink);
+    assert.equal(
+      (await state()).harnesses.find((h) => h.id === "agy")?.available,
+      true,
+      "a refusal the room's own link has since answered still holds Antigravity back",
+    );
+
+    // a login of the home's own stands under a link policy, and the screen says it is the one in force
+    writeFileSync(loginLink, "the home's own login");
+    way("link");
+    await init(agy);
+    assert.ok(lstatSync(loginLink).isFile(), "the room put a link over the home's own login");
+    assert.equal(readFileSync(loginLink, "utf8"), "the home's own login");
+    assert.match((await check())?.detail ?? "", /holds a login of its own .* which is in force/);
+  } finally {
+    rmSync(loginLink, { force: true });
+    way("own");
+    await init(same);
+  }
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "the room touched the user's own login");
 });
 
 test("a seat Paseo holds without its home, as one added before the room laid homes first, gets its home when the plugin starts again, and Paseo reads it again", async () => {
@@ -343,14 +667,35 @@ test("on a Paseo without a seam the room calls, the set-up room does not start: 
   console.log = console.error = () => {};
   const dispose = contribute(lacking.server);
   try {
+    const said =
+      "This Paseo lacks S3: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
     const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
-    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS3\b/);
+    await assert.rejects(lacking.call("agent.create.before", peer, context), {
+      message: `seatwork: claude-peer refused: ${said}`,
+    });
     await assert.rejects(lacking.call("rpc setup.init", { models: {}, chime: true }, context), /\bS3\b/);
     const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
     assert.deepEqual(
       screen.checks.filter((check) => check.ok === false && /\bS3\b/.test(check.detail)).map((check) => check.id),
       ["paseo-fork"],
     );
+    assert.equal(screen.checks.find((check) => check.id === "paseo-fork")?.detail, said);
+  } finally {
+    await dispose();
+    Object.assign(console, output);
+  }
+});
+
+test("on a Paseo whose failed Claude turns carry no kind of error, one without S9, the room does not start, and the screen names S9", async () => {
+  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S9"));
+  const output = { log: console.log, error: console.error };
+  console.log = console.error = () => {};
+  const dispose = contribute(lacking.server);
+  try {
+    const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
+    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS9\b/);
+    const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
+    assert.ok(screen.checks.some((check) => check.id === "paseo-fork" && /\bS9\b/.test(check.detail ?? "")));
   } finally {
     await dispose();
     Object.assign(console, output);
@@ -486,7 +831,7 @@ test("the plugin started on an earlier version's files brings them to this versi
   await updated();
   assert.ok(!names().includes("agent.turn.after"), "the room opened on the files of 0.1.0");
 
-  await until(() => names().includes("agent.turn.after"));
+  await until("the room open", () => names().includes("agent.turn.after"));
   assert.equal(stamp(), VERSION);
 });
 
@@ -508,6 +853,123 @@ test("an update the room cannot finish keeps new seats out and says why; it is t
   daemon.refuses = "";
   assert.ok(!(await state()).checks.some((check) => check.id === "version"));
   assert.equal(stamp(), VERSION);
+});
+
+test("an update the room could not finish at its start is tried again by the room itself each minute: with no app open and no seat created, it comes up once Paseo takes it", async () => {
+  daemon.refuses = "the daemon is busy";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await updated();
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
+    assert.equal(stamp(), "0.1.0");
+    // a screen open while the room is down is told when it comes up: a start with no stop before it
+    const pills = subscribe("room.changes", { shows: ["waiting"] });
+    try {
+      await until("the screen's first mark", () => pills.events.length > 0);
+      const told = pills.events.length;
+      daemon.refuses = "";
+      mock.timers.tick(60_000);
+      await until("the room up by itself", () => names().includes("agent.turn.after"));
+      assert.equal(stamp(), VERSION);
+      mock.timers.tick(MARK_MS);
+      await until("the mark of the room's start", () => pills.events.length > told);
+      assert.equal(pills.events.length, told + 1, "the room's start did not reach the open screen as one mark");
+    } finally {
+      pills.release();
+    }
+  } finally {
+    daemon.refuses = "";
+    mock.timers.reset();
+  }
+});
+
+test("a plugin stopped while its room could not come up leaves no try behind: no timer of its own is left, and Paseo taking the update a minute later starts no room", async () => {
+  daemon.refuses = "the daemon is busy";
+  try {
+    // the plugin's timers run on the process's own clock while it lives, so the process counts them
+    await stop();
+    const none = timeouts();
+    await updated();
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
+    await stop();
+    assert.equal(timeouts(), none, "the stopped plugin left a timer behind");
+    const tried = daemon.patches.length;
+    mock.timers.enable({ apis: ["setTimeout"] });
+    daemon.refuses = "";
+    mock.timers.tick(60_000);
+    assert.equal(daemon.patches.length, tried, "the stopped plugin tried its room again");
+    assert.equal(stamp(), "0.1.0");
+  } finally {
+    daemon.refuses = "";
+    mock.timers.reset();
+    await restart();
+    await until("the room brought to this version", () => stamp() === VERSION);
+  }
+});
+
+test("a try of the room's own that finds nothing changed since the last writes nothing to the room home, and still asks Paseo again", async () => {
+  /** Each entry under the room home as written: its inode and the time of its last change. */
+  const written = (dir = ROOM_HOME): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(dir, { withFileTypes: true, recursive: true }).map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        const { ino, mtimeMs, ctimeMs } = statSync(path);
+        return [path.slice(dir.length + 1), `${ino} ${mtimeMs} ${ctimeMs}`];
+      }),
+    );
+  daemon.refuses = "the daemon is busy";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await updated();
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
+    const [home, tried] = [written(), daemon.patches.length];
+    mock.timers.tick(60_000);
+    // a try writes the room home before it changes Paseo's config
+    await until("the room asking Paseo again", () => daemon.patches.length > tried);
+    const now = written();
+    const changed = Object.keys({ ...home, ...now }).filter((path) => home[path] !== now[path]);
+    assert.deepEqual(changed, [], "a try that found nothing changed wrote the room home again");
+    assert.equal(stamp(), "0.1.0");
+  } finally {
+    daemon.refuses = "";
+    mock.timers.reset();
+    await restart();
+    await until("the room brought to this version", () => stamp() === VERSION);
+  }
+});
+
+test("the room's own try that comes due while the plugin stops, behind a start still under way, does not run once the plugin stopped", async () => {
+  daemon.refuses = "the daemon is busy";
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let release = () => {};
+  try {
+    await updated();
+    await until("the first try's change of Paseo's config", () => daemon.patches.length > 0);
+    // a seat asked for starts the room again, and Paseo answers its first change late
+    daemon.patching = new Promise((done) => (release = done));
+    const asked = daemon.patches.length;
+    const creating = Promise.resolve(createPeer()).catch(() => undefined);
+    await until("the start under way at its change of Paseo's config", () => daemon.patches.length > asked);
+    const [stopping, before] = [stop(), daemon.patches.length];
+    // the minute's try comes due while the plugin waits for that start to end
+    mock.timers.tick(60_000);
+    release();
+    await stopping;
+    await creating;
+    await askedAfterTries();
+    assert.equal(daemon.patches.length, before, "a try of the room ran after the plugin stopped");
+    mock.timers.tick(60_000);
+    await askedAfterTries();
+    assert.equal(daemon.patches.length, before, "a try of the room was left to run after the plugin stopped");
+    assert.equal(stamp(), "0.1.0");
+  } finally {
+    release();
+    daemon.patching = null;
+    daemon.refuses = "";
+    mock.timers.reset();
+    await restart();
+    await until("the room brought to this version", () => stamp() === VERSION);
+  }
 });
 
 test("while Paseo still lists the folder of the version before, the room is not brought up from it", async () => {
@@ -566,10 +1028,7 @@ test("a seat the room could not give the prompt its kind has now is named on the
 
     mock.timers.tick(60_000);
     let detail = "";
-    for (let waited = 0; !detail && waited < 50; waited += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      detail = await older();
-    }
+    await until("the open seats on an older prompt named", async () => (detail = await older()) !== "");
     assert.match(
       detail,
       /^1 open seat started on a prompt the room has since changed, and keeps it: \[Lead\] billing\./,
@@ -669,10 +1128,17 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   daemon.archived = [
     { id: "z1", provider: "claude-hq", cwd: hqDir, archivedAt: "2026-10-17", persistence: { sessionId: "hq-session" } },
     { id: "z2", provider: "claude", cwd: hqDir, archivedAt: "2026-10-17", persistence: { sessionId: "own-session" } },
+    // a project's narrator, which the room starts as a background agent
+    { id: "z3", provider: "codex-scribe", cwd: PROJECT, archivedAt: "2026-10-17", background: true },
   ];
   // a seat the app created a moment before: the room still notes where it starts as the room stops
   const late = { id: "late-1", provider: "claude-peer", cwd: PROJECT, title: "[Peer] late", parentAgentId: null };
   const creating = call("agent.create.after", { agent: late }, context);
+  // the room's home signed in by a link to the user's own login
+  if (linkable) {
+    mkdirSync(dirname(loginLink), { recursive: true });
+    symlinkSync(ownLogin, loginLink, "file");
+  }
   const { removed, movedTo, notes } = (await call("rpc setup.remove", {}, context)) as {
     removed: string[];
     movedTo: string;
@@ -713,6 +1179,9 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   );
   assert.deepEqual(daemon.workspaces, [], "the HQ workspace is still listed in Paseo");
 
+  // the link left with the room home, a link still, and the user's own login is as it was
+  if (linkable) assert.ok(lstatSync(join(movedTo, relative(ROOM_HOME, loginLink))).isSymbolicLink());
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "Remove reached through the room's link");
   // every project's home leaves with the room home
   assert.equal(readFileSync(join(movedTo, "projects", "shop", "law.md"), "utf8"), "law.md");
   assert.deepEqual(readdirSync(PROJECT, { recursive: true }), before, "the room changed the project's repository");
@@ -810,6 +1279,24 @@ test("what the owner changed by hand to what the room sets now stays theirs at R
   );
   daemon.config.enableTerminalAgentHooks = false;
   daemon.config.providers.claude = { enabled: true };
+});
+
+test("a screen open as the room is removed is told once that all it shows changed, with no seat or mail moving", async () => {
+  await init();
+  await state();
+  const pills = subscribe("room.changes", { shows: ["waiting"] });
+  await until("the screen's first mark", () => pills.events.length > 0);
+  const told = pills.events.length;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await call("rpc setup.remove", {}, context);
+    mock.timers.tick(MARK_MS);
+    await until("the mark of the room's stop", () => pills.events.length > told);
+    assert.equal(pills.events.length, told + 1, "the room's stop did not reach the open screen as one mark");
+  } finally {
+    mock.timers.reset();
+    pills.release();
+  }
 });
 
 test("Paseo tools an agent of the owner's holds as the room set them, listed in another order or twice, are the room's: an update sets this version's and Remove gives them back", async () => {
@@ -919,8 +1406,7 @@ test("removing the plugin takes the room out of Paseo by itself, and puts its ho
   daemon.config.plugins = {};
   const stopping = stop();
 
-  for (let waited = 0; existsSync(ROOM_HOME) && waited < 150; waited += 1)
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  await until("the room home set aside", () => !existsSync(ROOM_HOME));
   const trashed = () => readdirSync(trash).filter((name) => name.startsWith(`${basename(ROOM_HOME)}.removed-`));
   assert.deepEqual(
     [existsSync(ROOM_HOME), trashed().length],
@@ -945,4 +1431,5 @@ test("removing the plugin takes the room out of Paseo by itself, and puts its ho
     [],
   );
   assert.deepEqual([existsSync(join(PASEO_HOME, backup)), readdirSync(trash).includes(backup)], [false, true]);
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "the Trash took the user's own login through the room's link");
 });

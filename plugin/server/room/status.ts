@@ -23,13 +23,16 @@ const QUESTIONS_MOST = 3;
 /** A question the Owner's list does not take, and why. */
 export class OwnerAskRefused extends Error {}
 
-/** What waits on the Owner, kept on disk across reloads and restarts: one turn per seat, and the questions each seat asked. */
+/** What waits on the Owner, kept on disk across reloads and restarts: one turn per seat, and the questions each seat asked; `changed` hears each change. */
 export class OwedList {
   private readonly turns = new Map<string, Owed>();
   private readonly questions = new Map<string, Owed>();
   private readonly beforeTurn = new Set<string>();
 
-  constructor(private readonly file: string) {
+  constructor(
+    private readonly file: string,
+    private readonly changed: () => void,
+  ) {
     for (const item of readJson<Owed[]>(file, [])) {
       if (item.question === undefined) this.turns.set(item.agentId, item);
       else {
@@ -134,6 +137,7 @@ export class OwedList {
 
   private save(): void {
     writeJson(this.file, [...this.turns.values(), ...this.questions.values()]);
+    this.changed();
   }
 }
 
@@ -172,6 +176,9 @@ interface StatusSeat {
   depth: number;
 }
 
+/** A seat's state as the Room screen shows it. */
+export const shownStatus = (agent: LiveSeat) => (agent.waiting ? "waiting" : agent.status);
+
 /** A group's seats as a tree, its top seats first, whoever opened it. */
 function treeOf(members: readonly SeatRecord[], live: ReadonlyMap<string, LiveSeat>, engine: MailEngine) {
   const inGroup = new Set(members.map((seat) => seat.agentId));
@@ -189,7 +196,7 @@ function treeOf(members: readonly SeatRecord[], live: ReadonlyMap<string, LiveSe
         agentId: seat.agentId,
         role: seat.role,
         title: seat.title,
-        status: agent.waiting ? "waiting" : agent.status,
+        status: shownStatus(agent),
         held: engine.holding(seat.agentId)?.mails ?? 0,
         depth,
       });

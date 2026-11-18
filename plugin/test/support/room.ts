@@ -7,13 +7,19 @@ import { PaseoHost } from "../../server/paseo/host";
 const base = process.env.SEATWORK_TEST_BASE;
 if (!base) throw new Error("run the tests with npm test: test/isolate.cjs gives them homes of their own");
 
-export const ROOM_HOME = join(base, "room-home");
+export const ROOM_HOME = process.env.SEATWORK_ROOM_HOME!;
 export const USER_CODEX = join(base, "codex");
 export const USER_PI = join(base, "pi");
 export const PROJECT = join(base, "project");
 export const USER_HOME = join(base, "home");
 
 export const PLUGIN_DIR = join(__dirname, "..", "..");
+
+/** The seats the room keeps a retry or a count of tries for, as it writes them while it reads a failed turn: a resume rests on one. */
+export const keptRetries = (): string[] =>
+  existsSync(join(ROOM_HOME, "recovery.json"))
+    ? Object.keys(JSON.parse(readFileSync(join(ROOM_HOME, "recovery.json"), "utf8")) as object)
+    : [];
 
 /** Puts the stores' layout scripts where a store looks for them: they ship with the room files. */
 export function shipSql(): void {

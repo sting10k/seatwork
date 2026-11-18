@@ -1,0 +1,31 @@
+{
+  "$comment": "What the room does differently by agent CLI, as data the code reads in place of a CLI's name: the four Paseo providers by name, and each agent of shared/acp-agents.json on the same keys. hook: how the room's hook laid in a seat's home asks and is answered; answer, the shape of its answer (hookSpecificOutput: Claude Code's and Codex's hook JSON, which refuses a call or adds a note to it; note: the room's own extension or plugin in the seat's home, which adds a note to the call's result and refuses nothing; decision: a hook that allows or refuses with a reason, each said outright, and adds nothing to a call that goes on); toolName, the dotted path of the called tool's name in what the hook sends. carriers: how mail marked for now reaches a seat in its turn, in order, the first that comes taking it.",
+  "$comment_carriers": "hookNote: on the room's hook's answer to the seat's next tool call of any kind. invocationNote: a note the room's hook puts before the seat's next model call inside its turn, which cuts nothing. roomToolResult: on the answer to the seat's next call to one of the room's own tools. turnEnd: when the turn ends, as any mail. refusal: the hook refuses the seat's next call with the mail as its reason; named, not built, until a run shows a model reads such a refusal as mail. Each carrier's words say, in the sender's receipt, when a seat in a turn reads the mail; a carrier not built is passed over.",
+  "carriers": {
+    "hookNote": { "built": true, "when": "at its next tool call" },
+    "invocationNote": { "built": true, "when": "before its next model call" },
+    "roomToolResult": { "built": true, "when": "at its next call to one of the room's tools" },
+    "refusal": { "built": false, "when": "at its next tool call, which the room refuses with the mail as the reason" },
+    "turnEnd": { "built": true, "when": "" }
+  },
+  "$comment_questionTools": "Tools that ask a person a question inside the turn, refused by the room's hook on every CLI, as nobody in the room sees such a question; a CLI's own are added where its row names them.",
+  "questionTools": ["request_user_input", "request_user_input_async"],
+  "harnesses": {
+    "claude": {
+      "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name" },
+      "carriers": ["hookNote", "turnEnd"]
+    },
+    "codex": {
+      "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name" },
+      "carriers": ["hookNote", "turnEnd"]
+    },
+    "pi": {
+      "hook": { "answer": "note", "toolName": "tool" },
+      "carriers": ["hookNote", "turnEnd"]
+    },
+    "opencode": {
+      "hook": { "answer": "note", "toolName": "tool" },
+      "carriers": ["hookNote", "turnEnd"]
+    }
+  }
+}

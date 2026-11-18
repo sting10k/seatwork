@@ -5,17 +5,16 @@ import { followupsPanel } from "./client/followups";
 import { roomPills } from "./client/pill";
 import { RoomScreen } from "./client/room";
 import { SetupItem, SetupScreen, type Open } from "./client/setup";
-import { roomWaiting } from "./shared/room";
+import { roomChanges, roomWaiting } from "./shared/room";
 import { watchWaiting } from "./client/waiting";
 
 /** Seatwork in the app: its two screens, the room's pill on each seat's composer, the decisions and follow-ups tabs of the right panel, and a sound when something newly waits on the Owner. */
 export default function contribute(client: PluginClientContext) {
   const pills = roomPills(client, () => client.openScreen({ screenId: "room" }));
-  // asking also moves mail held across a daemon restart
   const stopWatching = watchWaiting(
+    (marked) => client.subscribe(roomChanges, { shows: ["waiting"] }, marked),
     () => client.rpc(roomWaiting, {}),
     () => client.playAudio(chime()),
-    15_000,
     (answer) => void pills.sync(answer).catch(() => undefined),
   );
   const screen = client.addScreen({ id: "room", title: "Room", Component: RoomScreen });

@@ -7,45 +7,68 @@ import type { RoomParams } from "../policy";
 import { inRoom, isRole, RETIRED, SPEC_LABEL, unaware } from "../../shared/workflow";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import { parseJson, readText } from "../persisted";
+import { acpAgent } from "../../shared/harness";
 
-/** The seats of the room: a provider named `<harness>-<role>`, the room's prompts for them, and which of them this machine has. */
+/** The seats of the room: a provider named `<harness>-<role>`, or `<agent>-<role>` for an ACP agent of shared/acp-agents.json, the room's prompts for them, and which of them this machine has. */
 
+/** Paseo's own providers a seat runs on, by their names. */
 export const HARNESSES = ["claude", "codex", "pi", "opencode"] as const;
 
-export type Harness = (typeof HARNESSES)[number];
+/** One of Paseo's own providers a seat runs on. */
+export type BuiltIn = (typeof HARNESSES)[number];
 
+/** A seat's agent CLI: one of Paseo's own providers, or `acp`, an agent Paseo's generic ACP provider runs, named by `Seat.agent`. */
+export type Harness = BuiltIn | "acp";
+
+/** A seat; `agent` names its ACP agent where its harness is `acp`. */
 export interface Seat {
   provider: string;
   harness: Harness;
   role: string;
+  agent?: string;
 }
 
-/** A seat is a provider named `<harness>-<role>`, e.g. `claude-lead`; any other provider is left alone. */
+/** The harness and ACP agent a provider's prefix names; null for one that names neither. */
+function harnessOf(prefix: string): Pick<Seat, "harness" | "agent"> | null {
+  if ((HARNESSES as readonly string[]).includes(prefix)) return { harness: prefix as Harness };
+  return acpAgent(prefix) ? { harness: "acp", agent: prefix } : null;
+}
+
+/** The name a seat's CLI goes by in shared/harnesses.json and its hook: its ACP agent's, else its harness's. */
+export const cliOf = (seat: Pick<Seat, "harness" | "agent">): string => seat.agent ?? seat.harness;
+
+/** A seat is a provider named `<harness>-<role>`, e.g. `claude-lead`, or `<agent>-<role>`, e.g. `agy-lead`; any other provider is left alone. */
 export function parseSeat(provider: string | undefined): Seat | null {
   if (!provider) return null;
   const dash = provider.indexOf("-");
   if (dash <= 0) return null;
-  const harness = provider.slice(0, dash);
+  const cli = harnessOf(provider.slice(0, dash));
   const role = provider.slice(dash + 1);
-  if (!(HARNESSES as readonly string[]).includes(harness)) return null;
-  if (!isRole(role)) return null;
-  return { provider, harness: harness as Harness, role };
+  if (!cli || !isRole(role)) return null;
+  return { provider, ...cli, role };
 }
 
 /** Whether a provider is one the room sets up: a seat of a role it has, or of one it retired and takes out. */
 export function isRoomProvider(provider: string): boolean {
   if (parseSeat(provider)) return true;
   const dash = provider.indexOf("-");
-  return (
-    dash > 0 &&
-    (HARNESSES as readonly string[]).includes(provider.slice(0, dash)) &&
-    RETIRED.includes(provider.slice(dash + 1))
-  );
+  return dash > 0 && harnessOf(provider.slice(0, dash)) !== null && RETIRED.includes(provider.slice(dash + 1));
 }
 
 /** A file's plain text, or null where there is none. */
 function readIfExists(path: string): string | null {
   return existsSync(path) ? readText(path) : null;
+}
+
+/** Every seat the room's setup chose for a role on this machine, laid in Paseo or not (an ACP agent's before its home is signed in), read from the seats.json written when it was set up. */
+export function chosenSeats(): string[] {
+  if (!existsSync(SEATS_FILE)) return [];
+  const parsed = parseJson(readFileSync(SEATS_FILE, "utf8")) as {
+    seats?: Record<string, string[]>;
+    providers?: string[];
+  };
+  const byRole = Object.entries(parsed.seats ?? {}).flatMap(([role, clis]) => clis.map((cli) => `${cli}-${role}`));
+  return [...new Set([...(parsed.providers ?? []), ...byRole])].filter((provider) => parseSeat(provider));
 }
 
 /** The seats the room has on this machine, read from the seats.json written when it was set up. */
@@ -86,7 +109,7 @@ interface PromptContext {
 /** The mark of a prompt line read only while the room's decisions are on. */
 const WITH_DECISIONS = "with_decisions";
 
-/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI, then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out while the room's decisions are off. */
+/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out while the room's decisions are off. */
 export function rolePrompt(role: string, context: PromptContext): string {
   const texts = [
     join(ROOM_DIR, "harness", "room.md"),

@@ -5,7 +5,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -15,6 +18,7 @@ import TOOLLESS from "../../shared/toolless.json";
 import { toolless } from "../../shared/workflow";
 import { answerTools } from "../room/tool-table";
 import {
+  ACP_DIR,
   CODEX_HOME,
   OPENCODE_CONFIG_HOME,
   PI_HOME,
@@ -23,9 +27,21 @@ import {
   RUNTIMES_DIR,
   SAFETY_DIR,
   USER_AGENTS_SKILLS,
+  USER_HOME,
 } from "../paths";
 import { loadPolicy, type RuntimePolicy } from "../policy";
-import { codexHooks, codexTrust, codexWindowsCommand, gateScript, openCodePlugin, piExtension } from "../safety/hooks";
+import {
+  acpGateScript,
+  acpHookCommand,
+  acpHooks,
+  codexHooks,
+  codexTrust,
+  codexWindowsCommand,
+  gateScript,
+  openCodePlugin,
+  piExtension,
+} from "../safety/hooks";
+import { acpAgent, type AcpAgent } from "../../shared/harness";
 import { gitShell } from "../programs";
 import { localSkills, localSkillsOf, skillsIn } from "./local-skills";
 import { codexProjectHookTrust, projectSkillFiles, readHead } from "./project-config";
@@ -33,7 +49,7 @@ import { realOrSelf } from "./registry";
 import { linkTo } from "../files";
 import { parseJson, renameRetrying } from "../persisted";
 import type { TurnEvent } from "../host";
-import type { Harness, Seat } from "./seats";
+import type { BuiltIn, Harness, Seat } from "./seats";
 import { formatToml, keyText, parseToml, type TomlTable } from "../toml";
 
 /** Keeps a seat apart from the user's setup: a home under runtimes/, or launch flags for Claude. */
@@ -418,15 +434,18 @@ function projectSkillsFor(harness: string, cwd: string, policy: RuntimePolicy): 
   );
 }
 
-/** The part of a seat's prompt that lists the skills its agent CLI does not list it: its role's where it lists it none (policy `codex.listSkills` false), each at its SKILL.md in the seat's home, so a skill of its project with the same name is not taken for it; then its project's from folders its CLI does not read (projectSkillsFor); null where nothing is left to list. */
+/** The part of a seat's prompt that lists the skills its agent CLI does not list it: its role's where it lists it none (policy `codex.listSkills` false), each at its SKILL.md in the seat's home, or for an ACP agent's seat at the room's own copy, so a skill of its project with the same name is not taken for it; then its project's from folders its CLI does not read (projectSkillsFor); null where nothing is left to list. */
 export function skillsPrompt(
-  seat: Pick<Seat, "harness" | "role">,
+  seat: Pick<Seat, "harness" | "role" | "agent">,
   cwd: string | null,
   policy: RuntimePolicy,
 ): string | null {
   const home = join(runtimeDir(seat), "skills");
-  const room =
-    seat.harness === "codex" && policy.codex.listSkills === false
+  // the home an ACP agent's seats share holds no role's skills: each is listed at the room's own copy
+  const dirs = roleSkillDirs(seat.role);
+  const room = seat.agent
+    ? skillLines(seat.role, (name) => join(dirs.get(name)!, name, "SKILL.md"))
+    : seat.harness === "codex" && policy.codex.listSkills === false
       ? skillLines(seat.role, (name) => join(home, name, "SKILL.md"))
       : [];
   const project = cwd
@@ -439,9 +458,220 @@ export function skillsPrompt(
   return ["# Skills", "Read a skill's SKILL.md in full before the work its description names.", ...lines].join("\n");
 }
 
-/** The home of a Codex, Pi or OpenCode seat; a Claude seat has none. */
-export function runtimeDir(seat: Pick<Seat, "harness" | "role">): string {
-  return join(RUNTIMES_DIR, seat.harness, seat.role);
+/** The home of a Codex, Pi or OpenCode seat, or the one an ACP agent's seats share; a Claude seat has none. */
+export function runtimeDir(seat: Pick<Seat, "harness" | "role" | "agent">): string {
+  return seat.agent ? acpHome(seat.agent) : join(RUNTIMES_DIR, seat.harness, seat.role);
+}
+
+/** The home every seat of the ACP agent `agent` shares on this machine, signed in by its owner, or by the room's link to the user's own login where this machine's policy asks: the room never removes it. */
+export const acpHome = (agent: string): string => join(ACP_DIR, agent);
+
+/** The profile of an ACP agent the room knows; throws for one it does not. */
+function profileOf(agent: string): AcpAgent {
+  const profile = acpAgent(agent);
+  if (!profile) throw new Error(`seatwork: ${agent} is no ACP agent the room knows (shared/acp-agents.json)`);
+  return profile;
+}
+
+/** Whether an ACP agent's home is signed in, as the room tells it running nothing: `in` where every file of one of the lists its profile names is there, a link counting by the file it points at, so a sign-in that has since lapsed reads as in; `unknown` where they are not, the home is its owner's to sign in, and the agent may keep its login in this system's credential store; `out` otherwise. */
+export type SignIn = "in" | "out" | "unknown";
+
+/** How the room signs an ACP agent's home in, by this machine's policy (`acp.agents.<agent>.signIn`): `own`, its owner logs the home in by itself; `link`, the room links the home's token file to the user's own. */
+export type SignInWay = "own" | "link";
+
+/** How this machine's policy has the room sign an ACP agent's home in: see `SignInWay`. */
+export const signInWayOf = (agent: string, policy: Pick<RuntimePolicy, "acp">): SignInWay =>
+  policy.acp.agents[agent]?.signIn === "link" && profileOf(agent).signIn.link ? "link" : "own";
+
+/** The room's link for an ACP agent's sign-in: at the file its program keeps its token in, in the agent's home, pointing at the same file under the user's own home (the profile's `signIn.link`), with the arguments that sign that login in where the profile names them; null where the profile names none. */
+export function signInLink(agent: string): { at: string; to: string; login?: readonly string[] } | null {
+  const link = profileOf(agent).signIn.link;
+  return link
+    ? { at: join(acpHome(agent), link.file), to: join(USER_HOME, link.home, link.file), login: link.login }
+    : null;
+}
+
+/** Whether an ACP agent's home is signed in: see `SignIn`. */
+export function signInOf(agent: string, policy: Pick<RuntimePolicy, "acp">): SignIn {
+  const home = acpHome(agent);
+  const { signIn } = profileOf(agent);
+  if (signIn.files.some((files) => files.every((file) => existsSync(join(home, file))))) return "in";
+  if (signInWayOf(agent, policy) === "link") return "out";
+  return signIn.keyringOn?.includes(process.platform) ? "unknown" : "out";
+}
+
+/** The file beside an ACP agent's home where the room keeps that this system refused its sign-in link at the last Apply that tried it, holding the refusal's code; gone once the room makes the link. */
+const linkRefusedFile = (agent: string): string => join(ACP_DIR, `${agent}.link-refused`);
+
+/** Makes or takes the room's link for an ACP agent's sign-in, by this machine's policy: with `link`, a symbolic link at its place, where the file it points at is there and nothing lies at that place; with `own`, takes away a link there that points at the user's file. Reads, copies and opens no file; a link the system refuses is left unmade and its refusal kept (`linkRefusedFile`), which the screen tells. */
+export function laySignInLink(agent: string, policy: Pick<RuntimePolicy, "acp">): void {
+  const link = signInLink(agent);
+  if (!link) return;
+  const found = lstatSync(link.at, { throwIfNoEntry: false });
+  const refused = linkRefusedFile(agent);
+  if (signInWayOf(agent, policy) === "own") {
+    if (found?.isSymbolicLink() && readlinkSync(link.at) === link.to) unlinkSync(link.at);
+    return;
+  }
+  if (found || !existsSync(link.to)) return;
+  mkdirSync(path.dirname(link.at), { recursive: true });
+  try {
+    symlinkSync(link.to, link.at, "file");
+    rmSync(refused, { force: true });
+  } catch (error) {
+    // Windows refuses a symbolic link to a user without the right to make one; no copy is made in its place
+    writeFileSync(refused, `${(error as NodeJS.ErrnoException).code ?? "refused"}\n`);
+  }
+}
+
+/** The code of this system's refusal of an ACP agent's sign-in link at the last Apply that tried it, or null where none is kept. */
+function linkRefusal(agent: string): string | null {
+  const file = linkRefusedFile(agent);
+  return existsSync(file) ? readFileSync(file, "utf8").trim() || "refused" : null;
+}
+
+/** Whether the next Apply makes the room's sign-in link for an ACP agent: the policy names its program and has it sign in by a link, the user's own login is there, and nothing lies at the link's place. */
+export function signInLinkPending(agent: string, policy: Pick<RuntimePolicy, "acp">): boolean {
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  return !!link && !!acpCommand(agent, policy) && existsSync(link.to) && !lstatSync(link.at, { throwIfNoEntry: false });
+}
+
+/** A command line as a person types it: a word with a space or a quote in quotes. */
+const typed = (words: readonly string[]): string =>
+  words.map((word) => (/[\s"]/.test(word) ? `"${word.replaceAll('"', '\\"')}"` : word)).join(" ");
+
+/** What its owner does to sign an ACP agent's home in, by the way this machine's policy names: its profile's words with the command that logs the home in, or what stands in the way of the room's link. */
+export function signInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
+  const { signIn, label } = profileOf(agent);
+  const program = policy.acp.agents[agent]?.command?.trim() || "<its program>";
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  if (link && !existsSync(link.to))
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself, which keeps your own login in that file${link.login ? ` (in a terminal: ${typed([program, ...link.login])})` : ""}, then press Apply on the Seatwork screen; the room looks only for that file.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
+  const refusal = link ? linkRefusal(agent) : null;
+  if (link && refusal)
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and this system refused to make it at ${link.at} (${refusal}) at the last Apply; the room makes no copy instead. ${process.platform === "win32" ? "Windows makes a symbolic link only for a user with that right: turn Developer Mode on (Settings > System > For developers)" : "Once what refused it is set right"}, then press Apply on the Seatwork screen, which tries again; or set signIn to "own" and sign the room's home in by itself.`;
+  if (link)
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and no link is at ${link.at}: press Apply on the Seatwork screen, which makes it.`;
+  const login = typed([program, ...(signIn.login ?? []).map((arg) => arg.replaceAll("{home}", acpHome(agent)))]);
+  return signIn.how.replaceAll("{login}", login).replaceAll("{home}", acpHome(agent));
+}
+
+/** What the Seatwork screen says of a way of signing in this machine's policy names for an ACP agent that the room does not take (a value it does not know, or a link where the agent's profile names none), and what is in force instead; null where the policy's way is in force. */
+export function signInWayNote(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
+  const { label, signIn } = profileOf(agent);
+  const named = policy.acp.agents[agent]?.signIn;
+  if (named === undefined || named === "own" || (named === "link" && signIn.link)) return null;
+  return `This machine's policy says acp.agents.${agent}.signIn is ${JSON.stringify(named)}, which the room does not take for ${label} (it takes ${signIn.link ? '"own" or "link"' : '"own"'}): "own" is in force.`;
+}
+
+/** Why a seat on an ACP agent is not offered to a role on the setup screen yet, or null where it is: the room's refusal, except where the next Apply signs its home in by the room's link, to the user's own login that is there, and this system did not refuse that link at the last Apply that tried it. */
+export function acpUnready(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
+  const refused = acpRefusal(agent, policy);
+  return refused && signInLinkPending(agent, policy) && !linkRefusal(agent) ? null : refused;
+}
+
+/** What the Seatwork screen says of an ACP agent's home that is signed in, and by which way. */
+export function signedInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
+  const { label } = profileOf(agent);
+  const lapsed = "The room cannot tell from here whether that sign-in still holds.";
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  const found = link ? lstatSync(link.at, { throwIfNoEntry: false }) : undefined;
+  if (link && found?.isSymbolicLink())
+    return `Its seats sign in by a link to your own login: ${link.at} points at ${readlinkSync(link.at)}. The room's seats and your own ${label} share one login file. ${label} rewrites that file each time it renews the login, and two renewals at the same moment can break it: then the room's seats and your own ${label} are signed out until you sign in again. signIn "own" keeps the two apart. ${lapsed}`;
+  if (link)
+    return `Its seats' home holds a login of its own (${link.at}), which is in force: the room puts no link over it, though this machine's policy asks for a link to your own login (signIn "link"). ${lapsed}`;
+  return `Its seats' home is signed in: ${acpHome(agent)}. ${lapsed}`;
+}
+
+/** What the Seatwork screen says of an ACP agent's home whose sign-in the room cannot tell. */
+export function signInUnknownWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
+  const { label } = profileOf(agent);
+  return `The room cannot tell whether the home ${label}'s seats share (${acpHome(agent)}) is signed in: on this system ${label} may keep its login in the system's credential store, under one name for every home, so its seats are set up and may run on a login made elsewhere. If you have not signed this home in: ${signInWords(agent, policy)}`;
+}
+
+/** The program and arguments an ACP agent's seats run, from this machine's policy and its profile; null where the policy names no program. */
+export function acpCommand(agent: string, policy: Pick<RuntimePolicy, "acp">): string[] | null {
+  const program = policy.acp.agents[agent]?.command?.trim();
+  if (!program) return null;
+  return [program, ...profileOf(agent).args.map((arg) => arg.replaceAll("{home}", acpHome(agent)))];
+}
+
+/** The folder of git's own files a clone shares with its linked worktrees, for the clone or worktree `cwd` lies in; null where it lies in none. */
+function gitCommonDir(cwd: string): string | null {
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    const dotGit = join(dir, ".git");
+    const stat = statSync(dotGit, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) return dotGit;
+    if (stat?.isFile()) {
+      const linked = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+      if (!linked) return null;
+      const own = path.resolve(dir, linked);
+      const common = join(own, "commondir");
+      return existsSync(common) ? path.resolve(own, readFileSync(common, "utf8").trim()) : own;
+    }
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/** Adds to the local exclude of the clone `cwd` lies in the lines an ACP agent's profile keeps out of commits that it lacks: the file git reads for the clone and every worktree of it, which no commit carries; nothing where `cwd` lies in no clone or the profile names none. */
+export function keepOutOfCommits(agent: string, cwd: string): void {
+  const lines = profileOf(agent).keepOutOfCommits;
+  const common = lines.length ? gitCommonDir(cwd) : null;
+  if (!common) return;
+  const file = join(common, "info", "exclude");
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const had = new Set(text.split(/\r?\n/).map((line) => line.trim()));
+  const added = lines.filter((line) => !had.has(line));
+  if (!added.length) return;
+  ensureDir(join(common, "info"));
+  writeFileSync(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`);
+}
+
+/** Why a seat of the ACP agent `agent` cannot start on this machine, in words that tell its owner what to do; null when it can. */
+export function acpRefusal(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
+  const { label } = profileOf(agent);
+  if (!acpCommand(agent, policy))
+    return `this machine's policy names no program for ${label}: set acp.agents.${agent}.command in the room's policy.json to the path of its program, then Apply on the Seatwork screen`;
+  if (signInOf(agent, policy) === "out")
+    return `the home ${label}'s seats share (${acpHome(agent)}) is not signed in. ${signInWords(agent, policy)}`;
+  return null;
+}
+
+/** The folder of an ACP agent's home its profile hands every session as an additional directory, where the room's hook lies; null where it hands none. */
+export function acpHookDir(agent: string): string | null {
+  const dir = profileOf(agent).hook?.dir;
+  return dir ? join(acpHome(agent), dir) : null;
+}
+
+/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, in its hook folder or the home, written empty while safety is off; nothing of its sign-in is touched. */
+function layAcpHome(agent: string, policy: RuntimePolicy): string {
+  const home = acpHome(agent);
+  const { hook, logs } = profileOf(agent);
+  ensureDir(home);
+  if (logs) ensureDir(join(home, logs));
+  if (!hook?.file) return home;
+  const folder = acpHookDir(agent) ?? home;
+  ensureDir(folder);
+  if (policy.safety.mode === "off") {
+    if (existsSync(join(folder, hook.file))) lay(folder, hook.file, "{}\n");
+    return home;
+  }
+  let windows: { sh: string; script: string } | undefined;
+  if (process.platform === "win32") {
+    const sh = gitShell();
+    if (!sh)
+      throw new Error(`a seat of ${agent} on Windows needs Git for Windows on PATH: its sh.exe runs the room's hook`);
+    lay(folder, "room-guard.sh", acpGateScript());
+    windows = { sh, script: join(folder, "room-guard.sh") };
+  }
+  const silent = (event: string | null) =>
+    event && hook.silent && Object.hasOwn(hook.silent, event) ? JSON.stringify(hook.silent[event]) : undefined;
+  lay(
+    folder,
+    hook.file,
+    acpHooks(hook.laid, (event) => acpHookCommand(agent, silent(event), windows)),
+  );
+  return home;
 }
 
 /** The room's plugins a Claude seat loads from its role's folder, by the name Claude Code's enabledPlugins gives a plugin loaded with --plugin-dir: the room's, and its hook's while safety is on, kept on in the seat's flag settings over a project's that turn them off. */
@@ -541,7 +771,8 @@ function fingerprint(
 }
 
 /** Lays out a seat's home and its role's skills, rebuilding the home when its fingerprint changes; null for Claude, which has none. */
-export function ensureRuntime(seat: Pick<Seat, "harness" | "role">, policy: RuntimePolicy): string | null {
+export function ensureRuntime(seat: Pick<Seat, "harness" | "role" | "agent">, policy: RuntimePolicy): string | null {
+  if (seat.agent) return layAcpHome(seat.agent, policy);
   if (seat.harness === "claude") {
     layClaudePlugins(seat.role, policy.safety.mode !== "off");
     installRoleSkills("", seat);
@@ -549,7 +780,7 @@ export function ensureRuntime(seat: Pick<Seat, "harness" | "role">, policy: Runt
   }
   const dir = runtimeDir(seat);
   const marker = join(dir, MARKER);
-  const own = { harness: seat.harness, role: seat.role };
+  const own = { harness: seat.harness as Exclude<BuiltIn, "claude">, role: seat.role };
   const print = fingerprint(own, policy);
   if (readJsonObject(marker).fingerprint !== print) {
     ensureDir(dir);
@@ -587,11 +818,16 @@ export function layHomes(seats: readonly Seat[], policy: RuntimePolicy): HomesLa
   return laid;
 }
 
-/** The environment every session of a seat opens with (policy `launch.env`), `{runtime}` filled with the seat's home. */
-export function envFor(seat: Pick<Seat, "harness" | "role">, policy: RuntimePolicy): Record<string, string> {
-  const home = seat.harness === "claude" ? "" : runtimeDir(seat);
+/** The environment every session of a seat opens with (policy `launch.env`), `{runtime}` filled with the seat's home; an ACP agent's seat, the variable its profile names its shared home by. */
+export function envFor(seat: Pick<Seat, "harness" | "role" | "agent">, policy: RuntimePolicy): Record<string, string> {
+  if (seat.agent) {
+    const { homeEnv } = profileOf(seat.agent);
+    return homeEnv ? { [homeEnv]: acpHome(seat.agent) } : {};
+  }
+  const harness = seat.harness as BuiltIn;
+  const home = harness === "claude" ? "" : runtimeDir(seat);
   return Object.fromEntries(
-    Object.entries(policy.launch[seat.harness].env).map(([name, value]) => [name, value.replaceAll("{runtime}", home)]),
+    Object.entries(policy.launch[harness].env).map(([name, value]) => [name, value.replaceAll("{runtime}", home)]),
   );
 }
 

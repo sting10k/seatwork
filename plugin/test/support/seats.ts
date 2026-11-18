@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { acpAgent } from "../../shared/harness";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoWith } from "./git";
 import room from "../../shared/host.json";
-import { harnessAsks } from "./harness-hooks";
+import { acpAsksAt, harnessAsks } from "./harness-hooks";
+import { acpHome } from "../../server/orchestration/runtimes";
 import { History } from "./history";
 import { PROJECT, registerProject } from "./room";
 import { parseSeat } from "../../server/orchestration/seats";
 import { SPEC_LABEL } from "../../shared/workflow";
 import { agentCreate, serialized, type AgentTool, type fakeServer } from "./server";
 import { StartsByKey } from "./stand-in-app";
+import { AgentStreams } from "./agent-streams";
 
 /** A seat made through the plugin's hooks: its inbox and the system prompt it runs on now, a caller of the tools its opening attached, as Paseo calls them for it, the tools it is listed by name and as it is shown them, what seatwork_inbox hands it, and its hook's question to the room, as Claude asks it unless `cli` names another agent CLI. */
 export interface TestSeat {
@@ -23,6 +26,7 @@ export interface TestSeat {
   held(): Promise<string>;
   adopt(agentId: string): Promise<string>;
   hook(tool: string, input: object, cwd?: string, cli?: string): Promise<string>;
+  invocation(cli: string, invocationNum: number): Promise<string>;
 }
 
 /** What the room asks the app to start a seat with, as `PaseoHost.create` asks it: no folder of its own in a workspace. */
@@ -35,6 +39,7 @@ export interface StartRequest {
   title: string;
   labels?: Record<string, string>;
   prompt: string;
+  background?: boolean;
 }
 
 /** A start the app took: its key, the room's request, the workspace it was made in (null for none), the folder its seat works in, the seat once it stands or the error it failed with (both null while it is under way), and the app's word that it was created, once given. */
@@ -85,14 +90,30 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   /** When the daemon last touched each seat, as it does at a turn's start and end and at each event a running turn streams: a tool call, a message or a thought. */
   const touched = new Map<string, string>();
   /** What the daemon lists of the stand-in agents: every one not archived, touched last at its turn's start or later, and at its finish. */
-  const listed = async () => ({
+  const page = () => ({
     entries: Object.entries(agents).flatMap(([id, handle]) => {
       const now = (handle as { current?: () => { archivedAt?: string } | null }).current?.();
       const updatedAt = [touched.get(id) ?? "", turns.get(id)?.startedAt ?? ""].sort().at(-1);
       return now && !now.archivedAt ? [{ agent: { id, updatedAt, ...now } }] : [];
     }),
   });
+  const streams = new AgentStreams();
+  /** The list, and with `subscribe` the daemon's stream of agent updates over it. */
+  const listed = async (options?: { subscribe?: object }) =>
+    options?.subscribe ? streams.subscribe(page(), true, page) : page();
   client.agents = { ...client.agents, ref: (id: string) => agents[id], list: listed };
+  /** The daemon emits an agent's state, as it does at each change of it (`agent-manager.ts` `emitState`, sent on by `agent-updates-service.ts`): each subscription gets it as listed now, or its removal once it is archived or gone. */
+  const shows = (id: string) => {
+    const entry = page().entries.find((one) => one.agent.id === id);
+    const payload = entry ? { kind: "upsert", agent: entry.agent } : { kind: "remove", agentId: id };
+    streams.send(() => ({ type: "agent_update", payload }));
+  };
+  /** The plugin's client reconnects: each subscription is opened anew, and its observers get a fresh snapshot, or the daemon's refusal where `refusal` is given. */
+  const reconnect = (refusal?: Error) => streams.reconnect(refusal);
+  /** How many subscriptions to the agents' updates the plugin holds. */
+  const streaming = () => streams.count();
+  /** How many of them an observer of the plugin's follows. */
+  const followed = () => streams.followed();
   client.projects ??= { list: async () => ({ projects: [] }) };
   const context = { paseo: client };
   /** What the app shows of each seat: its title and labels, as the room's updates leave them. */
@@ -104,6 +125,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const plugins = new Map<string, string>();
   const background = new Set<string>();
   const holding = new Set<string>();
+  const died = new Set<string>();
   /** Each seat's opening as Paseo keeps it to open the seat again, and where its new tools go; the seats a plugin start left on a stopped instance's tools. */
   const openings = new Map<string, { request: Record<string, unknown>; attach(tools: AgentTool[]): void }>();
   const stale = new Set<string>();
@@ -163,7 +185,12 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     looks.set(id, { title, labels: {} });
     agents[id] = {
       refresh: async () => {},
-      current: () => ({ status: busy(id) ? "running" : "idle", provider, cwd, ...looks.get(id) }),
+      current: () => ({
+        status: busy(id) ? "running" : died.has(id) ? "error" : "idle",
+        provider,
+        cwd,
+        ...looks.get(id),
+      }),
       deliver: async (text: string, options: { when?: string; messageId?: string }) => {
         const messageId = options.messageId ?? randomUUID();
         const ids = answered.get(id) ?? new Map<string, "queued" | "dispatched">();
@@ -228,9 +255,36 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       held: () => tool("seatwork_inbox", {}),
       adopt: (agentId) => tool("seatwork_adopt", { agent_id: agentId }),
       // the harness asks the room only where the hook the room laid in the seat's home names the tool
+      // an ACP agent's hook sends what Antigravity CLI's ACP server gave a PreToolUse command at a run (report-cli.md, R3-3)
       hook: async (tool_name, tool_input, at = cwd, cli = "claude") =>
         harnessAsks(cli, parseSeat(provider)?.role ?? "", tool_name)
-          ? (await post(`${gate}?cli=${cli}`, { tool_name, tool_input, cwd: at }, { "x-seat": id })).text()
+          ? (
+              await post(
+                `${gate}?cli=${cli}`,
+                acpAgent(cli)
+                  ? {
+                      hookEventName: "PreToolUse",
+                      toolCall: { id: "call-1", name: tool_name, args: tool_input },
+                      conversationId: id,
+                      cwd: at,
+                      workspacePaths: [at],
+                      artifactDirectoryPath: join(acpHome(cli), "antigravity-cli", "brain", id),
+                    }
+                  : { tool_name, tool_input, cwd: at },
+                { "x-seat": id },
+              )
+            ).text()
+          : "",
+      // as Antigravity CLI's ACP server asks before each model call of a turn, where the room laid a hook for it
+      invocation: async (cli, invocationNum) =>
+        acpAsksAt(cli, "PreInvocation")
+          ? (
+              await post(
+                `${gate}?cli=${cli}`,
+                { hookEventName: "PreInvocation", invocationNum, conversationId: id, cwd, workspacePaths: [cwd] },
+                { "x-seat": id },
+              )
+            ).text()
           : "",
     };
   }
@@ -304,7 +358,6 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         agent: who.agent,
         turnId: turn.id,
         outcome,
-        timeline: [],
         turn: { ...turn, endedAt: new Date().toISOString() },
         result,
       },
@@ -323,6 +376,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   /** The seat leaves running, as the fork reports it once and touches it, then the texts kept for it, the first of which Paseo opens a seat a plugin start left stale for. */
   const finish = async (who: { agent: { id: string } }, outcome: object) => {
     holding.delete(who.agent.id);
+    if ((outcome as { kind: string }).kind !== "error") died.delete(who.agent.id);
     touched.set(who.agent.id, new Date().toISOString());
     await call("agent.finish.after", { agent: who.agent, outcome }, context);
     if (stale.has(who.agent.id)) await reopen(who.agent.id);
@@ -335,13 +389,35 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     else background.delete(who.agent.id);
   };
 
+  /** The seat's Claude process dies with no turn of it running, as the fork reports it (claude/agent.ts handleRuntimeExit, plugins/lifecycle/turns.ts end, agent-manager.ts onStreamTurnFailed and checkAndSetAttention): a failed turn no live turn owns, with no turn before it, no id of the provider's, no result and the exit code as its code, the seat in error after it; one its background work held finishes in error, one at rest hears no finish. */
+  const dies = async (who: { agent: { id: string } }, exitCode = 1) => {
+    const message = `Claude stopped unexpectedly (exit code ${exitCode}). Any background shells, monitors or other work it had running were terminated with it.`;
+    const held = holding.has(who.agent.id);
+    background.delete(who.agent.id);
+    holding.delete(who.agent.id);
+    died.add(who.agent.id);
+    const endedAt = new Date().toISOString();
+    await call(
+      "agent.turn.after",
+      {
+        agent: who.agent,
+        turnId: null,
+        outcome: { kind: "failed", error: { message, code: String(exitCode) } },
+        turn: { id: `${randomUUID()}@${endedAt}`, startedAt: endedAt, endedAt },
+        result: null,
+      },
+      context,
+    );
+    if (held) await finish(who, { kind: "error", error: { message } });
+  };
+
   /** The daemon restarts under a seat its background work held: the work and the hold die with it, and no finish is reported, as the fork keeps neither across a restart. */
   const holdLost = (who: { agent: { id: string } }) => {
     background.delete(who.agent.id);
     holding.delete(who.agent.id);
   };
 
-  /** The seat is stopped, as the fork reports a person's Stop and a seat's cancel alike: a running turn ends canceled, and a held seat is let go at once, its finish stopped. */
+  /** The seat is stopped, as the fork reports a person's Stop and a seat's cancel alike: a running turn ends canceled with its result, as any turn the fork owns, and a held seat is let go at once, its finish stopped. */
   const stops = async (who: { agent: { id: string } }) => {
     const turn = turns.get(who.agent.id);
     if (turn) {
@@ -351,9 +427,8 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
           agent: who.agent,
           turnId: turn.id,
           outcome: { kind: "canceled", reason: "stopped by the user" },
-          timeline: [],
           turn: { ...turn, endedAt: new Date().toISOString() },
-          result: null,
+          result: resultOf(who, [], turn.id),
         },
         context,
       );
@@ -361,7 +436,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     if (turn || holding.has(who.agent.id)) await finish(who, { kind: "stopped" });
   };
 
-  /** The app cuts the seat's running turn, as the fork does when its runtime closes under it, the daemon restarts, or a reload takes it: the turn ends canceled with its typed cause and no result, and a reload, a Stop to the fork, finishes the seat stopped; a seat in no turn hears nothing. */
+  /** The app cuts the seat's running turn, as the fork does when its runtime closes under it, the daemon restarts, or a reload takes it: the turn ends canceled with its typed cause, with its result but for a restart's, which the fork holds none of, and a reload, a Stop to the fork, finishes the seat stopped; a seat in no turn hears nothing. */
   const cutTurn = async (who: { agent: { id: string } }, cause: string) => {
     const turn = turns.get(who.agent.id);
     if (!turn) return;
@@ -371,9 +446,8 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         agent: who.agent,
         turnId: turn.id,
         outcome: { kind: "canceled", reason: cause, cause },
-        timeline: [],
         turn: { ...turn, endedAt: new Date().toISOString() },
-        result: null,
+        result: cause === "daemon_restarted" ? null : resultOf(who, [], turn.id),
       },
       context,
     );
@@ -392,7 +466,6 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         agent: who.agent,
         turnId: turn.id,
         outcome: { kind: "canceled", reason: "interrupted" },
-        timeline: [],
         turn: { ...turn, endedAt: new Date().toISOString() },
         result: resultOf(who, items, turn.id),
       },
@@ -423,9 +496,11 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     ]);
   };
 
-  /** Ends `who`'s turn failed with `message`, and the error's kind as `code` where its harness names one (Claude's, by the fork's S9). */
-  const fails = (who: TestSeat, message: string, code?: string) =>
-    endTurn(who, [], null, { kind: "failed", error: { message, ...(code ? { code } : {}) } });
+  /** Ends `who`'s turn failed with `message`, as the fork hands such a turn over: its `code` the error's kind where its harness names one (Claude's, by S9), else the number after "code" in the words, where there is one. */
+  const fails = (who: TestSeat, message: string, kind?: string) => {
+    const code = kind ?? /\bcode\s+(\d+)\b/i.exec(message)?.[1];
+    return endTurn(who, [], null, { kind: "failed", error: { message, ...(code ? { code } : {}) } });
+  };
 
   const keyed = new StartsByKey<Promise<{ id: string }>>();
   /** The folder of each workspace the app opened, by id. */
@@ -511,6 +586,10 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
 
   return {
     agents,
+    shows,
+    reconnect,
+    streaming,
+    followed,
     context,
     history,
     seat,
@@ -527,6 +606,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     restarted,
     inBackground,
     holdLost,
+    dies,
     stops,
   };
 }
