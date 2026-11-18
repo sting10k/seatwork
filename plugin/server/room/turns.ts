@@ -671,7 +671,6 @@ async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<Sea
   const personWrote = end.events.some((event) => event.kind === "prompt" && event.from === "person");
   const card = room.operations.cards.turnEnded(id, personWrote, live);
   room.operations.spent(id, usage?.totalCostUsd, role, usage?.outputTokens, card);
-  room.timeline.spent(id, usage?.totalCostUsd);
   if (!usage) return null;
   const before = room.lastUsage.get(id);
   room.lastUsage.set(id, { ...usage });

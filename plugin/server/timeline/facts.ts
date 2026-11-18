@@ -2,7 +2,7 @@ import { DECIDES, verdictOf } from "../signals";
 import type { MailItem, Named } from "./episodes";
 import type { NewLine } from "./store";
 
-/** Lines the room writes from facts it already holds as data: a Lead's verdicts, asks owed past their time, spend since an acceptance. No text is read for meaning. */
+/** Lines the room writes from facts it already holds as data: a Lead's verdicts and asks owed past their time. No text is read for meaning. */
 
 const SUBJECT_CHARS = 200;
 
@@ -38,10 +38,9 @@ function fact(
   };
 }
 
-/** The fact lines a project's new mail makes, and the Leads whose acceptance resets what their work spent. */
-export function factLines(mails: readonly MailItem[], context: FactContext): { lines: NewLine[]; accepted: string[] } {
+/** The fact lines a project's new mail makes. */
+export function factLines(mails: readonly MailItem[], context: FactContext): NewLine[] {
   const lines: NewLine[] = [];
-  const accepted: string[] = [];
   for (const mail of mails) {
     const sources = [`mail:${mail.id}#0`];
     const subject = mail.subject.slice(0, SUBJECT_CHARS);
@@ -59,9 +58,8 @@ export function factLines(mails: readonly MailItem[], context: FactContext): { l
           [lead.seat, to],
         ),
       );
-    if (verdict === "accepted") accepted.push(lead.seat);
   }
-  return { lines, accepted };
+  return lines;
 }
 
 /** Whether a mail a Lead sent up asks for an answer the timeline keeps track of. */
@@ -77,18 +75,5 @@ export function overdueLine(mail: MailItem, lead: Named, to: string, minutes: nu
     [`mail:${mail.id}#0`],
     at,
     [mail.sender, ...mail.to],
-  );
-}
-
-/** The line for what a Lead's work spent since its last acceptance, a stored fact for a cost or history question that wakes no one. */
-export function spendLine(lead: Named, usd: number, since: string, accepted: boolean, at: string): NewLine {
-  const hours = Math.max(0, (Date.parse(at) - Date.parse(since)) / 3_600_000);
-  return fact(
-    lead,
-    `${lead.name}'s work spent ${usd.toFixed(2)} USD in ${hours.toFixed(1)} h since ${accepted ? "its last ACCEPT" : "the timeline began counting it"}`,
-    false,
-    [],
-    at,
-    [],
   );
 }

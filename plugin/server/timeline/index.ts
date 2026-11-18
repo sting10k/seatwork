@@ -24,7 +24,7 @@ import {
   type RecordEntry,
   type ShownFlag,
 } from "./episodes";
-import { factLines, isAsk, overdueLine, spendLine } from "./facts";
+import { factLines, isAsk, overdueLine } from "./facts";
 import { ScribeSeat, type Job, type ScribeHost, type ScribeKept } from "./scribe";
 import { byTime, TimelineStore, type Line, type NewLine, type Pace, type WaitingRow } from "./store";
 import { timelineTool, TimelineRefused } from "./tool";
@@ -46,7 +46,6 @@ export interface TimelinePolicy {
   digestMinutes: number;
   quietMinutes: number;
   paceHoursMost: number;
-  spendWakeUsd: number;
   flagsShown: number;
   keepDays: number;
 }
@@ -112,14 +111,6 @@ interface Project {
   degraded: { since: string } | null;
 }
 
-/** What a Lead's work spent since its last acceptance, and whether the line was written. */
-interface Spend {
-  usd: number;
-  since: string;
-  accepted: boolean;
-  told: boolean;
-}
-
 const BATCH_MOST = 6;
 const MAIL_READ = 200;
 const ADDRESSES_KEPT = 50;
@@ -166,9 +157,6 @@ const CURSOR = {
 /** The district: one store and narrator per project, the facts read each minute, the wakes and digests it sends or, in shadow, records. */
 export class Timeline {
   private readonly projects = new Map<string, Project>();
-  private readonly totals = new Map<string, number>();
-  private readonly spend = new Map<string, Spend>();
-  private readonly fresh = new Set<string>();
   private readonly opening = new Set<string>();
   private readonly gone = new Set<string>();
   private closed = false;
@@ -763,31 +751,6 @@ export class Timeline {
     return false;
   }
 
-  /** A seat started in this run: its first turn's cost is all its own. */
-  opened(seat: string): void {
-    if (this.fresh.size >= FLUSHED_KEPT * 10) this.fresh.clear();
-    this.fresh.add(seat);
-  }
-
-  /** What a turn cost a seat, by its total so far: added to its Lead's work since that Lead's last acceptance, and stored once past `spendWakeUsd`. */
-  spent(seat: string, totalUsd: number | undefined): void {
-    if (this.mode === "off" || totalUsd === undefined) return;
-    const before = this.totals.get(seat) ?? (this.fresh.has(seat) ? 0 : totalUsd);
-    this.totals.set(seat, totalUsd);
-    const lead = this.leadOf(seat);
-    const root = this.deps.seat(seat)?.project;
-    if (!lead || !root) return;
-    const at = this.now().toISOString();
-    const spend = this.spend.get(lead.seat) ?? { usd: 0, since: at, accepted: false, told: false };
-    spend.usd += Math.max(0, totalUsd - before);
-    this.spend.set(lead.seat, spend);
-    if (spend.told || spend.usd < this.policy.spendWakeUsd) return;
-    const project = this.project(root);
-    if (!project) return;
-    spend.told = true;
-    this.write(project, spendLine(lead, spend.usd, spend.since, spend.accepted, at));
-  }
-
   /** A watching seat's turn ended, `askedOwner` when it put a question on its Owner's list: a wake or digest it was started by is marked acted on when the turn mailed a Lead a word that starts its turn, or asked the owner; a digest held while the turn ran goes now. */
   watcherEnded(
     seat: string,
@@ -832,19 +795,17 @@ export class Timeline {
     }
   }
 
-  /** The fact lines of the mail posted in a project since the last read, and the acceptances that reset what a Lead's work spent. */
+  /** The fact lines of the mail posted in a project since the last read. */
   private readFacts(project: Project): void {
     const { store } = project;
     const mails = this.deps.mail.after(project.root, store.cursor(CURSOR.facts), MAIL_READ);
     if (mails.length === 0) return;
-    const { lines, accepted } = factLines(mails, {
+    const lines = factLines(mails, {
       at: this.now().toISOString(),
       named: (seat) => this.named(seat),
       leadOf: (seat) => this.leadOf(seat),
     });
     for (const line of lines) this.write(project, line);
-    for (const lead of accepted)
-      this.spend.set(lead, { usd: 0, since: this.now().toISOString(), accepted: true, told: false });
     store.moveCursor(CURSOR.facts, mails[mails.length - 1].id);
   }
 
@@ -1154,9 +1115,6 @@ export class Timeline {
     const root = this.deps.seat(seat)?.project;
     const project = root && this.mode !== "off" ? this.project(root) : null;
     for (const one of this.projects.values()) one.scribe.gone(seat);
-    this.totals.delete(seat);
-    this.spend.delete(seat);
-    this.fresh.delete(seat);
     this.opening.delete(seat);
     this.markGone(seat);
     if (!project) return;

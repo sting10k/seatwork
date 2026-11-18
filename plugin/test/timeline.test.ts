@@ -572,8 +572,6 @@ test("a course change and an objection the narrator read reach the Supervisor as
   r.course("the parser in two passes");
   const doubt = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
   r.mail("peer-2", ["lead-1"], "DECISION_NEEDED: may I push?", "May I push the branch?");
-  r.timeline.opened("peer-1");
-  r.timeline.spent("peer-1", POLICY.spendWakeUsd + 1);
   r.leadTurn(["We drop the two passes and stream the parser; the TTL stays."]);
   await r.fire();
   await r.answer({
@@ -581,6 +579,7 @@ test("a course change and an objection the narrator read reach the Supervisor as
     courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
     objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
   });
+  r.mail("lead-1", ["peer-1"], "REJECT: the TTL test drops a case");
   r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
   await r.timeline.tick();
@@ -832,8 +831,8 @@ test("the room writes fact lines from a Lead's verdicts and merges a repeat; a L
 
 test("a registered project with no seat open has its old lines swept too, and no narrator is started for the turns its last run left waiting", async () => {
   const r = room();
-  r.timeline.opened("peer-1");
-  r.timeline.spent("peer-1", POLICY.spendWakeUsd + 1);
+  r.mail("lead-1", ["peer-1"], "REJECT: the store drops a row");
+  await r.timeline.tick();
   r.leadTurn(["Moved the store to SQLite."]);
   r.seats.clear();
   r.restart();
@@ -844,19 +843,6 @@ test("a registered project with no seat open has its old lines swept too, and no
   assert.equal(kept.lines({ limit: 10 }).length, 0);
   kept.close();
   assert.deepEqual(r.scribe.starts, []);
-});
-
-test("a Lead's work past spendWakeUsd writes a line that wakes no one", async () => {
-  const r = room({ mode: "on" });
-  r.timeline.opened("peer-1");
-  r.timeline.spent("peer-1", POLICY.spendWakeUsd + 1);
-  await r.timeline.tick();
-  r.now += POLICY.coalesceMinutes * 60_000;
-  await r.timeline.tick();
-  const lines = linesOf(r);
-  assert.equal(lines.length, 1);
-  assert.match(lines[0].text, /^Payments's work spent/);
-  assert.equal(r.posted.length, 0);
 });
 
 test("an ask a Lead sent up and nobody answered is a line once it is overdue, which wakes the Supervisor only when the ask did not go to it", async () => {

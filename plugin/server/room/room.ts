@@ -565,7 +565,6 @@ async function seatCreated(
   }
   room.operations.cards.created(agent.id, predecessor?.agentId ?? null);
   room.operations.opened(agent.id);
-  room.timeline.opened(agent.id);
   if (parent && room.policy.mail.gatherReviews && reviews(record)) room.gate.launched(parent.agentId, agent.id);
   try {
     await room.safety.started(agent.id, agent.cwd);
