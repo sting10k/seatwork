@@ -459,6 +459,7 @@ export class Lifecycle {
       roomHome: ROOM_HOME,
       catalog: catalogFrom(await harnessStates(paseo, HARNESSES)),
       version: this.version,
+      seams: this.server.seams,
     };
   }
 

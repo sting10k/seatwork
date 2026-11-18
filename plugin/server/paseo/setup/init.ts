@@ -7,12 +7,13 @@ import { machinePolicy, planRoom, type Catalog, type RoomPlan, type Setup } from
 import { readSetup, stampVersion, writeRoomHome } from "./room-home";
 import { parseJson } from "../../persisted";
 
-/** What setting the room up reads from and writes to: the plugin folder, the room home, the harness catalogs, the version. */
+/** What setting the room up reads from and writes to: the plugin folder, the room home, the harness catalogs, the version, and the fork's seams the daemon advertises (none for upstream Paseo). */
 interface RoomSource {
   pluginDir: string;
   roomHome: string;
   catalog: Catalog;
   version: string;
+  seams: readonly string[] | undefined;
 }
 
 /** Sets the room up: its home, its seats in Paseo through `tell`, then its version. */

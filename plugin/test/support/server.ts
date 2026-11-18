@@ -10,7 +10,7 @@ interface UsageSource {
 }
 
 /** The seams the Paseo fork advertises, as its packages/server/src/server/plugins/seams.ts lists them. */
-export const FORK_SEAMS: readonly string[] = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10"];
+export const FORK_SEAMS: readonly string[] = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11"];
 
 /** A request hook's request as the fork checks it, by hook, the fork's own schemas over its protocol's (plugins/lifecycle/index.ts); an opening's tools as the plugin's process holds them, definitions whose input is zod. */
 const BEFORE = {

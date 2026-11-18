@@ -39,7 +39,7 @@ export type Catalog = (harness: Harness) => Promise<Record<string, CatalogModel>
 /** The Paseo tools a provider gives its agents: all of them but `disabledTools`, or none when not `enabled`. */
 type PaseoTools = { enabled: boolean; disabledTools?: string[] };
 
-/** A seat's provider as Paseo's config holds it; `command` only for an ACP agent's, whose `options` carry the fork's S10 session options. */
+/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S10 session options and whose `modes` the fork's S11 takes. */
 interface ProviderEntry {
   extends: string;
   label: string;
@@ -59,6 +59,7 @@ interface ProviderEntry {
   };
   disallowedTools?: string[];
   models?: Record<string, unknown>[];
+  modes?: { id: string; label: string; isDefault?: boolean }[];
 }
 
 /** An agent profile as Paseo's config holds it. */
@@ -171,18 +172,23 @@ function profileSeat(models: Models, role: string): { entry: string; thinking: s
 const partOf = (models: Models, role: string): Record<string, unknown> =>
   traits(role).models === "one" ? models.seats : models;
 
-/** Gives back, in `models`, each role whose own seat is a seat on an ACP agent the room cannot lay (no program, no sign-in) what it ran on at the last Apply, read from `applied`, or else the room's own part, so that Apply goes through and the role keeps working until that seat is set up; says so, and names those seats (`unlaid`), which stay chosen, so the screen says what they lack. */
+/** The seams an ACP agent's profile names that this Paseo does not advertise (`seams`, none for upstream Paseo). */
+const lackedSeams = (agent: string, seams: readonly string[] | undefined): string[] =>
+  acpAgent(agent)!.seams.filter((id) => !seams?.includes(id));
+
+/** Gives back, in `models`, each role whose own seat is a seat on an ACP agent the room cannot lay (no program, no sign-in, a seam this Paseo lacks) what it ran on at the last Apply, read from `applied`, or else the room's own part, so that Apply goes through and the role keeps working until that seat is set up; says so, and names those seats (`unlaid`), which stay chosen, so the screen says what they lack. */
 function keepLaidSeats(
   models: Models,
   policy: Pick<RuntimePolicy, "acp">,
   base: Models,
   applied: string,
+  seams: readonly string[] | undefined,
 ): { said: string[]; unlaid: string[] } {
   const said: string[] = [];
   const unlaid: string[] = [];
   const layable = (provider: string) => {
     const agent = parseSeat(provider)?.agent;
-    return !agent || acpRefusal(agent, policy) === null;
+    return !agent || (acpRefusal(agent, policy) === null && lackedSeams(agent, seams).length === 0);
   };
   const seatOf = (table: Models, role: string) => {
     const seat = profileSeat(table, role);
@@ -278,6 +284,7 @@ interface ProviderContext {
   used: Assigned;
   catalogOf: Catalog;
   warnings: string[];
+  seams: readonly string[] | undefined;
 }
 
 /** Claude's deny rules for reading a secret: its path in Claude's POSIX form, `//c/Users/…` on Windows, and there its lower-case spelling too, as Windows matches a path in any case. */
@@ -309,11 +316,18 @@ function filledMeta(meta: Record<string, unknown>, questionTools: readonly strin
   return fill(meta) as Record<string, unknown>;
 }
 
-/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10; the models the tables give it, by their ids, where they restrict it; null, with a warning, where this machine's policy names no program or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10; its lists, for the fork's S11, so that nothing of Paseo's starts the program to learn them: the models the tables give it where they restrict it, else its profile's, and the mode its seats are created in, none where the profile names none; null, with a warning, where this Paseo lacks a seam the profile names, where this machine's policy names no program or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
-  const { policy, tools, restrictModels, used, warnings } = context;
+  const { policy, tools, restrictModels, used, warnings, seams } = context;
   const agent = seat.agent!;
   const profile = acpAgent(agent)!;
+  const lacked = lackedSeams(agent, seams);
+  if (lacked.length) {
+    warnings.push(
+      `${id} is not set up: this Paseo lacks ${lacked.join(", ")}, which the room's seats on ${profile.label} need`,
+    );
+    return null;
+  }
   const acp = { acp: { agents: policy.acp?.agents ?? {} } };
   const refused = acpRefusal(agent, acp);
   const command = acpCommand(agent, acp);
@@ -337,12 +351,10 @@ function acpProvider(id: string, seat: Seat, context: ProviderContext): Provider
     ...(Object.keys(options).length ? { options } : {}),
   };
   const assigned = used.get(id);
-  if (restrictModels && assigned?.size)
-    entry.models = [...assigned.keys()].map((model, at) => ({
-      id: model,
-      label: model,
-      ...(at ? {} : { isDefault: true }),
-    }));
+  const models = restrictModels && assigned?.size ? [...assigned.keys()] : (profile.models ?? []);
+  if (models.length)
+    entry.models = models.map((model, at) => ({ id: model, label: model, ...(at ? {} : { isDefault: true }) }));
+  entry.modes = profile.mode ? [{ id: profile.mode, label: profile.mode, isDefault: true }] : [];
   return entry;
 }
 
@@ -467,14 +479,15 @@ export async function planRoom(input: {
   roomHome: string;
   setup: Setup;
   catalog: Catalog;
+  seams: readonly string[] | undefined;
 }): Promise<RoomPlan> {
-  const { pluginDir, roomHome, setup, catalog } = input;
+  const { pluginDir, roomHome, setup, catalog, seams } = input;
   const seatsFile = readJson(join(pluginDir, "paseo", "seats.json")) as Seats;
   const shown = readJson(join(pluginDir, "paseo", "profiles.json")) as ProfileSpec[];
   const models = machineModels(roomModels(pluginDir), setup);
   const { policy, shipped, warnings } = machinePolicy(pluginDir, roomHome, setup);
   const acp = { acp: { agents: policy.acp?.agents ?? {} } };
-  const kept = keepLaidSeats(models, acp, roomModels(pluginDir), join(roomHome, "room", "models.json"));
+  const kept = keepLaidSeats(models, acp, roomModels(pluginDir), join(roomHome, "room", "models.json"), seams);
   warnings.push(...kept.said);
   const { seats, enabled, used } = enabledSeats(seatsFile, models, {
     ...setup,
@@ -513,6 +526,7 @@ export async function planRoom(input: {
     used,
     catalogOf,
     warnings,
+    seams,
   };
   const providers: Record<string, ProviderEntry> = {};
   for (const id of enabled) {

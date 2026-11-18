@@ -1,5 +1,5 @@
 {
-  "$comment": "The Paseo fork's seams the room calls, by the ids the daemon advertises in server.seams. A daemon that lacks one runs no room, and the Seatwork screen names the missing ids: ids, never a version, since a fork build ranks below the upstream release it is based on.",
+  "$comment": "The Paseo fork's seams the room calls, by the ids the daemon advertises in server.seams. A daemon that lacks one runs no room, and the Seatwork screen names the missing ids: ids, never a version, since a fork build ranks below the upstream release it is based on. The seams a seat on an ACP agent needs beyond these are its profile's (shared/acp-agents.json): a daemon that lacks one runs the room with no provider of that agent laid.",
   "seams": ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"],
   "$comment_finishReportedBy": "Who Paseo's create_agent reply names as reporting a seat's finish, where the room sends the seat's turns up to its creator and turns Paseo's finish notice off: the creator is then not sent to poll.",
   "finishReportedBy": "Seatwork",

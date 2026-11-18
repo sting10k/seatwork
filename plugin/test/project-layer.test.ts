@@ -12,7 +12,7 @@ import { loadPolicy } from "../server/policy";
 import { findProgram, launchOf } from "../server/programs";
 import { repoWith } from "./support/git";
 import { pluginRoom } from "./support/plugin";
-import { agentCreate } from "./support/server";
+import { agentCreate, FORK_SEAMS } from "./support/server";
 
 /** A project's own harness layer reaches a seat as its agent CLI reads it, run for real against a stub endpoint with a fake key in throwaway homes: a Claude seat and a Codex seat each run their project's hooks beside the room's hook and read its config, and both are offered the same room skills and the same project skills, each from where its CLI or the room lists them. */
 
@@ -273,6 +273,7 @@ test(
         roomHome: ROOM_HOME,
         setup: {},
         catalog: async () => null,
+        seams: FORK_SEAMS,
       });
       // the provider's flags with the create hook's laid over them, as Paseo merges the two; Claude Code's own settings among them
       const extraArgs = { ...providers["claude-lead"].options?.extraArgs, ...seat.config.providerOptions?.extraArgs };

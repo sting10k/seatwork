@@ -488,10 +488,23 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
     await init({ models, chime: true });
     assert.equal(lead(), `agy-lead/${model.id}`);
     assert.ok("agy-lead" in daemon.config.providers);
-    await call(
+    const made = (await call(
       "agent.create.before",
       agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }),
       context,
+    )) as { config: { modeId?: string } };
+    // the entry as the room sent it, which the daemon took: the mode a seat is created in is the one it declares
+    const sent = daemon.patches
+      .flatMap((patch) => (patch as { providers?: Record<string, unknown> }).providers?.["agy-lead"] ?? [])
+      .at(-1) as { models?: { id: string }[]; modes?: { id: string; isDefault?: boolean }[] };
+    assert.ok(
+      sent.models?.some((one) => one.id === model.id),
+      "the Lead's model is not among its provider's",
+    );
+    assert.deepEqual(
+      sent.modes?.filter((one) => one.isDefault).map((one) => one.id),
+      [made.config.modeId],
+      "the seat is created in a mode its provider does not declare as its default",
     );
 
     // by a link to the owner's own login: ready before the link is made, Apply set to make it, and Apply makes it
