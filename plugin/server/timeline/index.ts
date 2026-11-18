@@ -429,7 +429,7 @@ export class Timeline {
     return mailItem(mail, (seat) => this.named(seat), turn, report);
   }
 
-  /** An episode of a Lead from its items, at its turn or, for reports alone, at `at`: cut to size, with its recent asks; its course is read when its prompt is built. */
+  /** An episode of a Lead from its items, at its turn or, for reports alone, at `at`: cut to size; its course is read when its prompt is built. */
   private episode(
     project: Project,
     lead: Named,
@@ -989,7 +989,7 @@ export class Timeline {
     });
   }
 
-  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the oldest digestMost by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. */
+  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the first digestMost written, shown by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. */
   private digestOf(
     project: Project,
     watcher: string,
