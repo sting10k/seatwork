@@ -27,21 +27,26 @@ const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead"
 const screen = async () => {
   client.config = { get: async () => ({ config: { plugins: { seatwork: { path: PLUGIN_DIR } } } }) };
   client.providers = { waitForReady: async () => ({ entries: [] }) };
-  return ((await call("rpc setup.state", {}, context)) as { checks: { id: string; ok: boolean; detail?: string }[] })
-    .checks;
+  return (await call("rpc setup.state", {}, context)) as {
+    checks: { id: string; ok: boolean; detail?: string }[];
+    harnesses: { id: string; available: boolean; why: string }[];
+  };
 };
 
 const create = (provider: string) =>
   call("agent.create.before", agentCreate({ provider, cwd: PROJECT, title: "[Lead] mesh" }), context);
 
-test("on a Paseo without S10 a seat on Antigravity is refused, naming it, a Claude seat is not, and the screen names S10 only while an Antigravity seat is chosen", async () => {
+test("on a Paseo without S10 a seat on Antigravity is refused, naming it, a Claude seat is not, the screen offers Antigravity as not ready for it, and names S10 in its checks only while an Antigravity seat is chosen", async () => {
   await assert.rejects(create("agy-lead"), /\bS10\b.*Antigravity/);
   await create("claude-lead");
-  const check = (await screen()).find((one) => one.id === "paseo-fork-acp");
+  const agy = (await screen()).harnesses.find((one) => one.id === "agy");
+  assert.equal(agy?.available, false, "Antigravity offered as ready on a Paseo without S10");
+  assert.match(agy?.why ?? "", /\bS10\b/);
+  const check = (await screen()).checks.find((one) => one.id === "paseo-fork-acp");
   assert.equal(check?.ok, false);
   assert.match(check?.detail ?? "", /\bS10\b/);
   assert.equal(
-    (await screen()).filter((one) => one.id === "paseo-fork").length,
+    (await screen()).checks.filter((one) => one.id === "paseo-fork").length,
     0,
     "the room's own fork check named a seam only an agent needs",
   );
@@ -50,7 +55,7 @@ test("on a Paseo without S10 a seat on Antigravity is refused, naming it, a Clau
   const chosen = JSON.parse(readFileSync(seats, "utf8"));
   writeFileSync(seats, JSON.stringify({ ...chosen, providers: ["claude-supervisor", "claude-lead"] }));
   assert.equal(
-    (await screen()).find((one) => one.id === "paseo-fork-acp"),
+    (await screen()).checks.find((one) => one.id === "paseo-fork-acp"),
     undefined,
   );
 });

@@ -30,6 +30,8 @@ import { SafetyStore } from "../server/safety/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
+import { chooseSeat } from "../shared/model-choices";
+import { ACP_AGENTS } from "../shared/harness";
 
 /** The user's own login, as Antigravity keeps it in the user's home, which a room's link may point at and nothing of the room may reach through: its bytes, time and inode as the test laid it. */
 const ownLogin = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token");
@@ -237,8 +239,8 @@ const init = (choices: object = {}) =>
 const state = () =>
   call("rpc setup.state", {}, context) as Promise<{
     applied: { models: unknown; version: string; seats: string[] } | null;
-    harnesses: { id: string; available: boolean; why: string }[];
-    checks: { id: string; ok: boolean | null; detail: string }[];
+    harnesses: { id: string; available: boolean; why: string; models: { id: string; defaultThinking: string }[] }[];
+    checks: { id: string; ok: boolean | null; detail: string; applies?: boolean }[];
     table: unknown;
   }>;
 const createPeer = () =>
@@ -424,6 +426,95 @@ test("a Lead chosen on an ACP agent whose home is not signed in: Apply goes thro
   }
 });
 
+test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: once this machine's policy names its program the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async () => {
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  await init(same);
+  const way = (signIn: string) =>
+    editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn }));
+  const home = join(ROOM_HOME, "acp", "agy");
+  const token = join(home, "antigravity-cli", "antigravity-oauth-token");
+  const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
+  const listed = async () => {
+    const screen = await state();
+    return {
+      screen,
+      agy: screen.harnesses.find((h) => h.id === "agy"),
+      check: screen.checks.find((c) => c.id === "acp-agy"),
+    };
+  };
+  way("own");
+  try {
+    // the program named, the home not signed in: listed, not ready, the words with the command on the screen
+    const before = await listed();
+    assert.equal(before.agy?.available, false, "Antigravity was not listed, or listed ready");
+    const login = `/opt/agy/agy acp --gemini_dir ${home} --login`;
+    assert.ok(before.agy?.why.includes(login), before.agy?.why);
+    assert.equal(before.check?.ok, false);
+    assert.ok(before.check?.detail.includes(login), before.check?.detail);
+
+    // signed in: ready, with the models its profile lists
+    mkdirSync(dirname(token), { recursive: true });
+    writeFileSync(token, "{}");
+    const ready = await listed();
+    assert.equal(ready.agy?.available, true);
+    assert.deepEqual(
+      ready.agy?.models.map((m) => m.id),
+      ACP_AGENTS.agy.models,
+    );
+
+    // the Lead given its first model on the screen, as the screen writes the choice, and Apply
+    const model = ready.agy!.models[0];
+    const models = chooseSeat(ready.screen.applied!.models as Record<string, unknown>, "lead", {
+      harness: "agy",
+      model: model.id,
+      thinking: model.defaultThinking,
+    });
+    await init({ models, chime: true });
+    assert.equal(lead(), `agy-lead/${model.id}`);
+    assert.ok("agy-lead" in daemon.config.providers);
+    await call(
+      "agent.create.before",
+      agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }),
+      context,
+    );
+
+    // by a link to the owner's own login: ready before the link is made, Apply set to make it, and Apply makes it
+    rmSync(token);
+    way("link");
+    if (linkable) {
+      const linkWay = await listed();
+      assert.equal(linkWay.agy?.available, true, linkWay.agy?.why);
+      assert.equal(linkWay.check?.ok, false);
+      assert.equal(linkWay.check?.applies, true, "the screen offers no Apply that makes the link");
+      await init({ models, chime: true });
+      assert.ok(lstatSync(token).isSymbolicLink());
+      assert.equal(lead(), `agy-lead/${model.id}`);
+    }
+  } finally {
+    rmSync(token, { force: true });
+    way("own");
+    await init(same);
+  }
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "the room touched the user's own login");
+});
+
+test("a way of signing in this machine's policy names that the room does not know is said on the screen, with what is in force, never taken silently", async () => {
+  const home = join(ROOM_HOME, "acp", "agy");
+  const token = join(home, "antigravity-cli", "antigravity-oauth-token");
+  editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn: "Link" }));
+  mkdirSync(dirname(token), { recursive: true });
+  writeFileSync(token, "{}");
+  try {
+    const check = (await state()).checks.find((c) => c.id === "acp-agy");
+    assert.equal(check?.ok, false);
+    assert.ok(check?.detail.includes('acp.agents.agy.signIn is "Link"'), check?.detail);
+    assert.ok(check?.detail.includes('"own" is in force'), check?.detail);
+  } finally {
+    rmSync(token, { force: true });
+    editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn: "own" }));
+  }
+});
+
 test("a home the policy has the room sign in by a link: Apply links it to the user's own login where that is there, and the screen says the room and the user share one login file; with no login of the user's, the screen and a create say to sign in with the program itself; a dangling link is no sign-in; a login of the home's own is left in force; back to its own sign-in, Apply takes the link away; the user's login is never touched", async (t) => {
   if (!linkable) return t.skip("this system lets the test make no symbolic link");
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
@@ -442,6 +533,7 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     const missing = await check();
     assert.equal(missing?.ok, false);
     assert.ok(missing?.detail.includes(`${ownLogin} is not there: sign in with Antigravity itself`), missing?.detail);
+    assert.ok(missing?.detail.includes("(in a terminal: /opt/agy/agy acp --login)"), missing?.detail);
     const create = call(
       "agent.create.before",
       agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] t" }),
@@ -502,6 +594,7 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     const unmade = await check();
     assert.equal(unmade?.ok, false);
     assert.ok(unmade?.detail.includes(`no link is at ${loginLink}: press Apply`), unmade?.detail);
+    assert.ok(unmade?.detail.includes("this system refused to make one"), unmade?.detail);
 
     // a login of the home's own stands under a link policy, and the screen says it is the one in force
     writeFileSync(loginLink, "the home's own login");

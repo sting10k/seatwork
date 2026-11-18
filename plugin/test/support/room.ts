@@ -7,7 +7,7 @@ import { PaseoHost } from "../../server/paseo/host";
 const base = process.env.SEATWORK_TEST_BASE;
 if (!base) throw new Error("run the tests with npm test: test/isolate.cjs gives them homes of their own");
 
-export const ROOM_HOME = join(base, "room-home");
+export const ROOM_HOME = process.env.SEATWORK_ROOM_HOME!;
 export const USER_CODEX = join(base, "codex");
 export const USER_PI = join(base, "pi");
 export const PROJECT = join(base, "project");
