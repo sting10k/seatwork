@@ -46,23 +46,31 @@ function narratorStarts(): void {
 const scribe = (): TestSeat | null =>
   starts?.findLast((one) => one.request.config.provider.startsWith("codex-scribe/") && one.seat)?.seat ?? null;
 
-/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or none with the line `told`. */
-async function narrated(course: { now: string } | null, told = "The Lead went on with its work."): Promise<void> {
+/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or none with the lines `told`. */
+async function narrated(
+  course: { now: string } | null,
+  told: string | readonly string[] = "The Lead went on with its work.",
+): Promise<void> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
   await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
   const narrator = scribe();
   assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
-    lines: course ? [] : [{ text: told, sources: [1] }],
+    lines: course ? [] : [told].flat().map((text) => ({ text, sources: [1] })),
     courses: course ? [{ episode: 1, ...course, reason_quote: null }] : [],
   });
   await turnEnds(narrator, "Narrated.");
 }
 
 let turns = 0;
-/** A turn of the Lead whose report goes up, narrated with its course set to `now`, or none with the line `told`. */
-async function progresses(lead: TestSeat, words: string, course: { now: string } | null, told?: string): Promise<void> {
+/** A turn of the Lead whose report goes up, narrated with its course set to `now`, or none with the lines `told`. */
+async function progresses(
+  lead: TestSeat,
+  words: string,
+  course: { now: string } | null,
+  told?: string | readonly string[],
+): Promise<void> {
   mock.timers.tick(1000);
   const turnId = `${lead.agent.id}-${(turns += 1)}`;
   await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
@@ -197,6 +205,57 @@ test("lines a Supervisor has not seen about open work reach it as one digest onc
   assert.ok(timelineMail(sup)[1].includes("The Lead went on with its work."), "the digest does not hold the line");
   await minutesPass(2 * minutes);
   assert.equal(timelineMail(sup).length, 2, "a line a digest showed was mailed again");
+});
+
+test("a digest of more lines than one mail shows whole goes as the lines it shows, uncut, each line the store marks shown handed to the Supervisor, and the rest come in the next digest: none lost, none twice", async () => {
+  const root = join(PROJECT, "..", "digest-long");
+  const home = registerProject(root, "digest-long");
+  const sup = await seat("sup-digest-long", "claude-supervisor", null, "[Supervisor] digest long", root);
+  const lead = await seat("lead-digest-long", "claude-lead", sup.agent.id, "[Lead] Ledger", root);
+  await startsOwnWork(lead, home, "the ledger by hand", "the ledger from the bank's export");
+  await minutesPass(5);
+  const before = sup.inbox.length;
+  const tags: string[] = [];
+  for (let turn = 0; turn < 4; turn += 1) {
+    const lines = Array.from({ length: 6 }, (_, i) => {
+      const tag = `Ledger step ${turn * 6 + i + 1}.`;
+      tags.push(tag);
+      return `${tag} ${"The import read another month of the export and matched each row to its account. ".repeat(4)}`.trim();
+    });
+    await progresses(lead, "Worked on the import.", null, lines);
+  }
+  /** The ids of the lines the store counts as shown to the Supervisor. */
+  const shown = (): Set<number> => {
+    const known = new TimelineStore(join(home, "knowledge"), 1000);
+    try {
+      const unshown = new Set(known.lines({ afterId: 0, limit: 500, unshownTo: sup.agent.id }).map((line) => line.id));
+      return new Set(
+        known
+          .lines({ afterId: 0, limit: 500 })
+          .map((line) => line.id)
+          .filter((id) => !unshown.has(id)),
+      );
+    } finally {
+      known.close();
+    }
+  };
+  const marked = shown();
+  const minutes: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
+    .digestMinutes;
+  await minutesPass(minutes + 1);
+  const handed = sup.inbox.slice(before).join("\n");
+  const mailed = /<mail [^>]*subject="TIMELINE: [^>]*>([\s\S]*?)\n<\/mail>/.exec(handed)?.[1] ?? "";
+  assert.ok(mailed, "no digest was mailed");
+  assert.ok(!mailed.includes("[cut at"), "the digest was cut when it was handed over");
+  assert.ok(mailed.includes("Leads:"), "the digest's Leads were not handed over");
+  assert.ok(
+    tags.some((tag) => !mailed.includes(`${tag} `)),
+    "the mailed digest holds every line: none here is long enough",
+  );
+  const now = [...shown()].filter((id) => !marked.has(id));
+  assert.equal(now.length, tags.length, "not every line was marked shown");
+  for (const id of now) assert.ok(handed.includes(`- L${id} `), `L${id}, marked shown, was not handed over`);
+  for (const tag of tags) assert.equal(handed.split(`${tag} `).length - 1, 1, `${tag} was handed over other than once`);
 });
 
 for (const harness of ["claude", "codex"])

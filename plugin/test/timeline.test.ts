@@ -95,6 +95,7 @@ function room(
       received: (seat, afterMs, untilMs) =>
         delivered.filter((one) => one.seat === seat && one.at > afterMs && one.at <= untilMs).map((one) => one.mail),
       heir: () => null,
+      whole: () => true,
       replaced: () => [],
       reached: (_root, id) => ({
         reached: delivered.filter((one) => one.mail.id === id).map((one) => one.seat),
@@ -1821,30 +1822,6 @@ test("lines a digest showed wake no one and are in no later digest, nor shown ag
   );
   for (const text of ["Payments kept the TTL.", ...first])
     assert.ok(!wake.includes(text), `a line a digest showed came again: ${text}`);
-});
-
-test("a backlog past digestMost is shown oldest first with how many wait, and the next digest shows the rest: none lost, none twice", async () => {
-  const r = room({ mode: "on" });
-  r.course("the parser in two passes");
-  const texts = await worked(r, bounds.digestMost + 5);
-  r.now += POLICY.coalesceMinutes * 60_000;
-  await r.timeline.tick();
-  await r.timeline.tick();
-  assert.equal(r.posted.length, 1);
-  const first = r.posted[0].body;
-  assert.deepEqual(
-    texts.filter((text) => first.includes(text)),
-    texts.slice(0, bounds.digestMost),
-  );
-  assert.ok(lineOf(first, "seatwork_timeline do=read").includes("5 "), "the digest does not say how many wait");
-  r.now += POLICY.digestMinutes * 60_000;
-  await r.timeline.tick();
-  assert.equal(r.posted.length, 2, "the lines left came in no digest");
-  const second = r.posted[1].body;
-  assert.deepEqual(
-    texts.filter((text) => second.includes(text)),
-    texts.slice(bounds.digestMost),
-  );
 });
 
 test("the second live run's shape, 21 waiting lines with a reviewer's objection among the oldest, goes as one digest of all 21", async () => {

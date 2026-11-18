@@ -97,6 +97,7 @@ function timelineMail(engine: MailEngine): TimelineMail {
         })
       ).id,
     withdraw: (seat, id, why) => engine.withdraw(seat, id, why),
+    whole: (body) => engine.showsWhole(body),
   };
 }
 

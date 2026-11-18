@@ -57,7 +57,7 @@ export interface SeatInfo extends Named {
   open: boolean;
 }
 
-/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a Lead's asks, a project's mail after an id or up to a time, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, the wake mail, and a wake withdrawn while it still waits for its seat (false once it went). */
+/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a project's mail after an id or up to a time, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, the wake mail, a wake withdrawn while it still waits for its seat (false once it went), and whether a body it posts reaches the seat whole. */
 export interface TimelineMail {
   received(seat: string, afterMs: number, untilMs: number, limit: number): MailItem[];
   waiting(seat: string, limit: number): MailItem[];
@@ -69,6 +69,7 @@ export interface TimelineMail {
   replaced(seat: string): string[];
   post(to: string, subject: string, body: string): Promise<number>;
   withdraw(seat: string, id: number, why: string): boolean;
+  whole(body: string): boolean;
 }
 
 /** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `projectsNamed` those a word names; `running` whether a seat is in a turn. */
@@ -123,6 +124,21 @@ const WAKES_WITHDRAWN = 5;
 const REPORTS_READ = 50;
 const WAITING_READ = 1000;
 const CLOSES_KEPT = 50;
+
+/** The largest count from 1 to `most` that `fits`, in a few tries, trying all first, as fewer may add a note of what is left; 0 when one does not fit. */
+function fitted(most: number, fits: (count: number) => boolean): number {
+  if (most < 1) return 0;
+  if (fits(most)) return most;
+  let low = 0;
+  let high = most;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
 const NARRATOR = rolesWhere((role) => role.narrates === true)[0];
 const LIMITS = {
   linesMost: table.linesMost,
@@ -889,7 +905,7 @@ export class Timeline {
     return learnt;
   }
 
-  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
+  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due; each of only as many lines as its reader is handed whole, the rest left for the next. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
   async evaluate(root: string): Promise<void> {
     if (this.mode === "off" || this.closed) return;
     const project = this.project(root);
@@ -922,22 +938,39 @@ export class Timeline {
     );
     if (!due && !digest) return;
     const at = this.now().toISOString();
+    const reasons = due ? [...new Set(due.lines.map((line) => line.kind))] : [];
+    // what goes is what its reader is handed whole: a wake's own lines first, then the digest's first lines that fit beside them, else it waits
+    const whole = (mail: { body: string }) => this.deps.mail.whole(mail.body);
+    const woke = due
+      ? Math.max(
+          1,
+          fitted(due.lines.length, (count) => whole(wakeMail(due.lines, reasons, null, count))),
+        )
+      : 0;
+    const carried = digest
+      ? due
+        ? fitted(digest.lines.length, (count) => whole(wakeMail(due.lines, reasons, digest.first(count), woke)))
+        : Math.max(
+            1,
+            fitted(digest.lines.length, (count) => whole(digestMail(digest.first(count)))),
+          )
+      : 0;
+    const shown = digest && carried ? digest.first(carried) : null;
     // the places move before the mail goes, so a pass that runs meanwhile sends none of it again
     if (due) store.moveCursor(CURSOR.wokeLines, due.last);
-    if (digest) store.moveCursor(CURSOR.digest(watcher), digest.last);
-    const reasons = due ? [...new Set(due.lines.map((line) => line.kind))] : [];
+    if (shown) store.moveCursor(CURSOR.digest(watcher), shown.last);
     let mailId: number | null = null;
     if (this.mode === "on") {
-      const mail = due ? wakeMail(due.lines, reasons, digest ?? null) : digestMail(digest!);
+      const mail = due ? wakeMail(due.lines, reasons, shown, woke) : digestMail(shown!);
       mailId = await this.deps.mail.post(watcher, mail.subject, mail.body).catch((error) => {
         this.deps.log(`timeline: the ${due ? "wake" : "digest"} of ${watcher} was not sent: ${error}`);
         return null;
       });
       // what a digest showed is seen: it wakes no more and no read or digest shows it again
-      if (mailId !== null && digest)
+      if (mailId !== null && shown)
         this.attempt(`the lines shown to ${watcher} were not marked`, () =>
           store.show(
-            digest.lines.map((line) => line.id),
+            shown.lines.map((line) => line.id),
             watcher,
           ),
         );
@@ -946,12 +979,12 @@ export class Timeline {
       const kept = { at, sent: mailId !== null, seat: watcher, mailId };
       if (due)
         store.addWake({ ...kept, tier: "now", reason: reasons.join(", "), lineIds: due.lines.map((line) => line.id) });
-      if (digest)
+      if (shown)
         store.addWake({
           ...kept,
           tier: "digest",
-          reason: digest.why ?? "carried by a wake",
-          lineIds: digest.lines.map((line) => line.id),
+          reason: shown.why ?? "carried by a wake",
+          lineIds: shown.lines.map((line) => line.id),
         });
     });
   }
@@ -1048,9 +1081,8 @@ export class Timeline {
       this.opening.delete(seat);
       return null;
     }
-    let shown: Digest & { last: number } = digest;
-    for (let count = digest.lines.length - 1; count >= 1 && ridingDigest(shown).length > RIDING_CHARS; count -= 1)
-      shown = digest.first(count);
+    const count = fitted(digest.lines.length, (count) => ridingDigest(digest.first(count)).length <= RIDING_CHARS);
+    const shown = digest.first(Math.max(1, count));
     const { store } = project;
     return {
       line: ridingDigest(shown),

@@ -138,6 +138,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     record: (_root, ref) => turns.get(ref)?.entries ?? [],
     mail: {
       heir: () => null,
+      whole: () => true,
       replaced: () => [],
       reached: (_root, id) => {
         const mail = posted.get(id);

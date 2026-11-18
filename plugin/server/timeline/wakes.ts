@@ -29,18 +29,19 @@ export interface Digest {
   why: string | null;
 }
 
-/** A wake's subject and body, its lines in the order of their times, each with its time to the second, as the narrator orders a turn's items, and the digest it carries; the subject opens with the TIMELINE notice. */
+/** A wake's subject and body, its first `shownMost` lines, at most ITEMS_SHOWN, in the order of their times, each with its time to the second, as the narrator orders a turn's items, the rest counted, and the digest it carries; the subject opens with the TIMELINE notice. */
 export function wakeMail(
   lines: readonly Line[],
   reasons: readonly string[],
   digest: Digest | null,
+  shownMost = ITEMS_SHOWN,
 ): { subject: string; body: string } {
   const ordered = byTime(lines);
   const first = ordered[0]?.text ?? "the timeline has news";
   const more = lines.length > 1 ? ` (+${lines.length - 1} more)` : "";
   const subject = `TIMELINE: ${first.slice(0, SUBJECT_CHARS)}${more}`;
   const body: string[] = [];
-  const shown = ordered.slice(0, ITEMS_SHOWN);
+  const shown = ordered.slice(0, Math.min(shownMost, ITEMS_SHOWN));
   if (shown.length) {
     body.push("Lines:");
     for (const line of shown)

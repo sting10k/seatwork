@@ -10,7 +10,7 @@ import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shar
 import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
-import { digest, plainDigest, seatLabel } from "./envelope";
+import { blockBody, digest, plainDigest, seatLabel } from "./envelope";
 import {
   CANCELED,
   DRAFT,
@@ -1277,6 +1277,11 @@ export class MailEngine implements Directory {
         "inbox",
       );
     return mails;
+  }
+
+  /** Whether a mail of this body that is not quiet reaches a seat of the room whole, uncut. */
+  showsWhole(body: string): boolean {
+    return blockBody(body).length <= this.limits.mailChars;
   }
 
   /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over. */
