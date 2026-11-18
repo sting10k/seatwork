@@ -22,13 +22,13 @@ const ASK_ME = "Ask me in your final message: a question asked here keeps you in
 const at = (body: Record<string, unknown>, path: string): unknown =>
   path.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], body);
 
-/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`); any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
+/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`), and one whose places that guard cannot read, its reading passing its bound or failing, the failure in `fault`; any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
 export function answerHook(
   cli: Cli,
   body: Record<string, unknown>,
   plain: boolean,
   note?: () => string | undefined,
-): { type: string; text: string; noted: boolean } {
+): { type: string; text: string; noted: boolean; fault?: string } {
   const capabilities = capabilitiesOf(cli);
   const hook = capabilities?.hook;
   if (hook?.event && hook.noteEvent && at(body, hook.event) === hook.noteEvent) {
@@ -38,11 +38,23 @@ export function answerHook(
   const tool = String(at(body, hook?.toolName ?? "tool_name") ?? "");
   if (capabilities?.questionTools.includes(tool))
     return { ...render(cli, { refused: plain ? ASK_ME : ASK_BY_MAIL }), noted: false };
-  const home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, tool, body) : null;
+  let home: string | null = null;
+  try {
+    home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, tool, body) : null;
+  } catch (error) {
+    return {
+      ...render(cli, { refused: UNREAD }),
+      noted: false,
+      ...(error instanceof PastBound ? {} : { fault: error instanceof Error ? error.message : String(error) }),
+    };
+  }
   if (home) return { ...render(cli, { refused: plain ? notYours(home) : roomsOwn(home) }), noted: false };
   const carried = capabilities?.carriers.includes("hookNote") ? note?.() : undefined;
   return { ...render(cli, { note: carried }), noted: Boolean(carried) };
 }
+
+const UNREAD =
+  "The room could not read this command, so this one call is refused. Run it again written more simply: no shell or program handed a command inside it (sh -c, bash -lc, python3 -c, node -e, powershell -Command, cmd /c), one step per call.";
 
 const notYours = (home: string) =>
   `This call names ${home}, a folder that is not yours to read or change. Work in your own folders.`;
@@ -50,10 +62,17 @@ const roomsOwn = (home: string) =>
   `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
 
 const READ_FACTOR = 16;
+
+/** A command whose reading would cut out more than `READ_FACTOR` times its length. */
+class PastBound extends Error {}
 const SHELLS: readonly Shell[] = ["sh", "powershell"];
 
-/** The words a shell reads in a command before it runs it, expanding nothing, and the words of every command handed on inside it. Quotes group and are taken off ('…' as written, PowerShell's with '' for a quote; "…" with sh's \ before $ ` " \ or PowerShell's ` before any character, PowerShell's with "" for a quote), an escape outside quotes keeps the next character (sh's \, PowerShell's `), and a blank or ; | & < > ( ) = ends a word, as sh's ` does and PowerShell's comma; a PowerShell -Name:value gives its value too. Any word that holds a blank or a quote (what `sh -c`, `python3 -c`, `powershell -Command` or `cmd /c` is handed, or a text) is read again as a command of its own, in each shell's grammar, and so is a $(…) inside double quotes or sh's `…` there, cut out of its word until what is cut out comes to `READ_FACTOR` times the command's length (`budget`, shared by one command's reading), as text that nests one in each level would otherwise cost without end; a word read again is shorter than its text, so the reading ends. */
-function shellWords(command: string, shell: Shell, budget = { chars: READ_FACTOR * command.length }): string[] {
+/** The words a shell reads in a command before it runs it, expanding nothing, and the words of every command handed on inside it. Quotes group and are taken off ('…' as written, PowerShell's with '' for a quote; "…" with sh's \ before $ ` " \ or PowerShell's ` before any character, PowerShell's with "" for a quote), an escape outside quotes keeps the next character (sh's \, PowerShell's `), and a blank or ; | & < > ( ) = ends a word, as sh's ` does and PowerShell's comma; a PowerShell -Name:value gives its value too. Any word that holds a blank or a quote (what `sh -c`, `python3 -c`, `powershell -Command` or `cmd /c` is handed, or a text) is read again as a command of its own, in each shell's grammar, and so is a $(…) inside double quotes or sh's `…` there, cut out of its word, each text once, while what is cut out stays within `READ_FACTOR` times the command's length (`budget`, shared by one command's reading): a cut past it throws `PastBound`, as text that nests one in each level would otherwise cost without end; a word read again is shorter than its text, so the reading ends. */
+function shellWords(
+  command: string,
+  shell: Shell,
+  budget = { chars: READ_FACTOR * command.length, cuts: new Set<string>() },
+): string[] {
   const escape = shell === "sh" ? "\\" : "`";
   const ends = shell === "sh" ? /[\s;|&<>()`=]/ : /[\s;|&<>()=,]/;
   const words: string[] = [];
@@ -84,11 +103,16 @@ function shellWords(command: string, shell: Shell, budget = { chars: READ_FACTOR
         else if (c === '"') break;
         else {
           const sub = c === "$" && command[i + 1] === "(" ? ")" : c === "`" && shell === "sh" ? "`" : null;
-          if (sub && budget.chars > 0) {
+          if (sub) {
             const from = i + (sub === ")" ? 2 : 1);
             const to = command.indexOf(sub, from);
-            inner.push(command.slice(from, to < 0 ? undefined : to));
-            budget.chars -= inner[inner.length - 1].length;
+            const cut = command.slice(from, to < 0 ? undefined : to);
+            if (!budget.cuts.has(cut)) {
+              if (budget.chars <= 0) throw new PastBound(`it cuts out more than ${READ_FACTOR} times its length`);
+              budget.cuts.add(cut);
+              budget.chars -= cut.length;
+              inner.push(cut);
+            }
           }
           word += c;
         }
