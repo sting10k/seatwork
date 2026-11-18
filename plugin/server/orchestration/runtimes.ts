@@ -539,7 +539,7 @@ export function signedInWords(agent: string, policy: Pick<RuntimePolicy, "acp">)
   const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
   const found = link ? lstatSync(link.at, { throwIfNoEntry: false }) : undefined;
   if (link && found?.isSymbolicLink())
-    return `Its seats sign in by a link to your own login: ${link.at} points at ${readlinkSync(link.at)}. The room's seats and your own ${label} share one login file, and ${label} writes it each time it renews the login. ${lapsed}`;
+    return `Its seats sign in by a link to your own login: ${link.at} points at ${readlinkSync(link.at)}. The room's seats and your own ${label} share one login file. ${label} rewrites that file each time it renews the login, and two renewals at the same moment can break it: then the room's seats and your own ${label} are signed out until you sign in again. signIn "own" keeps the two apart. ${lapsed}`;
   if (link)
     return `Its seats' home holds a login of its own (${link.at}), which is in force: the room puts no link over it, though this machine's policy asks for a link to your own login (signIn "link"). ${lapsed}`;
   return `Its seats' home is signed in: ${acpHome(agent)}. ${lapsed}`;

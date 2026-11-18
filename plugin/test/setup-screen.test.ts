@@ -451,7 +451,12 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     assert.equal(readlinkSync(loginLink), ownLogin);
     const linked = await check();
     assert.equal(linked?.ok, true);
-    assert.match(linked?.detail ?? "", /share one login file, and Antigravity writes it each time it renews the login/);
+    assert.ok(
+      linked?.detail.includes(
+        "The room's seats and your own Antigravity share one login file. Antigravity rewrites that file each time it renews the login, and two renewals at the same moment can break it: then the room's seats and your own Antigravity are signed out until you sign in again. signIn \"own\" keeps the two apart.",
+      ),
+      linked?.detail,
+    );
     assert.equal(lead(), "agy-lead/agy-model");
 
     // a link whose file is gone is no sign-in
