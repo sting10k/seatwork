@@ -19,8 +19,8 @@ export type Shell = "sh" | "powershell";
 export interface Hook {
   answer: HookAnswer;
   toolName: string;
-  dir?: string;
   file?: string;
+  laidBefore?: string[];
   laid?: unknown;
   args?: string;
   writes?: Readonly<Record<string, readonly string[]>>;

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { acpHome, acpHookDir, claudeRoleDir, runtimeDir } from "../../server/orchestration/runtimes";
+import { acpHome, claudeRoleDir, runtimeDir } from "../../server/orchestration/runtimes";
 import { acpAgent } from "../../shared/harness";
 
 /** Whether a harness asks a hook group for a tool, by the rule Claude Code documents and Codex's source holds (codex-rs hooks, `HookMatcher`): no matcher, "" or "*" asks at every tool, one of letters, digits, `_` and `|` names tools exactly, any other is a regular expression found anywhere in the name; a model of the harnesses, read and not run. */
@@ -18,7 +18,7 @@ const acpSelects = (matcher: string | undefined, tool: string): boolean =>
 export function laidGroups(cli: string, role: string): { matcher?: string; hooks: { command: string }[] }[] {
   const agent = acpAgent(cli);
   if (agent) {
-    const laid = agent.hook?.file ? join(acpHookDir(cli) ?? acpHome(cli), agent.hook.file) : null;
+    const laid = agent.hook?.file ? join(acpHome(cli), agent.hook.file) : null;
     if (!laid || !existsSync(laid)) return [];
     const entries = Object.values(JSON.parse(readFileSync(laid, "utf8")) as Record<string, any>);
     return entries.filter((entry) => entry?.enabled !== false).flatMap((entry) => entry?.PreToolUse ?? []);
@@ -37,7 +37,7 @@ export const harnessAsks = (cli: string, role: string, tool: string): boolean =>
 /** Whether an ACP agent asks the room's hook at `event` (e.g. before each model call), by what the room laid: an entry of the event in its hooks file. */
 export function acpAsksAt(cli: string, event: string): boolean {
   const agent = acpAgent(cli);
-  const laid = agent?.hook?.file ? join(acpHookDir(cli) ?? acpHome(cli), agent.hook.file) : null;
+  const laid = agent?.hook?.file ? join(acpHome(cli), agent.hook.file) : null;
   if (!laid || !existsSync(laid)) return false;
   const entries = Object.values(JSON.parse(readFileSync(laid, "utf8")) as Record<string, any>);
   return entries.some((entry) => entry?.enabled !== false && Array.isArray(entry?.[event]) && entry[event].length > 0);

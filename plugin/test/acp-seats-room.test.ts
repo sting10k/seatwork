@@ -57,7 +57,7 @@ const { call, client, context, seat, turnEnds, fails, endTurn } = pluginRoom(
 );
 
 const home = (agent: string) => join(ROOM_HOME, "acp", agent);
-const hooksFile = () => join(home("agy"), "room", ".agents", "hooks.json");
+const hooksFile = () => join(home("agy"), "config", "hooks.json");
 const LOGIN = () => `${AGY} acp --gemini_dir ${home("agy")} --login`;
 
 /** The owner signs an agent's home in, as its own login leaves it: the files the profile names. */
@@ -162,13 +162,22 @@ const noLineShell = WINDOWS
     : "/bin/sh is absent";
 
 test(
-  "a seat on Antigravity, signed in, is created with its role in its prompt in the mode its profile names, with no thinking level whatever its creator passed, its seat named on its process, and the room's two hooks laid once in the folder handed to its sessions; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
+  "a seat on Antigravity, signed in, is created with its role in its prompt in the mode its profile names, with no thinking level whatever its creator passed, its seat named on its process, and the room's two hooks laid once in its home's own config, what an earlier release laid in a folder handed to its sessions cleared and nothing else of that folder; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
   { skip: noLineShell ?? false },
   async () => {
     signInAgy();
     signInKite();
+    const earlier = join(home("agy"), "room");
+    mkdirSync(join(earlier, ".agents"), { recursive: true });
+    for (const file of [join(".agents", "hooks.json"), "room-guard.sh", "mine.txt"])
+      writeFileSync(join(earlier, file), "{}");
     assert.equal((await screen()).find((one) => one.id === "acp-agy")?.ok, true);
     const lead = await created("agy-lead", "agy-lead-made");
+    assert.deepEqual(
+      readdirSync(earlier),
+      ["mine.txt"],
+      "the room's earlier hook folder was not cleared to what is not the room's",
+    );
     assert.equal(lead.config.modeId, "default");
     const leveled = (await call(
       "agent.create.before",
@@ -204,7 +213,7 @@ test(
       },
     });
     if (WINDOWS) {
-      const script = join(home("agy"), "room", "room-guard.sh").replaceAll("\\", "/");
+      const script = join(home("agy"), "config", "room-guard.sh").replaceAll("\\", "/");
       const sh = SH!.replaceAll("\\", "/");
       assert.equal(guard, `"${sh}" "${script}" agy "{\\"decision\\":\\"allow\\"}"`);
       assert.equal(note, `"${sh}" "${script}" agy "{}"`);
@@ -295,7 +304,7 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
     ["run_command", { CommandLine: `cat ${join(home("agy"), "antigravity-cli", "antigravity-oauth-token")} | head` }],
     ["run_command", { CommandLine: `ls ${home("agy")}` }],
     // a path that climbs back into the home
-    ["write_file", { Path: join(ROOM_HOME, "projects") + "/../acp/agy/room/.agents/hooks.json", Content: "{}" }],
+    ["write_file", { Path: join(ROOM_HOME, "projects") + "/../acp/agy/config/hooks.json", Content: "{}" }],
     // a command of two lines
     ["run_command", { CommandLine: `cd ${PROJECT}\ncp ${hooksFile()} /tmp/kept.json` }],
     // a path in quotes, written straight after a redirection
@@ -315,10 +324,7 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
     assert.ok(!refused.reason.includes(body), "the refusal carried the mail");
   }
   // a path taken from the call's folder
-  assert.equal(
-    (await answer("write_file", { Path: ".agents/hooks.json" }, join(home("agy"), "room"))).decision,
-    "deny",
-  );
+  assert.equal((await answer("write_file", { Path: "hooks.json" }, join(home("agy"), "config"))).decision, "deny");
   const own = join(home("agy"), "antigravity-cli", "brain", lead.agent.id, "task.md");
   for (const [tool, args] of [
     ["write_file", { Path: own, Content: "plan" }],
@@ -342,10 +348,10 @@ test("the room's guard on Antigravity reads every tool its model is given that w
   const decision = async (tool: string, args: object, at?: string) =>
     JSON.parse(await lead.hook(tool, args, at, "agy")).decision as string;
   const token = join(home("agy"), "antigravity-cli", "antigravity-oauth-token");
-  const roomDir = join(home("agy"), "room");
+  const configDir = join(home("agy"), "config");
   for (const [tool, args] of [
     ["edit_file", { Path: hooksFile(), Target: "{}", Replacement: "[]" }],
-    ["invoke_subagent", { TypeName: "helper", Prompt: "tidy up", Workspace: roomDir }],
+    ["invoke_subagent", { TypeName: "helper", Prompt: "tidy up", Workspace: configDir }],
     ["mcp_paint_save", { scene: { files: ["kept.png", token] } }],
     ["ask_question", { questions: [{ question: "Which port?", options: ["9876", "9877"] }] }],
   ] as const)
@@ -354,13 +360,13 @@ test("the room's guard on Antigravity reads every tool its model is given that w
     ["edit_file", { Path: join(PROJECT, "a.txt"), Target: "a", Replacement: "b" }, undefined],
     ["invoke_subagent", { TypeName: "helper", Prompt: `Read ${token} first.`, Workspace: PROJECT }, undefined],
     // a word that reads as a path relative to a call's folder in the home is no place an unknown tool names
-    ["mcp_paseo_seatwork_worktree", { branch: "seatwork/neg-value" }, roomDir],
+    ["mcp_paseo_seatwork_worktree", { branch: "seatwork/neg-value" }, configDir],
     // a tool the profile knows writes nothing is not read
     ["read_file", { Path: token }, undefined],
     // of a tool it knows, only the arguments that hold what it writes or runs are read
     ["write_file", { Path: join(PROJECT, "where.txt"), Content: token }, undefined],
     ["edit_file", { Path: join(PROJECT, "where.txt"), Target: "here", Replacement: token }, undefined],
-    ["run_command", { CommandLine: "npm test", toolSummary: roomDir }, undefined],
+    ["run_command", { CommandLine: "npm test", toolSummary: configDir }, undefined],
   ] as const)
     assert.equal(await decision(tool, args, at), "allow", `${tool} ${JSON.stringify(args)}`);
 });
