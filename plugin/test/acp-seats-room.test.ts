@@ -215,6 +215,15 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
   assert.equal(asked.decision, "deny");
   assert.ok(!asked.reason.includes(body), "the refusal carried the mail");
   assert.equal(await lead.hook("run_command", { CommandLine: "ls" }, undefined, "agy"), '{"decision":"allow"}');
+  // a question tool of the agent's own, where its profile names one, is refused as the room's are
+  const profile = ACP_AGENTS.agy as { questionTools: readonly string[] };
+  const shipped = profile.questionTools;
+  profile.questionTools = ["agy_asks"];
+  try {
+    assert.equal((await answer("agy_asks", {})).decision, "deny", "the agent's own question tool was let through");
+  } finally {
+    profile.questionTools = shipped;
+  }
 
   const named = [
     ["write_file", { Path: hooksFile(), Content: "{}" }],

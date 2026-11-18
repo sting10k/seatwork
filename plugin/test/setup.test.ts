@@ -23,6 +23,7 @@ import { parseSeat, type BuiltIn } from "../server/orchestration/seats";
 import { toolNamesOf } from "../server/room/tool-table";
 import { HARNESSES } from "../server/orchestration/seats";
 import workflow from "../shared/workflow.json";
+import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import moved from "../shared/policy-moved.json";
 import { addSeats, setUpRoom } from "../server/paseo/setup/init";
 import { applyWithSdk } from "../server/paseo/setup/paseo-config";
@@ -919,6 +920,52 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
     assert.ok(key in ACPProviderOptionsSchema.shape, `the fork's ACP provider options know ${key} (S10)`);
   const parsed = ACPProviderOptionsSchema.safeParse(entry.options);
   assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+});
+
+test("a seat on an agent whose role goes in Paseo's system prompt is written with the variable that names its home, its fixed session fields and the stop reasons that fail its turn, and no folder of a hook it does not run; the fork's ACP provider takes those options", async () => {
+  // a made-up agent, unlike Antigravity in each of these: its home named by a variable, its role in Paseo's system prompt, session fields, a stop reason that fails its turn, no hook
+  const agents = ACP_AGENTS as Record<string, AcpAgent>;
+  agents.kite = {
+    label: "Kite",
+    args: ["serve", "--state={home}"],
+    homeEnv: "KITE_HOME",
+    role: { channel: "system" },
+    sessionMeta: { kite: { quiet: true } },
+    failOnStopReasons: ["max_tokens"],
+    seams: [],
+    hook: null,
+    questionTools: [],
+    carriers: ["turnEnd"],
+    failures: { codes: {}, sentences: [] },
+    signIn: { files: [["auth/kite.json"]], how: "Sign Kite in at {home}." },
+    keepOutOfCommits: [],
+  };
+  try {
+    await withAcpProgram("kite", "/opt/kite/kite");
+    const home = join(ROOM_HOME, "acp", "kite");
+    mkdirSync(join(home, "auth"), { recursive: true });
+    writeFileSync(join(home, "auth", "kite.json"), "{}");
+    const { providers } = await setUpRoom(source, { seats: ["claude-lead", "kite-lead"] }, paseoAccepts);
+    const { command, env, options } = providers["kite-lead"] as unknown as Record<string, unknown>;
+    assert.deepEqual(
+      { command, env, options },
+      {
+        command: ["/opt/kite/kite", "serve", `--state=${home}`],
+        env: { KITE_HOME: home },
+        options: { sessionMeta: { kite: { quiet: true } }, failOnStopReasons: ["max_tokens"] },
+      },
+    );
+    // the ACP provider schema of the fork tree the plugin's @getpaseo packages link to, as its daemon is built
+    const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
+    const { ACPProviderOptionsSchema } = require(
+      join(built, "server", "server", "agent", "providers", "acp-options.js"),
+    );
+    for (const key of Object.keys(options as object))
+      assert.ok(key in ACPProviderOptionsSchema.shape, `the fork's ACP provider options know ${key} (S10)`);
+    assert.ok(ACPProviderOptionsSchema.safeParse(options).success);
+  } finally {
+    delete agents.kite;
+  }
 });
 
 test("a seat on an ACP agent whose program this machine's policy does not name is not written, and setup says what to set", async () => {

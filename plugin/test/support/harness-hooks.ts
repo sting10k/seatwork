@@ -10,7 +10,7 @@ export function selects(matcher: string | undefined, tool: string): boolean {
   return new RegExp(matcher).test(tool);
 }
 
-/** Whether Antigravity's ACP server asks a hook group for a tool, by its `hooks.py` `match_tool`: no matcher or "*" asks at every tool, any other is a regular expression the whole name must match; read and not run. */
+/** Whether Antigravity CLI's ACP server asks a hook group for a tool: an empty matcher asks at every tool, as run; "*" and any other matcher are read here as Google's other ACP server reads them, "*" every tool and any other a regular expression the whole name must match, not run on this one. */
 const acpSelects = (matcher: string | undefined, tool: string): boolean =>
   !matcher || matcher === "*" || new RegExp(`^(?:${matcher})$`).test(tool);
 
