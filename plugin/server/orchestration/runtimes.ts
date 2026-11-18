@@ -32,6 +32,7 @@ import {
 } from "../paths";
 import { loadPolicy, type RuntimePolicy } from "../policy";
 import {
+  ACP_GATE_FILE,
   acpGateScript,
   acpHookCommand,
   acpHooks,
@@ -43,6 +44,9 @@ import {
   piExtension,
 } from "../safety/hooks";
 import { acpAgent, type AcpAgent } from "../../shared/harness";
+import { acpHome, signInLink } from "./acp-files";
+
+export { acpHome, signInLink };
 import { gitShell } from "../programs";
 import { localSkills, localSkillsOf, skillsIn } from "./local-skills";
 import { codexProjectHookTrust, projectSkillFiles, readHead } from "./project-config";
@@ -464,9 +468,6 @@ export function runtimeDir(seat: Pick<Seat, "harness" | "role" | "agent">): stri
   return seat.agent ? acpHome(seat.agent) : join(RUNTIMES_DIR, seat.harness, seat.role);
 }
 
-/** The home every seat of the ACP agent `agent` shares on this machine, signed in by its owner, or by the room's link to the user's own login where this machine's policy asks: the room never removes it. */
-export const acpHome = (agent: string): string => join(ACP_DIR, agent);
-
 /** The profile of an ACP agent the room knows; throws for one it does not. */
 function profileOf(agent: string): AcpAgent {
   const profile = acpAgent(agent);
@@ -483,14 +484,6 @@ export type SignInWay = "own" | "link";
 /** How this machine's policy has the room sign an ACP agent's home in: see `SignInWay`. */
 export const signInWayOf = (agent: string, policy: Pick<RuntimePolicy, "acp">): SignInWay =>
   policy.acp.agents[agent]?.signIn === "link" && profileOf(agent).signIn.link ? "link" : "own";
-
-/** The room's link for an ACP agent's sign-in: at the file its program keeps its token in, in the agent's home, pointing at the same file under the user's own home (the profile's `signIn.link`), with the arguments that sign that login in where the profile names them; null where the profile names none. */
-export function signInLink(agent: string): { at: string; to: string; login?: readonly string[] } | null {
-  const link = profileOf(agent).signIn.link;
-  return link
-    ? { at: join(acpHome(agent), link.file), to: join(USER_HOME, link.home, link.file), login: link.login }
-    : null;
-}
 
 /** Whether an ACP agent's home is signed in: see `SignIn`. */
 export function signInOf(agent: string, policy: Pick<RuntimePolicy, "acp">): SignIn {
@@ -670,8 +663,8 @@ function layAcpHome(agent: string, policy: RuntimePolicy): string {
     const sh = gitShell();
     if (!sh)
       throw new Error(`a seat of ${agent} on Windows needs Git for Windows on PATH: its sh.exe runs the room's hook`);
-    lay(folder, "room-guard.sh", acpGateScript());
-    windows = { sh, script: join(folder, "room-guard.sh") };
+    lay(folder, ACP_GATE_FILE, acpGateScript());
+    windows = { sh, script: join(folder, ACP_GATE_FILE) };
   }
   const silent = (event: string | null) =>
     event && hook.silent && Object.hasOwn(hook.silent, event) ? JSON.stringify(hook.silent[event]) : undefined;

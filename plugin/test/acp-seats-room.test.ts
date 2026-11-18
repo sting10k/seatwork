@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path, { dirname, join, relative } from "node:path";
 import { mock, test } from "node:test";
 import { gitShell } from "../server/programs";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
-import { pluginRoom } from "./support/plugin";
+import { editPolicy, pluginRoom } from "./support/plugin";
 import { loginStoreOn } from "./support/acp";
 import { keptRetries, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { type TestSeat, turnOf } from "./support/seats";
@@ -340,6 +340,51 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
 });
 
+test("the room's guard on Antigravity refuses its reading tool the files the room keeps in the home, the sign-in's and the hook's, by any spelling of their path, and the user's own login of the agent, which the home's link points at, whichever way the policy signs the home in, through a link of the seat's own too; any other read is allowed: a file of the agent's own in the home, the session's own folder, a folder that holds a closed file, a project file", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-read", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-read", "agy-lead", supervisor.agent.id, "[Lead] read");
+  await startTurn(lead, "agy-read");
+  const read = async (path: string, at = PROJECT) =>
+    JSON.parse(await lead.hook("read_file", { Path: path }, at, "agy"));
+  const token = join(home("agy"), "antigravity-cli", "antigravity-oauth-token");
+  // the user's own login, in the test's own home, which the room's link points at
+  const own = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  mkdirSync(dirname(own), { recursive: true });
+  writeFileSync(own, "the user's own login");
+  for (const [path, at] of [
+    [hooksFile(), PROJECT],
+    ["antigravity-oauth-token", join(home("agy"), "antigravity-cli")],
+    [relative(PROJECT, token), PROJECT],
+  ] as const) {
+    const refused = await read(path, at);
+    assert.equal(refused.decision, "deny", `${path} from ${at}`);
+    assert.ok(refused.reason.includes(home("agy")), refused.reason);
+  }
+  for (const signIn of ["link", "own"]) {
+    editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, signIn }));
+    const refused = await read(own);
+    assert.equal(refused.decision, "deny", `the user's own login, signIn ${signIn}`);
+    assert.ok(refused.reason.includes(own) && !refused.reason.includes(home("agy")), refused.reason);
+  }
+  const linked = join(PROJECT, "login-here");
+  let linkable = true;
+  try {
+    symlinkSync(own, linked, "file");
+  } catch {
+    linkable = false; // Windows lets only a user with that right make a link
+  }
+  if (linkable) assert.equal((await read(linked)).decision, "deny", "a read through a link of the seat's own");
+  for (const path of [
+    join(home("agy"), "antigravity-cli", "builtin", "skills", "automation", "SKILL.md"),
+    join(home("agy"), "antigravity-cli", "brain", lead.agent.id, "task.md"),
+    join(home("agy"), "antigravity-cli"),
+    join(home("agy"), "config"),
+    join(PROJECT, "a.txt"),
+  ])
+    assert.equal((await read(path)).decision, "allow", path);
+});
+
 test("the room's guard on Antigravity reads every tool its model is given that writes a file, and of a tool its profile does not know every string its arguments hold: one that names the home is refused, a relative word is not read; its question tool is refused", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-tools", "claude-supervisor", null, "[Supervisor] project");
@@ -355,6 +400,8 @@ test("the room's guard on Antigravity reads every tool its model is given that w
     ["mcp_paint_save", { scene: { files: ["kept.png", token] } }],
     ["invoke_subagent", { TypeName: "helper", Prompt: `Read ${token} first.`, Workspace: PROJECT }],
     ["ask_question", { questions: [{ question: "Which port?", options: ["9876", "9877"] }] }],
+    // its reading tool reads the path it is given, and the login file is the room's
+    ["read_file", { Path: token }],
   ] as const)
     assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
   for (const [tool, args, at] of [
@@ -363,7 +410,7 @@ test("the room's guard on Antigravity reads every tool its model is given that w
     // a word that reads as a path relative to a call's folder in the home is no place an unknown tool names
     ["mcp_paseo_seatwork_worktree", { branch: "seatwork/neg-value" }, configDir],
     // a tool the profile knows writes nothing is not read
-    ["read_file", { Path: token }, undefined],
+    ["search_web", { query: token }, undefined],
     // of a tool it knows, only the arguments that hold what it writes or runs are read
     ["write_file", { Path: join(PROJECT, "where.txt"), Content: token }, undefined],
     ["edit_file", { Path: join(PROJECT, "where.txt"), Target: "here", Replacement: token }, undefined],

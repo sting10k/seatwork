@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { acpAgent, capabilitiesOf, type Hook, type Shell } from "../../shared/harness";
 import tools from "../../shared/tools.json";
-import { ACP_DIR } from "../paths";
+import { acpHome, signInLink } from "../orchestration/acp-files";
 
 /** The thin hooks each agent CLI runs before every tool call, and the answer each reads: the room's own lines ride on it inside a seat's turn; a hook finds the room by GATE_ENV. */
 
@@ -39,9 +40,9 @@ export function answerHook(
   const tool = String(at(body, hook?.toolName ?? "tool_name") ?? "");
   if (capabilities?.questionTools.includes(tool))
     return { ...render(cli, { refused: plain ? ASK_ME : ASK_BY_MAIL }), noted: false };
-  let home: string | null = null;
+  let place: string | null = null;
   try {
-    home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, tool, body) : null;
+    place = hook && acpAgent(cli) ? namesHome(cli, hook, tool, body) : null;
   } catch (error) {
     return {
       ...render(cli, { refused: plain ? UNREAD_PLAIN : UNREAD }),
@@ -49,7 +50,10 @@ export function answerHook(
       ...(error instanceof PastBound ? {} : { fault: error instanceof Error ? error.message : String(error) }),
     };
   }
-  if (home) return { ...render(cli, { refused: plain ? notYours(home) : roomsOwn(home) }), noted: false };
+  if (place) {
+    const words = place === acpHome(cli) ? (plain ? notYours : roomsOwn) : plain ? notYoursToRead : usersLogin;
+    return { ...render(cli, { refused: words(place) }), noted: false };
+  }
   const carried = capabilities?.carriers.includes("hookNote") ? note?.() : undefined;
   return { ...render(cli, { note: carried }), noted: Boolean(carried) };
 }
@@ -63,6 +67,10 @@ const notYours = (home: string) =>
   `This call names ${home}, a folder that is not yours to read or change. Work in your own folders.`;
 const roomsOwn = (home: string) =>
   `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
+const notYoursToRead = (file: string) =>
+  `This call reads ${file}, a file that is not yours to read. Work in your own folders.`;
+const usersLogin = (file: string) =>
+  `This call reads ${file}, the sign-in its user keeps for your agent, which no seat reads or changes. Work in your own folders.`;
 
 const READ_FACTOR = 16;
 const ROOM_TOOLS = Object.keys(tools.tools);
@@ -136,8 +144,9 @@ function shellWords(
   return [...words, ...values, ...again.flatMap((text) => SHELLS.flatMap((other) => shellWords(text, other, budget)))];
 }
 
-/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`), a word of a shell command that reads as a path (`commands`), or, in any string the arguments of a tool the profile does not know hold (a script or a prompt among them), the home's path or an absolute path into it, its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a tool's the profile knows writes nothing (`writesNothing`), a read's among them, nor a room tool's, whose name ends with one of shared/tools.json whatever the agent puts before it, as it writes only the room's stores, the text a seat writes into a file. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell), bash's $'…' and $"…" quoting, a path glued to what goes before it in one word (a short option's -o<path> or -C<dir>, a file:// URL, scp's host:<path>); nor cmd.exe's ^ escape; nor, on Windows, read from this code and never run there, an 8.3 short name (as PROGRA~1), the \\?\ prefix, a UNC path (\\localhost\c$\…), or a path's last name ended with more than one period or with blanks, which Windows drops too (…\agy.., …\agy. ); one period that ends a name it reads as Windows does. */
-function namesHome(home: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
+/** The shared home of the ACP agent `agent` where a call names a place in it, else, for a file-reading tool (the profile's `reads`), a file the room keeps for the agent that the path it reads names or reaches through a link (`closedToReads`): the home where that file lies in it, else the file; null where neither: the target path of a file-writing tool (the profile's `writes`), a word of a shell command that reads as a path (`commands`), or, in any string the arguments of a tool the profile does not know hold (a script or a prompt among them), the home's path or an absolute path into it, its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. A reading tool may read any other place, in the home too, as the agent keeps its own skills and its sessions' records there. It reads no other argument: a tool's the profile knows writes nothing (`writesNothing`), nor a room tool's, whose name ends with one of shared/tools.json whatever the agent puts before it, as it writes only the room's stores, the text a seat writes into a file. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell), bash's $'…' and $"…" quoting, a path glued to what goes before it in one word (a short option's -o<path> or -C<dir>, a file:// URL, scp's host:<path>); nor cmd.exe's ^ escape; nor, on Windows, read from this code and never run there, an 8.3 short name (as PROGRA~1), the \\?\ prefix, a UNC path (\\localhost\c$\…), or a path's last name ended with more than one period or with blanks, which Windows drops too (…\agy.., …\agy. ); one period that ends a name it reads as Windows does. */
+function namesHome(agent: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
+  const home = acpHome(agent);
   const windows = process.platform === "win32";
   // Windows reads a name case-blind and drops one period that ends a folder's or file's name
   const asWindows = (path: string) => (windows ? path.toLowerCase().replace(/(?<=[^/.])\.(?=\/|$)/g, "") : path);
@@ -169,11 +178,39 @@ function namesHome(home: string, hook: Hook, tool: string, body: Record<string, 
   const words = texts(hook.commands?.[tool])
     .flatMap((command) => shellWords(command, shell))
     .filter((word) => /^[.\\/]|[\\/]/.test(word));
-  const known = [hook.writes, hook.commands].some((tools) => tools && Object.hasOwn(tools, tool));
+  const known = [hook.writes, hook.commands, hook.reads].some((tools) => tools && Object.hasOwn(tools, tool));
   const quiet = hook.writesNothing?.includes(tool) || ROOM_TOOLS.some((name) => tool.endsWith(name));
   const unknown = known || quiet ? [] : stringsOf(args);
   const named = [...texts(hook.writes?.[tool]), ...words, ...unknown.filter((text) => isAbsolute(text))].some(names);
-  return named || unknown.some(holds) ? home : null;
+  if (named || unknown.some(holds)) return home;
+  // a reading tool's path, and the file it reaches through a link, may be any place but a file the room keeps for the agent
+  const closed = hook.reads?.[tool] ? closedToReads(agent, hook) : [];
+  for (const text of texts(hook.reads?.[tool])) {
+    if (!text || text.length > 4096 || (!isAbsolute(text) && !base)) continue;
+    const path = isAbsolute(text) ? text : resolve(base!, text);
+    const reached = [plainPath(path)];
+    try {
+      reached.push(plainPath(realpathSync.native(path)));
+    } catch {
+      // a path that is not there reaches nothing more than itself
+    }
+    const file = closed.find((one) => reached.includes(plainPath(one)));
+    if (file) return within(plainPath(file), root) ? home : file;
+  }
+  return null;
+}
+
+/** The files a reading tool of an ACP agent's seat may not read, each named by its profile: those of its sign-in in its home, the room's hook file there and the gate script the room lays beside it, and the user's own login the room's link points at, whichever way this machine signs the home in, as it is the same agent's login. */
+function closedToReads(agent: string, hook: Hook): string[] {
+  const home = acpHome(agent);
+  const link = signInLink(agent);
+  return [
+    ...acpAgent(agent)!
+      .signIn.files.flat()
+      .map((file) => join(home, file)),
+    ...(hook.file ? [join(home, hook.file), join(home, dirname(hook.file), ACP_GATE_FILE)] : []),
+    ...(link ? [link.at, link.to] : []),
+  ];
 }
 
 /** Every string a call's arguments hold, at any depth. */
@@ -209,6 +246,8 @@ function renderNote(note: string | undefined): { type: string; text: string } {
     text: JSON.stringify(note ? { injectSteps: [{ systemMessage: { systemMessage: note } }] } : {}),
   };
 }
+
+export const ACP_GATE_FILE = "room-guard.sh";
 
 const ASK_SECONDS = 4;
 
