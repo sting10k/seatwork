@@ -7,20 +7,18 @@ import { acpLaunch } from "./plan";
 
 export const GET_FORK = "See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
 
-/** What the Owner reads of a reading that failed, by Paseo's code for it; `failed` carries the agent's own message as it came. */
+/** What the Owner reads of a reading that failed, by Paseo's code for it, the agent's or Paseo's own message last, as it came. */
 function failure(agent: string, program: string, code: string, error: string | null): string {
   const { label } = acpAgent(agent)!;
-  const said =
-    code === "failed"
-      ? `${label} did not give its models: ${error}`
-      : code === "timed_out"
-        ? `${label} did not answer within the time Paseo gives it, and its program was stopped: try again later`
-        : code === "program_not_found"
-          ? `Paseo found no program at ${program}: set acp.agents.${agent}.command in the room's policy.json to the path of ${label}'s program`
-          : code === "invalid_input"
-            ? `Paseo did not take the room's call to read ${label}'s models: ${error}`
-            : `Paseo could not read ${label}'s models (${code}): ${error}`;
-  return `${said}. The models offered are unchanged.`;
+  const unchanged = "the models offered are unchanged";
+  if (code === "failed") return `${label} did not give its models; ${unchanged}. ${label} said: ${error}`;
+  if (code === "timed_out")
+    return `${label} did not answer within the time Paseo gives it, and its program was stopped; ${unchanged}. Try again later.`;
+  if (code === "program_not_found")
+    return `Paseo found no program at ${program}; ${unchanged}. Set acp.agents.${agent}.command in the room's policy.json to the path of ${label}'s program.`;
+  if (code === "invalid_input")
+    return `Paseo did not take the room's call to read ${label}'s models; ${unchanged}. Paseo said: ${error}`;
+  return `Paseo could not read ${label}'s models (${code}); ${unchanged}. Paseo said: ${error}`;
 }
 
 /** Starts an ACP agent's program once, on the launch its seats' providers carry, and gives the models it lists, each with the label it gave; throws, in words for the Owner and before any start, where this Paseo cannot make the call or the agent cannot be started (acpLaunch), and after the start where the agent gave none. */
@@ -46,6 +44,6 @@ export async function readAcpModels(
   });
   if (answer.code) throw new Error(failure(agent, launch.command[0], answer.code, answer.error));
   const models = answer.models.map((model) => ({ id: model.id, label: model.label || model.id }));
-  if (!models.length) throw new Error(`${profile.label} gave no models. The models offered are unchanged.`);
+  if (!models.length) throw new Error(`${profile.label} gave no models; the models offered are unchanged.`);
   return models;
 }
