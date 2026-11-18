@@ -517,8 +517,9 @@ export class Timeline {
     this.recovered(project);
     this.attempt(`the narration of ${project.root} was not kept`, () => this.keepNarration(project, job, read.checked));
     await this.evaluate(project.root);
-    const { lines, courses, asks, objections } = read.checked;
-    return `taken: ${plural(lines.length, "line")}, ${plural(courses.length, "course")}, ${plural(asks.length, "ask")}, ${plural(objections.length, "objection")}. End your turn.`;
+    const { lines, courses, asks, objections, left } = read.checked;
+    const out = left.length ? `; left out: ${left.join("; ")}` : "";
+    return `taken: ${plural(lines.length, "line")}, ${plural(courses.length, "course")}, ${plural(asks.length, "ask")}, ${plural(objections.length, "objection")}${out}. End your turn.`;
   }
 
   /** Keeps a narration whole, with its turns told: its lines, each course stated, each ask and objection as a line of its own; new work set after a Lead's work closed with no mail from above, and an objection set aside, are what may wake the watching seat, while a change of course the narrator read waits for a digest, as a retelling does, and a Lead's first course after new work from above, its plan, is marked for a digest at once. A course is a change of the one its episode showed, or of one this answer stated before it since a report last closed its Lead's work, as the answer was held to, and keeps no line in the turn that sent the report closing its Lead's work; a Lead the timeline forgot gets none. */

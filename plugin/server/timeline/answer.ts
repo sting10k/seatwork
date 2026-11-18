@@ -38,12 +38,13 @@ export interface CheckedObjection {
   outcome: Outcome;
 }
 
-/** An answer that holds. */
+/** An answer that holds, with what the room left out of it and why, a clause each. */
 export interface Checked {
   lines: CheckedLine[];
   courses: CheckedCourse[];
   asks: CheckedAsk[];
   objections: CheckedObjection[];
+  left: string[];
 }
 
 /** The limits an answer is held to. */
@@ -98,7 +99,7 @@ function names(text: string, name: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").test(text);
 }
 
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown, may name only its Lead, the seats of the items it cites and those their words name, quotes only words they hold and stays within its bounds, and one that orders a step against a mail sent in its turn is marked; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a changed course names the words of the course shown that it drops, an ask on a mail that may ask, an objection on another seat's mail that is no review the room holds as no objection, and a Lead with no course recorded is given one. `seats` names every seat of the project by name. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown, may name only its Lead, the seats of the items it cites and those their words name, quotes only words they hold and stays within its bounds, and one that orders a step against a mail sent in its turn is marked; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a changed course names the words of the course shown that it drops, an ask on a mail that may ask, an objection on another seat's mail that is no review the room holds as no objection, and a Lead with no course recorded is given one; an ask on a mail that asks nothing, an objection on such a review and a course's asked that none of its episode's asks is are left out, the course kept. `seats` names every seat of the project by name. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
@@ -106,6 +107,8 @@ export function checkAnswer(
 ): { checked: Checked } | { problems: string[] } {
   const { limits } = context;
   const problems: string[] = [];
+  // what the room's own facts rule out, and the narrator could only leave out, the room leaves out itself
+  const left: string[] = [];
   const numbered = numbering(episodes);
   const at = (n: number) => numbered[n - 1];
   /** The first seat a text names that is none of `allowed` and that the words of none of `cited` name. */
@@ -252,8 +255,8 @@ export function checkAnswer(
     const asked = id ? (episode.asks.find((ask) => String(ask.id) === id) ?? null) : null;
     if (claim && !asked) {
       const shown = episode.asks.map((ask) => `m${ask.id}`).join(", ");
-      problems.push(
-        `${label}: asked ${claim} is none of the recent asks episode ${index + 1} lists (${shown || "it lists none"}): name one of them, or leave asked empty`,
+      left.push(
+        `${label}: asked ${claim} is none of the recent asks episode ${index + 1} lists (${shown || "it lists none"})`,
       );
     }
     courses.push({ episode: index, now, quote: quote ?? null, asked });
@@ -268,8 +271,7 @@ export function checkAnswer(
     if (episode === null) return;
     const item = mailIn(episode, id);
     if (!item) return problems.push(`${label}: m${id} is no mail of episode ${episode + 1}`);
-    if (!item.asks)
-      return problems.push(`${label}: m${id} goes down from its sender and asks no decision: leave it out`);
+    if (!item.asks) return left.push(`${label}: m${id} goes down from its sender and asks no decision`);
     if (!asks.some((ask) => ask.item === item)) asks.push({ episode, item });
   });
 
@@ -289,7 +291,7 @@ export function checkAnswer(
     const lead = episodes[episode].lead;
     if (item.from.seat === lead.seat)
       return problems.push(`${label}: m${id} is the Lead's own mail; an objection comes from another seat`);
-    if (item.review) return problems.push(`${label}: m${id} is a review the room holds as no objection: leave it out`);
+    if (item.review) return left.push(`${label}: m${id} is a review the room holds as no objection`);
     const what = said(raw.what);
     if (!what) return problems.push(`${label}: \`what\` is empty`);
     if (what.length > limits.lineChars)
@@ -309,7 +311,7 @@ export function checkAnswer(
   if (problems.length > PROBLEMS_MOST)
     return { problems: [...problems.slice(0, PROBLEMS_MOST), `${problems.length - PROBLEMS_MOST} more like these`] };
   if (problems.length) return { problems };
-  return { checked: { lines, courses, asks, objections } };
+  return { checked: { lines, courses, asks, objections, left } };
 }
 
 /** Whether a line tells one act after another where the record keeps no order: it rests on a step of a turn and on a mail sent in that turn other than its report, which comes after every step. A word match, so the line is marked, not refused. */

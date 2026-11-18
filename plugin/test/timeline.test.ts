@@ -797,11 +797,11 @@ test("a course change names the ask the Lead sent first only when the narrator n
     /Recent asks it sent up:\n- m412 \(10:00\) to Overseer: "DECISION_NEEDED: switch\?"; unanswered/,
   );
   const postgres = { episode: 1, same: false, now: "Postgres store", reason_quote: null, asked: "m999" };
-  await assert.rejects(
-    r.narrate({ lines: [], courses: [postgres] }),
-    /courses\[0\]: asked m999 is none of the recent asks episode 1 lists \(m412\)/,
+  assert.match(
+    await r.narrate({ lines: [], courses: [postgres] }),
+    /left out: courses\[0\]: asked m999 is none of the recent asks episode 1 lists \(m412\)/,
   );
-  await r.answer({ lines: [], courses: [{ ...postgres, asked: "" }] });
+  await r.end();
   r.leadTurn(["Back to SQLite."]);
   await r.fire();
   await r.answer({
@@ -1678,7 +1678,7 @@ test("a line that wakes waits while its Lead is in a turn, at most heldMinutes",
   assert.equal(wakes().length, 1, "a turn that runs on holds the line no longer than heldMinutes");
 });
 
-test("a review is no objection: the narrator's claim of one is refused, and another seat's objection holds", async () => {
+test("a review is no objection: the narrator's claim of one is left out, and another seat's objection holds", async () => {
   const r = room({ mode: "on" });
   r.course("the parser in two passes");
   const review = (title: string, body: string) =>
@@ -1697,27 +1697,15 @@ test("a review is no objection: the narrator's claim of one is refused, and anot
     outcome: "set aside",
   });
   const holds = objection(doubt, "Turing said the TTL is never checked.");
-  await assert.rejects(
-    r.narrate({
-      lines: [],
-      courses: [{ episode: 1, same: true }],
-      objections: [
-        objection(approve, "Hopper noted that a null option throws TypeError."),
-        objection(notYet, "Hopper said the test leans on internals."),
-        holds,
-      ],
-    }),
-    (error: Error) => {
-      for (const [index, mail] of [approve, notYet].entries())
-        assert.match(
-          error.message,
-          new RegExp(`objections\\[${index}\\]: m${mail.id} is a review the room holds as no objection`),
-        );
-      assert.doesNotMatch(error.message, /objections\[2\]/);
-      return true;
-    },
-  );
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }], objections: [holds] });
+  await r.answer({
+    lines: [],
+    courses: [{ episode: 1, same: true }],
+    objections: [
+      objection(approve, "Hopper noted that a null option throws TypeError."),
+      objection(notYet, "Hopper said the test leans on internals."),
+      holds,
+    ],
+  });
   assert.deepEqual(
     linesOf(r)
       .filter((line) => line.kind === "objection")
@@ -2063,7 +2051,7 @@ test("lines the Supervisor read with do=read wake it for nothing, and a wake sti
   assert.deepEqual(r.withdrawn, [wakes()[0].id], "a wake is withdrawn once");
 });
 
-test("an ask holds only on a mail that asks a decision or goes up from its sender: a Lead's request for review or challenge sent down to its own Peer is refused as one", async () => {
+test("an ask holds only on a mail that asks a decision or goes up from its sender: a Lead's request for review or challenge sent down to its own Peer is left out as one", async () => {
   const r = room();
   r.course("the parser in two passes");
   const review = r.mail("lead-1", ["peer-2"], "re-review the parser fix", "APPROVE or CHANGES?", {
@@ -2081,25 +2069,46 @@ test("an ask holds only on a mail that asks a decision or goes up from its sende
   r.leadTurn(["I sent the fix for review and asked about the push."]);
   await r.fire();
   const asks = (mails: { id: number }[]) => mails.map((mail) => ({ episode: 1, mail: `m${mail.id}` }));
-  await assert.rejects(
-    r.narrate({ lines: [], courses: [{ episode: 1, same: true }], asks: asks([review, challenge, up]) }),
-    (error: Error) => {
-      for (const [index, mail] of [review, challenge].entries())
-        assert.match(
-          error.message,
-          new RegExp(`asks\\[${index}\\]: m${mail.id} goes down from its sender and asks no decision`),
-        );
-      assert.doesNotMatch(error.message, /asks\[2\]/);
-      return true;
-    },
-  );
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }], asks: asks([up, permission]) });
+  await r.answer({ lines: [], courses: [{ episode: 1, same: true }], asks: asks([review, challenge, up, permission]) });
   assert.deepEqual(
     linesOf(r)
       .filter((line) => line.kind === "ask")
       .map((line) => line.sources[0]),
     [up, permission].map((mail) => `mail:${mail.id}#0`),
   );
+});
+
+test("an entry the room's own facts leave out, an ask on a mail that goes down, an objection on a review, a course's asked none of the episode's asks, is left out and named in the answer, and the rest of the call is taken", async () => {
+  const r = room({ mode: "on" });
+  r.course("the parser in two passes");
+  const down = r.mail("lead-1", ["peer-2"], "re-review the parser fix", "APPROVE or CHANGES?", { needs: "reply" });
+  const review = r.mail("peer-2", ["lead-1"], "REVIEW from peer [Peer:review] the parser", "No blocker.", {
+    signal: "REVIEW",
+  });
+  r.leadTurn(["I sent the fix for review; the review found no blocker."]);
+  await r.fire();
+  const taken = await r.narrate({
+    lines: [{ text: "Payments sent the parser fix to Hopper for review.", sources: [1], reason_quote: null }],
+    courses: [
+      {
+        episode: 1,
+        same: false,
+        now: "the parser in one pass",
+        dropped: "two passes",
+        reason_quote: null,
+        asked: "m999",
+      },
+    ],
+    asks: [{ episode: 1, mail: `m${down.id}` }],
+    objections: [{ episode: 1, mail: `m${review.id}`, what: "Hopper found no blocker.", outcome: "open" }],
+  });
+  assert.match(taken, /^taken: 1 line, 1 course, 0 asks, 0 objections; left out: /);
+  assert.match(taken, new RegExp(`asks\\[0\\]: m${down.id} goes down from its sender and asks no decision`));
+  assert.match(taken, new RegExp(`objections\\[0\\]: m${review.id} is a review the room holds as no objection`));
+  assert.match(taken, /courses\[0\]: asked m999 is none of the recent asks episode 1 lists/);
+  const kept = linesOf(r);
+  assert.deepEqual(kept.map((line) => line.kind).sort(), ["course", "narrated"]);
+  assert.ok(!kept.some((line) => line.text.includes("m999")), "the course kept the ask it named");
 });
 
 test("a course change names the words of the course shown it drops: a progress restatement after a review round, which drops none, is refused and keeps no line", async () => {
