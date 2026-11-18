@@ -99,7 +99,7 @@ function names(text: string, name: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").test(text);
 }
 
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown, may name only its Lead, the seats of the items it cites and those their words name, quotes only words they hold and stays within its bounds, and one that orders a step against a mail sent in its turn is marked; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a changed course names the words of the course shown that it drops, an ask on a mail that may ask, an objection on another seat's mail that is no review the room holds as no objection, and a Lead with no course recorded is given one; an ask on a mail that asks nothing, an objection on such a review and a course's asked that none of its episode's asks is are left out, the course kept. `seats` names every seat of the project by name. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown, may name only its Lead, the seats of the items it cites and those their words name, quotes only words they hold and stays within its bounds, and one that orders a step against a mail sent in its turn is marked; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a changed course names the words of the course shown that it drops, an ask on a mail that may ask, an objection on another seat's mail, and a Lead with no course recorded is given one; an ask on a mail that asks nothing and a course's asked that none of its episode's asks is are left out, the course kept. `seats` names every seat of the project by name. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
@@ -291,7 +291,6 @@ export function checkAnswer(
     const lead = episodes[episode].lead;
     if (item.from.seat === lead.seat)
       return problems.push(`${label}: m${id} is the Lead's own mail; an objection comes from another seat`);
-    if (item.review) return left.push(`${label}: m${id} is a review the room holds as no objection`);
     const what = said(raw.what);
     if (!what) return problems.push(`${label}: \`what\` is empty`);
     if (what.length > limits.lineChars)

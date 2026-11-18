@@ -3,7 +3,7 @@ import { join } from "node:path";
 import table from "../../shared/timeline.json";
 import { rolesWhere, traits } from "../../shared/workflow";
 import { PROJECT_FILES } from "../paths";
-import { QUIET, REVIEWS } from "../signals";
+import { QUIET } from "../signals";
 import { checkAnswer, type Checked, type Outcome } from "./answer";
 import {
   addressesOf,
@@ -425,13 +425,12 @@ export class Timeline {
     });
   }
 
-  /** A mail as an episode's item, marked as one that may ask when it is an ask or goes to a seat not under its sender, and as a review when it is one; `turn` the turn it was sent in, `report` whether it carries that turn's last words. */
+  /** A mail as an episode's item, marked as one that may ask when it is an ask or goes to a seat not under its sender; `turn` the turn it was sent in, `report` whether it carries that turn's last words. */
   private item(mail: MailItem, turn?: string, report = false): RawItem {
     const asks = isAsk(mail) || mail.to.some((to) => !this.below(mail.sender, to));
     return {
       ...mailItem(mail, (seat) => this.named(seat), turn, report),
       ...(asks ? { asks: true } : {}),
-      ...(REVIEWS.includes(mail.signal) ? { review: true } : {}),
     };
   }
 

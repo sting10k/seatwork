@@ -39,7 +39,7 @@ export interface Named {
   role: string;
 }
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in, `review` on a review, which the room holds as no objection, `asks` on a mail that may ask: it needs a decision, or goes to a seat not under its sender; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them, and as progress the next one may replace it first; `known` the seats besides its sender and recipients that know it: what a seat said in a turn, and mail it sent in it, is known to whom the turn's report went; `reportTo` the seats that report went to quiet, which know it once the report reached them. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in, `asks` on a mail that may ask: it needs a decision, or goes to a seat not under its sender; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them, and as progress the next one may replace it first; `known` the seats besides its sender and recipients that know it: what a seat said in a turn, and mail it sent in it, is known to whom the turn's report went; `reportTo` the seats that report went to quiet, which know it once the report reached them. */
 export interface RawItem {
   address: string;
   at: string;
@@ -48,7 +48,6 @@ export interface RawItem {
   to: Named[];
   text: string;
   turn?: string;
-  review?: boolean;
   asks?: boolean;
   report?: boolean;
   unread?: boolean;
@@ -175,7 +174,7 @@ function itemHead(item: Item): string {
     case "brief":
       return `${step}: ${item.from.name}'s brief`;
     case "mail":
-      return `${hhmmss(item.at)} mail m${item.address.slice(5, -2)} from ${item.from.name} (${item.from.role}) to ${to || "nobody"}${item.review ? ", a review the room holds as no objection" : ""}${item.report ? ", the turn's last words, sent as its report" : ""}`;
+      return `${hhmmss(item.at)} mail m${item.address.slice(5, -2)} from ${item.from.name} (${item.from.role}) to ${to || "nobody"}${item.report ? ", the turn's last words, sent as its report" : ""}`;
   }
 }
 
