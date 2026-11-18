@@ -1310,17 +1310,25 @@ test("a prompt in flight to a standing narrator the app archived while no plugin
   assert.equal(r.posted.length, 0, "no one is woken");
 });
 
-test("a line that still carries a reason_quote, from a narrator opened before the field went, is taken with the field ignored, whatever it quotes", async () => {
+test("a field the narrator's tool does not name is ignored, at any level of its answer: the answer is taken as it would be without it", async () => {
+  const schema = tools.tools.seatwork_narrate.inputSchema;
+  const items = (key: "lines" | "courses") => schema.properties[key].items.properties;
+  /** A field name none of these is, made from them. */
+  const unnamed = (names: object) => `${Object.keys(names).join("_")}_x`;
+  for (const names of [schema.properties, items("lines"), items("courses")])
+    assert.ok(!Object.hasOwn(names, unnamed(names)));
   const r = room();
-  r.leadTurn(["I dropped the cache."]);
+  r.leadTurn(["I dropped the cache; it was too slow."]);
   await r.fire();
-  const line = { text: "Payments dropped the cache.", sources: [1], reason_quote: "it was too slow" };
-  await r.answer({ lines: [line], courses: [SET] });
+  const line = { text: "Payments dropped the cache.", sources: [1] };
+  await r.answer({
+    lines: [{ ...line, [unnamed(items("lines"))]: "it was too slow" }],
+    courses: [{ ...SET, [unnamed(items("courses"))]: true }],
+    [unnamed(schema.properties)]: [{ episode: 1 }],
+  });
   assert.deepEqual(
-    linesOf(r)
-      .filter((one) => one.kind === "narrated")
-      .map((one) => one.text),
-    [line.text],
+    linesOf(r).map((one) => (one.kind === "course" ? told(one, [SET.now]) : one.text)),
+    [line.text, SET.now],
   );
 });
 
@@ -1338,7 +1346,7 @@ test("a reason_quote left empty is no reason: the answer is taken", async () => 
   );
 });
 
-test("a course entry is its episode and the course it sets or changes, with no same; an episode that changes none gives none", async () => {
+test("a course entry is its episode and the course it sets or changes; an episode that changes none gives none", async () => {
   const r = room();
   r.course("the parser in two passes");
   r.leadTurn(["We stream the parser now."]);
@@ -1346,25 +1354,6 @@ test("a course entry is its episode and the course it sets or changes, with no s
   await r.fire();
   await r.answer({ lines: [], courses: [{ episode: 1, now: "a streaming parser", reason_quote: "" }] });
   assert.deepEqual(courseLines(r, ["a streaming parser"]), [["a streaming parser", "store"]]);
-});
-
-test("an answer from a narrator opened before its tool changed is taken, its same ignored and its asks keeping no line", async () => {
-  const r = room();
-  r.course("the parser in two passes");
-  const ask = r.mail("lead-1", ["sup-1"], "DECISION_NEEDED: may I push?", "May I push the branch?", {
-    needs: "decision",
-  });
-  r.leadTurn(["I asked whether I may push."]);
-  await r.fire();
-  await r.answer({
-    lines: [],
-    courses: [{ episode: 1, same: false, now: "the parser in two passes", reason_quote: "" }],
-    asks: [{ episode: 1, mail: `m${ask.id}` }],
-  });
-  assert.deepEqual(
-    linesOf(r).filter((line) => line.kind === "ask" || line.kind === "course"),
-    [],
-  );
 });
 
 test("an objection holds only on a mail of its episode: one elsewhere or the Lead's own is refused, and one the Lead never answered is open", async () => {

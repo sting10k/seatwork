@@ -193,7 +193,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     },
   });
   const unsaid = new Set(run.narration.map((line) => line.line));
-  /** The narrator's answer to a prompt: each run line whose sources it shows in one episode, the course of each episode's turn, and the asks. */
+  /** The narrator's answer to a prompt: each run line whose sources it shows in one episode, and the course of each episode's turn that sets one. */
   const answerTo = (prompt: string): string => {
     const numbers = new Map<string, { episode: number; n: number }>();
     const episodeTurns: (string | null)[] = [];
