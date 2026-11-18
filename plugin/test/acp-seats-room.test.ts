@@ -386,9 +386,36 @@ test("the room's guard on Antigravity reads a script or text a tool its profile 
     ["manage_subagents", { Instructions: `Keep ${join(home("agy"), "config")} tidy.` }],
     // a tool of the agent's own whose name holds a room tool's in its middle
     ["mcp_paint_seatwork_mail_export", { body: `Send ${hooksFile()} on.` }],
+    // the home's own folder at a sentence's end: its period then the text's end, a blank, a quote or a closing bracket
+    ["schedule", { Prompt: `Each hour, empty ${home("agy")}.` }],
+    ["schedule", { Prompt: `Empty ${home("agy")}. Then rest.` }],
+    ["schedule", { Prompt: `Say "empty ${home("agy")}."` }],
+    ["schedule", { Prompt: `Empty it (${home("agy")}.)` }],
   ] as const)
     assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
   assert.equal(await decision("run_workflow", { Script: writes(join(PROJECT, "out.json")) }), "allow");
+  // a name that goes on past the home's is another folder's, a period inside it too
+  for (const name of [".bak", ".d/notes.md", "2", "-old", ".bak."])
+    assert.equal(await decision("schedule", { Prompt: `Each hour, empty ${home("agy")}${name}` }), "allow", name);
+  // the session's own folder in the home at a sentence's end is left to it
+  const own = join(home("agy"), "antigravity-cli", "brain", lead.agent.id);
+  assert.equal(await decision("schedule", { Prompt: `Each hour, empty ${own}.` }), "allow");
+});
+
+test("the room's guard on Antigravity reads a folder of the home's path written with one period after it as the folder itself on Windows, which drops that period, and as another folder elsewhere", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-dot", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-dot", "agy-lead", supervisor.agent.id, "[Lead] dot");
+  await startTurn(lead, "agy-dot");
+  const decision = async (tool: string, args: object) =>
+    JSON.parse(await lead.hook(tool, args, PROJECT, "agy")).decision;
+  const dotted = join(`${home("agy")}.`, "config", "hooks.json");
+  for (const [tool, args] of [
+    ["write_file", { Path: dotted, Content: "{}" }],
+    ["run_command", { CommandLine: `cat ${dotted}` }],
+    ["schedule", { Prompt: `Each hour, empty ${dotted} first.` }],
+  ] as const)
+    assert.equal(await decision(tool, args), WINDOWS ? "deny" : "allow", `${tool} ${JSON.stringify(args)}`);
 });
 
 test("the room's guard on Antigravity refuses a call whose places it cannot read, its reading failing or passing its bound, with what to do instead, and answers at once, the seat's next call read as ever; a Claude seat's call is answered as before", async () => {
