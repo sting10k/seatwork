@@ -578,7 +578,7 @@ test("a Lead on an agent whose profile names no carrier the room builds but the 
   );
 });
 
-test("a seat on an ACP agent is read by its profile's failures: a sentence anywhere in a failed turn's error, or at the start of a completed turn's text, a quota waiting with no lift time its words do not name; a capacity sentence, an unknown code or other words tried again; a code before the words; a person's Stop and a Claude seat's same text untouched", async () => {
+test("a seat on an ACP agent is read by its profile's failures: a sentence anywhere in a failed turn's error, a quota waiting with no lift time its words do not name; a completed turn a turn that worked whatever its words; a capacity sentence, an unknown code or other words tried again; a code before the words; a person's Stop and a Claude seat's same text untouched", async () => {
   signInAgy();
   signInKite();
   const lead = await seat("lead-acp-fail", "claude-lead", null, "[Lead] stream");
@@ -586,18 +586,16 @@ test("a seat on an ACP agent is read by its profile's failures: a sentence anywh
   const quota = /^out of quota; the room tries it again at \d\d:\d\d$/;
   const what = async (who: TestSeat) => (await waiting()).find((item) => item.agentId === who.agent.id)?.what ?? "";
 
-  const spent = await peerOf("agy-spent");
-  await turnEnds(
-    spent,
-    "\nYour AI credits balance is too low to continue. Buy credits or wait for your quota to reset.",
-  );
-  assert.match(await what(spent), quota);
-
-  // a report that names the words is a turn that worked
-  const reported = await peerOf("agy-reported");
-  await turnEnds(reported, "The log showed RESOURCE_EXHAUSTED from the mirror; the client now waits and tries again.");
-  assert.equal(await what(reported), "", "a completed turn that names the words waits as a quota");
-  assert.ok(!keptRetries().includes(reported.agent.id), "a completed turn that names the words is tried again");
+  // a completed turn is a turn that worked, whatever its words
+  for (const [name, text] of [
+    ["agy-spent", "\nYour AI credits balance is too low to continue. Buy credits or wait for your quota to reset."],
+    ["agy-reported", "The log showed RESOURCE_EXHAUSTED from the mirror; the client now waits and tries again."],
+  ] as const) {
+    const peer = await peerOf(name);
+    await turnEnds(peer, text);
+    assert.equal(await what(peer), "", `${name}: a completed turn that names the words waits as a quota`);
+    assert.ok(!keptRetries().includes(peer.agent.id), `${name}: a completed turn that names the words is tried again`);
+  }
 
   const exhausted = await peerOf("agy-exhausted");
   await fails(exhausted, "Agent turn failed: 429 RESOURCE_EXHAUSTED: individual quota reached");

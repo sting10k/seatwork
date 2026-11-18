@@ -1,5 +1,4 @@
 import { chmodSync, mkdirSync } from "node:fs";
-import { failedByWords } from "../orchestration/recovery";
 import { basename, join } from "node:path";
 import {
   inRoom,
@@ -1121,7 +1120,7 @@ export function startRoom(input: {
     async turnEnded(end, startedAt, begun) {
       running.ended(end.seat.id);
       if (!begun) return;
-      await turnEnded(room, failedByWords(end), startedAt);
+      await turnEnded(room, end, startedAt);
     },
     /** A seat finished: mail the app kept for it is let go, before any wait, as the turn it starts may follow at once; one that waits for its changed prompt is reloaded before that mail can start another, and its turns since the last finish are reported once. */
     async finished(seat, finish) {
