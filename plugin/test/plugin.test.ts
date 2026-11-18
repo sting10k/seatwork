@@ -1,5 +1,5 @@
 import { delivered } from "./support/mail";
-import { deferred, PROJECT, registerProject, ROOM_HOME, secondFamily, timelineLines, USER_HOME } from "./support/room";
+import { deferred, PROJECT, registerProject, ROOM_HOME, secondFamily, USER_HOME } from "./support/room";
 import { turnOf } from "./support/seats";
 import { BRIEF, prompt } from "./support/timeline";
 import assert from "node:assert/strict";
@@ -2697,18 +2697,6 @@ test("a Lead has the app make a Peer's worktree where it keeps its own, and the 
   assert.ok(!existsSync(parent), "the last worktree let go takes the app's emptied folder for the project along");
   await reportsUp(lead, "DONE", "the store is accepted");
   assert.doesNotMatch(supervisor.inbox.at(-1)!, /worktrees still there/);
-  assert.deepEqual(
-    timelineLines(home)
-      .filter((line) => / worktree/.test(line.text))
-      .map((line) => line.text.replace(/^\S+ /, "")),
-    [
-      "made the worktree store on branch seatwork/store",
-      "made the worktree cache on branch seatwork/cache",
-      "let go the worktree store",
-      "let go the worktree cache",
-    ],
-    "asked again for the same worktree, nothing new is placed",
-  );
 });
 
 test("a worktree emptied by hand, its folder left behind as Windows does while a seat holds it, is no worktree: asked again it is not handed back, and letting it go reads no git there", async (t) => {

@@ -1,9 +1,5 @@
 {
-  "$comment": "The timeline's own table: which of the room's facts become lines, which of them show a Lead's work going other than it said, and the bounds of a narration. The policy's timeline key holds what an owner tunes; this file holds what the code is built around.",
-  "$comment_events": "Facts the room holds as data of a seat's work, each written as a line about the seat's Lead. true: the room saw the work go other than its Lead said, or where its Lead said nothing, so its line wakes the watching seat; false: the work going as its Lead runs it, kept to be read. worktree: a worktree made or let go. A Lead's verdict that accepts or returns work (shared/signals.json) is a fact line too, kept to be read: a task that keeps failing reaches the Supervisor as its Lead's DECISION_NEEDED. A fact the watching seat was told, or is of itself, wakes it for nothing.",
-  "events": {
-    "worktree": false
-  },
+  "$comment": "The timeline's own table: which kinds of line are the narrator's reading, and the bounds of a narration. The policy's timeline key holds what an owner tunes; this file holds what the code is built around.",
   "$comment_readings": "Kinds of line whose claim is the narrator's reading of a Lead's turn, not a fact the room holds: its narration, a course, an ask, an objection. A read or digest shows them by the narrator; a course, ask or objection line and a wake's reason carry `reading`, so the reader checks them against their sources before acting on them or passing them on. Of them only an objection set aside wakes the watching seat, and new work set after a report closed its Lead's work with no mail from above, which rests on that fact; a change of course the narrator read wakes no one, as a misreading of one costs a turn, and waits for a digest.",
   "readings": ["narrated", "course", "ask", "objection"],
   "reading": "as the narrator read it",
@@ -11,10 +7,9 @@
   "heldMinutes": 15,
   "$comment_asks": "overdueAskMinutes: how long a Lead's ask for a decision (shared/signals.json) waits unanswered before it is a line that wakes the watching seat, unless the ask went to it.",
   "overdueAskMinutes": 60,
-  "$comment_bounds": "linesMost: lines kept from one episode. lineChars, quoteChars, courseChars: the longest line or objection, quoted reason and course kept. factChars: the longest line the room writes from a fact it holds. answerMinutes: how long the room waits for the narrator's answer before it counts the narrator as failed. readMost: lines one read returns. digestMost: a safety stop on the lines one digest shows, each about a hundred tokens of the watching seat's context; the oldest go, and the rest are counted and come first in the next. flagChars: the longest reason of a flag.",
+  "$comment_bounds": "linesMost: lines kept from one episode. lineChars, quoteChars, courseChars: the longest line or objection, quoted reason and course kept. answerMinutes: how long the room waits for the narrator's answer before it counts the narrator as failed. readMost: lines one read returns. digestMost: a safety stop on the lines one digest shows, each about a hundred tokens of the watching seat's context; the oldest go, and the rest are counted and come first in the next. flagChars: the longest reason of a flag.",
   "linesMost": 6,
   "lineChars": 400,
-  "factChars": 800,
   "quoteChars": 300,
   "courseChars": 300,
   "answerMinutes": 15,

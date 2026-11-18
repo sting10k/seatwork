@@ -596,7 +596,8 @@ test("a course change, an ask and an objection the narrator read reach the Super
   r.course("the parser in two passes");
   const doubt = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
   const ask = r.mail("peer-2", ["lead-1"], "DECISION_NEEDED: may I push?", "May I push the branch?");
-  r.timeline.noted("lead-1", "worktree", "made the worktree parser on branch stream");
+  r.timeline.opened("peer-1");
+  r.timeline.spent("peer-1", POLICY.spendWakeUsd + 1);
   r.leadTurn(["We drop the two passes and stream the parser; the TTL stays."]);
   await r.fire();
   await r.answer({
@@ -859,7 +860,8 @@ test("the room writes fact lines from a Lead's verdicts and merges a repeat; a L
 
 test("a registered project with no seat open has its old lines swept too, and no narrator is started for the turns its last run left waiting", async () => {
   const r = room();
-  r.timeline.noted("lead-1", "worktree", "placed issue shop-3 in a worktree on branch seatwork/shop-3");
+  r.timeline.opened("peer-1");
+  r.timeline.spent("peer-1", POLICY.spendWakeUsd + 1);
   r.leadTurn(["Moved the store to SQLite."]);
   r.seats.clear();
   r.restart();
@@ -870,18 +872,6 @@ test("a registered project with no seat open has its old lines swept too, and no
   assert.equal(kept.lines({ limit: 10 }).length, 0);
   kept.close();
   assert.deepEqual(r.scribe.starts, []);
-});
-
-test("a worktree placed is a line about its Lead that wakes no one", async () => {
-  const r = room({ mode: "on" });
-  r.timeline.noted("lead-1", "worktree", "placed issue shop-3 in a worktree on branch seatwork/shop-3");
-  r.now += POLICY.coalesceMinutes * 60_000;
-  await r.timeline.tick();
-  assert.deepEqual(
-    linesOf(r).map((line) => [line.seat, line.text]),
-    [["lead-1", "Payments placed issue shop-3 in a worktree on branch seatwork/shop-3"]],
-  );
-  assert.equal(r.posted.length, 0);
 });
 
 test("a Lead's work past spendWakeUsd writes a line that wakes no one", async () => {
@@ -2065,15 +2055,16 @@ test("a plain read passes the lines a narrowed read showed and goes on after the
   r.seats.set("lead-2", { seat: "lead-2", name: "Ledger", role: "lead", parent: "sup-1", project: ROOT, open: true });
   const read = (args: Record<string, unknown>) =>
     (r.timeline.act("sup-1", { do: "read", ...args }) as { lines: { id: number; lead: string }[] }).lines;
-  const worktrees = (count: number) => {
+  const verdicts = async (count: number) => {
     for (let i = 0; i < count; i += 1) {
-      r.timeline.noted("lead-1", "worktree", `placed issue sw-${i} in a worktree`);
-      r.timeline.noted("lead-2", "worktree", `placed issue sw-${i + 100} in a worktree`);
+      r.mail("lead-1", ["peer-1"], `REJECT: sw-${i}`);
+      r.mail("lead-2", ["peer-1"], `REJECT: sw-${i + 100}`);
     }
+    await r.timeline.tick();
   };
-  worktrees(2);
+  await verdicts(2);
   assert.equal(read({}).length, 4);
-  worktrees(30);
+  await verdicts(30);
   assert.equal(read({ seat: "Payments" }).length, 30);
   const plain = read({});
   assert.deepEqual(

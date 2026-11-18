@@ -1,15 +1,10 @@
-import table from "../../shared/timeline.json";
 import { DECIDES, verdictOf } from "../signals";
 import type { MailItem, Named } from "./episodes";
 import type { NewLine } from "./store";
 
 /** Lines the room writes from facts it already holds as data: a Lead's verdicts, asks owed past their time, spend since an acceptance. No text is read for meaning. */
 
-const EVENTS = table.events as Record<FactEvent, boolean>;
 const SUBJECT_CHARS = 200;
-
-/** A fact the room holds as data of a seat's work: see shared/timeline.json's events. */
-export type FactEvent = keyof typeof table.events;
 
 /** What fact lines are written against: who a seat is and the Lead it works under. */
 export interface FactContext {
@@ -96,16 +91,4 @@ export function spendLine(lead: Named, usd: number, since: string, accepted: boo
     at,
     [],
   );
-}
-
-/** The line for a fact the room holds of a seat's work, about `about`, known to the seats `knownTo`. */
-export function eventLine(
-  event: FactEvent,
-  about: Named,
-  text: string,
-  sources: readonly string[],
-  at: string,
-  knownTo: readonly string[],
-): NewLine {
-  return fact(about, text.slice(0, table.factChars), EVENTS[event], [...sources], at, knownTo);
 }

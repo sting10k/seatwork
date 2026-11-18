@@ -6,11 +6,10 @@ import { test } from "node:test";
 import { Timeline, type SeatInfo, type TimelinePolicy } from "../server/timeline/index";
 import { TimelineStore, type Line } from "../server/timeline/store";
 import type { MailItem, RecordEntry } from "../server/timeline/episodes";
-import type { FactEvent } from "../server/timeline/facts";
 import linux from "./support/replay/linux-194.json";
 import windows from "./support/replay/windows-194.json";
 
-/** Two live runs of 1.9.4 replayed through the timeline: their mail, the Lead's turns, the room's facts and the narrator's lines, in their order and at their times, and the wakes the Supervisor gets. */
+/** Two live runs of 1.9.4 replayed through the timeline: their mail, the Lead's turns and the narrator's lines, in their order and at their times, and the wakes the Supervisor gets. */
 
 shipSql();
 
@@ -43,17 +42,6 @@ interface RunTurn {
   entries: RecordEntry[];
 }
 
-/** A fact the room noted of a seat's work, as it calls the timeline. */
-interface RunNoted {
-  line: number;
-  at: string;
-  seat: string;
-  event: string;
-  text: string;
-  sources: string[];
-  knownTo: string[];
-}
-
 /** A line the narrator wrote, by the live line id: what it rests on and, for a course, what it stated and the turn it was of. */
 interface RunLine {
   line: number;
@@ -73,7 +61,6 @@ interface Run {
   pace: { at: string; seat: string; pace: string; hours: number };
   mails: RunMail[];
   turns: RunTurn[];
-  noted: RunNoted[];
   narration: RunLine[];
   live: { lines: number; wakes: number[][] };
 }
@@ -248,11 +235,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
         timeline.act(run.watcher, { do: "pace", seat: run.pace.seat, pace: run.pace.pace, hours: run.pace.hours }),
     },
     ...run.mails.map((mail) => ({ at: ms(mail.at), order: 1, act: () => posted.get(mail.id) })),
-    ...run.noted.map((fact) => ({
-      at: ms(fact.at),
-      order: 2,
-      act: () => timeline.noted(fact.seat, fact.event as FactEvent, fact.text, fact.sources, fact.knownTo),
-    })),
     ...run.turns.map((turn) => ({
       at: ms(turn.endedAt),
       order: 3,
@@ -319,7 +301,7 @@ test("the Linux run of 1.9.4 replayed: every line the room still makes is kept a
   const run = linux as Run;
   const replayed = await replay(run, "linux");
   assert.deepEqual(replayed.unsaid, [], "the narrator said every line of the run");
-  assert.deepEqual(kinds(replayed.lines), { ask: 1, course: 4, fact: 14, narrated: 42 });
+  assert.deepEqual(kinds(replayed.lines), { ask: 1, course: 4, fact: 5, narrated: 42 });
   assert.equal(run.live.wakes.length, 6);
   assert.deepEqual(
     replayed.wakes.map((wake) => wake.lines.map((line) => line.text)),
@@ -332,7 +314,7 @@ test("the Windows run of 1.9.4 replayed: none of its six wakes is left", async (
   const run = windows as Run;
   const replayed = await replay(run, "windows");
   assert.deepEqual(replayed.unsaid, [], "the narrator said every line of the run");
-  assert.deepEqual(kinds(replayed.lines), { fact: 13, course: 3, narrated: 31 });
+  assert.deepEqual(kinds(replayed.lines), { fact: 3, course: 3, narrated: 31 });
   assert.equal(run.live.wakes.length, 6);
   assert.deepEqual(
     replayed.wakes.map((wake) => wake.lines.map((line) => line.text)),

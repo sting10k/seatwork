@@ -24,7 +24,7 @@ import {
   type RecordEntry,
   type ShownFlag,
 } from "./episodes";
-import { eventLine, factLines, isAsk, overdueLine, spendLine, type FactEvent } from "./facts";
+import { factLines, isAsk, overdueLine, spendLine } from "./facts";
 import { ScribeSeat, type Job, type ScribeHost, type ScribeKept } from "./scribe";
 import { byTime, TimelineStore, type Line, type NewLine, type Pace, type WaitingRow } from "./store";
 import { timelineTool, TimelineRefused } from "./tool";
@@ -809,30 +809,6 @@ export class Timeline {
     if (!project) return;
     spend.told = true;
     this.write(project, spendLine(lead, spend.usd, spend.since, spend.accepted, at));
-  }
-
-  /** A fact the room holds of a seat's work, as a line about its Lead: `text` follows the seat's name; `knownTo` the seats the room told it, besides the seat itself; the line's id, null when none was kept. */
-  noted(
-    seat: string,
-    event: FactEvent,
-    text: string,
-    sources: readonly string[] = [],
-    knownTo: readonly string[] = [],
-  ): number | null {
-    if (this.mode === "off") return null;
-    const kept = this.attempt(`a fact of ${seat} was not kept`, () => {
-      const root = this.deps.seat(seat)?.project;
-      const project = root ? this.project(root) : null;
-      if (!project) return null;
-      const about = this.leadOf(seat) ?? this.named(seat);
-      const at = this.now().toISOString();
-      const id = this.write(
-        project,
-        eventLine(event, about, `${this.named(seat).name} ${text}`, sources, at, [seat, ...knownTo]),
-      );
-      return id;
-    });
-    return kept ?? null;
   }
 
   /** A watching seat's turn ended, `askedOwner` when it put a question on its Owner's list: a wake or digest it was started by is marked acted on when the turn mailed a Lead a word that starts its turn, or asked the owner; a digest held while the turn ran goes now. */

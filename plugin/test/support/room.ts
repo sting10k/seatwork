@@ -1,7 +1,6 @@
 /** Test room support: the throwaway homes test/isolate.cjs made for this process (a run without it would reach the real ones), and the plugin folder whose room files and policy ship into them. */
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { PaseoHost } from "../../server/paseo/host";
 
 const base = process.env.SEATWORK_TEST_BASE;
@@ -51,23 +50,6 @@ export function secondFamily(): void {
     never: "routine implementation",
   };
   writeFileSync(table, JSON.stringify(models));
-}
-
-/** The timeline lines kept in a project's home, oldest first; none before its store exists. */
-export function timelineLines(
-  home: string,
-): { seat: string; kind: string; text: string; tier: string; sources: string; knownTo: string }[] {
-  const file = join(home, "knowledge", "knowledge.db");
-  if (!existsSync(file)) return [];
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    return db
-      .prepare("SELECT seat, kind, text, tier, sources, known_to AS knownTo FROM timeline_lines ORDER BY id")
-      .all()
-      .map((row) => ({ ...row }) as never);
-  } finally {
-    db.close();
-  }
 }
 
 /** Registers the folder `root` as the project `name`, made if missing, with these files in its home (`project.json`, `law.md`…); the room is in registry mode from then on. Its home. */

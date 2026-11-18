@@ -240,16 +240,12 @@ export function roomTools(room: RoomContext): ToolCall {
     const maker = { ...caller, task: taskOf(room, me) };
     if (args.do === "list") return JSON.stringify(await answered(() => listWorktrees(store, args)));
     if (args.do === "done") {
-      const released = await answered(() => releaseWorktree(room, store, maker, root, args));
-      const kept = "left" in released ? "; the app left its folder on disk" : "";
-      room.timeline.noted(me, "worktree", `let go the worktree ${released.name}${kept}`);
-      return JSON.stringify(released);
+      return JSON.stringify(await answered(() => releaseWorktree(room, store, maker, root, args)));
     }
-    const { placed, made } = await answered(() => {
+    const placed = await answered(() => {
       if (args.do !== "make") throw new WorkError("VALIDATION_FAILED", "`do` is make, done or list");
       return placeInWorktree(room, store, maker, root, args);
     });
-    if (made) room.timeline.noted(me, "worktree", `made the worktree ${placed.name} on branch ${placed.branch}`);
     return JSON.stringify(placed);
   });
 
