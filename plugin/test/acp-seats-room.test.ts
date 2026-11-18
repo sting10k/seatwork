@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { test } from "node:test";
+import path, { dirname, join, relative } from "node:path";
+import { mock, test } from "node:test";
 import { gitShell } from "../server/programs";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { pluginRoom } from "./support/plugin";
@@ -313,6 +313,63 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
 });
 
+test("the room's guard on Antigravity refuses a call whose places it cannot read, its reading failing or passing its bound, with what to do instead, and answers at once, the seat's next call read as ever; a Claude seat's call is answered as before", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-unread", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-unread", "agy-lead", supervisor.agent.id, "[Lead] unread");
+  const claude = await seat("lead-claude-unread", "claude-lead", supervisor.agent.id, "[Lead] claude");
+  const answer = async (command: string) =>
+    JSON.parse(await lead.hook("run_command", { CommandLine: command }, PROJECT, "agy")) as {
+      decision: string;
+      reason?: string;
+    };
+  const unreadable = join(PROJECT, "unreadable");
+  const command = `ls ${unreadable}`;
+  const asClaudeBefore = await claude.hook("Bash", { command }, PROJECT);
+  assert.doesNotMatch(asClaudeBefore, /deny/);
+
+  // a fault in the guard's own reading of this call's places, which the room's log tells; a command past the bound is the seat's
+  // own to say again, and tells nothing there
+  const said: string[] = [];
+  const hearing = mock.method(console, "log", (line: unknown) => void said.push(String(line)));
+  const told = () => said.filter((line) => line.includes(lead.agent.id)).length;
+  const resolving = path.resolve;
+  const fault = mock.method(path, "resolve", (...parts: string[]) => {
+    if (parts.some((part) => part.includes(unreadable))) throw new Error("a fault in reading the call");
+    return resolving(...parts);
+  });
+  try {
+    const refused = await answer(command);
+    assert.equal(refused.decision, "deny", "a call the guard could not read was let through");
+    assert.match(refused.reason ?? "", /could not read this command/);
+    assert.match(refused.reason ?? "", /more simply/);
+    assert.equal(told(), 1, "the room's log did not tell the fault once");
+    assert.equal(
+      await claude.hook("Bash", { command }, PROJECT),
+      asClaudeBefore,
+      "a Claude seat's call was answered otherwise",
+    );
+  } finally {
+    fault.mock.restore();
+  }
+
+  // past the bound: commands inside commands, nested one in each level, read past what the room reads for its length
+  const nested = `${'echo "$('.repeat(60)}ls ${PROJECT}`;
+  const started = Date.now();
+  const bounded = await answer(nested);
+  const took = Date.now() - started;
+  assert.equal(bounded.decision, "deny", "a call read past its bound was let through");
+  assert.match(bounded.reason ?? "", /could not read this command/);
+  assert.ok(took < 1000, `the room was held ${took} ms`);
+  assert.equal(told(), 1, "the room's log told a command past the bound");
+  hearing.mock.restore();
+  // commands inside commands as a person nests them, each closed, read in full
+  const closed = (depth: number): string => (depth ? `echo "$(${closed(depth - 1)})"` : `ls ${PROJECT}`);
+  assert.equal((await answer(closed(8))).decision, "allow", "a command nested eight deep was refused");
+  // the one call is lost; the seat goes on
+  assert.equal((await answer(`ls ${PROJECT}`)).decision, "allow");
+});
+
 test("the room's guard on Antigravity refuses a command handed to another shell or program that names the home, at any nesting, in a POSIX shell's words and in PowerShell's, its -Path:value and comma lists too; a path elsewhere passes", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-nested", "claude-supervisor", null, "[Supervisor] project");
@@ -343,12 +400,6 @@ test("the room's guard on Antigravity refuses a command handed to another shell 
       `echo "The home is ${home("agy")}"`,
     ])
       assert.equal(await decision(command), "deny", command);
-    // a command whose reading branches at every level: read again up to its budget, the rest split plainly, and
-    // answered well inside the ten seconds the agent waits for its hook, as the room's process waits on it meanwhile
-    const branching = `${'echo "$('.repeat(2000)}rm ${hooks}`;
-    const started = Date.now();
-    assert.equal(await decision(branching), "deny");
-    assert.ok(Date.now() - started < 2000, `answered in ${Date.now() - started} ms`);
     for (const command of [`bash -lc "rm ${join(PROJECT, "a.txt")}"`, `python3 -c "print('done')"`, `echo "it's done"`])
       assert.equal(await decision(command), "allow", command);
     hook.shell = { ...shipped, [process.platform]: "powershell" };
