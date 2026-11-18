@@ -3,7 +3,7 @@ import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
 import { parseSeat } from "../../orchestration/seats";
 import {
   acpRefusal,
-  acpUnready,
+  signInLinkPending,
   signedInWords,
   signInOf,
   signInUnknownWords,
@@ -151,7 +151,7 @@ export async function setupChecks(
       label: acpAgent(agent)!.label,
       ok: refused || way ? false : signIn === "in" ? true : null,
       detail: way ? `${way} ${words}` : words,
-      ...(refused && !acpUnready(agent, acp!) && { applies: true }),
+      ...(refused && signInLinkPending(agent, acp!) && { applies: true }),
     });
   }
   if (seats.some((seat) => seat.startsWith("pi-"))) {

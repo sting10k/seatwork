@@ -49,10 +49,13 @@ const notYours = (home: string) =>
 const roomsOwn = (home: string) =>
   `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
 
-/** The words a shell reads in a command before it runs it, expanding nothing: quotes group and are taken off ('…' as written, PowerShell's with '' for a quote; "…" with sh's \ before $ ` " \ or PowerShell's ` before any character, PowerShell's with "" for a quote), an escape outside quotes keeps the next character (sh's \, PowerShell's `), and a blank or ; | & < > ( ) = ends a word, as sh's ` does; a $(…) inside double quotes, and sh's `…` there, is read as a command of its own. */
-function shellWords(command: string, shell: Shell): string[] {
+const READ_FACTOR = 16;
+const SHELLS: readonly Shell[] = ["sh", "powershell"];
+
+/** The words a shell reads in a command before it runs it, expanding nothing, and the words of every command handed on inside it. Quotes group and are taken off ('…' as written, PowerShell's with '' for a quote; "…" with sh's \ before $ ` " \ or PowerShell's ` before any character, PowerShell's with "" for a quote), an escape outside quotes keeps the next character (sh's \, PowerShell's `), and a blank or ; | & < > ( ) = ends a word, as sh's ` does and PowerShell's comma; a PowerShell -Name:value gives its value too. Any word that holds a blank or a quote (what `sh -c`, `python3 -c`, `powershell -Command` or `cmd /c` is handed, or a text) is read again as a command of its own, in each shell's grammar, and so is a $(…) inside double quotes or sh's `…` there, cut out of its word until what is cut out comes to `READ_FACTOR` times the command's length (`budget`, shared by one command's reading), as text that nests one in each level would otherwise cost without end; a word read again is shorter than its text, so the reading ends. */
+function shellWords(command: string, shell: Shell, budget = { chars: READ_FACTOR * command.length }): string[] {
   const escape = shell === "sh" ? "\\" : "`";
-  const ends = shell === "sh" ? /[\s;|&<>()`=]/ : /[\s;|&<>()=]/;
+  const ends = shell === "sh" ? /[\s;|&<>()`=]/ : /[\s;|&<>()=,]/;
   const words: string[] = [];
   const inner: string[] = [];
   let word = "";
@@ -81,10 +84,11 @@ function shellWords(command: string, shell: Shell): string[] {
         else if (c === '"') break;
         else {
           const sub = c === "$" && command[i + 1] === "(" ? ")" : c === "`" && shell === "sh" ? "`" : null;
-          if (sub) {
+          if (sub && budget.chars > 0) {
             const from = i + (sub === ")" ? 2 : 1);
             const to = command.indexOf(sub, from);
             inner.push(command.slice(from, to < 0 ? undefined : to));
+            budget.chars -= inner[inner.length - 1].length;
           }
           word += c;
         }
@@ -99,10 +103,12 @@ function shellWords(command: string, shell: Shell): string[] {
     }
   }
   if (started) words.push(word);
-  return [...words, ...inner.flatMap((text) => shellWords(text, shell))];
+  const values = shell === "powershell" ? words.flatMap((one) => /^-[A-Za-z][\w-]*:(.+)$/s.exec(one)?.[1] ?? []) : [];
+  const again = [...inner, ...words.filter((one) => /[\s'"]/.test(one))];
+  return [...words, ...values, ...again.flatMap((text) => SHELLS.flatMap((other) => shellWords(text, other, budget)))];
 }
 
-/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a room tool's, the text a seat writes into a file, a read's. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path built from pieces (a variable joined to the rest, a string a program puts together), a cd of its own followed by a relative path, a path a program reads from a file or its settings, a link into the home; nor cmd.exe's ^ escape. */
+/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a room tool's, the text a seat writes into a file, a read's. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell); nor cmd.exe's ^ escape. */
 function namesHome(home: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
   const windows = process.platform === "win32";
   const plainPath = (path: string) => {

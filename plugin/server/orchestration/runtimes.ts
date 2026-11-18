@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -499,11 +500,15 @@ export function signInOf(agent: string, policy: Pick<RuntimePolicy, "acp">): Sig
   return signIn.keyringOn?.includes(process.platform) ? "unknown" : "out";
 }
 
-/** Makes or takes the room's link for an ACP agent's sign-in, by this machine's policy: with `link`, a symbolic link at its place, where the file it points at is there and nothing lies at that place; with `own`, takes away a link there that points at the user's file. Reads, copies and opens no file; a link the system refuses is left unmade, which the screen's check tells from what is there. */
+/** The file beside an ACP agent's home where the room keeps that this system refused its sign-in link at the last Apply that tried it, holding the refusal's code; gone once the room makes the link. */
+const linkRefusedFile = (agent: string): string => join(ACP_DIR, `${agent}.link-refused`);
+
+/** Makes or takes the room's link for an ACP agent's sign-in, by this machine's policy: with `link`, a symbolic link at its place, where the file it points at is there and nothing lies at that place; with `own`, takes away a link there that points at the user's file. Reads, copies and opens no file; a link the system refuses is left unmade and its refusal kept (`linkRefusedFile`), which the screen tells. */
 export function laySignInLink(agent: string, policy: Pick<RuntimePolicy, "acp">): void {
   const link = signInLink(agent);
   if (!link) return;
   const found = lstatSync(link.at, { throwIfNoEntry: false });
+  const refused = linkRefusedFile(agent);
   if (signInWayOf(agent, policy) === "own") {
     if (found?.isSymbolicLink() && readlinkSync(link.at) === link.to) unlinkSync(link.at);
     return;
@@ -512,9 +517,23 @@ export function laySignInLink(agent: string, policy: Pick<RuntimePolicy, "acp">)
   mkdirSync(path.dirname(link.at), { recursive: true });
   try {
     symlinkSync(link.to, link.at, "file");
-  } catch {
+    rmSync(refused, { force: true });
+  } catch (error) {
     // Windows refuses a symbolic link to a user without the right to make one; no copy is made in its place
+    writeFileSync(refused, `${(error as NodeJS.ErrnoException).code ?? "refused"}\n`);
   }
+}
+
+/** The code of this system's refusal of an ACP agent's sign-in link at the last Apply that tried it, or null where none is kept. */
+function linkRefusal(agent: string): string | null {
+  const file = linkRefusedFile(agent);
+  return existsSync(file) ? readFileSync(file, "utf8").trim() || "refused" : null;
+}
+
+/** Whether the next Apply makes the room's sign-in link for an ACP agent: the policy names its program and has it sign in by a link, the user's own login is there, and nothing lies at the link's place. */
+export function signInLinkPending(agent: string, policy: Pick<RuntimePolicy, "acp">): boolean {
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  return !!link && !!acpCommand(agent, policy) && existsSync(link.to) && !lstatSync(link.at, { throwIfNoEntry: false });
 }
 
 /** A command line as a person types it: a word with a space or a quote in quotes. */
@@ -528,8 +547,11 @@ export function signInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): 
   const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
   if (link && !existsSync(link.to))
     return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself, which keeps your own login in that file${link.login ? ` (in a terminal: ${typed([program, ...link.login])})` : ""}, then press Apply on the Seatwork screen; the room looks only for that file.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
+  const refusal = link ? linkRefusal(agent) : null;
+  if (link && refusal)
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and this system refused to make it at ${link.at} (${refusal}) at the last Apply; the room makes no copy instead. ${process.platform === "win32" ? "Windows makes a symbolic link only for a user with that right: turn Developer Mode on (Settings > System > For developers)" : "Once what refused it is set right"}, then press Apply on the Seatwork screen, which tries again; or set signIn to "own" and sign the room's home in by itself.`;
   if (link)
-    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and no link is at ${link.at}: press Apply on the Seatwork screen, which makes it. If none is there after Apply, this system refused to make one (Windows refuses some users), and the room makes no copy instead: set signIn to "own" and sign the room's home in by itself.`;
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and no link is at ${link.at}: press Apply on the Seatwork screen, which makes it.`;
   const login = typed([program, ...(signIn.login ?? []).map((arg) => arg.replaceAll("{home}", acpHome(agent)))]);
   return signIn.how.replaceAll("{login}", login).replaceAll("{home}", acpHome(agent));
 }
@@ -542,12 +564,10 @@ export function signInWayNote(agent: string, policy: Pick<RuntimePolicy, "acp">)
   return `This machine's policy says acp.agents.${agent}.signIn is ${JSON.stringify(named)}, which the room does not take for ${label} (it takes ${signIn.link ? '"own" or "link"' : '"own"'}): "own" is in force.`;
 }
 
-/** Why a seat on an ACP agent is not offered to a role on the setup screen yet, or null where it is: the room's refusal, except where the next Apply signs its home in by the room's link, to the user's own login that is there. */
+/** Why a seat on an ACP agent is not offered to a role on the setup screen yet, or null where it is: the room's refusal, except where the next Apply signs its home in by the room's link, to the user's own login that is there, and this system did not refuse that link at the last Apply that tried it. */
 export function acpUnready(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
   const refused = acpRefusal(agent, policy);
-  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
-  if (!refused || !link || !acpCommand(agent, policy)) return refused;
-  return existsSync(link.to) && !lstatSync(link.at, { throwIfNoEntry: false }) ? null : refused;
+  return refused && signInLinkPending(agent, policy) && !linkRefusal(agent) ? null : refused;
 }
 
 /** What the Seatwork screen says of an ACP agent's home that is signed in, and by which way. */
