@@ -98,7 +98,7 @@ function names(text: string, name: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").test(text);
 }
 
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown, may name only its Lead and the seats of the items it cites, quotes only words they hold and stays within its bounds, and one that orders a step against a mail sent in its turn is marked; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a changed course names the words of the course shown that it drops, an ask on a mail that may ask, an objection on another seat's mail that is no review the room holds as no objection, and a Lead with no course recorded is given one. `seats` names every seat of the project by name. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown, may name only its Lead, the seats of the items it cites and those their words name, quotes only words they hold and stays within its bounds, and one that orders a step against a mail sent in its turn is marked; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a changed course names the words of the course shown that it drops, an ask on a mail that may ask, an objection on another seat's mail that is no review the room holds as no objection, and a Lead with no course recorded is given one. `seats` names every seat of the project by name. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
@@ -108,9 +108,12 @@ export function checkAnswer(
   const problems: string[] = [];
   const numbered = numbering(episodes);
   const at = (n: number) => numbered[n - 1];
-  /** The first seat a text names that is none of `allowed`. */
-  const stranger = (text: string, allowed: ReadonlySet<string>): string | undefined =>
-    [...context.seats].find(([name, seats]) => names(text, name) && !seats.some((seat) => allowed.has(seat)))?.[0];
+  /** The first seat a text names that is none of `allowed` and that the words of none of `cited` name. */
+  const stranger = (text: string, allowed: ReadonlySet<string>, cited: readonly Item[]): string | undefined =>
+    [...context.seats].find(
+      ([name, seats]) =>
+        names(text, name) && !seats.some((seat) => allowed.has(seat)) && !cited.some((item) => names(item.text, name)),
+    )?.[0];
   /** The entries of a list the answer gives; `optional` lists may be left out. */
   const listOf = (key: string, optional: boolean): unknown[] => {
     const value = answer[key];
@@ -154,7 +157,7 @@ export function checkAnswer(
       episodes[episode].lead.seat,
       ...items.flatMap((item) => [item.from.seat, ...item.to.map((one) => one.seat)]),
     ]);
-    const named = stranger(text, allowed);
+    const named = stranger(text, allowed, items);
     if (named)
       problems.push(
         `${label} names ${named}, who is in none of the items it cites: cite the item ${named} is in, or leave ${named} out`,
@@ -291,7 +294,7 @@ export function checkAnswer(
     if (!what) return problems.push(`${label}: \`what\` is empty`);
     if (what.length > limits.lineChars)
       problems.push(`${label}: \`what\` is ${what.length} characters; at most ${limits.lineChars}`);
-    const named = stranger(what, new Set([lead.seat, item.from.seat, ...item.to.map((one) => one.seat)]));
+    const named = stranger(what, new Set([lead.seat, item.from.seat, ...item.to.map((one) => one.seat)]), [item]);
     if (named) problems.push(`${label} names ${named}, who is not in m${id}: leave ${named} out`);
     // a Lead takes or sets aside only what it answered: something it said or sent after the objection
     const items = episodes[episode].items;

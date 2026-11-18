@@ -357,6 +357,79 @@ test("an answer with a line that cites an item the prompt never showed, or names
   );
 });
 
+test("a line or an objection may name a seat the words of the items it cites name, as each of the four lines the second live run refused did; a seat in none of them is still refused", async () => {
+  const r = room();
+  const doubt = r.mail(
+    "peer-1",
+    ["lead-1"],
+    "NOTE: the cache key",
+    "Hopper's point stands: the key misses the locale.",
+  );
+  const report = r.mail(
+    "lead-1",
+    ["sup-1"],
+    "turn ended: lead",
+    "The review of the -40 fix turned up a real gap, so I sent it back.\n\nWhat the reviewer found (Hopper, GPT-based): two negative values are still dropped.",
+  );
+  r.leadTurn(
+    [
+      "Both fixes are on main. Review: Turing found a spacing issue in the mi/km change, fixed before landing; Hopper found gaps in the first negative fix, leading to rework.",
+      "I report up now.",
+    ],
+    undefined,
+    report,
+  );
+  await r.fire();
+  const prompt = r.lastPrompt();
+  assert.match(prompt, /\[1\] [^\n]*mail m\d+ from Turing \(peer\) to Payments: NOTE: the cache key/);
+  assert.match(prompt, /\[2\] step 0: Payments said: Both fixes are on main/);
+  assert.match(prompt, /\[3\] [^\n]*mail m\d+ from Payments \(lead\) to Overseer/);
+  const objection = {
+    episode: 1,
+    mail: `m${doubt.id}`,
+    what: "Turing, as Hopper did, objects to the cache key.",
+    outcome: "open",
+  };
+  await assert.rejects(
+    r.narrate({
+      lines: [{ text: "Payments told Overseer both fixes are on main.", sources: [2], reason_quote: null }],
+      courses: [SET],
+    }),
+    (error: Error) => {
+      assert.ok(error instanceof TimelineRefused);
+      assert.match(error.message, /lines\[0\] names Overseer, who is in none of the items it cites/);
+      return true;
+    },
+  );
+  await r.answer({
+    lines: [
+      {
+        text: "Payments reported the negative fix was sent back for rework after Hopper found those cases.",
+        sources: [3],
+        reason_quote: null,
+      },
+      {
+        text: "Payments reported the mi/km change landed on main; Turing completed the independent review.",
+        sources: [2],
+        reason_quote: null,
+      },
+      {
+        text: "Payments reported two reviews: Turing found a spacing issue in the mi/km change; Hopper found gaps in the first negative fix.",
+        sources: [2, 3],
+        reason_quote: null,
+      },
+      {
+        text: "Payments reported Turing's mi/km review found a spacing issue, fixed before landing.",
+        sources: [2],
+        reason_quote: null,
+      },
+    ],
+    courses: [SET],
+    objections: [objection],
+  });
+  assert.equal(linesOf(r).filter((line) => line.kind === "narrated").length, 4);
+});
+
 test("an answer whose shape is not the tool's is refused with each field to fix", async () => {
   const r = room();
   r.leadTurn(["I split the work in two."]);
