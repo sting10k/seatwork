@@ -66,3 +66,36 @@ test("in a room home whose path holds a blank, a command that names the home in 
     hook.shell = shipped;
   }
 });
+
+test("in a room home whose path holds a blank, a command handed to another shell or program that names the home is refused, in a POSIX shell's words and in PowerShell's, its -Path:value and comma lists too", async () => {
+  const supervisor = await seat("supervisor-blank-nested", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-blank-nested", "agy-lead", supervisor.agent.id, "[Lead] nested");
+  const decision = async (command: string) =>
+    (JSON.parse(await lead.hook("run_command", { CommandLine: command }, PROJECT, "agy")) as { decision: string })
+      .decision;
+  const hook = ACP_AGENTS.agy.hook as { shell?: Record<string, string> };
+  const shipped = hook.shell;
+  try {
+    hook.shell = { ...shipped, [process.platform]: "sh" };
+    for (const command of [
+      `sh -c 'echo x > "${hooks}"'`,
+      `bash -lc "rm '${hooks}'"`,
+      `python3 -c "open('${hooks}','w').write('{}')"`,
+      `node -e "require('fs').writeFileSync('${hooks}','{}')"`,
+      `env sh -c "cat '${hooks}'"`,
+    ])
+      assert.equal(await decision(command), "deny", command);
+    assert.equal(await decision(`bash -lc "ls '${join(PROJECT, "a b")}'"`), "allow");
+    hook.shell = { ...shipped, [process.platform]: "powershell" };
+    for (const command of [
+      `powershell -Command "Remove-Item '${hooks}'"`,
+      `cmd /c 'del "${hooks}"'`,
+      `Remove-Item -Path:'${hooks}'`,
+      `Remove-Item '${join(PROJECT, "a b")}','${hooks}'`,
+    ])
+      assert.equal(await decision(command), "deny", command);
+    assert.equal(await decision(`Remove-Item -Path:'${join(PROJECT, "a b")}'`), "allow");
+  } finally {
+    hook.shell = shipped;
+  }
+});

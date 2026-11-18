@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { type Dirent, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
+import { gitShell } from "../server/programs";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { pluginRoom } from "./support/plugin";
+import { loginStoreOn } from "./support/acp";
 import { keptRetries, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { type TestSeat, turnOf } from "./support/seats";
 import { agentCreate } from "./support/server";
@@ -117,7 +119,9 @@ const openedEnv = async (provider: string, id: string) =>
 /** The room's words in a create's refusal, after the seat's name. */
 const refusalOf = (error: Error) => error.message.slice(error.message.indexOf("refused: ") + "refused: ".length);
 
-test("an ACP agent's home not signed in is shown on the Seatwork screen with the command that signs it in, and a seat's create is refused in the same words; a missing program is told first", async () => {
+test("an ACP agent's home not signed in is shown on the Seatwork screen with the command that signs it in, and a seat's create is refused in the same words; a missing program is told first", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
   const check = (await screen()).find((one) => one.id === "acp-agy");
   assert.equal(check?.ok, false, "the screen shows Antigravity's home signed in");
   assert.ok(check?.detail?.includes(LOGIN()), check?.detail);
@@ -137,83 +141,109 @@ test("an ACP agent's home not signed in is shown on the Seatwork screen with the
   assert.equal((await screen()).find((one) => one.id === "acp-kite")?.ok, false);
 });
 
-test("on a system where Antigravity may keep its login in the credential store, a home with no login file reads as one the room cannot tell: the screen says so, with the command, and a seat is not refused", async () => {
-  const signInData = ACP_AGENTS.agy.signIn as { keyringOn?: string[] };
-  const before = signInData.keyringOn;
-  signInData.keyringOn = [process.platform];
-  try {
-    const check = (await screen()).find((one) => one.id === "acp-agy");
-    assert.equal(check?.ok, null);
-    assert.match(check?.detail ?? "", /cannot tell/);
-    assert.ok(check?.detail?.includes(LOGIN()), check?.detail);
-    await created("agy-lead", "keyring-agy");
-  } finally {
-    signInData.keyringOn = before;
-  }
+test("on a system where Antigravity may keep its login in the credential store, a home with no login file reads as one the room cannot tell: the screen says so, with the command, and a seat is not refused", async (t) => {
+  loginStoreOn(t, [process.platform]);
+  const check = (await screen()).find((one) => one.id === "acp-agy");
+  assert.equal(check?.ok, null);
+  assert.match(check?.detail ?? "", /cannot tell/);
+  assert.ok(check?.detail?.includes(LOGIN()), check?.detail);
+  await created("agy-lead", "keyring-agy");
 });
 
-test("a seat on Antigravity, signed in, is created with its role in its prompt and no mode to set, its seat named on its process, and the room's two hooks laid once in the folder handed to its sessions; each line answers for the room, or lets the agent go on when the room gives no answer", async () => {
-  signInAgy();
-  signInKite();
-  assert.equal((await screen()).find((one) => one.id === "acp-agy")?.ok, true);
-  const lead = await created("agy-lead", "agy-lead-made");
-  assert.equal(lead.config.modeId, undefined);
-  assert.match(lead.config.systemPrompt, /## This runtime: an ACP agent/);
-  // the home its seats share holds no role's skills: each is listed at the room's own copy
-  const skills = join(ROOM_HOME, "room", "skills", "lead");
-  for (const name of readdirSync(skills))
-    assert.ok(lead.config.systemPrompt.includes(`(file: ${join(skills, name, "SKILL.md")})`), `${name} is not listed`);
-  const env = await openedEnv("agy-lead", "agy-lead-made");
-  assert.equal(env.SEATWORK_GATE_SEAT, "agy-lead-made");
-  await created("agy-peer", "agy-peer-made");
-  await openedEnv("agy-peer", "agy-peer-made");
+const WINDOWS = process.platform === "win32";
+const SH = WINDOWS ? gitShell() : null;
+/** Why this machine cannot run the hook line by the shell its agent runs it in: on Windows the room lays none without Git's sh.exe, elsewhere it runs in /bin/sh; null where it can. */
+const noLineShell = WINDOWS
+  ? SH
+    ? null
+    : "Git for Windows' sh.exe is not on PATH: the room lays no hook line on Windows without it"
+  : existsSync("/bin/sh")
+    ? null
+    : "/bin/sh is absent";
 
-  const laid = JSON.parse(readFileSync(hooksFile(), "utf8"));
-  const guard = laid["room-guard"]?.PreToolUse?.[0]?.hooks?.[0]?.command as string;
-  const note = laid["room-guard"]?.PreInvocation?.[0]?.command as string;
-  assert.deepEqual(laid, {
-    "room-guard": {
-      PreToolUse: [{ matcher: "", hooks: [{ type: "command", command: guard, timeout: 10 }] }],
-      PreInvocation: [{ type: "command", command: note, timeout: 10 }],
-    },
-  });
-  assert.match(guard, / room-guard agy '\{"decision":"allow"\}'$/);
-  assert.match(note, / room-guard agy '\{\}'$/);
+test(
+  "a seat on Antigravity, signed in, is created with its role in its prompt and no mode to set, its seat named on its process, and the room's two hooks laid once in the folder handed to its sessions; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
+  { skip: noLineShell ?? false },
+  async () => {
+    signInAgy();
+    signInKite();
+    assert.equal((await screen()).find((one) => one.id === "acp-agy")?.ok, true);
+    const lead = await created("agy-lead", "agy-lead-made");
+    assert.equal(lead.config.modeId, undefined);
+    assert.match(lead.config.systemPrompt, /## This runtime: an ACP agent/);
+    // the home its seats share holds no role's skills: each is listed at the room's own copy
+    const skills = join(ROOM_HOME, "room", "skills", "lead");
+    for (const name of readdirSync(skills))
+      assert.ok(
+        lead.config.systemPrompt.includes(`(file: ${join(skills, name, "SKILL.md")})`),
+        `${name} is not listed`,
+      );
+    const env = await openedEnv("agy-lead", "agy-lead-made");
+    assert.equal(env.SEATWORK_GATE_SEAT, "agy-lead-made");
+    await created("agy-peer", "agy-peer-made");
+    await openedEnv("agy-peer", "agy-peer-made");
 
-  // the lines as Antigravity runs them, through a shell, with the payload on stdin
-  const run = (line: string, body: object, gate: Record<string, string>) =>
-    new Promise<string>((resolve, reject) => {
-      const child = spawn("/bin/sh", ["-c", line], { env: { PATH: process.env.PATH, ...gate } });
-      let out = "";
-      child.stdout.on("data", (chunk) => (out += chunk));
-      child.on("error", reject);
-      child.on("close", () => resolve(out));
-      // a line that answers without reading its payload closes its input first
-      child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify(body));
+    const laid = JSON.parse(readFileSync(hooksFile(), "utf8"));
+    const guard = laid["room-guard"]?.PreToolUse?.[0]?.hooks?.[0]?.command as string;
+    const note = laid["room-guard"]?.PreInvocation?.[0]?.command as string;
+    assert.deepEqual(laid, {
+      "room-guard": {
+        PreToolUse: [{ matcher: "", hooks: [{ type: "command", command: guard, timeout: 10 }] }],
+        PreInvocation: [{ type: "command", command: note, timeout: 10 }],
+      },
     });
-  const asking = { hookEventName: "PreToolUse", toolCall: { name: "request_user_input", args: {} }, cwd: PROJECT };
-  assert.equal(JSON.parse(await run(guard, asking, env)).decision, "deny");
-  assert.equal(
-    await run(guard, { ...asking, toolCall: { name: "run_command", args: {} } }, env),
-    '{"decision":"allow"}',
-  );
-  assert.equal(await run(guard, asking, {}), '{"decision":"allow"}', "the room gone, the agent was not let go on");
-  assert.equal(await run(note, { hookEventName: "PreInvocation", invocationNum: 0 }, env), "{}");
-  assert.equal(await run(note, { hookEventName: "PreInvocation", invocationNum: 0 }, {}), "{}");
+    if (WINDOWS) {
+      const script = join(home("agy"), "room", "room-guard.sh").replaceAll("\\", "/");
+      const sh = SH!.replaceAll("\\", "/");
+      assert.equal(guard, `"${sh}" "${script}" agy "{\\"decision\\":\\"allow\\"}"`);
+      assert.equal(note, `"${sh}" "${script}" agy "{}"`);
+    } else {
+      assert.match(guard, / room-guard agy '\{"decision":"allow"\}'$/);
+      assert.match(note, / room-guard agy '\{\}'$/);
+    }
 
-  const kite = await created("kite-lead", "kite-lead-made");
-  assert.equal((await openedEnv("kite-lead", "kite-lead-made")).KITE_HOME, home("kite"));
-  assert.equal(kite.config.modeId, "kite-auto");
-  const laidInKite = (readdirSync(home("kite"), { recursive: true, withFileTypes: true }) as Dirent[])
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => relative(home("kite"), join(entry.parentPath, entry.name)));
-  assert.deepEqual(
-    laidInKite.sort(),
-    [join("auth", "kite.json"), join("auth", "kite.key")],
-    "the room laid a file for an agent that runs no hook",
-  );
-});
+    // the lines as Antigravity runs them, through its platform's shell (cmd.exe on Windows, sh elsewhere), with the payload on stdin
+    const shell = (line: string, env: NodeJS.ProcessEnv) =>
+      WINDOWS
+        ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${line}"`], {
+            env: { ...env, SystemRoot: process.env.SystemRoot },
+            windowsVerbatimArguments: true,
+          })
+        : spawn("/bin/sh", ["-c", line], { env });
+    const run = (line: string, body: object, gate: Record<string, string>) =>
+      new Promise<string>((resolve, reject) => {
+        const child = shell(line, { PATH: process.env.PATH, ...gate });
+        let out = "";
+        child.stdout.on("data", (chunk) => (out += chunk));
+        child.on("error", reject);
+        child.on("close", () => resolve(out));
+        // a line that answers without reading its payload closes its input first
+        child.stdin.on("error", () => {});
+        child.stdin.end(JSON.stringify(body));
+      });
+    const asking = { hookEventName: "PreToolUse", toolCall: { name: "request_user_input", args: {} }, cwd: PROJECT };
+    assert.equal(JSON.parse(await run(guard, asking, env)).decision, "deny");
+    assert.equal(
+      await run(guard, { ...asking, toolCall: { name: "run_command", args: {} } }, env),
+      '{"decision":"allow"}',
+    );
+    assert.equal(await run(guard, asking, {}), '{"decision":"allow"}', "the room gone, the agent was not let go on");
+    assert.equal(await run(note, { hookEventName: "PreInvocation", invocationNum: 0 }, env), "{}");
+    assert.equal(await run(note, { hookEventName: "PreInvocation", invocationNum: 0 }, {}), "{}");
+
+    const kite = await created("kite-lead", "kite-lead-made");
+    assert.equal((await openedEnv("kite-lead", "kite-lead-made")).KITE_HOME, home("kite"));
+    assert.equal(kite.config.modeId, "kite-auto");
+    const laidInKite = (readdirSync(home("kite"), { recursive: true, withFileTypes: true }) as Dirent[])
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(home("kite"), join(entry.parentPath, entry.name)));
+    assert.deepEqual(
+      laidInKite.sort(),
+      [join("auth", "kite.json"), join("auth", "kite.key")],
+      "the room laid a file for an agent that runs no hook",
+    );
+  },
+);
 
 test("the room's guard on Antigravity answers outright: a question tool refused with a reason, any other call allowed, a call that names the home its seats share refused, the session's own folder there left to it; no answer carries a mail for now", async () => {
   signInAgy();
@@ -281,6 +311,59 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
   ] as const)
     assert.equal((await answer(tool, args)).decision, "allow", `${tool} ${JSON.stringify(args)}`);
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
+});
+
+test("the room's guard on Antigravity refuses a command handed to another shell or program that names the home, at any nesting, in a POSIX shell's words and in PowerShell's, its -Path:value and comma lists too; a path elsewhere passes", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-nested", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-nested", "agy-lead", supervisor.agent.id, "[Lead] nested");
+  const hooks = hooksFile();
+  const decision = async (command: string) =>
+    (JSON.parse(await lead.hook("run_command", { CommandLine: command }, PROJECT, "agy")) as { decision: string })
+      .decision;
+  // a command handed to sh, quoted as sh quotes it, so many times over
+  const nest = (command: string, times: number): string =>
+    times ? nest(`sh -c '${command.replaceAll("'", "'\\''")}'`, times - 1) : command;
+  const hook = ACP_AGENTS.agy.hook as { shell?: Record<string, string> };
+  const shipped = hook.shell;
+  try {
+    hook.shell = { ...shipped, [process.platform]: "sh" };
+    for (const command of [
+      `sh -c 'echo x > ${hooks}'`,
+      `bash -lc "rm ${hooks}"`,
+      `python3 -c "open('${hooks}','w').write('{}')"`,
+      `node -e "require('fs').writeFileSync('${hooks}','{}')"`,
+      `env sh -c "cat ${hooks}"`,
+      // PowerShell's own words handed on from a POSIX shell
+      `pwsh -Command "Remove-Item -Path:${hooks}"`,
+      // nested three deep and six deep
+      `bash -c "sh -c 'env sh -c \\"rm ${hooks}\\"'"`,
+      nest(`rm ${hooks}`, 6),
+      // a text that names the home: read again as a command would be, so refused too
+      `echo "The home is ${home("agy")}"`,
+    ])
+      assert.equal(await decision(command), "deny", command);
+    // a command whose reading branches at every level: read again up to its budget, the rest split plainly, and
+    // answered well inside the ten seconds the agent waits for its hook, as the room's process waits on it meanwhile
+    const branching = `${'echo "$('.repeat(2000)}rm ${hooks}`;
+    const started = Date.now();
+    assert.equal(await decision(branching), "deny");
+    assert.ok(Date.now() - started < 2000, `answered in ${Date.now() - started} ms`);
+    for (const command of [`bash -lc "rm ${join(PROJECT, "a.txt")}"`, `python3 -c "print('done')"`, `echo "it's done"`])
+      assert.equal(await decision(command), "allow", command);
+    hook.shell = { ...shipped, [process.platform]: "powershell" };
+    for (const command of [
+      `powershell -Command "Remove-Item '${hooks}'"`,
+      `cmd /c "del ${hooks}"`,
+      `Remove-Item -Path:${hooks}`,
+      `Remove-Item -LiteralPath:'${hooks}'`,
+      `Remove-Item ${join(PROJECT, "a.txt")},${hooks}`,
+    ])
+      assert.equal(await decision(command), "deny", command);
+    assert.equal(await decision(`Remove-Item -Path:${join(PROJECT, "a.txt")},${join(PROJECT, "b.txt")}`), "allow");
+  } finally {
+    hook.shell = shipped;
+  }
 });
 
 test("a Lead on Antigravity in its turn reads a mail for now before its next model call, once, its sender told so, and neither a room tool's answer nor its turn's end brings it again; a room tool called first takes it instead; with neither, the turn's end brings it", async () => {

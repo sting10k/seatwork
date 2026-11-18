@@ -1,4 +1,5 @@
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
+import { loginStoreOn } from "./support/acp";
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import {
@@ -383,7 +384,9 @@ test("the room's policy, its rights opened or made read-only by hand, is its own
   }
 });
 
-test("a Lead chosen on an ACP agent whose program is not named, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async () => {
+test("a Lead chosen on an ACP agent whose program is not named, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
   await init(same);
   const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
@@ -437,7 +440,9 @@ test("a Lead chosen on an ACP agent whose program is not named, or whose home is
   }
 });
 
-test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: once this machine's policy names its program the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async () => {
+test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: once this machine's policy names its program the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
   await init(same);
   const way = (signIn: string) =>
@@ -591,7 +596,8 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "the room's link was left");
 
     // a system that refuses the link, as Windows does a user without the right: no link and no copy in its place,
-    // and the screen says no link is there
+    // the Lead keeps the seat it ran on, and Antigravity is no longer offered as ready: the screen says the system
+    // refused the link, with Apply offered to try it again
     way("link");
     const refused = mock.method(fs, "symlinkSync", () => {
       throw Object.assign(new Error("EPERM: operation not permitted, symlink"), { code: "EPERM" });
@@ -602,10 +608,23 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
       refused.mock.restore();
     }
     assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "the room made a copy for a refused link");
+    assert.equal(lead(), "pi-lead/m", "the Lead was given a seat on a home with no sign-in");
     const unmade = await check();
     assert.equal(unmade?.ok, false);
-    assert.ok(unmade?.detail.includes(`no link is at ${loginLink}: press Apply`), unmade?.detail);
-    assert.ok(unmade?.detail.includes("this system refused to make one"), unmade?.detail);
+    assert.equal(unmade?.applies, true, "Apply is not offered to try the link again");
+    assert.ok(unmade?.detail.includes(`refused to make it at ${loginLink} (EPERM)`), unmade?.detail);
+    const offered = (await state()).harnesses.find((h) => h.id === "agy");
+    assert.equal(offered?.available, false, "Antigravity is offered as ready where its link was refused");
+    assert.ok(offered?.why.includes(`refused to make it at ${loginLink}`), offered?.why);
+    // the right given: the next Apply makes the link, and Antigravity is ready again
+    await init(same);
+    assert.ok(lstatSync(loginLink).isSymbolicLink());
+    rmSync(loginLink);
+    assert.equal(
+      (await state()).harnesses.find((h) => h.id === "agy")?.available,
+      true,
+      "a refusal the room's own link has since answered still holds Antigravity back",
+    );
 
     // a login of the home's own stands under a link policy, and the screen says it is the one in force
     writeFileSync(loginLink, "the home's own login");
