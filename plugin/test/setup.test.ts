@@ -872,7 +872,10 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   const patches: unknown[] = [];
   const paseo = {
     config: {
-      get: async () => ({ config: { providers: { claude: { enabled: true } }, agentProfiles: [] } }),
+      // a seat of a role the room retired, on an ACP agent, which setup takes out of Paseo
+      get: async () => ({
+        config: { providers: { claude: { enabled: true }, "agy-lens": { extends: "acp" } }, agentProfiles: [] },
+      }),
       patch: async (patch: unknown) => void patches.push(patch),
     },
   };
@@ -888,6 +891,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   const home = join(ROOM_HOME, "acp", "agy");
 
   const unsigned = await apply();
+  assert.ok(patches.some((patch) => (patch as { removeProviders?: string[] }).removeProviders?.includes("agy-lens")));
   assert.equal(writtenLast()["agy-lead"], undefined, "a provider was laid on a home with no sign-in");
   assert.ok(
     unsigned.warnings.some(

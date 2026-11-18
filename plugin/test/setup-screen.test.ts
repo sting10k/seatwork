@@ -4,15 +4,20 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { until } from "./support/until";
@@ -25,12 +30,34 @@ import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
 
+/** The user's own login, as Antigravity keeps it in the user's home, which a room's link may point at and nothing of the room may reach through: its bytes, time and inode as the test laid it. */
+const ownLogin = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+const loginLink = join(ROOM_HOME, "acp", "agy", "antigravity-cli", "antigravity-oauth-token");
+const ownLoginNow = () => {
+  const found = statSync(ownLogin);
+  return [readFileSync(ownLogin, "utf8"), found.mtimeMs, found.ino];
+};
+let ownLoginWas: unknown[] = [];
+/** Whether this system lets the test make a symbolic link, as Windows does only for a user with that right. */
+let linkable = true;
+
 const { call, names, restart, stop, client, subscribe } = pluginRoom(null, {
   before: () => {
+    mkdirSync(dirname(ownLogin), { recursive: true });
+    writeFileSync(ownLogin, "the user's own login");
+    utimesSync(ownLogin, new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
+    ownLoginWas = ownLoginNow();
+    // a room set aside long ago whose home a link of the room's signed in
+    const aside = join(`${ROOM_HOME}.removed-20260101-000000`, "acp", "agy", "antigravity-cli");
+    mkdirSync(aside, { recursive: true });
+    try {
+      symlinkSync(ownLogin, join(aside, "antigravity-oauth-token"), "file");
+    } catch {
+      linkable = false;
+    }
     // this machine keeps the room's mail server off the port the policy names
     writeFileSync(join(ROOM_HOME, "setup.json"), JSON.stringify({ mailPort: 0 }));
     // a folder Remove set aside long ago: the plugin deletes it as it starts, room or no room
-    mkdirSync(`${ROOM_HOME}.removed-20260101-000000`);
   },
 });
 
@@ -256,6 +283,7 @@ function olderOwnTools(): { enabled: boolean; disabledTools: string[] } {
 
 test("a daemon that only downloaded the plugin: nothing is created, a room seat is refused, the app is told there is no room", async () => {
   assert.equal(existsSync(`${ROOM_HOME}.removed-20260101-000000`), false);
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "deleting a room set aside reached through its link");
   assert.deepEqual(readdirSync(ROOM_HOME), ["setup.json"]);
   await assert.rejects(createPeer(), /no room is set up on this daemon.*the Seatwork screen/);
   const own = agentCreate({ provider: "claude", cwd: PROJECT });
@@ -349,6 +377,106 @@ test("the room's policy, its rights opened or made read-only by hand, is its own
   } finally {
     chmodSync(file, 0o600);
   }
+});
+
+test("a Lead chosen on an ACP agent whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async () => {
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  await init(same);
+  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  await init(agy);
+  const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
+  assert.equal(lead(), "pi-lead/m", "the Lead lost the seat it ran on");
+  assert.ok(!("agy-lead" in daemon.config.providers), "a provider was laid on a home with no sign-in");
+  const home = join(ROOM_HOME, "acp", "agy");
+  const check = (await state()).checks.find((one) => one.id === "acp-agy");
+  assert.equal(check?.ok, false);
+  assert.ok(check?.detail.includes(`/opt/agy/agy acp --gemini_dir ${home} --login`), check?.detail);
+  const create = call(
+    "agent.create.before",
+    agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }),
+    context,
+  );
+  await assert.rejects(Promise.resolve(create), (error: Error) => {
+    const words = error.message.slice(error.message.indexOf("refused: ") + "refused: ".length);
+    assert.ok(check?.detail.includes(words), `${check?.detail}\n${error.message}`);
+    return true;
+  });
+
+  const token = join(home, "antigravity-cli", "antigravity-oauth-token");
+  mkdirSync(dirname(token), { recursive: true });
+  writeFileSync(token, "{}");
+  try {
+    await init(agy);
+    assert.equal(lead(), "agy-lead/agy-model");
+    assert.ok("agy-lead" in daemon.config.providers);
+  } finally {
+    rmSync(token);
+    await init(same);
+  }
+});
+
+test("a home the policy has the room sign in by a link: Apply links it to the user's own login where that is there, and the screen says the room and the user share one login file; with no login of the user's, the screen and a create say to sign in with the program itself; a dangling link is no sign-in; a login of the home's own is left in force; back to its own sign-in, Apply takes the link away; the user's login is never touched", async (t) => {
+  if (!linkable) return t.skip("this system lets the test make no symbolic link");
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
+  const check = async () => (await state()).checks.find((one) => one.id === "acp-agy");
+  const way = (signIn: string) =>
+    editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn }));
+  const hidden = `${ownLogin}.hidden`;
+  way("link");
+  try {
+    // no login of the user's: no link is made, and both the screen and a create say what to do
+    renameSync(ownLogin, hidden);
+    await init(agy);
+    assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "a link was made to no file");
+    const missing = await check();
+    assert.equal(missing?.ok, false);
+    assert.ok(missing?.detail.includes(`${ownLogin} is not there: sign in with Antigravity itself`), missing?.detail);
+    const create = call(
+      "agent.create.before",
+      agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] t" }),
+      context,
+    );
+    await assert.rejects(Promise.resolve(create), (error: Error) => {
+      assert.ok(missing?.detail.includes(error.message.slice(error.message.indexOf("refused: ") + 9)), error.message);
+      return true;
+    });
+    renameSync(hidden, ownLogin);
+
+    // the user's login there: Apply links the home to it, and the Lead gets its seat
+    await init(agy);
+    assert.ok(lstatSync(loginLink).isSymbolicLink());
+    assert.equal(readlinkSync(loginLink), ownLogin);
+    const linked = await check();
+    assert.equal(linked?.ok, true);
+    assert.match(linked?.detail ?? "", /share one login file, and Antigravity writes it each time it renews the login/);
+    assert.equal(lead(), "agy-lead/agy-model");
+
+    // a link whose file is gone is no sign-in
+    renameSync(ownLogin, hidden);
+    assert.equal((await check())?.ok, false);
+    renameSync(hidden, ownLogin);
+
+    // the home's own sign-in again: Apply takes the room's link away and leaves the user's login
+    way("own");
+    await init(same);
+    assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "the room's link was left");
+
+    // a login of the home's own stands under a link policy, and the screen says it is the one in force
+    writeFileSync(loginLink, "the home's own login");
+    way("link");
+    await init(agy);
+    assert.ok(lstatSync(loginLink).isFile(), "the room put a link over the home's own login");
+    assert.equal(readFileSync(loginLink, "utf8"), "the home's own login");
+    assert.match((await check())?.detail ?? "", /holds a login of its own .* which is in force/);
+  } finally {
+    rmSync(loginLink, { force: true });
+    way("own");
+    await init(same);
+  }
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "the room touched the user's own login");
 });
 
 test("a seat Paseo holds without its home, as one added before the room laid homes first, gets its home when the plugin starts again, and Paseo reads it again", async () => {
@@ -839,6 +967,11 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   // a seat the app created a moment before: the room still notes where it starts as the room stops
   const late = { id: "late-1", provider: "claude-peer", cwd: PROJECT, title: "[Peer] late", parentAgentId: null };
   const creating = call("agent.create.after", { agent: late }, context);
+  // the room's home signed in by a link to the user's own login
+  if (linkable) {
+    mkdirSync(dirname(loginLink), { recursive: true });
+    symlinkSync(ownLogin, loginLink, "file");
+  }
   const { removed, movedTo, notes } = (await call("rpc setup.remove", {}, context)) as {
     removed: string[];
     movedTo: string;
@@ -879,6 +1012,9 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   );
   assert.deepEqual(daemon.workspaces, [], "the HQ workspace is still listed in Paseo");
 
+  // the link left with the room home, a link still, and the user's own login is as it was
+  if (linkable) assert.ok(lstatSync(join(movedTo, relative(ROOM_HOME, loginLink))).isSymbolicLink());
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "Remove reached through the room's link");
   // every project's home leaves with the room home
   assert.equal(readFileSync(join(movedTo, "projects", "shop", "law.md"), "utf8"), "law.md");
   assert.deepEqual(readdirSync(PROJECT, { recursive: true }), before, "the room changed the project's repository");
@@ -1128,4 +1264,5 @@ test("removing the plugin takes the room out of Paseo by itself, and puts its ho
     [],
   );
   assert.deepEqual([existsSync(join(PASEO_HOME, backup)), readdirSync(trash).includes(backup)], [false, true]);
+  assert.deepEqual(ownLoginNow(), ownLoginWas, "the Trash took the user's own login through the room's link");
 });

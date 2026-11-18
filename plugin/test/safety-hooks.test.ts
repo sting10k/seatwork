@@ -436,7 +436,7 @@ test("Codex's question tool is refused, as nobody sees a question asked there: a
   const plain = JSON.parse(answerHook("codex", { tool_name: "request_user_input", tool_input: {} }, true).text);
   assert.match(plain.hookSpecificOutput.permissionDecisionReason, /final message/);
   assert.doesNotMatch(plain.hookSpecificOutput.permissionDecisionReason, /seatwork_|seat|room|brief/i);
-  const shell = answerHook("codex", { tool_name: "Bash", tool_input: { command: "ls" } }, true, "a note");
+  const shell = answerHook("codex", { tool_name: "Bash", tool_input: { command: "ls" } }, true, () => "a note");
   assert.deepEqual(JSON.parse(shell.text).hookSpecificOutput, {
     hookEventName: "PreToolUse",
     additionalContext: "a note",
