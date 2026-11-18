@@ -47,8 +47,8 @@ const scribe = (): TestSeat | null =>
 const successor = (): TestSeat | null =>
   starts?.slice(from).find((one) => one.workspaceId === null && one.seat)?.seat ?? null;
 
-/** The narrator's answer to the Lead's turn that ended last, its course `now` after `dropped`: the narrator the room starts for it, or the one standing, given it next. */
-async function narrated(now: string, dropped: string | null): Promise<void> {
+/** The narrator's answer to the Lead's turn that ended last, its course `now`: the narrator the room starts for it, or the one standing, given it next. */
+async function narrated(now: string): Promise<void> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
   await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
@@ -56,7 +56,7 @@ async function narrated(now: string, dropped: string | null): Promise<void> {
   assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
     lines: [],
-    courses: [{ episode: 1, same: false, now, dropped, reason_quote: null, asked: null }],
+    courses: [{ episode: 1, now, reason_quote: null }],
   });
   await turnEnds(narrator, "Narrated.");
 }
@@ -66,7 +66,7 @@ async function narratedSame(): Promise<void> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
   await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
-  await scribe()!.call("seatwork_narrate", { lines: [], courses: [{ episode: 1, same: true }] });
+  await scribe()!.call("seatwork_narrate", { lines: [], courses: [] });
   await turnEnds(scribe()!, "Narrated.");
 }
 
@@ -129,11 +129,11 @@ test("a Lead's first course, set in the turn its brief opened, and its change of
 
   mock.timers.tick(1000);
   await progressTurn(lead, "f1", "Plan: stream the parser.");
-  await narrated("a streaming parser", null);
+  await narrated("a streaming parser");
   assert.equal(await wokenIn5(supervisor), false, "a plan that only follows the brief woke the Supervisor");
 
   await progressTurn(lead, "f2", "We drop streaming and parse in two passes.");
-  await narrated("the parser in two passes", "a streaming parser");
+  await narrated("the parser in two passes");
   assert.equal(await wokenIn5(supervisor), false, "the narrator's reading of a course change woke the Supervisor");
 });
 
@@ -159,7 +159,7 @@ test("a course a Lead sets after its DONE wakes its Supervisor only when no mail
   await given.supervisor.mail({ to: given.lead.agent.id, body: "Add a CSV export of the orders." });
   await startTurn(given.lead, "g1");
   await endsAsProgress(given.lead, "I build the CSV export on the streaming writer.");
-  await narrated("the CSV export on the streaming writer", null);
+  await narrated("the CSV export on the streaming writer");
   assert.equal(await wokenIn5(given.supervisor), false, "the Supervisor was woken by the work it gave");
 
   const own = await doneOn("own-work", "the parser in two passes");
@@ -167,7 +167,7 @@ test("a course a Lead sets after its DONE wakes its Supervisor only when no mail
   await turnEnds(peer, "The CSV writer is slow on large rows; a streaming one would fix it.");
   await startTurn(own.lead, "o1");
   await endsAsProgress(own.lead, "I build a streaming CSV writer.");
-  await narrated("a streaming CSV writer", null);
+  await narrated("a streaming CSV writer");
   assert.ok(await wokenIn5(own.supervisor), "the Supervisor was told nothing of work no one above asked for");
 });
 
@@ -175,7 +175,7 @@ test("a turn of another of the room's texts the standing narrator ends while the
   const { lead } = await leadOn("resumed", "the parser in two passes");
   mock.timers.tick(1000);
   await progressTurn(lead, "r1", "We stream the parser instead.");
-  await narrated("a streaming parser", "two passes");
+  await narrated("a streaming parser");
   const narrator = scribe()!;
   const seen = narrator.inbox.length;
   mock.timers.tick(1000);
@@ -186,7 +186,7 @@ test("a turn of another of the room's texts the standing narrator ends while the
     deliveredRow(deliveryId("4711"), "RESUME: your last turn was cut off when its session closed"),
     { type: "assistant_message", text: "Resumed." },
   ]);
-  await narrator.call("seatwork_narrate", { lines: [], courses: [{ episode: 1, same: true }] });
+  await narrator.call("seatwork_narrate", { lines: [], courses: [] });
   await turnEnds(narrator, "Narrated.");
   assert.equal(scribe(), narrator, "the narrator was let go");
 });
@@ -223,7 +223,7 @@ test("a report the room delivered into its Supervisor's turn, opened by other ma
   mock.timers.tick(1000);
   await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
   assert.match(await opensItsTurn(supervisor), /We drop the two passes/, "the report rode into the Supervisor's turn");
-  await narrated("a streaming parser", null);
+  await narrated("a streaming parser");
   assert.equal(await wokenIn5(supervisor), false, "the Supervisor was woken for a report it had been given");
 });
 
@@ -232,7 +232,7 @@ test("a report delivered into its Supervisor's turn after the narration was kept
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   await progressTurn(lead, "t1", "We stream the parser now.");
-  await narrated("a streaming parser", null);
+  await narrated("a streaming parser");
   assert.match(
     await opensItsTurn(supervisor),
     /We stream the parser now/,
@@ -246,7 +246,7 @@ test("a report delivered to its Supervisor after a restart of the room tells it 
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
-  await narrated("a streaming parser", null);
+  await narrated("a streaming parser");
   const seen = supervisor.inbox.length;
   await wakesItselfSoon(supervisor);
   await restart();
@@ -274,7 +274,7 @@ test("a report re-addressed to the Supervisor that took its rotated predecessor'
   await startTurn(old, "h1");
   mock.timers.tick(1000);
   await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
-  await narrated("a streaming parser", null);
+  await narrated("a streaming parser");
   await endTurn(
     old,
     [{ type: "assistant_message", text: "HANDOFF\nCURRENT TASK: watch the parser\nPROGRESS: none\nBLOCKERS: none" }],
@@ -300,7 +300,7 @@ test("a report its Supervisor, archived since, never read goes to the Supervisor
   await caughtUp(old);
   mock.timers.tick(1000);
   await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
-  await narrated("a streaming parser", null);
+  await narrated("a streaming parser");
   const handle = agents[old.agent.id] as { current(): object };
   const now = handle.current.bind(handle);
   Object.assign(handle, { current: () => ({ ...now(), archivedAt: new Date().toISOString() }) });
@@ -345,6 +345,6 @@ test("a course a Lead sets after its DONE on work the Supervisor gave just befor
   mock.timers.tick(1000);
   await startTurn(lead, "g1");
   await endsAsProgress(lead, "I build the CSV export on the streaming writer.");
-  await narrated("the CSV export on the streaming writer", null);
+  await narrated("the CSV export on the streaming writer");
   assert.equal(await wokenIn5(next, at), false, "the successor was woken by work its predecessor gave");
 });

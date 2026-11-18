@@ -1,4 +1,4 @@
-import type { SeatState as Liveness, TurnCut, TurnOutcome } from "../host";
+import type { SeatState as Liveness, TurnCut } from "../host";
 import { readJson, writeJson } from "../persisted";
 import { ROOM_SENDER } from "../coordination/address";
 import { unaware } from "../../shared/workflow";
@@ -127,14 +127,6 @@ function byProfile(words: FailureWords, message: string, code?: string): Failure
 export function failureWords(provider: string): FailureWords | undefined {
   const agent = parseSeat(provider)?.agent;
   return agent ? acpAgent(agent)?.failures : undefined;
-}
-
-/** A turn's end as the room reads it: a completed turn of an ACP agent whose final text starts with one of its profile's failure sentences failed, that text its error, as the agent ends such a turn as any other. */
-export function failedByWords<T extends { seat: { provider: string }; outcome: TurnOutcome; text: string }>(end: T): T {
-  const words = failureWords(end.seat.provider);
-  if (end.outcome.kind !== "completed" || !words?.sentences.some((one) => end.text.trimStart().startsWith(one.text)))
-    return end;
-  return { ...end, outcome: { kind: "failed", error: end.text } };
 }
 
 /** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; for an ACP agent's seat by its profile's `words`; else told by the kind of error its harness names (Claude Code's, by the fork's S9) where it is one the room knows, else by the message's words, as with a code of upstream's own. */

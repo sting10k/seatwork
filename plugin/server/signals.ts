@@ -81,9 +81,6 @@ export const answeredWith = (word: string | undefined): string | undefined =>
 /** The signals of asks no mail answers. */
 export const NOT_BY_MAIL: readonly string[] = named((row) => row.answeredWith);
 
-/** The signals of a report that judges work another seat did. */
-export const REVIEWS: readonly string[] = named((row) => row.review);
-
 /** Whether a seat of role `role` meets a row's trait: `aware` for any seat not told nothing of the room. */
 const meets = (role: string | undefined, trait: string | undefined): boolean =>
   trait === undefined ||

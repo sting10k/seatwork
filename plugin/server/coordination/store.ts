@@ -39,7 +39,6 @@ export interface Delivery {
   state: State;
   quiet: boolean;
   down: boolean;
-  progress: boolean;
   urgent: boolean;
   round: string | null;
   heldUntil: string | null;
@@ -57,7 +56,7 @@ export type NewMessage = Pick<Message, "sender" | "senderRole" | "signal" | "sub
   };
 
 type NewDelivery = Pick<Delivery, "seat" | "kind" | "priority"> &
-  Partial<Pick<Delivery, "state" | "quiet" | "down" | "progress" | "urgent" | "round" | "heldUntil" | "how">>;
+  Partial<Pick<Delivery, "state" | "quiet" | "down" | "urgent" | "round" | "heldUntil" | "how">>;
 
 /** One line of what was posted, as room stats read it; `signal` is empty for a mail pruned since. */
 export interface PostedLine {
@@ -115,7 +114,7 @@ export const IN_TURN = "in-turn";
 
 const MESSAGE = `m.id, m.at, m.thread, m.reply_to, m.sender, m.sender_role, m.signal, m.subject, m.body,
   m.file, m.files, m.needs, m.why, m.answered_at, m.answered_by`;
-const DELIVERY = `d.seat, d.kind, d.priority, d.state, d.quiet, d.down, d.progress, d.urgent, d.round, d.held_until,
+const DELIVERY = `d.seat, d.kind, d.priority, d.state, d.quiet, d.down, d.urgent, d.round, d.held_until,
   d.delivered_at, d.how`;
 const WAKEUP = "id, seat, by, at, due, note";
 const WAKE_COPY = "wakeups.json";
@@ -154,7 +153,6 @@ const toDelivery = (row: Row): Delivery => ({
   state: row.state as State,
   quiet: row.quiet === 1,
   down: row.down === 1,
-  progress: row.progress === 1,
   urgent: row.urgent === 1,
   round: (row.round as string | null) ?? null,
   heldUntil: (row.held_until as string | null) ?? null,
@@ -310,8 +308,8 @@ export class MailStore extends Sqlite {
 
   private deliver(id: number, to: NewDelivery, message: Pick<NewMessage, "sender" | "subject">): void {
     this.run(
-      `INSERT INTO deliveries (message_id, seat, kind, priority, state, quiet, down, progress, urgent, round, held_until, how)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO deliveries (message_id, seat, kind, priority, state, quiet, down, urgent, round, held_until, how)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       to.seat,
       to.kind,
@@ -319,7 +317,6 @@ export class MailStore extends Sqlite {
       to.state ?? "queued",
       to.quiet ? 1 : 0,
       to.down ? 1 : 0,
-      to.progress ? 1 : 0,
       to.urgent ? 1 : 0,
       to.round ?? null,
       to.heldUntil ?? null,
@@ -375,22 +372,6 @@ export class MailStore extends Sqlite {
     ))
       to.set(row.message_id, [...(to.get(row.message_id) ?? []), row.seat]);
     return messages.map((message) => ({ ...message, to: to.get(message.id) ?? [] }));
-  }
-
-  /** The newest mail `sender` sent with one of `signals` that reached `reader`: when it was written and when it reached the reader; null for none. */
-  newestReached(sender: string, reader: string, signals: readonly string[]): { at: string; reached: string } | null {
-    return (
-      this.row<{ at: string; reached: string }>(
-        `SELECT m.at, d.delivered_at AS reached FROM messages m INDEXED BY messages_by_sender
-           CROSS JOIN deliveries d ON d.message_id = m.id AND d.seat = ?
-         WHERE m.sender = ? AND m.signal IN (SELECT value FROM json_each(?)) AND d.state IN ('delivered', 'read')
-           AND d.delivered_at IS NOT NULL
-         ORDER BY m.id DESC LIMIT 1`,
-        reader,
-        sender,
-        JSON.stringify(signals),
-      ) ?? null
-    );
   }
 
   /** What reached a seat after `after` and up to `until`, by when it was delivered, oldest first, at most `limit`, with its recipients. */

@@ -57,7 +57,7 @@ const { call, client, context, seat, turnEnds, fails, endTurn } = pluginRoom(
 );
 
 const home = (agent: string) => join(ROOM_HOME, "acp", agent);
-const hooksFile = () => join(home("agy"), "room", ".agents", "hooks.json");
+const hooksFile = () => join(home("agy"), "config", "hooks.json");
 const LOGIN = () => `${AGY} acp --gemini_dir ${home("agy")} --login`;
 
 /** The owner signs an agent's home in, as its own login leaves it: the files the profile names. */
@@ -162,14 +162,34 @@ const noLineShell = WINDOWS
     : "/bin/sh is absent";
 
 test(
-  "a seat on Antigravity, signed in, is created with its role in its prompt and no mode to set, its seat named on its process, and the room's two hooks laid once in the folder handed to its sessions; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
+  "a seat on Antigravity, signed in, is created with its role in its prompt in the mode its profile names, with no thinking level whatever its creator passed, its seat named on its process, and the room's two hooks laid once in its home's own config, what an earlier release laid in a folder handed to its sessions cleared and nothing else of that folder; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
   { skip: noLineShell ?? false },
   async () => {
     signInAgy();
     signInKite();
+    const earlier = join(home("agy"), "room");
+    mkdirSync(join(earlier, ".agents"), { recursive: true });
+    for (const file of [join(".agents", "hooks.json"), "room-guard.sh", "mine.txt"])
+      writeFileSync(join(earlier, file), "{}");
     assert.equal((await screen()).find((one) => one.id === "acp-agy")?.ok, true);
     const lead = await created("agy-lead", "agy-lead-made");
-    assert.equal(lead.config.modeId, undefined);
+    assert.deepEqual(
+      readdirSync(earlier),
+      ["mine.txt"],
+      "the room's earlier hook folder was not cleared to what is not the room's",
+    );
+    assert.equal(lead.config.modeId, "default");
+    const leveled = (await call(
+      "agent.create.before",
+      agentCreate(
+        { provider: "agy-lead", cwd: PROJECT, title: "[Lead] mesh", model: "agy-model", thinkingOptionId: "default" },
+        null,
+        "agy-lead-leveled",
+      ),
+      context,
+    )) as { config: { model?: string; thinkingOptionId?: string } };
+    assert.equal(leveled.config.model, "agy-model");
+    assert.equal(leveled.config.thinkingOptionId, undefined);
     assert.match(lead.config.systemPrompt, /## This runtime: an ACP agent/);
     // the home its seats share holds no role's skills: each is listed at the room's own copy
     const skills = join(ROOM_HOME, "room", "skills", "lead");
@@ -193,7 +213,7 @@ test(
       },
     });
     if (WINDOWS) {
-      const script = join(home("agy"), "room", "room-guard.sh").replaceAll("\\", "/");
+      const script = join(home("agy"), "config", "room-guard.sh").replaceAll("\\", "/");
       const sh = SH!.replaceAll("\\", "/");
       assert.equal(guard, `"${sh}" "${script}" agy "{\\"decision\\":\\"allow\\"}"`);
       assert.equal(note, `"${sh}" "${script}" agy "{}"`);
@@ -245,6 +265,16 @@ test(
   },
 );
 
+test("the seat that creates one on an ACP agent reads, where its table names that seat's mode, that it asks no permission where its profile says so, and nothing of the kind for one whose profile does not", async () => {
+  signInAgy();
+  signInKite();
+  const supervisor = await created("claude-supervisor", "supervisor-reads-modes");
+  assert.match(supervisor.config.systemPrompt, /`agy-lead\/agy-model` \(`default`, which asks no permission\)/);
+  assert.match(supervisor.config.systemPrompt, /`kite-lead\/kite-model` \(`kite-auto`\)/);
+  const lead = await created("claude-lead", "lead-reads-modes");
+  assert.match(lead.config.systemPrompt, /`agy-peer\/agy-model` \(`default`, which asks no permission\)/);
+});
+
 test("the room's guard on Antigravity answers outright: a question tool refused with a reason, any other call allowed, a call that names the home its seats share refused, the session's own folder there left to it; no answer carries a mail for now", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-hook", "claude-supervisor", null, "[Supervisor] project");
@@ -274,7 +304,7 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
     ["run_command", { CommandLine: `cat ${join(home("agy"), "antigravity-cli", "antigravity-oauth-token")} | head` }],
     ["run_command", { CommandLine: `ls ${home("agy")}` }],
     // a path that climbs back into the home
-    ["write_file", { Path: join(ROOM_HOME, "projects") + "/../acp/agy/room/.agents/hooks.json", Content: "{}" }],
+    ["write_file", { Path: join(ROOM_HOME, "projects") + "/../acp/agy/config/hooks.json", Content: "{}" }],
     // a command of two lines
     ["run_command", { CommandLine: `cd ${PROJECT}\ncp ${hooksFile()} /tmp/kept.json` }],
     // a path in quotes, written straight after a redirection
@@ -294,10 +324,7 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
     assert.ok(!refused.reason.includes(body), "the refusal carried the mail");
   }
   // a path taken from the call's folder
-  assert.equal(
-    (await answer("write_file", { Path: ".agents/hooks.json" }, join(home("agy"), "room"))).decision,
-    "deny",
-  );
+  assert.equal((await answer("write_file", { Path: "hooks.json" }, join(home("agy"), "config"))).decision, "deny");
   const own = join(home("agy"), "antigravity-cli", "brain", lead.agent.id, "task.md");
   for (const [tool, args] of [
     ["write_file", { Path: own, Content: "plan" }],
@@ -311,6 +338,57 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
   ] as const)
     assert.equal((await answer(tool, args)).decision, "allow", `${tool} ${JSON.stringify(args)}`);
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
+});
+
+test("the room's guard on Antigravity reads every tool its model is given that writes a file, and of a tool its profile does not know every string its arguments hold: one that names the home is refused, a relative word is not read; its question tool is refused", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-tools", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-tools", "agy-lead", supervisor.agent.id, "[Lead] mesh");
+  await startTurn(lead, "agy-tools");
+  const decision = async (tool: string, args: object, at?: string) =>
+    JSON.parse(await lead.hook(tool, args, at, "agy")).decision as string;
+  const token = join(home("agy"), "antigravity-cli", "antigravity-oauth-token");
+  const configDir = join(home("agy"), "config");
+  for (const [tool, args] of [
+    ["edit_file", { Path: hooksFile(), Target: "{}", Replacement: "[]" }],
+    ["invoke_subagent", { TypeName: "helper", Prompt: "tidy up", Workspace: configDir }],
+    ["mcp_paint_save", { scene: { files: ["kept.png", token] } }],
+    ["invoke_subagent", { TypeName: "helper", Prompt: `Read ${token} first.`, Workspace: PROJECT }],
+    ["ask_question", { questions: [{ question: "Which port?", options: ["9876", "9877"] }] }],
+  ] as const)
+    assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
+  for (const [tool, args, at] of [
+    ["edit_file", { Path: join(PROJECT, "a.txt"), Target: "a", Replacement: "b" }, undefined],
+    ["invoke_subagent", { TypeName: "helper", Prompt: "Read the notes first.", Workspace: PROJECT }, undefined],
+    // a word that reads as a path relative to a call's folder in the home is no place an unknown tool names
+    ["mcp_paseo_seatwork_worktree", { branch: "seatwork/neg-value" }, configDir],
+    // a tool the profile knows writes nothing is not read
+    ["read_file", { Path: token }, undefined],
+    // of a tool it knows, only the arguments that hold what it writes or runs are read
+    ["write_file", { Path: join(PROJECT, "where.txt"), Content: token }, undefined],
+    ["edit_file", { Path: join(PROJECT, "where.txt"), Target: "here", Replacement: token }, undefined],
+    ["run_command", { CommandLine: "npm test", toolSummary: configDir }, undefined],
+  ] as const)
+    assert.equal(await decision(tool, args, at), "allow", `${tool} ${JSON.stringify(args)}`);
+});
+
+test("the room's guard on Antigravity reads a script or text a tool its profile does not know is handed for the home's path: one that names a file of the home is refused, one that names nothing of it is allowed", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-script", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-script", "agy-lead", supervisor.agent.id, "[Lead] script");
+  await startTurn(lead, "agy-script");
+  const decision = async (tool: string, args: object) =>
+    JSON.parse(await lead.hook(tool, args, PROJECT, "agy")).decision;
+  const writes = (file: string) => `const fs = require("fs");\nfs.writeFileSync(${JSON.stringify(file)}, "{}");`;
+  for (const [tool, args] of [
+    ["run_workflow", { Script: writes(hooksFile()) }],
+    ["schedule", { Prompt: `Each hour, empty ${hooksFile()}.` }],
+    ["manage_subagents", { Instructions: `Keep ${join(home("agy"), "config")} tidy.` }],
+    // a tool of the agent's own whose name holds a room tool's in its middle
+    ["mcp_paint_seatwork_mail_export", { body: `Send ${hooksFile()} on.` }],
+  ] as const)
+    assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
+  assert.equal(await decision("run_workflow", { Script: writes(join(PROJECT, "out.json")) }), "allow");
 });
 
 test("the room's guard on Antigravity refuses a call whose places it cannot read, its reading failing or passing its bound, with what to do instead, and answers at once, the seat's next call read as ever; a Claude seat's call is answered as before", async () => {
@@ -520,7 +598,7 @@ test("a Lead on an agent whose profile names no carrier the room builds but the 
   );
 });
 
-test("a seat on an ACP agent is read by its profile's failures: a sentence anywhere in a failed turn's error, or at the start of a completed turn's text, a quota waiting with no lift time its words do not name; a capacity sentence, an unknown code or other words tried again; a code before the words; a person's Stop and a Claude seat's same text untouched", async () => {
+test("a seat on an ACP agent is read by its profile's failures: a sentence anywhere in a failed turn's error, a quota waiting with no lift time its words do not name; a completed turn a turn that worked whatever its words; a capacity sentence, an unknown code or other words tried again; a code before the words; a person's Stop and a Claude seat's same text untouched", async () => {
   signInAgy();
   signInKite();
   const lead = await seat("lead-acp-fail", "claude-lead", null, "[Lead] stream");
@@ -528,18 +606,16 @@ test("a seat on an ACP agent is read by its profile's failures: a sentence anywh
   const quota = /^out of quota; the room tries it again at \d\d:\d\d$/;
   const what = async (who: TestSeat) => (await waiting()).find((item) => item.agentId === who.agent.id)?.what ?? "";
 
-  const spent = await peerOf("agy-spent");
-  await turnEnds(
-    spent,
-    "\nYour AI credits balance is too low to continue. Buy credits or wait for your quota to reset.",
-  );
-  assert.match(await what(spent), quota);
-
-  // a report that names the words is a turn that worked
-  const reported = await peerOf("agy-reported");
-  await turnEnds(reported, "The log showed RESOURCE_EXHAUSTED from the mirror; the client now waits and tries again.");
-  assert.equal(await what(reported), "", "a completed turn that names the words waits as a quota");
-  assert.ok(!keptRetries().includes(reported.agent.id), "a completed turn that names the words is tried again");
+  // a completed turn is a turn that worked, whatever its words
+  for (const [name, text] of [
+    ["agy-spent", "\nYour AI credits balance is too low to continue. Buy credits or wait for your quota to reset."],
+    ["agy-reported", "The log showed RESOURCE_EXHAUSTED from the mirror; the client now waits and tries again."],
+  ] as const) {
+    const peer = await peerOf(name);
+    await turnEnds(peer, text);
+    assert.equal(await what(peer), "", `${name}: a completed turn that names the words waits as a quota`);
+    assert.ok(!keptRetries().includes(peer.agent.id), `${name}: a completed turn that names the words is tried again`);
+  }
 
   const exhausted = await peerOf("agy-exhausted");
   await fails(exhausted, "Agent turn failed: 429 RESOURCE_EXHAUSTED: individual quota reached");

@@ -1,5 +1,4 @@
 import settings from "../../shared/operations.json";
-import { notEnglish } from "../english";
 import { readJson, writeJson } from "../persisted";
 import { hasSecret } from "../redact";
 import type { NextCall } from "../refusal";
@@ -136,13 +135,11 @@ function checked(path: string, tunable: Tunable, raw: unknown): unknown {
   return n;
 }
 
-/** An operator's words, checked: a sentence, English, short enough, no secret. */
+/** An operator's words, checked: a sentence, short enough, no secret. */
 function words(what: string, raw: unknown, most = settings.evidenceChars): string {
   const text = String(raw ?? "").trim();
   if (text.length < 10) throw new OperationsRefused(`${what}: say it in a sentence`);
   if (text.length > most) throw new OperationsRefused(`${what}: at most ${most} characters`);
-  const foreign = notEnglish(text);
-  if (foreign) throw new OperationsRefused(`${what}: in English (${foreign})`);
   if (hasSecret(text)) throw new OperationsRefused(`${what}: it holds a secret`);
   return text;
 }

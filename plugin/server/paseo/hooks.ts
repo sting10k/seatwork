@@ -74,12 +74,8 @@ export async function seatRequest(room: Room, request: CreateRequest): Promise<C
     config: {
       ...config,
       modeId: start.mode,
-      ...(start.model
-        ? {
-            model: start.model.id,
-            ...(start.model.thinking !== undefined ? { thinkingOptionId: start.model.thinking ?? undefined } : {}),
-          }
-        : {}),
+      ...(start.model ? { model: start.model } : {}),
+      ...(start.thinking !== undefined ? { thinkingOptionId: start.thinking ?? undefined } : {}),
       systemPrompt: start.systemPrompt,
       // its role's servers are given at each opening, never saved, so a change of the role's reaches it at its next
       mcpServers: Object.fromEntries(

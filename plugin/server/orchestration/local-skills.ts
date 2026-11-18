@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { notEnglish } from "../english";
 import { LOCAL_SKILLS_DIR, ROOM_DIR } from "../paths";
 import { stamp } from "../gc";
 import { ROLES } from "../../shared/workflow";
@@ -99,10 +98,6 @@ export function addSkill(input: {
   const head = /^---\n([\s\S]*?)\n---\n/.exec(files["SKILL.md"]);
   if (!head || !new RegExp(`^name:\\s*${name}\\s*$`, "m").test(head[1]) || !/^description:\s*\S/m.test(head[1]))
     throw new SkillRefused(`SKILL.md opens with front matter naming ${name} and its description`);
-  for (const path of paths) {
-    const why = notEnglish(String(files[path]));
-    if (why) throw new SkillRefused(`${path} ${why}; a skill is written in English`);
-  }
   if (!source?.license) throw new SkillRefused("source.license: the skill's license, or own for one you wrote");
   if (source.license !== "own" && (!source.repo || !source.commit))
     throw new SkillRefused("a skill taken from elsewhere names source.repo and source.commit");

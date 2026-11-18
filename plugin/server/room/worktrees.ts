@@ -57,14 +57,14 @@ function nameOf(args: Record<string, unknown>, what: string): string {
   return name;
 }
 
-/** Has the app make a git worktree of the project on the new branch seatwork/<name>, with a workspace on it, made by the caller's task, and whether it was made now; refused to a seat that opens none. A name the caller's task made whose worktree stands gets it back. */
+/** Has the app make a git worktree of the project on the new branch seatwork/<name>, with a workspace on it, made by the caller's task; refused to a seat that opens none. A name the caller's task made whose worktree stands gets it back. */
 export async function placeInWorktree(
   room: Pick<RoomContext, "host">,
   store: WorkStore,
   caller: WorktreeCaller,
   root: string,
   args: Record<string, unknown>,
-): Promise<{ placed: Placed; made: boolean }> {
+): Promise<Placed> {
   if (!caller.owner) throw new WorkError("POLICY_VIOLATION", "a worktree is for a seat you open, and you open none");
   const name = nameOf(args, "a short name for the worktree, which names its branch");
   if (!NAME.test(name))
@@ -74,10 +74,7 @@ export async function placeInWorktree(
     );
   const held = store.worktreeOf(name);
   if (held?.made_by === caller.task && held.workspace && stands(held.folder))
-    return {
-      placed: { name, worktree: held.folder, branch: held.branch, workspaceId: held.workspace, next: PLACED_NEXT },
-      made: false,
-    };
+    return { name, worktree: held.folder, branch: held.branch, workspaceId: held.workspace, next: PLACED_NEXT };
   if (held)
     throw new WorkError(
       "VALIDATION_FAILED",
@@ -88,10 +85,7 @@ export async function placeInWorktree(
   const branch = `seatwork/${name}`;
   const made = await room.host.makeWorktree(root, branch, name);
   store.placeWorktree({ folder: made.directory, name, branch, workspace: made.workspaceId, madeBy: caller.task });
-  return {
-    placed: { name, worktree: made.directory, branch, workspaceId: made.workspaceId, next: PLACED_NEXT },
-    made: true,
-  };
+  return { name, worktree: made.directory, branch, workspaceId: made.workspaceId, next: PLACED_NEXT };
 }
 
 /** The project's worktrees by name with the seat that started in each, at most `limit`. */

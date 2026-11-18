@@ -57,11 +57,16 @@ export const modeOf = (m: Pick<Models, "modes">, provider: string): string | nul
   return m.modes[prefix] ?? acpAgent(prefix)?.mode ?? null;
 };
 
-/** A provider as a creator passes it to `create_agent`, with the mode it takes. */
-const withMode = (m: Models, provider: string) => {
+/** A provider's mode as its creator reads it, with what an ACP agent's profile says of its asks; undefined for none. */
+const modeShown = (m: Pick<Models, "modes">, provider: string): string | undefined => {
   const mode = modeOf(m, provider);
-  return `\`${provider}\` (${mode ? `\`${mode}\`` : "no mode"})`;
+  if (!mode) return undefined;
+  const asks = acpAgent(provider.slice(0, provider.indexOf("-")))?.asksPermission;
+  return asks === false ? `\`${mode}\`, which asks no permission` : `\`${mode}\``;
 };
+
+/** A provider as a creator passes it to `create_agent`, with the mode it takes. */
+const withMode = (m: Models, provider: string) => `\`${provider}\` (${modeShown(m, provider) ?? "no mode"})`;
 
 /** A role's models as its Owner reads them: one row a tier, in the table's order. */
 function tierTable(m: Models, tiers: Record<string, Tier>): string {
@@ -91,9 +96,8 @@ export function promptVars(m: Models, params: RoomParams): Record<string, string
   for (const role of rolesWhere((role) => role.models === "one")) {
     const seat = m.seats[role];
     if (!seat) continue;
-    const mode = modeOf(m, seat.provider);
     vars[`${role}_provider`] = seat.provider;
-    vars[`${role}_mode`] = mode ? `\`${mode}\`` : "none (leave it out)";
+    vars[`${role}_mode`] = modeShown(m, seat.provider) ?? "none (leave it out)";
     vars[`${role}_thinking`] = seat.thinking;
     vars[`${role}_alternatives`] = (seat.alternatives ?? []).map((p) => withMode(m, p)).join(", ") || "none";
   }

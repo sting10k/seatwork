@@ -81,7 +81,6 @@ const REPORTS: Record<
     priority: Priority;
     needs: Needs;
     quiet?: true;
-    progress?: true;
     why(tries: number): string;
   }
 > = {
@@ -108,7 +107,6 @@ const REPORTS: Record<
     priority: "fyi",
     needs: "nothing",
     quiet: true,
-    progress: true,
     why: () => "progress only; it asks nothing of you",
   },
   rests: {
@@ -254,7 +252,6 @@ async function reportOf(
     needs: shape.needs,
     why: shape.why(failure && "gaveUpAfter" in failure ? failure.gaveUpAfter : 0),
     ...(shape.quiet ? { quiet: true as const } : {}),
-    ...(shape.progress ? { progress: true as const } : {}),
     ...(answered ? { replyTo: answered.id, thread: answered.thread } : {}),
   };
 }
@@ -671,7 +668,6 @@ async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<Sea
   const personWrote = end.events.some((event) => event.kind === "prompt" && event.from === "person");
   const card = room.operations.cards.turnEnded(id, personWrote, live);
   room.operations.spent(id, usage?.totalCostUsd, role, usage?.outputTokens, card);
-  room.timeline.spent(id, usage?.totalCostUsd);
   if (!usage) return null;
   const before = room.lastUsage.get(id);
   room.lastUsage.set(id, { ...usage });
@@ -703,11 +699,10 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
   return failure;
 }
 
-/** A seat nobody above reads by mail: the Owner reads its final message, the app lists a turn that failed for good, and the Owner's words in the turn answer what it asked before; what it asks of them it puts on the list itself. */
+/** A seat nobody above reads by mail: the Owner reads its final message, and the app lists a turn that failed for good; what it asks of them it puts on the list itself, and settles itself. */
 function oweOwner(room: RoomContext, turn: Gathered): void {
   const { end, failure } = turn;
   const id = end.seat.id;
-  if (end.events.some((event) => event.kind === "prompt" && event.from === "person")) room.owed.ownerWrote(id);
   if (end.outcome.kind !== "failed" || (failure && "retry" in failure)) return;
   room.owed.set({
     key: `${id}:${Date.now()}`,
@@ -814,8 +809,6 @@ async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promis
   const id = end.seat.id;
   await eng.deliver(id);
   if (!reportsTo) return null;
-  const up = out.kept ?? out.report;
-  if (up) eng.dropProgress(id, reportsTo);
   // the report the seat mailed before its turn ended goes out now, however the turn ended
   const kept = out.kept ? await eng.postReport({ ...out.kept, to: reportsTo }) : null;
   const report = out.report ? await eng.post(out.report) : null;

@@ -6,11 +6,10 @@ import { test } from "node:test";
 import { Timeline, type SeatInfo, type TimelinePolicy } from "../server/timeline/index";
 import { TimelineStore, type Line } from "../server/timeline/store";
 import type { MailItem, RecordEntry } from "../server/timeline/episodes";
-import type { FactEvent } from "../server/timeline/facts";
 import linux from "./support/replay/linux-194.json";
 import windows from "./support/replay/windows-194.json";
 
-/** Two live runs of 1.9.4 replayed through the timeline: their mail, the Lead's turns, the room's facts and the narrator's lines, in their order and at their times, and the wakes the Supervisor gets. */
+/** Two live runs of 1.9.4 replayed through the timeline: their mail, the Lead's turns and the narrator's lines, in their order and at their times, and the wakes the Supervisor gets. */
 
 shipSql();
 
@@ -43,17 +42,6 @@ interface RunTurn {
   entries: RecordEntry[];
 }
 
-/** A fact the room noted of a seat's work, as it calls the timeline. */
-interface RunNoted {
-  line: number;
-  at: string;
-  seat: string;
-  event: string;
-  text: string;
-  sources: string[];
-  knownTo: string[];
-}
-
 /** A line the narrator wrote, by the live line id: what it rests on and, for a course, what it stated and the turn it was of. */
 interface RunLine {
   line: number;
@@ -73,7 +61,6 @@ interface Run {
   pace: { at: string; seat: string; pace: string; hours: number };
   mails: RunMail[];
   turns: RunTurn[];
-  noted: RunNoted[];
   narration: RunLine[];
   live: { lines: number; wakes: number[][] };
 }
@@ -150,8 +137,8 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     running: () => false,
     record: (_root, ref) => turns.get(ref)?.entries ?? [],
     mail: {
-      closedTo: () => null,
       heir: () => null,
+      whole: () => true,
       replaced: () => [],
       reached: (_root, id) => {
         const mail = posted.get(id);
@@ -176,7 +163,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
         visible()
           .filter((mail) => mail.sender === seat && mail.id > afterId)
           .map(item),
-      asks: () => [],
       after: (_root, afterId) =>
         visible()
           .filter((mail) => mail.id > afterId)
@@ -207,17 +193,12 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     },
   });
   const unsaid = new Set(run.narration.map((line) => line.line));
-  /** The narrator's answer to a prompt: each run line whose sources it shows in one episode, the course of each episode's turn, and the asks. */
+  /** The narrator's answer to a prompt: each run line whose sources it shows in one episode, and the course of each episode's turn that sets one. */
   const answerTo = (prompt: string): string => {
     const numbers = new Map<string, { episode: number; n: number }>();
     const episodeTurns: (string | null)[] = [];
-    const shownCourses: (string | null)[] = [];
     for (const row of prompt.split("\n")) {
       if (row.startsWith("## Episode ")) episodeTurns.push(null);
-      if (row.startsWith("Current course: ")) {
-        const shown = row.slice("Current course: ".length);
-        shownCourses.push(shown.startsWith("none recorded yet") ? null : shown);
-      }
       const episode = episodeTurns.length - 1;
       const span = /from (\d\d:\d\d:\d\d) to (\d\d:\d\d:\d\d)/.exec(row);
       if (span && episodeTurns[episode] === null)
@@ -230,24 +211,20 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       numbers.set(address, { episode, n: Number(shown[1]) });
     }
     const lines = [];
-    const asks = [];
     for (const line of run.narration) {
       if (!unsaid.has(line.line) || line.kind === "course") continue;
       const at = line.sources.map((source) => numbers.get(source) ?? numbers.get(reportOf.get(source) ?? source));
       if (at.some((one) => !one) || new Set(at.map((one) => one!.episode)).size !== 1) continue;
       unsaid.delete(line.line);
-      if (line.kind === "ask") asks.push({ episode: at[0]!.episode + 1, mail: line.mail });
-      else lines.push({ text: line.text, sources: at.map((one) => one!.n), reason_quote: null });
+      if (line.kind !== "ask") lines.push({ text: line.text, sources: at.map((one) => one!.n) });
     }
-    const courses = episodeTurns.map((ref, index) => {
+    const courses = episodeTurns.flatMap((ref, index) => {
       const course = run.narration.find((line) => line.kind === "course" && ref && line.turn === ref);
-      if (!course) return { episode: index + 1, same: true };
+      if (!course) return [];
       unsaid.delete(course.line);
-      // the run's narrator changed the course whole: what it drops is all of the course shown
-      const dropped = shownCourses[index];
-      return { episode: index + 1, same: false, now: course.now, reason_quote: null, asked: null, dropped };
+      return [{ episode: index + 1, now: course.now, reason_quote: null }];
     });
-    return JSON.stringify({ lines, courses, asks, objections: [] });
+    return JSON.stringify({ lines, courses, objections: [] });
   };
   const events: { at: number; order: number; act: () => unknown }[] = [
     {
@@ -257,11 +234,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
         timeline.act(run.watcher, { do: "pace", seat: run.pace.seat, pace: run.pace.pace, hours: run.pace.hours }),
     },
     ...run.mails.map((mail) => ({ at: ms(mail.at), order: 1, act: () => posted.get(mail.id) })),
-    ...run.noted.map((fact) => ({
-      at: ms(fact.at),
-      order: 2,
-      act: () => timeline.noted(fact.seat, fact.event as FactEvent, fact.text, fact.sources, fact.knownTo),
-    })),
     ...run.turns.map((turn) => ({
       at: ms(turn.endedAt),
       order: 3,
@@ -328,7 +300,7 @@ test("the Linux run of 1.9.4 replayed: every line the room still makes is kept a
   const run = linux as Run;
   const replayed = await replay(run, "linux");
   assert.deepEqual(replayed.unsaid, [], "the narrator said every line of the run");
-  assert.deepEqual(kinds(replayed.lines), { ask: 1, course: 4, fact: 14, narrated: 42 });
+  assert.deepEqual(kinds(replayed.lines), { course: 4, fact: 5, narrated: 42 });
   assert.equal(run.live.wakes.length, 6);
   assert.deepEqual(
     replayed.wakes.map((wake) => wake.lines.map((line) => line.text)),
@@ -341,7 +313,7 @@ test("the Windows run of 1.9.4 replayed: none of its six wakes is left", async (
   const run = windows as Run;
   const replayed = await replay(run, "windows");
   assert.deepEqual(replayed.unsaid, [], "the narrator said every line of the run");
-  assert.deepEqual(kinds(replayed.lines), { fact: 13, course: 3, narrated: 31 });
+  assert.deepEqual(kinds(replayed.lines), { fact: 3, course: 3, narrated: 31 });
   assert.equal(run.live.wakes.length, 6);
   assert.deepEqual(
     replayed.wakes.map((wake) => wake.lines.map((line) => line.text)),

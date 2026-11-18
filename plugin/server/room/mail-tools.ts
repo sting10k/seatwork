@@ -340,9 +340,6 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   const kept = keptUp(room, from, draft, reportSignal(signal));
   if (kept) return kept;
   const waits = startsNoTurn(eng, from, draft, signal, where);
-  const up = reportSignal(signal) && where.to.length === 1 && eng.parentOf(from) === where.to[0];
-  // a report up takes the place of the progress the seat above has not read yet
-  if (up) eng.dropProgress(from, where.to[0]);
   const posted: NewMail = {
     ...draft,
     priority: stops ? "blocking" : waits ? "fyi" : draft.priority,

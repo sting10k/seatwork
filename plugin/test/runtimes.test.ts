@@ -376,7 +376,6 @@ test("a skill the room's seat adds reaches its role's seats and no other's, keep
   refused({ name: "test-audit" }, /the room ships a skill named test-audit/);
   refused({ files: { ...base.files, "run.sh": "rm -rf ~" } }, /run\.sh: a skill holds \.md and \.txt files/);
   refused({ files: { "SKILL.md": "Find the race." } }, /opens with front matter/);
-  refused({ files: { "SKILL.md": "---\nname: flaky-retry\ndescription: Tìm chỗ tranh chấp.\n---\n" } }, /in English/);
   refused({ source: { license: "MIT" } }, /names source\.repo and source\.commit/);
   refused({ role: "boss" }, /no role boss/);
 
@@ -462,14 +461,14 @@ test("a Codex seat's home holds its folder at the policy's trust, under the one 
   assert.equal(codexTrustKey("/home/u/Proj", "linux"), "/home/u/Proj");
 });
 
-test("the room's hook is laid once in the folder of the home an ACP agent's seats share that its sessions are handed, in the file its profile names, a line per event its server runs through a shell; with safety off a file laid before is emptied", () => {
+test("the room's hook is laid once in the home an ACP agent's seats share, in the file its profile names in the home's own config, a line per event its server runs through a shell; with safety off a file laid before is emptied", () => {
   installRoom([]);
   const policy = loadPolicy();
   const lead = parseSeat("agy-lead")!;
   const home = ensureRuntime(lead, policy)!;
   assert.equal(ensureRuntime(parseSeat("agy-peer")!, policy), home);
-  const folder = join(home, "room");
-  const file = join(folder, ".agents", "hooks.json");
+  const folder = join(home, "config");
+  const file = join(folder, "hooks.json");
   const laid = JSON.parse(readFileSync(file, "utf8"))["room-guard"];
   assert.equal(laid.PreToolUse.length, 1);
   assert.equal(laid.PreInvocation.length, 1);

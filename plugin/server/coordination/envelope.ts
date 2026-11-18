@@ -39,10 +39,12 @@ export function seatLabel(seat: { role: string; agentId: string; title: string |
   return `${seat.name ? `${seat.name}, ${who}` : who}${title ? `: ${title}` : ""}`;
 }
 
+/** A body as its block holds it: what would open or close a block is the sender's text, so its bracket is written as an entity. */
+export const blockBody = (body: string): string => body.trim().replace(/<(\/?mail)\b/gi, "&lt;$1");
+
 /** The body as a reader gets it: whole, or cut where its inbox shows the rest, which names each seat as this reader knows it. */
 function shownBody(message: Message, chars: number | undefined): string {
-  // what would open or close a block is the sender's text: its bracket is written as an entity
-  const body = message.body.trim().replace(/<(\/?mail)\b/gi, "&lt;$1");
+  const body = blockBody(message.body);
   if (chars === undefined || body.length <= chars) return body;
   return `${body.slice(0, chars).trimEnd()}\n[cut at ${chars} of ${body.length} characters; seatwork_inbox \`id: ${message.id}\` shows it whole]`;
 }

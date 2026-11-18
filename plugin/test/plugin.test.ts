@@ -1,5 +1,5 @@
 import { delivered } from "./support/mail";
-import { deferred, PROJECT, registerProject, ROOM_HOME, secondFamily, timelineLines, USER_HOME } from "./support/room";
+import { deferred, PROJECT, registerProject, ROOM_HOME, secondFamily, USER_HOME } from "./support/room";
 import { turnOf } from "./support/seats";
 import { BRIEF, prompt } from "./support/timeline";
 import assert from "node:assert/strict";
@@ -802,33 +802,32 @@ test("a Lead whose turn was cut after it mailed its DONE sends that DONE up once
   assert.equal(await supervisor.call("seatwork_inbox", { view: "owed" }), "nothing is owed");
 });
 
-test("a Lead's first report starts its Supervisor's turn; a later one while its work goes on waits, and a signal it mails takes its place", async () => {
+test("a Lead's first report starts its Supervisor's turn; later ones while its work goes on wait, and every one goes, in order, with the Supervisor's turn that next opens", async () => {
   const { supervisor, lead, peer } = await working("status");
   assert.equal(supervisor.inbox.length, 1, "the first report carries the plan: the Supervisor reads it at once");
 
-  await leadAnswers(peer, lead, "the first lens reported; waiting for the second");
-  await leadAnswers(peer, lead, "both lenses reported; the Peer repairs");
+  const steps = [
+    "the first lens reported; waiting for the second",
+    "both lenses reported; the Peer repairs",
+    "the repair is in; the Peer runs the tests",
+  ];
+  for (const step of steps) await leadAnswers(peer, lead, step);
   assert.equal(supervisor.inbox.length, 1, "a progress report started the Supervisor's turn");
 
   await reportsUp(lead, "DECISION_NEEDED", "callers may run at the same time; the brief does not say");
   assert.equal(supervisor.inbox.length, 2);
-  assert.match(supervisor.inbox[1], /subject="DECISION_NEEDED"/);
-  assert.doesNotMatch(
-    supervisor.inbox[1],
-    /lens reported|lenses reported/,
-    "a progress report older than the report beside it was delivered",
+  const opened = supervisor.inbox[1];
+  assert.match(opened, /subject="DECISION_NEEDED"/);
+  const at = steps.map((step) => opened.indexOf(step));
+  assert.ok(
+    at.every((one) => one >= 0),
+    `a progress report was not delivered: ${at}`,
   );
-});
-
-test("of a Lead's waiting progress reports the inbox hands out the newest only", async () => {
-  const { supervisor, lead, peer } = await working("inbox");
-  await leadAnswers(peer, lead, "the first lens reported");
-  await leadAnswers(peer, lead, "both lenses reported");
-
-  const held = await supervisor.held();
-  assert.match(held, /both lenses reported/);
-  assert.doesNotMatch(held, /the first lens reported/);
-  assert.equal(await supervisor.held(), "inbox empty");
+  assert.deepEqual(
+    [...at].sort((x, y) => x - y),
+    at,
+    "the progress reports came out of order",
+  );
 });
 
 test("a Lead's turn that only a mail asking nothing started goes up quiet, whatever its words, and starts no Supervisor turn", async () => {
@@ -1346,7 +1345,32 @@ test("a turn that failed for good is listed for the app until that seat works ag
   assert.deepEqual(await waiting(), [], "a seat the daemon no longer has");
 });
 
-test("a question a seat puts on its Owner's list stays through its turns the room starts, and goes when the Owner next writes to it, when the seat settles it, or with the seat", async () => {
+test("a seat refused a fourth question, or a settle of a number it has not open, is told the questions it has open, by number", async () => {
+  const supervisor = await seat("supervisor-forgets", "claude-supervisor", null, "[Supervisor] project");
+  await startTurn(supervisor, "f1");
+  const questions = ["Which region goes first?", "Keep the old API?", "Ship on Friday?"];
+  for (const question of questions) await supervisor.call("seatwork_owner", { do: "ask", question });
+  const refused = async (args: Record<string, unknown>) => {
+    const error = await supervisor.call("seatwork_owner", args).then(
+      () => assert.fail(`${JSON.stringify(args)} was taken`),
+      (thrown: Error) => thrown,
+    );
+    return JSON.stringify(JSON.parse(error.message));
+  };
+  for (const args of [
+    { do: "ask", question: "Rename the package?" },
+    { do: "settle", id: 9 },
+  ]) {
+    const told = await refused(args);
+    for (const [index, question] of questions.entries())
+      assert.ok(
+        told.includes(JSON.stringify({ id: index + 1, question })),
+        `${args.do}: the refusal does not name question ${index + 1}`,
+      );
+  }
+});
+
+test("a question a seat puts on its Owner's list stays through its turns, those its Owner writes in among them, and goes when the seat settles it, or with the seat", async () => {
   const supervisor = await seat("supervisor-asks", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-asks", "claude-lead", supervisor.agent.id, "[Lead] stream");
   const waiting = async () => {
@@ -1380,13 +1404,14 @@ test("a question a seat puts on its Owner's list stays through its turns the roo
     assert.deepEqual(await waiting(), ["Which region goes first?"], turnId);
   }
 
-  // the Owner writes: what was asked before settles, what the seat asks after their words stays
+  // the Owner writes: whatever their words answer, the seat that reads them settles
   await startTurn(supervisor, "s4");
   const scratch = await ask("May the reviewer write scratch files in /tmp?");
   await ownerWrites("s4", "Europe first.");
-  assert.deepEqual(await waiting(), ["May the reviewer write scratch files in /tmp?"]);
+  assert.deepEqual(await waiting(), ["Which region goes first?", "May the reviewer write scratch files in /tmp?"]);
 
   await startTurn(supervisor, "s5");
+  await supervisor.call("seatwork_owner", { do: "settle", id: region });
   const settled = JSON.parse(await supervisor.call("seatwork_owner", { do: "settle", id: scratch })) as {
     open: object[];
   };
@@ -2696,18 +2721,6 @@ test("a Lead has the app make a Peer's worktree where it keeps its own, and the 
   assert.ok(!existsSync(parent), "the last worktree let go takes the app's emptied folder for the project along");
   await reportsUp(lead, "DONE", "the store is accepted");
   assert.doesNotMatch(supervisor.inbox.at(-1)!, /worktrees still there/);
-  assert.deepEqual(
-    timelineLines(home)
-      .filter((line) => / worktree/.test(line.text))
-      .map((line) => line.text.replace(/^\S+ /, "")),
-    [
-      "made the worktree store on branch seatwork/store",
-      "made the worktree cache on branch seatwork/cache",
-      "let go the worktree store",
-      "let go the worktree cache",
-    ],
-    "asked again for the same worktree, nothing new is placed",
-  );
 });
 
 test("a worktree emptied by hand, its folder left behind as Windows does while a seat holds it, is no worktree: asked again it is not handed back, and letting it go reads no git there", async (t) => {

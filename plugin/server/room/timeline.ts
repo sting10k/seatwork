@@ -12,9 +12,7 @@ import { loadRegistry, projectHomeOf, projectsNamed, registeredRoots } from "../
 import { toollessRefusal } from "../orchestration/runtimes";
 import { parseSeat } from "../orchestration/seats";
 import { PROJECT_FILES } from "../paths";
-import { CLOSES_WORK } from "../signals";
 import type { RuntimePolicy } from "../policy";
-import { isAsk } from "../timeline/facts";
 import { Timeline, type SeatInfo, type TimelineMail } from "../timeline/index";
 import type { ScribeHost } from "../timeline/scribe";
 import type { MailItem } from "../timeline/episodes";
@@ -23,8 +21,6 @@ import { seatModelAt } from "./launch";
 /** The Timeline district over the room's seats, mail, record and app: the narrator is started in its project's timeline folder and prompted through the app. */
 
 const RECORD_MOST = 5000;
-const SENT_READ = 50;
-const ANSWER_CHARS = 400;
 const NARRATOR: string | undefined = rolesWhere((role) => role.narrates === true)[0];
 const REACHED = ["delivered", "read"];
 const WAITING = ["kept", "queued", "sending"];
@@ -68,33 +64,12 @@ function timelineMail(engine: MailEngine): TimelineMail {
       [],
     waiting: (seat, limit) => own(seat)?.queuedFirst(seat, limit).map(item) ?? [],
     sent: (seat, afterId, limit) => own(seat)?.sentAfter(seat, afterId, limit).map(item) ?? [],
-    asks(seat, since, limit) {
-      const store = own(seat);
-      if (!store) return [];
-      return store
-        .sent(seat, SENT_READ, since)
-        .filter((mail) => mail.needs !== "nothing" && isAsk(mail))
-        .slice(0, limit)
-        .reverse()
-        .map((mail) => {
-          const answer = mail.answeredBy ? store.get(mail.answeredBy) : null;
-          return {
-            id: mail.id,
-            at: mail.at,
-            signal: mail.signal,
-            subject: mail.subject,
-            to: store.deliveries(mail.id).map((delivery) => delivery.seat),
-            answer: answer ? { id: answer.id, text: `${answer.subject}: ${answer.body}`.slice(0, ANSWER_CHARS) } : null,
-          };
-        });
-    },
     after: (root, afterId, limit) => engine.mailAfter(root, afterId, limit).map(item),
     posted: (root, afterId, before, limit) =>
       engine
         .mailStoreOf(root)
         ?.postedUntil(afterId, before, limit)
         .map((mail) => ({ ...item(mail), answered: mail.answeredAt !== null })) ?? [],
-    closedTo: (sender, reader) => own(reader)?.newestReached(sender, reader, [...CLOSES_WORK]) ?? null,
     reached(root, id) {
       const deliveries = engine.mailStoreOf(root)?.deliveries(id) ?? [];
       const seatsIn = (states: readonly string[]) =>
@@ -122,6 +97,7 @@ function timelineMail(engine: MailEngine): TimelineMail {
         })
       ).id,
     withdraw: (seat, id, why) => engine.withdraw(seat, id, why),
+    whole: (body) => engine.showsWhole(body),
   };
 }
 

@@ -377,7 +377,7 @@
     },
     "seatwork_owner": {
       "callers": "personal",
-      "description": "Your Owner's list in the app: `ask` puts a question there, and the app chimes; it stays until your Owner next writes to you, or you `settle` it, answered another way or no longer needed. Only for what the work cannot go on without. The question is the list's one line; what your Owner needs to answer it goes in your final message.",
+      "description": "Your Owner's list in the app: `ask` puts a question there, and the app chimes; it stays until you `settle` it, once your Owner has answered it or it is no longer needed. Only for what the work cannot go on without. The question is the list's one line; what your Owner needs to answer it goes in your final message.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -545,7 +545,7 @@
     },
     "seatwork_timeline": {
       "callers": "watchers",
-      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an ask, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about open work as a TIMELINE digest once enough gather, when a Lead states its plan for new work, or before your cache goes cold, and adds them to a turn of yours that opens for another reason; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. course: each Lead's course as the narrator read it (`closed`: when the report that closed its work went up, so new work sets a new one) and its changes. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
+      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about Leads still open as a TIMELINE digest once enough gather, when a Lead states its plan for new work, or before your cache goes cold, and adds them to a turn of yours that opens for another reason; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. course: each Lead's course as the narrator read it (`closed`: when the report that closed its work went up, so new work sets a new one) and its changes. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -605,7 +605,7 @@
     },
     "seatwork_narrate": {
       "callers": "narrators",
-      "description": "Your answer to the episodes of the room's last message: the lines, each episode's course, the asks and the objections, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
+      "description": "Your answer to the episodes of the room's last message: the lines, the courses set or changed, and the objections, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -615,15 +615,11 @@
             "items": {
               "type": "object",
               "properties": {
-                "text": { "type": "string", "description": "One seat's act, in English." },
+                "text": { "type": "string", "description": "What happened, in English." },
                 "sources": {
                   "type": "array",
                   "items": { "type": "integer" },
                   "description": "The numbers of the items it rests on, all of one episode."
-                },
-                "reason_quote": {
-                  "type": "string",
-                  "description": "The reason as a seat wrote it, word for word in its own language; empty when no item states one."
                 }
               },
               "required": ["text", "sources"]
@@ -631,42 +627,21 @@
           },
           "courses": {
             "type": "array",
-            "description": "One for each episode.",
+            "description": "One for each episode that sets or changes its Lead's course; empty when none does.",
             "items": {
               "type": "object",
               "properties": {
                 "episode": { "type": "integer" },
-                "same": {
-                  "type": "boolean",
-                  "description": "true when the episode left the Lead's recorded course as it was."
-                },
-                "now": { "type": "string", "description": "same false: the course in one line." },
-                "dropped": {
+                "now": {
                   "type": "string",
-                  "description": "same false, where the episode shows a course: the words of it the Lead dropped or replaced, copied from it. A part done, a review round, a send-back or a retry drops nothing: then same is true."
+                  "description": "The course the episode sets or changes it to, in one line."
                 },
                 "reason_quote": {
                   "type": "string",
-                  "description": "same false: the Lead's reason word for word, from what it said or mailed in the episode; empty for none."
-                },
-                "asked": {
-                  "type": "string",
-                  "description": "same false: the id of the recent ask in which the Lead asked before it changed, as m412; empty when it did not ask."
+                  "description": "The Lead's reason word for word, from what it said or mailed in the episode; empty for none."
                 }
               },
-              "required": ["episode", "same"]
-            }
-          },
-          "asks": {
-            "type": "array",
-            "description": "Each mail in which a seat asks another for permission or a decision.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "episode": { "type": "integer" },
-                "mail": { "type": "string", "description": "Its id, as m415." }
-              },
-              "required": ["episode", "mail"]
+              "required": ["episode"]
             }
           },
           "objections": {

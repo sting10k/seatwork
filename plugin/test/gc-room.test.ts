@@ -73,7 +73,6 @@ function seedLongAgo(home: string): void {
       role: "lead",
       text: "an old line",
       sources: [],
-      reasonVerified: null,
       byCode: true,
       kind: "fact",
       tier: "store",

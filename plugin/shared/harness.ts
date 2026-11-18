@@ -19,12 +19,13 @@ export type Shell = "sh" | "powershell";
 export interface Hook {
   answer: HookAnswer;
   toolName: string;
-  dir?: string;
   file?: string;
+  laidBefore?: string[];
   laid?: unknown;
   args?: string;
   writes?: Readonly<Record<string, readonly string[]>>;
   commands?: Readonly<Record<string, readonly string[]>>;
+  writesNothing?: readonly string[];
   shell?: Readonly<Record<string, Shell>>;
   cwd?: string;
   ownDir?: string;
@@ -52,6 +53,7 @@ export interface AcpAgent extends Capabilities {
   seams: readonly string[];
   models?: readonly string[];
   mode?: string;
+  asksPermission?: boolean;
   failures: {
     codes: Readonly<Record<string, FailureKind>>;
     sentences: readonly { text: string; kind: FailureKind }[];

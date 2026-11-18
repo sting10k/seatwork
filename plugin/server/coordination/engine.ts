@@ -10,7 +10,7 @@ import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shar
 import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
-import { digest, plainDigest, seatLabel } from "./envelope";
+import { blockBody, digest, plainDigest, seatLabel } from "./envelope";
 import {
   CANCELED,
   DRAFT,
@@ -60,7 +60,6 @@ export interface NewMail {
   needs: Needs;
   why?: string;
   quiet?: boolean;
-  progress?: boolean;
   urgent?: boolean;
   round?: string | null;
   heldUntil?: string | null;
@@ -766,7 +765,6 @@ export class MailEngine implements Directory {
                 needs: mail.needs,
                 why: mail.why,
                 quiet: mail.quiet,
-                progress: mail.progress,
                 urgent: mail.urgent,
                 files: mail.files,
               },
@@ -863,7 +861,6 @@ export class MailEngine implements Directory {
     const flags = {
       priority: input.priority,
       state,
-      progress: input.progress === true,
       urgent: input.urgent === true,
       round: input.round ?? null,
       heldUntil: input.heldUntil ?? null,
@@ -1120,22 +1117,9 @@ export class MailEngine implements Directory {
       needs: kept.needs,
       why: kept.why,
       quiet: kept.quiet,
-      progress: kept.progress,
       urgent: kept.urgent,
       thread: kept.thread,
     };
-  }
-
-  /** Drops the progress reports of `from` still waiting for `to`: a newer one is on its way. */
-  dropProgress(from: string, to: string): void {
-    const store = this.storeOf(to, false);
-    const stale = store?.queued(to).filter((mail) => mail.progress && mail.sender === from && mail.state === "queued");
-    if (store && stale?.length)
-      store.mark(
-        to,
-        stale.map((mail) => mail.id),
-        "replaced",
-      );
   }
 
   /** The last reviewer of a round is in, or will not come: its held reports wait no longer. */
@@ -1289,6 +1273,11 @@ export class MailEngine implements Directory {
         "inbox",
       );
     return mails;
+  }
+
+  /** Whether a mail of this body that is not quiet reaches a seat of the room whole, uncut. */
+  showsWhole(body: string): boolean {
+    return blockBody(body).length <= this.limits.mailChars;
   }
 
   /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over. */

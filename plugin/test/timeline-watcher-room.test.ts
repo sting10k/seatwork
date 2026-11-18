@@ -46,25 +46,31 @@ function narratorStarts(): void {
 const scribe = (): TestSeat | null =>
   starts?.findLast((one) => one.request.config.provider.startsWith("codex-scribe/") && one.seat)?.seat ?? null;
 
-/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or the same with the line `told`. */
-async function narrated(course: { now: string } | null, told = "The Lead went on with its work."): Promise<void> {
+/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or none with the lines `told`. */
+async function narrated(
+  course: { now: string } | null,
+  told: string | readonly string[] = "The Lead went on with its work.",
+): Promise<void> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
   await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
   const narrator = scribe();
   assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
-    lines: course ? [] : [{ text: told, sources: [1], reason_quote: null }],
-    courses: [
-      course ? { episode: 1, same: false, ...course, reason_quote: null, asked: null } : { episode: 1, same: true },
-    ],
+    lines: course ? [] : [told].flat().map((text) => ({ text, sources: [1] })),
+    courses: course ? [{ episode: 1, ...course, reason_quote: null }] : [],
   });
   await turnEnds(narrator, "Narrated.");
 }
 
 let turns = 0;
-/** A turn of the Lead whose report goes up, narrated with its course set to `now`, or the same with the line `told`. */
-async function progresses(lead: TestSeat, words: string, course: { now: string } | null, told?: string): Promise<void> {
+/** A turn of the Lead whose report goes up, narrated with its course set to `now`, or none with the lines `told`. */
+async function progresses(
+  lead: TestSeat,
+  words: string,
+  course: { now: string } | null,
+  told?: string | readonly string[],
+): Promise<void> {
   mock.timers.tick(1000);
   const turnId = `${lead.agent.id}-${(turns += 1)}`;
   await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
@@ -201,6 +207,82 @@ test("lines a Supervisor has not seen about open work reach it as one digest onc
   assert.equal(timelineMail(sup).length, 2, "a line a digest showed was mailed again");
 });
 
+test("a digest of more lines than one mail shows whole goes as the lines it shows, uncut, each line the store marks shown handed to the Supervisor, and the rest come in the next digest: none lost, none twice", async () => {
+  const root = join(PROJECT, "..", "digest-long");
+  const home = registerProject(root, "digest-long");
+  const sup = await seat("sup-digest-long", "claude-supervisor", null, "[Supervisor] digest long", root);
+  const lead = await seat("lead-digest-long", "claude-lead", sup.agent.id, "[Lead] Ledger", root);
+  await startsOwnWork(lead, home, "the ledger by hand", "the ledger from the bank's export");
+  await minutesPass(5);
+  const before = sup.inbox.length;
+  const tags: string[] = [];
+  for (let turn = 0; turn < 4; turn += 1) {
+    const lines = Array.from({ length: 6 }, (_, i) => {
+      const tag = `Ledger step ${turn * 6 + i + 1}.`;
+      tags.push(tag);
+      return `${tag} ${"The import read another month of the export and matched each row to its account. ".repeat(4)}`.trim();
+    });
+    await progresses(lead, "Worked on the import.", null, lines);
+  }
+  /** The ids of the lines the store counts as shown to the Supervisor. */
+  const shown = (): Set<number> => {
+    const known = new TimelineStore(join(home, "knowledge"), 1000);
+    try {
+      const unshown = new Set(known.lines({ afterId: 0, limit: 500, unshownTo: sup.agent.id }).map((line) => line.id));
+      return new Set(
+        known
+          .lines({ afterId: 0, limit: 500 })
+          .map((line) => line.id)
+          .filter((id) => !unshown.has(id)),
+      );
+    } finally {
+      known.close();
+    }
+  };
+  const marked = shown();
+  const minutes: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
+    .digestMinutes;
+  await minutesPass(minutes + 1);
+  const handed = sup.inbox.slice(before).join("\n");
+  const mailed = /<mail [^>]*subject="TIMELINE: [^>]*>([\s\S]*?)\n<\/mail>/.exec(handed)?.[1] ?? "";
+  assert.ok(mailed, "no digest was mailed");
+  assert.ok(!mailed.includes("[cut at"), "the digest was cut when it was handed over");
+  assert.ok(mailed.includes("Leads:"), "the digest's Leads were not handed over");
+  assert.ok(
+    tags.some((tag) => !mailed.includes(`${tag} `)),
+    "the mailed digest holds every line: none here is long enough",
+  );
+  const now = [...shown()].filter((id) => !marked.has(id));
+  assert.equal(now.length, tags.length, "not every line was marked shown");
+  for (const id of now) assert.ok(handed.includes(`- L${id} `), `L${id}, marked shown, was not handed over`);
+  for (const tag of tags) assert.equal(handed.split(`${tag} `).length - 1, 1, `${tag} was handed over other than once`);
+});
+
+test("a narrator's course entry that gives no course is refused in the room's own words, which say an episode that changes none has no entry", async () => {
+  const root = join(PROJECT, "..", "no-course");
+  registerProject(root, "no-course");
+  const sup = await seat("sup-no-course", "claude-supervisor", null, "[Supervisor] no course", root);
+  const lead = await seat("lead-no-course", "claude-lead", sup.agent.id, "[Lead] Atlas", root);
+  narratorStarts();
+  const standing = scribe();
+  const seen = standing?.inbox.length ?? 0;
+  mock.timers.tick(1000);
+  const turnId = `${lead.agent.id}-${(turns += 1)}`;
+  await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
+  await lead.mail({ action: "wake", in_minutes: 600, note: "look at the work" });
+  await turnEnds(lead, "The atlas renders its first page.");
+  await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
+  const narrator = scribe();
+  assert.ok(narrator, "the narrator was not started");
+  const lines = [{ text: "Atlas rendered its first page.", sources: [1] }];
+  await assert.rejects(
+    narrator.call("seatwork_narrate", { lines, courses: [{ episode: 1 }] }),
+    /courses\[0\]: `now` is the course in one line; an episode that sets or changes no course has no entry/,
+  );
+  await narrator.call("seatwork_narrate", { lines, courses: [] });
+  await turnEnds(narrator, "Narrated.");
+});
+
 for (const harness of ["claude", "codex"])
   test(`a ${harness} Supervisor's turn its Owner opens while three lines wait carries them as a digest at its first shell call, once; the digest mailed later for the threshold leaves them out, and the next turn repeats none of its own`, async () => {
     const root = join(PROJECT, "..", `riding-${harness}`);
@@ -245,8 +327,8 @@ for (const harness of ["claude", "codex"])
     store.close();
     assert.deepEqual(
       digests && { sent: digests.sent, rode: digests.rode, scheduled: digests.scheduled },
-      { sent: 0, rode: 1, scheduled: 0 },
-      "the digest the turn carried is not counted as one that rode on it",
+      { sent: 1, rode: 1, scheduled: 0 },
+      "the digest the turn carried is not counted as one that rode on it, beside the one the wake carried",
     );
 
     const more = Array.from({ length: 8 }, (_, n) => `Imports post batch ${n + 1}.`);

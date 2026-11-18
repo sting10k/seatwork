@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { acpAgent, capabilitiesOf, type Hook, type Shell } from "../../shared/harness";
+import tools from "../../shared/tools.json";
 import { ACP_DIR } from "../paths";
 
 /** The thin hooks each agent CLI runs before every tool call, and the answer each reads: the room's own lines ride on it inside a seat's turn; a hook finds the room by GATE_ENV. */
@@ -64,6 +65,7 @@ const roomsOwn = (home: string) =>
   `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
 
 const READ_FACTOR = 16;
+const ROOM_TOOLS = Object.keys(tools.tools);
 
 /** A command whose reading would cut out more than `READ_FACTOR` times its length. */
 class PastBound extends Error {}
@@ -134,7 +136,7 @@ function shellWords(
   return [...words, ...values, ...again.flatMap((text) => SHELLS.flatMap((other) => shellWords(text, other, budget)))];
 }
 
-/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a room tool's, the text a seat writes into a file, a read's. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell), bash's $'…' and $"…" quoting, a path glued to what goes before it in one word (a short option's -o<path> or -C<dir>, a file:// URL, scp's host:<path>); nor cmd.exe's ^ escape; nor, on Windows, read from this code and never run there, an 8.3 short name (as PROGRA~1), the \\?\ prefix or a UNC path (\\localhost\c$\…). */
+/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`), a word of a shell command that reads as a path (`commands`), or, in any string the arguments of a tool the profile does not know hold (a script or a prompt among them), the home's path or an absolute path into it, its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a tool's the profile knows writes nothing (`writesNothing`), a read's among them, nor a room tool's, whose name ends with one of shared/tools.json whatever the agent puts before it, as it writes only the room's stores, the text a seat writes into a file. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell), bash's $'…' and $"…" quoting, a path glued to what goes before it in one word (a short option's -o<path> or -C<dir>, a file:// URL, scp's host:<path>); nor cmd.exe's ^ escape; nor, on Windows, read from this code and never run there, an 8.3 short name (as PROGRA~1), the \\?\ prefix or a UNC path (\\localhost\c$\…). */
 function namesHome(home: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
   const windows = process.platform === "win32";
   const plainPath = (path: string) => {
@@ -153,6 +155,13 @@ function namesHome(home: string, hook: Hook, tool: string, body: Record<string, 
     const path = plainPath(isAbsolute(text) ? text : resolve(base!, text));
     return within(path, root) && !(left && within(path, left));
   };
+  // a text holds the home where its path, by the same rule of case and separators, ends at a name's end; the session's own folder in it is left out first
+  const spelt = (text: string) => {
+    const plain = text.replace(/[\\/]+/g, "/");
+    return windows ? plain.toLowerCase() : plain;
+  };
+  const place = (dir: string) => new RegExp(`${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "g");
+  const holds = (text: string) => place(root).test(left ? spelt(text).replace(place(left), "") : spelt(text));
   const args = at(body, hook.args ?? "");
   const texts = (keys: readonly string[] | undefined) =>
     (keys ?? []).flatMap((key) => {
@@ -163,7 +172,18 @@ function namesHome(home: string, hook: Hook, tool: string, body: Record<string, 
   const words = texts(hook.commands?.[tool])
     .flatMap((command) => shellWords(command, shell))
     .filter((word) => /^[.\\/]|[\\/]/.test(word));
-  return [...texts(hook.writes?.[tool]), ...words].some(names) ? home : null;
+  const known = [hook.writes, hook.commands].some((tools) => tools && Object.hasOwn(tools, tool));
+  const quiet = hook.writesNothing?.includes(tool) || ROOM_TOOLS.some((name) => tool.endsWith(name));
+  const unknown = known || quiet ? [] : stringsOf(args);
+  const named = [...texts(hook.writes?.[tool]), ...words, ...unknown.filter((text) => isAbsolute(text))].some(names);
+  return named || unknown.some(holds) ? home : null;
+}
+
+/** Every string a call's arguments hold, at any depth. */
+function stringsOf(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringsOf);
+  return value && typeof value === "object" ? Object.values(value).flatMap(stringsOf) : [];
 }
 
 /** An answer in the shape its CLI reads (shared/harnesses.json): hook JSON for Claude and Codex, the note alone for the room's extension or plugin, which ask about no question tool, an allow or a refusal with its reason, each said outright, for a hook that carries no note. */

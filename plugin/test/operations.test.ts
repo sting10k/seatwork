@@ -252,7 +252,6 @@ test("a tune rests on a reading and the log of its district in the same turn, st
   ops.act("hq-1", { do: "log", district: "knowledge" });
   assert.throws(() => ops.act("hq-1", { ...tune, value: 50 }), /from 10000 to 2000000/);
   assert.throws(() => ops.act("hq-1", { ...tune, path: "safety.mode" }), /not one the room tunes on its own/);
-  assert.throws(() => ops.act("hq-1", { ...tune, evidence: "đã đo rồi, ổn" }), /evidence: (say it|in English)/);
   const done = ops.act("hq-1", tune);
   assert.deepEqual(policy.knowledge, { keepDays: 60, maxEntries: 50_000 });
   assert.deepEqual(persisted, [["knowledge.maxEntries", 50_000]]);

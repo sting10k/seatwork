@@ -49,7 +49,6 @@ function shown(line: Line) {
     text: line.text,
     by: READINGS.includes(line.kind) ? "narrator" : "room",
     tier: line.tier,
-    ...(line.reasonVerified === false ? { reason: "not verified" } : {}),
     ...(line.mergedCount > 1 ? { times: line.mergedCount } : {}),
     ...(line.truncated ? { truncated: true } : {}),
     sources: line.sources,
