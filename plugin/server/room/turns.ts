@@ -813,8 +813,6 @@ async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promis
   const id = end.seat.id;
   await eng.deliver(id);
   if (!reportsTo) return null;
-  const up = out.kept ?? out.report;
-  if (up) eng.dropProgress(id, reportsTo);
   // the report the seat mailed before its turn ended goes out now, however the turn ended
   const kept = out.kept ? await eng.postReport({ ...out.kept, to: reportsTo }) : null;
   const report = out.report ? await eng.post(out.report) : null;

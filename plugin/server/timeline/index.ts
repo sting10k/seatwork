@@ -934,7 +934,7 @@ export class Timeline {
     return traits(this.deps.seat(seat)?.role).briefs === true && this.deps.running(seat);
   }
 
-  /** The quiet reports lines wait for, as the mail store has them now: a seat a report reached knows the lines it told, and one it never will reach (the next report replaced it, or it bounced) knows none of them; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one; the seats that learnt a line. */
+  /** The quiet reports lines wait for, as the mail store has them now: a seat a report reached knows the lines it told, and one it never will reach (it bounced or was withdrawn) knows none of them; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one; the seats that learnt a line. */
   private reportsRead(project: Project): Set<string> {
     const learnt = new Set<string>();
     const { store } = project;

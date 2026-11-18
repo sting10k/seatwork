@@ -802,33 +802,32 @@ test("a Lead whose turn was cut after it mailed its DONE sends that DONE up once
   assert.equal(await supervisor.call("seatwork_inbox", { view: "owed" }), "nothing is owed");
 });
 
-test("a Lead's first report starts its Supervisor's turn; a later one while its work goes on waits, and a signal it mails takes its place", async () => {
+test("a Lead's first report starts its Supervisor's turn; later ones while its work goes on wait, and every one goes, in order, with the Supervisor's turn that next opens", async () => {
   const { supervisor, lead, peer } = await working("status");
   assert.equal(supervisor.inbox.length, 1, "the first report carries the plan: the Supervisor reads it at once");
 
-  await leadAnswers(peer, lead, "the first lens reported; waiting for the second");
-  await leadAnswers(peer, lead, "both lenses reported; the Peer repairs");
+  const steps = [
+    "the first lens reported; waiting for the second",
+    "both lenses reported; the Peer repairs",
+    "the repair is in; the Peer runs the tests",
+  ];
+  for (const step of steps) await leadAnswers(peer, lead, step);
   assert.equal(supervisor.inbox.length, 1, "a progress report started the Supervisor's turn");
 
   await reportsUp(lead, "DECISION_NEEDED", "callers may run at the same time; the brief does not say");
   assert.equal(supervisor.inbox.length, 2);
-  assert.match(supervisor.inbox[1], /subject="DECISION_NEEDED"/);
-  assert.doesNotMatch(
-    supervisor.inbox[1],
-    /lens reported|lenses reported/,
-    "a progress report older than the report beside it was delivered",
+  const opened = supervisor.inbox[1];
+  assert.match(opened, /subject="DECISION_NEEDED"/);
+  const at = steps.map((step) => opened.indexOf(step));
+  assert.ok(
+    at.every((one) => one >= 0),
+    `a progress report was not delivered: ${at}`,
   );
-});
-
-test("of a Lead's waiting progress reports the inbox hands out the newest only", async () => {
-  const { supervisor, lead, peer } = await working("inbox");
-  await leadAnswers(peer, lead, "the first lens reported");
-  await leadAnswers(peer, lead, "both lenses reported");
-
-  const held = await supervisor.held();
-  assert.match(held, /both lenses reported/);
-  assert.doesNotMatch(held, /the first lens reported/);
-  assert.equal(await supervisor.held(), "inbox empty");
+  assert.deepEqual(
+    [...at].sort((x, y) => x - y),
+    at,
+    "the progress reports came out of order",
+  );
 });
 
 test("a Lead's turn that only a mail asking nothing started goes up quiet, whatever its words, and starts no Supervisor turn", async () => {

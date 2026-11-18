@@ -1126,18 +1126,6 @@ export class MailEngine implements Directory {
     };
   }
 
-  /** Drops the progress reports of `from` still waiting for `to`: a newer one is on its way. */
-  dropProgress(from: string, to: string): void {
-    const store = this.storeOf(to, false);
-    const stale = store?.queued(to).filter((mail) => mail.progress && mail.sender === from && mail.state === "queued");
-    if (store && stale?.length)
-      store.mark(
-        to,
-        stale.map((mail) => mail.id),
-        "replaced",
-      );
-  }
-
   /** The last reviewer of a round is in, or will not come: its held reports wait no longer. */
   async release(agentId: string, round: string): Promise<void> {
     this.storeOf(agentId, false)?.release(agentId, round);
