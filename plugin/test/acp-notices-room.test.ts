@@ -67,13 +67,15 @@ async function opens(who: TestSeat): Promise<void> {
   await call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
 }
 
-test("a Lead on Antigravity is told its Supervisor's rule before its next model call, a tool call coming first, whose answer cannot carry it, taking nothing", async () => {
+test("a Lead on Antigravity is told its Supervisor's rule before its next model call, a tool call coming first, whose answer cannot carry it, and a call the room refuses taking nothing", async () => {
   const folder = projectFolder("agy-notice");
   const supervisor = await seat("sup-agy-notice", "claude-supervisor", null, "[Supervisor] agy", folder);
   const lead = await seat("lead-agy-notice", "agy-lead", supervisor.agent.id, "[Lead] agy", folder);
   await records(supervisor, "Every branch is named for its task.");
   await opens(lead);
   assert.equal(await lead.hook("run_command", { CommandLine: "ls" }, folder, "agy"), '{"decision":"allow"}');
+  const hooks = join(ROOM_HOME, "acp", "agy", "room", ".agents", "hooks.json");
+  assert.match(await lead.hook("write_file", { Path: hooks, Content: "{}" }, folder, "agy"), /"decision":"deny"/);
   const before = await lead.invocation("agy", 1);
   assert.match(before, /Every branch is named for its task/, `before the next model call: ${before}`);
   assert.equal(await lead.invocation("agy", 2), "{}", "the rule was told twice");
@@ -89,4 +91,16 @@ test("a Lead on an agent whose hooks carry nothing is told its Supervisor's rule
   assert.equal(await lead.invocation("lark", 0), "{}");
   const answer = await lead.call("seatwork_seats", {});
   assert.match(answer, /Every commit names its task/, `the room tool's answer: ${answer}`);
+});
+
+test("a Lead on Claude Code whose question tool is refused is told its Supervisor's rule on its next call's answer: the refusal, which carries nothing, takes nothing", async () => {
+  const folder = projectFolder("claude-notice");
+  const supervisor = await seat("sup-claude-notice", "claude-supervisor", null, "[Supervisor] claude", folder);
+  const lead = await seat("lead-claude-notice", "claude-lead", supervisor.agent.id, "[Lead] claude", folder);
+  await records(supervisor, "Every task names its test.");
+  await opens(lead);
+  const refused = await lead.hook("request_user_input", {}, folder);
+  assert.doesNotMatch(refused, /Every task names its test/);
+  const next = await lead.hook("Bash", { command: "ls" }, folder);
+  assert.match(next, /Every task names its test/, `the next call's answer: ${next}`);
 });

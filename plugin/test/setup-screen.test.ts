@@ -1,4 +1,5 @@
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
+import fs from "node:fs";
 import assert from "node:assert/strict";
 import {
   appendFileSync,
@@ -35,7 +36,7 @@ const ownLogin = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigrav
 const loginLink = join(ROOM_HOME, "acp", "agy", "antigravity-cli", "antigravity-oauth-token");
 const ownLoginNow = () => {
   const found = statSync(ownLogin);
-  return [readFileSync(ownLogin, "utf8"), found.mtimeMs, found.ino];
+  return [readFileSync(ownLogin, "utf8"), found.mtimeMs, found.ino, found.mode & 0o777];
 };
 let ownLoginWas: unknown[] = [];
 /** Whether this system lets the test make a symbolic link, as Windows does only for a user with that right. */
@@ -231,6 +232,7 @@ const init = (choices: object = {}) =>
   call("rpc setup.init", { models: {}, chime: true, ...choices }, context) as Promise<{
     seats: string[];
     removed: string[];
+    notes: string[];
   }>;
 const state = () =>
   call("rpc setup.state", {}, context) as Promise<{
@@ -384,9 +386,15 @@ test("a Lead chosen on an ACP agent whose home is not signed in: Apply goes thro
   await init(same);
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
   const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
-  await init(agy);
+  const { notes } = await init(agy);
   const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
   assert.equal(lead(), "pi-lead/m", "the Lead lost the seat it ran on");
+  assert.ok(
+    notes.includes(
+      "the lead role keeps pi-lead until agy-lead is set up: see the Antigravity check on the Seatwork screen",
+    ),
+    notes.join("\n"),
+  );
   assert.ok(!("agy-lead" in daemon.config.providers), "a provider was laid on a home with no sign-in");
   const home = join(ROOM_HOME, "acp", "agy");
   const check = (await state()).checks.find((one) => one.id === "acp-agy");
@@ -445,11 +453,21 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     });
     renameSync(hidden, ownLogin);
 
-    // the user's login there: Apply links the home to it, and the Lead gets its seat
-    await init(agy);
-    assert.ok(lstatSync(loginLink).isSymbolicLink());
-    assert.equal(readlinkSync(loginLink), ownLogin);
-    const linked = await check();
+    // the user's login there: Apply links the home to it, and the Lead gets its seat; while the room does so its
+    // owner alone may read it, so a read or a copy through the link fails, and a change of its rights shows
+    const rights = statSync(ownLogin).mode & 0o777;
+    const shut = process.platform !== "win32";
+    if (shut) chmodSync(ownLogin, 0o000);
+    let linked: Awaited<ReturnType<typeof check>>;
+    try {
+      await init(agy);
+      assert.ok(lstatSync(loginLink).isSymbolicLink());
+      assert.equal(readlinkSync(loginLink), ownLogin);
+      linked = await check();
+      if (shut) assert.equal(statSync(ownLogin).mode & 0o777, 0, "the room changed the rights of the user's own login");
+    } finally {
+      chmodSync(ownLogin, rights);
+    }
     assert.equal(linked?.ok, true);
     assert.ok(
       linked?.detail.includes(
@@ -468,6 +486,22 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     way("own");
     await init(same);
     assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "the room's link was left");
+
+    // a system that refuses the link, as Windows does a user without the right: no link and no copy in its place,
+    // and the screen says no link is there
+    way("link");
+    const refused = mock.method(fs, "symlinkSync", () => {
+      throw Object.assign(new Error("EPERM: operation not permitted, symlink"), { code: "EPERM" });
+    });
+    try {
+      await init(agy);
+    } finally {
+      refused.mock.restore();
+    }
+    assert.equal(lstatSync(loginLink, { throwIfNoEntry: false }), undefined, "the room made a copy for a refused link");
+    const unmade = await check();
+    assert.equal(unmade?.ok, false);
+    assert.ok(unmade?.detail.includes(`no link is at ${loginLink}: press Apply`), unmade?.detail);
 
     // a login of the home's own stands under a link policy, and the screen says it is the one in force
     writeFileSync(loginLink, "the home's own login");
