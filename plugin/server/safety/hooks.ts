@@ -22,7 +22,7 @@ const ASK_ME = "Ask me in your final message: a question asked here keeps you in
 const at = (body: Record<string, unknown>, path: string): unknown =>
   path.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], body);
 
-/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`), and one whose places that guard cannot read, its reading passing its bound or failing, the failure in `fault`; any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
+/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`), and one whose places that guard cannot read, its reading passing its bound or failing, the failure in `fault`, in plain words too to such a seat; any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
 export function answerHook(
   cli: Cli,
   body: Record<string, unknown>,
@@ -43,7 +43,7 @@ export function answerHook(
     home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, tool, body) : null;
   } catch (error) {
     return {
-      ...render(cli, { refused: UNREAD }),
+      ...render(cli, { refused: plain ? UNREAD_PLAIN : UNREAD }),
       noted: false,
       ...(error instanceof PastBound ? {} : { fault: error instanceof Error ? error.message : String(error) }),
     };
@@ -55,6 +55,8 @@ export function answerHook(
 
 const UNREAD =
   "The room could not read this command, so this one call is refused. Run it again written more simply: no shell or program handed a command inside it (sh -c, bash -lc, python3 -c, node -e, powershell -Command, cmd /c), one step per call.";
+const UNREAD_PLAIN =
+  "This command could not be checked before it runs, so this one call is refused. Run it again written more simply: no shell or program handed a command inside it (sh -c, bash -lc, python3 -c, node -e, powershell -Command, cmd /c), one step per call.";
 
 const notYours = (home: string) =>
   `This call names ${home}, a folder that is not yours to read or change. Work in your own folders.`;
@@ -132,7 +134,7 @@ function shellWords(
   return [...words, ...values, ...again.flatMap((text) => SHELLS.flatMap((other) => shellWords(text, other, budget)))];
 }
 
-/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a room tool's, the text a seat writes into a file, a read's. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell); nor cmd.exe's ^ escape. */
+/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a room tool's, the text a seat writes into a file, a read's. Since a word that holds a blank or a quote is read again as a command, a path to the home in a text a command is handed (an echo's, a commit message) is refused as a command handed on would be. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path a program builds from pieces (a variable joined to the rest, strings joined, as '/a' + 'b'), a cd of its own followed by a relative path, a path a program reads from a file, its settings or its input, a link into the home, a path a program writes in its own escapes (Python's \x2f, JavaScript's \u002f), a home whose path holds a blank named unquoted in a text handed on, which splits there as a command's word would, a path left joined to another shell's escapes where commands are handed on many levels deep (sh's \" twelve deep under PowerShell), bash's $'…' and $"…" quoting, a path glued to what goes before it in one word (a short option's -o<path> or -C<dir>, a file:// URL, scp's host:<path>); nor cmd.exe's ^ escape; nor, on Windows, read from this code and never run there, an 8.3 short name (as PROGRA~1), the \\?\ prefix or a UNC path (\\localhost\c$\…). */
 function namesHome(home: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
   const windows = process.platform === "win32";
   const plainPath = (path: string) => {

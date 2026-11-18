@@ -370,6 +370,52 @@ test("the room's guard on Antigravity refuses a call whose places it cannot read
   assert.equal((await answer(`ls ${PROJECT}`)).decision, "allow");
 });
 
+test("a Peer on Antigravity, told nothing of the room, is refused by the guard in words that do not name the room, for every reason it gives: a question tool, a call that names the home, a call it cannot read; its Lead's words name the room as before", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-plain", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-plain", "agy-lead", supervisor.agent.id, "[Lead] plain");
+  const peer = await seat("peer-agy-plain", "agy-peer", lead.agent.id, "[Peer] plain");
+  const answer = async (who: TestSeat, tool: string, args: object) =>
+    JSON.parse(await who.hook(tool, args, PROJECT, "agy")) as { decision: string; reason?: string };
+  const unreadable = join(PROJECT, "unreadable-plain");
+  const nested = `${'echo "$('.repeat(60)}ls ${PROJECT}`;
+  const profile = ACP_AGENTS.agy as { questionTools: readonly string[] };
+  const shipped = profile.questionTools;
+  profile.questionTools = ["agy_asks"];
+  const resolving = path.resolve;
+  const fault = mock.method(path, "resolve", (...parts: string[]) => {
+    if (parts.some((part) => part.includes(unreadable))) throw new Error("a fault in reading the call");
+    return resolving(...parts);
+  });
+  const hearing = mock.method(console, "log", () => undefined);
+  try {
+    for (const [why, tool, args] of [
+      ["a question tool", "agy_asks", {}],
+      ["the home", "run_command", { CommandLine: `ls ${home("agy")}` }],
+      ["a fault in its reading", "run_command", { CommandLine: `ls ${unreadable}` }],
+      ["past its bound", "run_command", { CommandLine: nested }],
+    ] as const) {
+      const refused = await answer(peer, tool, args);
+      assert.equal(refused.decision, "deny", `${why}: let through`);
+      assert.ok(refused.reason, `${why}: no reason`);
+      assert.doesNotMatch(
+        refused.reason.replaceAll(ROOM_HOME, ""),
+        /\broom\b/i,
+        `${why}: the Peer was told of the room`,
+      );
+    }
+    for (const command of [`ls ${unreadable}`, nested])
+      assert.match(
+        (await answer(lead, "run_command", { CommandLine: command })).reason ?? "",
+        /The room could not read/,
+      );
+  } finally {
+    hearing.mock.restore();
+    fault.mock.restore();
+    profile.questionTools = shipped;
+  }
+});
+
 test("the room's guard on Antigravity refuses a command handed to another shell or program that names the home, at any nesting, in a POSIX shell's words and in PowerShell's, its -Path:value and comma lists too; a path elsewhere passes", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-nested", "claude-supervisor", null, "[Supervisor] project");
