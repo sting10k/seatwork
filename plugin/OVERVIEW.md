@@ -58,5 +58,5 @@ Press Seatwork at the top of Paseo's sidebar, choose what each role runs on, and
 ## Limits
 
 - The room's prompts, skills and stored data are in English.
-- Antigravity, Copilot and other providers cannot hold a seat.
+- Beyond Claude Code, Codex, Pi and OpenCode, an agent Paseo runs through its ACP provider holds a seat only by a profile of the room's (`shared/acp-agents.json`); the room ships one, Antigravity's (`agy acp`), never run with a seat through Paseo yet. Copilot and other ACP agents have none.
 - A seat is billed however its agent CLI is billed. Spend is capped per project only where a cap is set.

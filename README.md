@@ -28,7 +28,8 @@ speaks up while its word can still change a Lead's next move, not while the
 work goes as planned.
 
 Each role runs on the agent CLI and model you choose: Claude Code, Codex, Pi
-or OpenCode.
+or OpenCode, or an ACP agent the room has a profile for (it ships one,
+Antigravity's `agy acp`).
 
 What the plugin adds to Paseo:
 

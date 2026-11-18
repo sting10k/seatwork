@@ -8,7 +8,7 @@ import { projectTables, writeProjectModels } from "../orchestration/onboard";
 import fork from "../../shared/seams.json";
 import { ROOM_ROLE } from "../../shared/workflow";
 import { layHomes, type HomesLaid } from "../orchestration/runtimes";
-import { enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
+import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
 import { decisionsOn, loadPolicy } from "../policy";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
@@ -216,6 +216,7 @@ export class Lifecycle {
     const pluginDir = await this.ownFolder(paseo);
     const setup = isSetUp(ROOM_HOME) ? readSetup(ROOM_HOME) : null;
     const seats = setup ? enabledSeats().map((seat) => seat.provider) : [];
+    const chosen = setup ? chosenSeats() : [];
     const room = this.room;
     const [states, checks] = await Promise.all([
       harnessStates(paseo, HARNESSES),
@@ -223,6 +224,7 @@ export class Lifecycle {
         pluginDir,
         setup,
         seats,
+        chosen,
         version: this.version,
         olderSeats: room ? await room.olderSeats() : [],
         behind: this.behind?.why,
@@ -230,7 +232,7 @@ export class Lifecycle {
         projectConfig: room ? room.projectConfig() : [],
       }),
     ]);
-    const lacking = acpSeamsLacking(seats, this.server.seams);
+    const lacking = acpSeamsLacking(chosen, this.server.seams);
     if (lacking.size)
       checks.unshift({ id: "paseo-fork-acp", label: "Paseo fork", ok: false, detail: acpForkLine(lacking) });
     if (this.missing.length)

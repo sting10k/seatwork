@@ -60,6 +60,17 @@ function readIfExists(path: string): string | null {
   return existsSync(path) ? readText(path) : null;
 }
 
+/** Every seat the room's setup chose for a role on this machine, laid in Paseo or not (an ACP agent's before its home is signed in), read from the seats.json written when it was set up. */
+export function chosenSeats(): string[] {
+  if (!existsSync(SEATS_FILE)) return [];
+  const parsed = parseJson(readFileSync(SEATS_FILE, "utf8")) as {
+    seats?: Record<string, string[]>;
+    providers?: string[];
+  };
+  const byRole = Object.entries(parsed.seats ?? {}).flatMap(([role, clis]) => clis.map((cli) => `${cli}-${role}`));
+  return [...new Set([...(parsed.providers ?? []), ...byRole])].filter((provider) => parseSeat(provider));
+}
+
 /** The seats the room has on this machine, read from the seats.json written when it was set up. */
 export function enabledSeats(): Seat[] {
   if (!existsSync(SEATS_FILE)) throw new Error(`seatwork: ${SEATS_FILE} not found; set the room up again`);

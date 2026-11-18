@@ -224,13 +224,17 @@ function gateRoute(safety: Safety, knowledge: Knowledge, engine: MailEngine, log
     const cli = (request.query.get("cli") ?? "claude") as Cli;
     try {
       const seat = request.header("x-seat") || null;
-      // what a seat should be told rides on the answer to its next call, inside its turn
-      const notices = seat ? knowledge.noticesFor(seat) : null;
-      const mail = seat ? engine.nowFor(seat) : null;
-      const note = [mail?.text, notices?.text].filter(Boolean).join("\n\n") || undefined;
+      // what a seat should be told rides on the answer to its next call, inside its turn, taken only by an answer that carries it
+      const taken: { mail?: ReturnType<MailEngine["nowFor"]>; notices?: ReturnType<Knowledge["noticesFor"]> } = {};
+      const note = () => {
+        if (!seat) return undefined;
+        taken.mail = engine.nowFor(seat);
+        taken.notices = knowledge.noticesFor(seat);
+        return [taken.mail?.text, taken.notices?.text].filter(Boolean).join("\n\n") || undefined;
+      };
       const answered = safety.answer(cli, JSON.parse(body) as Record<string, unknown>, seat, note);
-      if (answered.noted) mail?.told();
-      if (answered.noted) notices?.told();
+      if (answered.noted) taken.mail?.told();
+      if (answered.noted) taken.notices?.told();
       return { type: answered.type, text: answered.text };
     } catch (error) {
       const reason = errorText(error);

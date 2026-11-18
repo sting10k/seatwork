@@ -69,12 +69,12 @@ export class Safety {
     return { [GATE_ENV.url]: url, [GATE_ENV.seat]: agentId };
   }
 
-  /** One hook's question, answered in its CLI's shape; `note` rides on the answer, and `noted` says it did. */
+  /** One hook's question, answered in its CLI's shape; `note` is asked for what rides on the answer only where the answer carries it, and `noted` says it did. */
   answer(
     cli: Cli,
     body: Record<string, unknown>,
     agentId: string | null,
-    note?: string,
+    note?: () => string | undefined,
   ): { type: string; text: string; noted: boolean } {
     if (!this.on) return { type: "text/plain", text: "", noted: false };
     const role = agentId ? this.deps.seat(agentId)?.role : undefined;

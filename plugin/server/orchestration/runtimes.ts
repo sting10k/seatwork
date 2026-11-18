@@ -5,7 +5,9 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -24,6 +26,7 @@ import {
   RUNTIMES_DIR,
   SAFETY_DIR,
   USER_AGENTS_SKILLS,
+  USER_HOME,
 } from "../paths";
 import { loadPolicy, type RuntimePolicy } from "../policy";
 import {
@@ -469,27 +472,77 @@ function profileOf(agent: string): AcpAgent {
   return profile;
 }
 
-/** Whether an ACP agent's home is signed in, as the room tells it running nothing: `in` where every file of one of the lists its profile names is there, so a sign-in that has since lapsed reads as in; `unknown` where they are not and the agent may keep its login in this system's credential store; `out` otherwise. */
+/** Whether an ACP agent's home is signed in, as the room tells it running nothing: `in` where every file of one of the lists its profile names is there, a link counting by the file it points at, so a sign-in that has since lapsed reads as in; `unknown` where they are not, the home is its owner's to sign in, and the agent may keep its login in this system's credential store; `out` otherwise. */
 export type SignIn = "in" | "out" | "unknown";
 
+/** How the room signs an ACP agent's home in, by this machine's policy (`acp.agents.<agent>.signIn`): `own`, its owner logs the home in by itself; `link`, the room links the home's token file to the user's own. */
+export type SignInWay = "own" | "link";
+
+/** How this machine's policy has the room sign an ACP agent's home in: see `SignInWay`. */
+export const signInWayOf = (agent: string, policy: Pick<RuntimePolicy, "acp">): SignInWay =>
+  policy.acp.agents[agent]?.signIn === "link" && profileOf(agent).signIn.link ? "link" : "own";
+
+/** The room's link for an ACP agent's sign-in: at the file its program keeps its token in, in the agent's home, pointing at the same file under the user's own home (the profile's `signIn.link`); null where the profile names none. */
+export function signInLink(agent: string): { at: string; to: string } | null {
+  const link = profileOf(agent).signIn.link;
+  return link ? { at: join(acpHome(agent), link.file), to: join(USER_HOME, link.home, link.file) } : null;
+}
+
 /** Whether an ACP agent's home is signed in: see `SignIn`. */
-export function signInOf(agent: string): SignIn {
+export function signInOf(agent: string, policy: Pick<RuntimePolicy, "acp">): SignIn {
   const home = acpHome(agent);
   const { signIn } = profileOf(agent);
   if (signIn.files.some((files) => files.every((file) => existsSync(join(home, file))))) return "in";
+  if (signInWayOf(agent, policy) === "link") return "out";
   return signIn.keyringOn?.includes(process.platform) ? "unknown" : "out";
+}
+
+/** Makes or takes the room's link for an ACP agent's sign-in, by this machine's policy: with `link`, a symbolic link at its place, where the file it points at is there and nothing lies at that place; with `own`, takes away a link there that points at the user's file. Reads, copies and opens no file; a link the system refuses is left unmade, which the screen's check tells from what is there. */
+export function laySignInLink(agent: string, policy: Pick<RuntimePolicy, "acp">): void {
+  const link = signInLink(agent);
+  if (!link) return;
+  const found = lstatSync(link.at, { throwIfNoEntry: false });
+  if (signInWayOf(agent, policy) === "own") {
+    if (found?.isSymbolicLink() && readlinkSync(link.at) === link.to) unlinkSync(link.at);
+    return;
+  }
+  if (found || !existsSync(link.to)) return;
+  mkdirSync(path.dirname(link.at), { recursive: true });
+  try {
+    symlinkSync(link.to, link.at, "file");
+  } catch {
+    // Windows refuses a symbolic link to a user without the right to make one; no copy is made in its place
+  }
 }
 
 /** A command line as a person types it: a word with a space or a quote in quotes. */
 const typed = (words: readonly string[]): string =>
   words.map((word) => (/[\s"]/.test(word) ? `"${word.replaceAll('"', '\\"')}"` : word)).join(" ");
 
-/** What its owner does to sign an ACP agent's home in, in its profile's words, with the command that does it on this machine. */
+/** What its owner does to sign an ACP agent's home in, by the way this machine's policy names: its profile's words with the command that logs the home in, or what stands in the way of the room's link. */
 export function signInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
-  const { signIn } = profileOf(agent);
+  const { signIn, label } = profileOf(agent);
   const program = policy.acp.agents[agent]?.command?.trim() || "<its program>";
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  if (link && !existsSync(link.to))
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself (run ${typed([program])} and log in), then press Apply on the Seatwork screen.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
+  if (link)
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and no link is at ${link.at}: press Apply on the Seatwork screen, which makes it.${process.platform === "win32" ? ` Windows makes a symbolic link only for a user with that right (Developer Mode, or an administrator); where it refuses, the room makes no copy instead: turn Developer Mode on, or set signIn to "own" and sign the room's home in by itself.` : ""}`;
   const login = typed([program, ...(signIn.login ?? []).map((arg) => arg.replaceAll("{home}", acpHome(agent)))]);
   return signIn.how.replaceAll("{login}", login).replaceAll("{home}", acpHome(agent));
+}
+
+/** What the Seatwork screen says of an ACP agent's home that is signed in, and by which way. */
+export function signedInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
+  const { label } = profileOf(agent);
+  const lapsed = "The room cannot tell from here whether that sign-in still holds.";
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  const found = link ? lstatSync(link.at, { throwIfNoEntry: false }) : undefined;
+  if (link && found?.isSymbolicLink())
+    return `Its seats sign in by a link to your own login: ${link.at} points at ${readlinkSync(link.at)}. The room's seats and your own ${label} share one login file, and ${label} writes it each time it renews the login. ${lapsed}`;
+  if (link)
+    return `Its seats' home holds a login of its own (${link.at}), which is in force: the room puts no link over it, though this machine's policy asks for a link to your own login (signIn "link"). ${lapsed}`;
+  return `Its seats' home is signed in: ${acpHome(agent)}. ${lapsed}`;
 }
 
 /** What the Seatwork screen says of an ACP agent's home whose sign-in the room cannot tell. */
@@ -541,7 +594,7 @@ export function acpRefusal(agent: string, policy: Pick<RuntimePolicy, "acp">): s
   const { label } = profileOf(agent);
   if (!acpCommand(agent, policy))
     return `this machine's policy names no program for ${label}: set acp.agents.${agent}.command in the room's policy.json to the path of its program, then Apply on the Seatwork screen`;
-  if (signInOf(agent) === "out")
+  if (signInOf(agent, policy) === "out")
     return `the home ${label}'s seats share (${acpHome(agent)}) is not signed in. ${signInWords(agent, policy)}`;
   return null;
 }

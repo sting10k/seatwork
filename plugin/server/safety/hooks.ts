@@ -22,25 +22,25 @@ const ASK_ME = "Ask me in your final message: a question asked here keeps you in
 const at = (body: Record<string, unknown>, path: string): unknown =>
   path.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], body);
 
-/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, `note` where the CLI takes mail for now there; else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`); any other call runs, with `note` riding on it where the CLI's hook carries one; `noted` says it did. Nothing of the call but its tool's name, and on an ACP agent its arguments and folder, is read. */
+/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`); any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
 export function answerHook(
   cli: Cli,
   body: Record<string, unknown>,
   plain: boolean,
-  note?: string,
+  note?: () => string | undefined,
 ): { type: string; text: string; noted: boolean } {
   const capabilities = capabilitiesOf(cli);
   const hook = capabilities?.hook;
   if (hook?.event && hook.noteEvent && at(body, hook.event) === hook.noteEvent) {
-    const carried = capabilities!.carriers.includes("invocationNote") ? note : undefined;
+    const carried = capabilities!.carriers.includes("invocationNote") ? note?.() : undefined;
     return { ...renderNote(carried), noted: Boolean(carried) };
   }
   const tool = String(at(body, hook?.toolName ?? "tool_name") ?? "");
   if (capabilities?.questionTools.includes(tool))
     return { ...render(cli, { refused: plain ? ASK_ME : ASK_BY_MAIL }), noted: false };
-  const home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, body) : null;
+  const home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, tool, body) : null;
   if (home) return { ...render(cli, { refused: plain ? notYours(home) : roomsOwn(home) }), noted: false };
-  const carried = capabilities?.carriers.includes("hookNote") ? note : undefined;
+  const carried = capabilities?.carriers.includes("hookNote") ? note?.() : undefined;
   return { ...render(cli, { note: carried }), noted: Boolean(carried) };
 }
 
@@ -49,37 +49,36 @@ const notYours = (home: string) =>
 const roomsOwn = (home: string) =>
   `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
 
-/** The shared home `home` where a call's arguments name it: a text holding its path, ending there or at a separator, or a path that, taken from the call's folder, lies in it; the session's own folder in it (`ownDir`) left out; null where none does. */
-function namesHome(home: string, hook: Hook, body: Record<string, unknown>): string | null {
+/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox: it reads no other argument (a room tool's, the text a seat writes into a file, a read's), and catches no path a command builds from variables, `~`, globs or a `cd` of its own, nor one reached through a link. */
+function namesHome(home: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
   const windows = process.platform === "win32";
   const plainPath = (path: string) => {
-    const slashed = path.replaceAll("\\", "/");
+    const slashed = resolve(path).replaceAll("\\", "/").replace(/\/+$/, "");
     return windows ? slashed.toLowerCase() : slashed;
   };
-  const root = plainPath(home).replace(/\/+$/, "");
-  const own = hook.ownDir ? at(body, hook.ownDir) : undefined;
-  const ownPath = typeof own === "string" && own ? plainPath(own).replace(/\/+$/, "") : null;
+  const within = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
+  const root = plainPath(home);
   const cwd = hook.cwd ? at(body, hook.cwd) : undefined;
-  const holds = (path: string) => {
-    const rest = ownPath ? path.split(ownPath).join("") : path;
-    for (let found = rest.indexOf(root); found >= 0; found = rest.indexOf(root, found + 1))
-      if (!/[\w.-]/.test(rest[found + root.length] ?? "")) return true;
-    return false;
+  const base = typeof cwd === "string" && isAbsolute(cwd) ? cwd : null;
+  const own = hook.ownDir ? at(body, hook.ownDir) : undefined;
+  const ownPath = typeof own === "string" && isAbsolute(own) ? plainPath(own) : null;
+  const left = ownPath && ownPath !== root && within(ownPath, root) ? ownPath : null;
+  const names = (text: string) => {
+    if (!text || text.length > 4096 || (!isAbsolute(text) && !base)) return false;
+    const path = plainPath(isAbsolute(text) ? text : resolve(base!, text));
+    return within(path, root) && !(left && within(path, left));
   };
-  const inside = (text: string) => {
-    if (holds(plainPath(text))) return true;
-    if (text.includes("\n") || text.length > 4096 || (!isAbsolute(text) && typeof cwd !== "string")) return false;
-    return holds(plainPath(typeof cwd === "string" ? resolve(cwd, text) : resolve(text)));
-  };
-  const texts = (value: unknown): string[] =>
-    typeof value === "string"
-      ? [value]
-      : Array.isArray(value)
-        ? value.flatMap(texts)
-        : value && typeof value === "object"
-          ? Object.values(value).flatMap(texts)
-          : [];
-  return hook.args && texts(at(body, hook.args)).some(inside) ? home : null;
+  const args = at(body, hook.args ?? "");
+  const texts = (keys: readonly string[] | undefined) =>
+    (keys ?? []).flatMap((key) => {
+      const value = args && typeof args === "object" ? (args as Record<string, unknown>)[key] : undefined;
+      return typeof value === "string" ? [value] : [];
+    });
+  const words = texts(hook.commands?.[tool])
+    .flatMap((command) => command.split(/[\s;|&<>()`=]+/))
+    .map((word) => word.replace(/^['"]+|['"]+$/g, ""))
+    .filter((word) => /^[.\\/]|[\\/]/.test(word));
+  return [...texts(hook.writes?.[tool]), ...words].some(names) ? home : null;
 }
 
 /** An answer in the shape its CLI reads (shared/harnesses.json): hook JSON for Claude and Codex, the note alone for the room's extension or plugin, which ask about no question tool, an allow or a refusal with its reason, each said outright, for a hook that carries no note. */

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { acpAgent } from "../../../shared/harness";
 import { parseSeat } from "../../orchestration/seats";
-import { acpHome, acpRefusal, signInOf, signInUnknownWords } from "../../orchestration/runtimes";
+import { acpRefusal, signedInWords, signInOf, signInUnknownWords } from "../../orchestration/runtimes";
 import { loadPolicy } from "../../policy";
 import { join } from "node:path";
 import { readJson } from "../../persisted";
@@ -62,6 +62,7 @@ export async function setupChecks(
     pluginDir: string;
     setup: Setup | null;
     seats: string[];
+    chosen: string[];
     version: string;
     olderSeats: string[];
     behind: string | undefined;
@@ -69,7 +70,7 @@ export async function setupChecks(
     projectConfig: { project: string; lines: string[] }[];
   },
 ): Promise<{ id: string; label: string; ok: boolean | null; detail: string; applies?: boolean }[]> {
-  const { pluginDir, setup, seats, version, olderSeats, behind, ownSeat, projectConfig } = room;
+  const { pluginDir, setup, seats, chosen, version, olderSeats, behind, ownSeat, projectConfig } = room;
   const { config } = await paseo.config.get();
   const tools = config.mcp?.enabled === false || config.mcp?.injectIntoAgents === false ? false : config.mcp?.enabled;
   const checks: { id: string; label: string; ok: boolean | null; detail: string; applies?: boolean }[] = [
@@ -126,10 +127,10 @@ export async function setupChecks(
       detail: `${olderSeats.length} open seat${many ? "s" : ""} started on a prompt the room has since changed, and ${many ? "keep" : "keeps"} it: ${olderSeats.slice(0, 5).join(", ")}${olderSeats.length > 5 ? ", …" : ""}. Archive a seat and create it again to give it the new one.`,
     });
   }
-  const acp = seats.some((seat) => parseSeat(seat)?.agent) ? { acp: loadPolicy().acp } : null;
-  for (const agent of new Set(seats.flatMap((seat) => parseSeat(seat)?.agent ?? []))) {
+  const acp = chosen.some((seat) => parseSeat(seat)?.agent) ? { acp: loadPolicy().acp } : null;
+  for (const agent of new Set(chosen.flatMap((seat) => parseSeat(seat)?.agent ?? []))) {
     const refused = acpRefusal(agent, acp!);
-    const signIn = signInOf(agent);
+    const signIn = signInOf(agent, acp!);
     checks.push({
       id: `acp-${agent}`,
       label: acpAgent(agent)!.label,
@@ -137,7 +138,7 @@ export async function setupChecks(
       detail: refused
         ? `Its seats are not set up, and a seat of it is refused: ${refused}`
         : signIn === "in"
-          ? `Its seats' home is signed in: ${acpHome(agent)}. The room cannot tell from here whether that sign-in still holds.`
+          ? signedInWords(agent, acp!)
           : signInUnknownWords(agent, acp!),
     });
   }

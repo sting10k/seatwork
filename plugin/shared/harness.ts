@@ -20,6 +20,8 @@ export interface Hook {
   file?: string;
   laid?: unknown;
   args?: string;
+  writes?: Readonly<Record<string, readonly string[]>>;
+  commands?: Readonly<Record<string, readonly string[]>>;
   cwd?: string;
   ownDir?: string;
   event?: string;
@@ -53,6 +55,7 @@ export interface AcpAgent extends Capabilities {
     files: readonly (readonly string[])[];
     keyringOn?: readonly string[];
     login?: readonly string[];
+    link?: { home: string; file: string };
     how: string;
   };
   keepOutOfCommits: readonly string[];

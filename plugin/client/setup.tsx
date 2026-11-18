@@ -424,9 +424,9 @@ function RemoveCard(props: {
         Its seats, its profiles, the {ROOM_PROJECT} project and the records of its archived seats leave Paseo, and the
         switches Init set for every agent go back to what they were. The room's folder is moved aside with its mail,
         logs and its seats' Claude sessions, the sign-in of each ACP agent its seats ran on (a room set up again signs
-        it in again), and with it the notes the room kept on each project (its law); it is deleted{" "}
-        {settings.keepRemovedDays} days later. Your projects and their code stay as they are. Archive the room's agents
-        first.
+        it in again; where the room linked it to your own login, the link goes and your login stays), and with it the
+        notes the room kept on each project (its law); it is deleted {settings.keepRemovedDays} days later. Your
+        projects and their code stay as they are. Archive the room's agents first.
       </Text>
       <View style={{ flexDirection: "row", gap: 8 }}>
         <Btn

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { allowed, layModels, modeOf, tiersOf, type Models } from "../../orchestration/models";
 import { PASEO_HOME } from "../../paths";
-import { claudeDisallowed } from "../../policy";
+import { claudeDisallowed, type RuntimePolicy } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
 import { acpCommand, acpHome, acpHookDir, acpRefusal } from "../../orchestration/runtimes";
 import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
@@ -166,6 +166,43 @@ function profileSeat(models: Models, role: string): { entry: string; thinking: s
   const tiers = tiersOf(models, role)?.tiers ?? {};
   const tier = tiers.default ?? Object.values(tiers)[0];
   return tier ? { entry: tier.providers[0], thinking: tier.thinking } : null;
+}
+
+/** A role's part of a model table: its seat's, or its tiers' for a role of tiers. */
+const partOf = (models: Models, role: string): Record<string, unknown> =>
+  traits(role).models === "one" ? models.seats : models;
+
+/** Gives back, in `models`, each role whose own seat is a seat on an ACP agent the room cannot lay (no program, no sign-in) what it ran on at the last Apply, read from `applied`, or else the room's own part, so that Apply goes through and the role keeps working until that seat is set up; says so, and names those seats (`unlaid`), which stay chosen, so the screen says what they lack. */
+function keepLaidSeats(
+  models: Models,
+  policy: Pick<RuntimePolicy, "acp">,
+  base: Models,
+  applied: string,
+): { said: string[]; unlaid: string[] } {
+  const said: string[] = [];
+  const unlaid: string[] = [];
+  const layable = (provider: string) => {
+    const agent = parseSeat(provider)?.agent;
+    return !agent || acpRefusal(agent, policy) === null;
+  };
+  const seatOf = (table: Models, role: string) => {
+    const seat = profileSeat(table, role);
+    return seat ? splitModel(seat.entry)[0] : null;
+  };
+  let before: Models | null = null;
+  for (const role of ROLES) {
+    const provider = seatOf(models, role);
+    if (!provider || layable(provider)) continue;
+    if (before === null && existsSync(applied)) before = parseJson(readFileSync(applied, "utf8")) as Models;
+    const ran = before ? seatOf(before, role) : null;
+    const back = before && ran && layable(ran) ? before : base;
+    partOf(models, role)[role] = structuredClone(partOf(back, role)[role]);
+    unlaid.push(provider);
+    said.push(
+      `the ${role} role keeps ${seatOf(models, role)} until ${provider} is set up: see the ${acpAgent(parseSeat(provider)!.agent!)!.label} check on the Seatwork screen`,
+    );
+  }
+  return { said, unlaid };
 }
 
 /** paseo/seats.json: the seats every install has, and whether a seat lists only the models the table gives it. */
@@ -401,6 +438,21 @@ async function profilesFor(
   return profiles;
 }
 
+/** The policy this machine's room runs on: the plugin's, with the screen's keys and the changes made to the room's policy since the last setup, except a key the room cannot run without; `shipped` is the plugin's, and `warnings` say what was put back. */
+export function machinePolicy(
+  pluginDir: string,
+  roomHome: string,
+  setup: Setup,
+): { policy: Record<string, any>; shipped: Record<string, any>; warnings: string[] } {
+  const policy = readJson(join(pluginDir, "paseo", "policy.json")) as Record<string, any>;
+  if (setup.chime !== undefined) policy.owner.chime = setup.chime;
+  if (setup.mailPort !== undefined) policy.mail.port = setup.mailPort;
+  const shipped = structuredClone(policy);
+  const bySetup = [setup.chime !== undefined && "owner.chime", setup.mailPort !== undefined && "mail.port"];
+  const changes = keptChanges(roomHome).filter((change) => !bySetup.includes(change.path.join(".")));
+  return { policy, shipped, warnings: [...layOver(policy, changes), ...putBackRequired(policy, shipped)] };
+}
+
 /** Works out the seats, providers, profiles, model table and policy for this machine; writes nothing. */
 export async function planRoom(input: {
   pluginDir: string;
@@ -410,18 +462,16 @@ export async function planRoom(input: {
 }): Promise<RoomPlan> {
   const { pluginDir, roomHome, setup, catalog } = input;
   const seatsFile = readJson(join(pluginDir, "paseo", "seats.json")) as Seats;
-  const policy = readJson(join(pluginDir, "paseo", "policy.json")) as Record<string, any>;
   const shown = readJson(join(pluginDir, "paseo", "profiles.json")) as ProfileSpec[];
   const models = machineModels(roomModels(pluginDir), setup);
-  const warnings: string[] = [];
-  if (setup.chime !== undefined) policy.owner.chime = setup.chime;
-  if (setup.mailPort !== undefined) policy.mail.port = setup.mailPort;
-  // changes made to the room's policy since the last setup stay, except the screen's keys and a key the room cannot run without
-  const shipped = structuredClone(policy);
-  const bySetup = [setup.chime !== undefined && "owner.chime", setup.mailPort !== undefined && "mail.port"];
-  const changes = keptChanges(roomHome).filter((change) => !bySetup.includes(change.path.join(".")));
-  warnings.push(...layOver(policy, changes), ...putBackRequired(policy, shipped));
-  const { seats, enabled, used } = enabledSeats(seatsFile, models, setup);
+  const { policy, shipped, warnings } = machinePolicy(pluginDir, roomHome, setup);
+  const acp = { acp: { agents: policy.acp?.agents ?? {} } };
+  const kept = keepLaidSeats(models, acp, roomModels(pluginDir), join(roomHome, "room", "models.json"));
+  warnings.push(...kept.said);
+  const { seats, enabled, used } = enabledSeats(seatsFile, models, {
+    ...setup,
+    seats: [...(setup.seats ?? []), ...kept.unlaid],
+  });
   // a model a registered project's own table names joins the list of a seat the room's table restricts; a seat it gives none keeps its harness's whole list
   const restricted = [...used.keys()];
   for (const { file, models: own } of ownTables()) {
