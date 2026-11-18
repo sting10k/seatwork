@@ -446,7 +446,7 @@ test("an acceptance copy is the commit a turn of the writer's own last moved HEA
   mkdirSync(join(dir, "node_modules"));
   appendFileSync(join(dir, "src", "parse.js"), "const n10 = 10;\n");
   const said = await lead.call("seatwork_safety", { seat: peer.agent.id });
-  const copy = /at (\S+): the commit/.exec(said)![1];
+  const copy = /at (.+?): the commit/.exec(said)![1];
   const text = readFileSync(join(copy, "src", "parse.js"), "utf8");
   assert.match(text, /const n9 = 9;/);
   assert.doesNotMatch(text, /n10/);

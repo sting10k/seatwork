@@ -4,8 +4,13 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
 const base = mkdtempSync(join(tmpdir(), "seatwork-test-"));
-// a test file named *.blank-home.test.ts runs in a room home whose path holds a blank, as a Windows user folder's may
-const roomHome = process.argv.some((arg) => arg.endsWith(".blank-home.test.ts")) ? "room home" : "room-home";
+// a test file named *.blank-home.test.ts runs in a room home whose path holds a blank, as a Windows user folder's may, and one named *.apostrophe-home.test.ts in one whose path holds an apostrophe too
+const named = (end) => process.argv.some((arg) => arg.endsWith(end));
+const roomHome = named(".apostrophe-home.test.ts")
+  ? "owner's room home"
+  : named(".blank-home.test.ts")
+    ? "room home"
+    : "room-home";
 // Windows keeps a file a store still holds open, so what cannot go stays in the temp folder
 process.on("exit", () => {
   try {
