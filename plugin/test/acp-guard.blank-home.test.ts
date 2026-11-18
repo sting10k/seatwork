@@ -41,20 +41,21 @@ test("in a room home whose path holds a blank, a command that names the home in 
   };
   const allowed = async (command: string) => assert.equal((await run(command)).decision, "allow", command);
 
-  // a POSIX shell's: double quotes, single quotes, a backslash before each blank, a quoted part joined to the rest
-  await refused(`echo x > "${hooks}"`);
-  await refused(`echo x >"${hooks}"`);
-  await refused(`rm '${hooks}'`);
-  await refused(`rm ${escaped(hooks, "\\")}`);
-  await refused(`cat "${home}"/room/.agents/hooks.json`);
-  await refused(`echo "$(cat '${hooks}')"`);
-  await allowed(`ls "${join(PROJECT, "a b")}" && echo "it's done" 'here'`);
-
-  // PowerShell's, where the agent's shell is PowerShell on this system: single quotes with '' for a quote, double quotes, a backtick before each blank
   const hook = ACP_AGENTS.agy.hook as { shell?: Record<string, string> };
   const shipped = hook.shell;
-  hook.shell = { ...shipped, [process.platform]: "powershell" };
   try {
+    // a POSIX shell's: double quotes, single quotes, a backslash before each blank where paths take no backslash, a quoted part joined to the rest, a command inside double quotes
+    hook.shell = { ...shipped, [process.platform]: "sh" };
+    await refused(`echo x > "${hooks}"`);
+    await refused(`echo x >"${hooks}"`);
+    await refused(`rm '${hooks}'`);
+    if (process.platform !== "win32") await refused(`rm ${escaped(hooks, "\\")}`);
+    await refused(`cat "${home}"/room/.agents/hooks.json`);
+    await refused(`echo "$(cat '${hooks}')"`);
+    await allowed(`ls "${join(PROJECT, "a b")}" && echo "it's done" 'here'`);
+
+    // PowerShell's: single quotes with '' for a quote, double quotes, a backtick before each blank, a command inside double quotes
+    hook.shell = { ...shipped, [process.platform]: "powershell" };
     await refused(`Remove-Item '${hooks}'`);
     await refused(`Set-Content -Path "${hooks}" -Value x`);
     await refused(`Get-Content ${escaped(hooks, "`")}`);
