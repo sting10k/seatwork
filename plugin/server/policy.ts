@@ -102,9 +102,9 @@ export interface RuntimeLeftovers {
   sessions: string[];
 }
 
-/** This machine's ACP agents (shared/acp-agents.json): by agent, the program that runs it, empty where it has none, and how the room signs its home in (`link`, else its owner's own login). */
+/** This machine's ACP agents (shared/acp-agents.json): by agent, the program that runs it, empty where it has none, how the room signs its home in (`link`, else its owner's own login), and the models its owner had read from the agent itself on the Seatwork screen, none where it has not. */
 export interface AcpPolicy {
-  agents: Record<string, { command?: string; signIn?: string }>;
+  agents: Record<string, { command?: string; signIn?: string; models?: { id: string; label: string }[] }>;
 }
 
 /** The room's policy as the running room reads it; `paseoTools` is the Paseo tools each role's seats get, none for a role it leaves out. */

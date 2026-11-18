@@ -42,6 +42,7 @@ import { MailEngine, type NewMail } from "../server/coordination/engine";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { IDLE, seatRecord } from "./support/mail";
+import { FORK_SEAMS } from "./support/server";
 import { isSetUp, readSetup } from "../server/paseo/setup/room-home";
 import {
   changedRoles,
@@ -65,7 +66,7 @@ const catalog: Catalog = async () => ({
   "claude-fable-5-1": { label: "Fable", thinking: ["high"], defaultThinking: "high" },
   "claude-fable-5-2": { label: "Fable 5.2", thinking: ["high"], defaultThinking: "high" },
 });
-const source = { pluginDir: PLUGIN_DIR, roomHome: ROOM_HOME, catalog, version: "9.9.9" };
+const source = { pluginDir: PLUGIN_DIR, roomHome: ROOM_HOME, catalog, version: "9.9.9", seams: FORK_SEAMS };
 const paseoAccepts = () => {};
 const plan = (setup: Setup = {}) => planRoom({ ...source, setup });
 
@@ -905,18 +906,21 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
 
   mkdirSync(join(home, "antigravity-cli"), { recursive: true });
   writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
-  await apply();
-  const written = writtenLast();
-  const { description, ...entry } = written["agy-lead"];
+  // the entry as the room gives it: the fork tree the tests link to takes it, though it has no S11 yet to keep its modes
+  const { providers } = await apply();
+  assert.ok(writtenLast()["agy-lead"], "Paseo did not take the entry");
+  const { description, ...entry } = providers["agy-lead"] as unknown as Record<string, unknown>;
   assert.deepEqual(entry, {
     extends: "acp",
     label: "Antigravity Lead",
     command: ["/opt/agy/agy", "acp", "--dangerously-skip-permissions", "--gemini_dir", home],
-    paseoTools: written["claude-lead"].paseoTools,
+    paseoTools: providers["claude-lead"].paseoTools,
     options: {
       systemPromptMeta: "antigravity.systemPrompt.append",
       sessionMeta: { antigravity: { disabledTools: ["ask_question"] } },
     },
+    models: (ACP_AGENTS.agy.models ?? []).map((id, at) => ({ id, label: id, ...(at ? {} : { isDefault: true }) })),
+    modes: [{ id: "default", label: "default", isDefault: true }],
   });
   assert.equal(typeof description, "string");
 
@@ -929,7 +933,41 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
 });
 
-test("a seat on an agent whose role goes in Paseo's system prompt is written with the variable that names its home, its fixed session fields and the stop reasons that fail its turn, and no folder of a hook it does not run; the fork's ACP provider takes those options", async () => {
+test("a seat on Antigravity is laid with the models it may run and the mode its seats are created in, whether the room's table assigns it models, assigns it none, or lists no models of its own, so that no session of its program is opened to list them", async () => {
+  await withAcpProgram("agy", "/opt/agy/agy");
+  const home = join(ROOM_HOME, "acp", "agy");
+  mkdirSync(join(home, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
+  const profile = { ...ACP_AGENTS.agy, models: ACP_AGENTS.agy.models ?? [] };
+  const listed = (ids: readonly string[]) =>
+    ids.map((id, at) => ({ id, label: id, ...(at ? {} : { isDefault: true }) }));
+  const modes = [{ id: profile.mode, label: profile.mode, isDefault: true }];
+  const laid = async (setup: Setup, from = source) => {
+    const { providers } = await setUpRoom(from, setup, paseoAccepts);
+    const { models, modes } = providers["agy-lead"] as unknown as Record<string, unknown>;
+    return { models, modes };
+  };
+  const model = profile.models[1];
+  const assigned = { models: { seats: { lead: { provider: `agy-lead/${model}` } } } };
+  assert.deepEqual(await laid(assigned), { models: listed([model]), modes }, "a seat the table assigns a model");
+  assert.deepEqual(
+    await laid({ seats: ["agy-lead"] }),
+    { models: listed(profile.models), modes },
+    "a seat it assigns none",
+  );
+  // a machine that lists every seat's whole list
+  const whole = join(ROOM_HOME, "..", "plugin-whole");
+  for (const dir of ["paseo", "room"]) cpSync(join(PLUGIN_DIR, dir), join(whole, dir), { recursive: true });
+  const seats = JSON.parse(readFileSync(join(whole, "paseo", "seats.json"), "utf8"));
+  writeFileSync(join(whole, "paseo", "seats.json"), JSON.stringify({ ...seats, restrictModels: false }));
+  assert.deepEqual(
+    await laid(assigned, { ...source, pluginDir: whole }),
+    { models: listed(profile.models), modes },
+    "a seat on a machine that does not restrict models",
+  );
+});
+
+test("a seat on an agent whose role goes in Paseo's system prompt is written with the variable that names its home, its fixed session fields and the stop reasons that fail its turn, no mode where it names none, and no folder of a hook it does not run; the fork's ACP provider takes those options", async () => {
   // a made-up agent, unlike Antigravity in each of these: its home named by a variable, its role in Paseo's system prompt, session fields, a stop reason that fails its turn, no hook
   const agents = ACP_AGENTS as Record<string, AcpAgent>;
   agents.kite = {
@@ -953,13 +991,16 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
     mkdirSync(join(home, "auth"), { recursive: true });
     writeFileSync(join(home, "auth", "kite.json"), "{}");
     const { providers } = await setUpRoom(source, { seats: ["claude-lead", "kite-lead"] }, paseoAccepts);
-    const { command, env, options } = providers["kite-lead"] as unknown as Record<string, unknown>;
+    const { command, env, options, models, modes } = providers["kite-lead"] as unknown as Record<string, unknown>;
     assert.deepEqual(
-      { command, env, options },
+      { command, env, options, models, modes },
       {
         command: ["/opt/kite/kite", "serve", `--state=${home}`],
         env: { KITE_HOME: home },
         options: { sessionMeta: { kite: { quiet: true } }, failOnStopReasons: ["max_tokens"] },
+        // it names no mode, so it declares none; it lists no models, so none is declared and Paseo asks it
+        models: undefined,
+        modes: [],
       },
     );
     // the ACP provider schema of the fork tree the plugin's @getpaseo packages link to, as its daemon is built

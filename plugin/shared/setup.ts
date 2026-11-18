@@ -81,6 +81,13 @@ export const setupProject = defineRpc({
   output: z.object({ own: z.boolean(), seats: z.array(z.string()) }),
 });
 
+/** Reads an ACP agent's models from the agent itself, on its owner's press: how many it gave, and when. */
+export const setupAcpModels = defineRpc({
+  name: "setup.acp-models",
+  input: z.object({ agent: z.string() }),
+  output: z.object({ models: z.number(), at: z.string() }),
+});
+
 /** A path as its owner writes it: the home folder, /Users/x, /home/x or C:\Users\x, as ~. */
 export const ownerPath = (path: string): string =>
   path.replace(/^\/(Users|home)\/[^/]+/, "~").replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~");

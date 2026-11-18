@@ -12,7 +12,7 @@ import {
   roomStatus,
   roomWaiting,
 } from "./shared/room";
-import { roomSettings, setupInit, setupProject, setupRemove, setupState } from "./shared/setup";
+import { roomSettings, setupAcpModels, setupInit, setupProject, setupRemove, setupState } from "./shared/setup";
 
 const VERSION = "2.12.1";
 
@@ -55,6 +55,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(setupInit, (choices, { paseo }) => life.init(paseo, choices));
   server.handle(setupRemove, (_input, { paseo }) => life.remove(paseo));
   server.handle(setupProject, ({ name, models }, { paseo }) => life.project(paseo, name, models));
+  server.handle(setupAcpModels, ({ agent }, { paseo }) => life.acpModels(paseo, agent));
 
   return async () => {
     offCreate();

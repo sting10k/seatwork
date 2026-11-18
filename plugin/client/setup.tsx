@@ -19,9 +19,11 @@ import {
 import settings from "../shared/settings.json";
 import { ROOM_PROJECT, ROOM_ROLE, traits } from "../shared/workflow";
 import { roomClean } from "../shared/room";
+import { acpAgent } from "../shared/harness";
 import {
   ownerPath as short,
   roomSettings,
+  setupAcpModels,
   setupInit,
   setupProject,
   setupRemove,
@@ -374,6 +376,38 @@ function HostCard(props: { checks: State["checks"]; harnesses: Harness[]; colors
   );
 }
 
+/** An ACP agent's models, read from the agent itself only when its owner presses for them: what a press does, then how many it read and when, or why it read none. */
+function AcpModelsCard(props: { agent: string; label: string; colors: Colors; key?: string }) {
+  const { agent, label, colors: c } = props;
+  const run = useRpc(setupAcpModels);
+  const queries = useQueryClient();
+  const read = useMutation({
+    mutationFn: () => run({ agent }),
+    onSuccess: () => void queries.invalidateQueries({ queryKey: STATE_KEY }),
+  });
+  const done = read.data as RpcOutput<typeof setupAcpModels> | undefined;
+  return (
+    <Card colors={c} style={RAIL}>
+      <RailHead icon="List" title={`${label}'s models`} colors={c} />
+      <Text style={small(c)}>
+        Pressing starts {label}'s program once on its home's sign-in and asks it for its models.
+      </Text>
+      <Btn
+        label={read.isPending ? "Reading…" : "Read its models"}
+        disabled={read.isPending}
+        onPress={() => read.isPending || read.mutate()}
+        colors={c}
+      />
+      {read.error ? <Text style={{ ...small(c), color: c.statusDanger }}>{failed(read.error)}</Text> : null}
+      {done && !read.error ? (
+        <Text style={small(c)}>
+          Read {done.models} {done.models === 1 ? "model" : "models"} at {new Date(done.at).toLocaleString()}.
+        </Text>
+      ) : null}
+    </Card>
+  );
+}
+
 /** The way out of the room: a link, then a confirmation that says what Remove takes and keeps. */
 /** GC on demand: the pass the room runs on its own schedule, run now, and what it cleared. */
 function CleanCard(props: { colors: Colors }) {
@@ -699,6 +733,12 @@ function RoomSetup({
       </Card>
 
       <HostCard checks={data.checks.filter((check) => check !== stale)} harnesses={data.harnesses} colors={c} />
+
+      {data.harnesses
+        .filter((h) => acpAgent(h.id))
+        .map((h) => (
+          <AcpModelsCard key={h.id} agent={h.id} label={h.label} colors={c} />
+        ))}
 
       <CleanCard colors={c} />
 
