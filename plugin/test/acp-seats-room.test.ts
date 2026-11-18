@@ -162,14 +162,25 @@ const noLineShell = WINDOWS
     : "/bin/sh is absent";
 
 test(
-  "a seat on Antigravity, signed in, is created with its role in its prompt and no mode to set, its seat named on its process, and the room's two hooks laid once in the folder handed to its sessions; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
+  "a seat on Antigravity, signed in, is created with its role in its prompt in the mode its profile names, with no thinking level whatever its creator passed, its seat named on its process, and the room's two hooks laid once in the folder handed to its sessions; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
   { skip: noLineShell ?? false },
   async () => {
     signInAgy();
     signInKite();
     assert.equal((await screen()).find((one) => one.id === "acp-agy")?.ok, true);
     const lead = await created("agy-lead", "agy-lead-made");
-    assert.equal(lead.config.modeId, undefined);
+    assert.equal(lead.config.modeId, "default");
+    const leveled = (await call(
+      "agent.create.before",
+      agentCreate(
+        { provider: "agy-lead", cwd: PROJECT, title: "[Lead] mesh", model: "agy-model", thinkingOptionId: "default" },
+        null,
+        "agy-lead-leveled",
+      ),
+      context,
+    )) as { config: { model?: string; thinkingOptionId?: string } };
+    assert.equal(leveled.config.model, "agy-model");
+    assert.equal(leveled.config.thinkingOptionId, undefined);
     assert.match(lead.config.systemPrompt, /## This runtime: an ACP agent/);
     // the home its seats share holds no role's skills: each is listed at the room's own copy
     const skills = join(ROOM_HOME, "room", "skills", "lead");
@@ -244,6 +255,16 @@ test(
     );
   },
 );
+
+test("the seat that creates one on an ACP agent reads, where its table names that seat's mode, that it asks no permission where its profile says so, and nothing of the kind for one whose profile does not", async () => {
+  signInAgy();
+  signInKite();
+  const supervisor = await created("claude-supervisor", "supervisor-reads-modes");
+  assert.match(supervisor.config.systemPrompt, /`agy-lead\/agy-model` \(`default`, which asks no permission\)/);
+  assert.match(supervisor.config.systemPrompt, /`kite-lead\/kite-model` \(`kite-auto`\)/);
+  const lead = await created("claude-lead", "lead-reads-modes");
+  assert.match(lead.config.systemPrompt, /`agy-peer\/agy-model` \(`default`, which asks no permission\)/);
+});
 
 test("the room's guard on Antigravity answers outright: a question tool refused with a reason, any other call allowed, a call that names the home its seats share refused, the session's own folder there left to it; no answer carries a mail for now", async () => {
   signInAgy();

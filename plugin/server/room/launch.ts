@@ -36,9 +36,10 @@ export interface SeatLaunch {
   systemPrompt?: string;
 }
 
-/** What the room lays into a start: the table's model (absent where the asked one stands; `thinking` null takes the model's own default), the table's mode for the harness (absent where it has none), the prompt, Claude's flags and OpenCode's permissions. */
+/** What the room lays into a start: the table's model (absent where the asked one stands), its thinking level (absent where the asked one stands; null takes the model's own default, and drops the asked one of a model that has none), the table's mode for the harness or the ACP agent's (absent where it has none), the prompt, Claude's flags and OpenCode's permissions. */
 export interface Launched {
-  model?: { id: string; thinking?: string | null };
+  model?: string;
+  thinking?: string | null;
   mode?: string;
   systemPrompt: string;
   claude?: { args: Record<string, string | null> };
@@ -334,16 +335,18 @@ export async function launch(
   }
   const systemPrompt = seatPrompt(seat, request.cwd, project, models, spec, request.systemPrompt, policy, log);
   const mode = toollessMode(seat.role, seat.harness) ?? modeOf(models, seat.provider);
+  // an ACP agent's models offer no thinking level, so one its creator passed would be refused
+  const thinking = seat.agent
+    ? null
+    : fit.model && fit.thinking
+      ? fit.thinking === "default"
+        ? null
+        : fit.thinking
+      : undefined;
   return {
     ...(mode ? { mode } : {}),
-    ...(fit.model
-      ? {
-          model: {
-            id: fit.model,
-            ...(fit.thinking ? { thinking: fit.thinking === "default" ? null : fit.thinking } : {}),
-          },
-        }
-      : {}),
+    ...(fit.model ? { model: fit.model } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
     systemPrompt,
     // a Claude seat runs on ~/.claude: customizations off by flags, its role's skills and the room's hook as plugins
     ...(seat.harness === "claude"
