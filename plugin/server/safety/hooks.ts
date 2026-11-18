@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { capabilitiesOf } from "../../shared/harness";
 
 /** The thin hooks each agent CLI runs before every tool call, and the answer each reads: the room's own lines ride on it inside a seat's turn; a hook finds the room by GATE_ENV. */
 
-export type Cli = "claude" | "codex" | "pi" | "opencode";
+/** A CLI by the name shared/harnesses.json or shared/acp-agents.json gives it, as its hook names it to the room. */
+export type Cli = string;
 
 export const GATE_ENV = {
   url: "SEATWORK_GATE_URL",
@@ -10,28 +12,39 @@ export const GATE_ENV = {
   seconds: "SEATWORK_GATE_SECONDS",
 } as const;
 
-const QUESTION_TOOLS = new Set(["request_user_input", "request_user_input_async"]);
 const ASK_BY_MAIL =
   "Ask in your final message, or by mail with seatwork_mail: a question asked here keeps you in your turn, and nobody in the room sees it.";
 const ASK_ME = "Ask me in your final message: a question asked here keeps you in your turn, and nobody sees it.";
 
-/** Answers one hook in the shape its CLI reads: Codex's question tool is refused, since nobody sees a question asked there, in plain words to a seat told nothing of the room (`plain`); any other call runs, with `note` riding on it; `noted` says it did. Nothing of the call but its tool's name is read. */
+/** The value at a dotted path of a hook's payload; undefined where a part of the way is not there. */
+const at = (body: Record<string, unknown>, path: string): unknown =>
+  path.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], body);
+
+/** Answers one hook in the shape its CLI reads: a question tool of its CLI's is refused, since nobody sees a question asked there, in plain words to a seat told nothing of the room (`plain`); any other call runs, with `note` riding on it where the CLI's hook carries one; `noted` says it did. Nothing of the call but its tool's name is read. */
 export function answerHook(
   cli: Cli,
   body: Record<string, unknown>,
   plain: boolean,
   note?: string,
 ): { type: string; text: string; noted: boolean } {
-  if (QUESTION_TOOLS.has(String(body.tool_name ?? body.tool ?? "")))
+  const capabilities = capabilitiesOf(cli);
+  const tool = String(at(body, capabilities?.hook?.toolName ?? "tool_name") ?? "");
+  if (capabilities?.questionTools.includes(tool))
     return { ...render(cli, { refused: plain ? ASK_ME : ASK_BY_MAIL }), noted: false };
-  return { ...render(cli, { note }), noted: Boolean(note) };
+  const carried = capabilities?.carriers.includes("hookNote") ? note : undefined;
+  return { ...render(cli, { note: carried }), noted: Boolean(carried) };
 }
 
-/** An answer in the shape its CLI reads: hook JSON for Claude and Codex, the note alone for Pi's extension and OpenCode's plugin, which ask about no question tool. */
+/** An answer in the shape its CLI reads (shared/harnesses.json): hook JSON for Claude and Codex, the note alone for the room's extension or plugin, which ask about no question tool, an allow or a refusal with its reason for a hook that carries no note. */
 export function render(cli: Cli, answer: { refused?: string; note?: string }): { type: string; text: string } {
-  if (cli === "pi" || cli === "opencode")
+  const shape = capabilitiesOf(cli)?.hook?.answer ?? "hookSpecificOutput";
+  if (shape === "note")
     return answer.note
       ? { type: "application/json", text: JSON.stringify({ note: answer.note }) }
+      : { type: "text/plain", text: "" };
+  if (shape === "decision")
+    return answer.refused
+      ? { type: "application/json", text: JSON.stringify({ decision: "deny", reason: answer.refused }) }
       : { type: "text/plain", text: "" };
   if (!answer.refused && !answer.note) return { type: "text/plain", text: "" };
   const output = answer.refused
@@ -171,6 +184,26 @@ function canonical(value: unknown): string {
       .map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`)
       .join(",")}}`;
   return JSON.stringify(value);
+}
+
+/** The line an ACP agent's hook runs for the room, which it splits as a shell would and runs with no shell: the script inline, or on Windows Git's sh.exe `sh` on the script laid at `script`; its last word names the agent to the room. */
+export function acpHookCommand(cli: Cli, windows?: { sh: string; script: string }): string {
+  if (!windows) return shLine(gateScript(), "room-guard", cli);
+  const quoted = (path: string) => `"${path.replaceAll("\\", "/").replace(/["$`]/g, "\\$&")}"`;
+  return `${quoted(windows.sh)} ${quoted(windows.script)} ${cli}`;
+}
+
+/** What the room writes into an ACP agent's hooks file: the profile's form with `{command}` filled in, wherever it stands. */
+export function acpHooks(laid: unknown, command: string): string {
+  const fill = (value: unknown): unknown =>
+    typeof value === "string"
+      ? value.replaceAll("{command}", command)
+      : Array.isArray(value)
+        ? value.map(fill)
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one)]))
+          : value;
+  return `${JSON.stringify(fill(laid), null, 2)}\n`;
 }
 
 /** The call Pi's extension and OpenCode's plugin make, once: the room's answer, or null when none comes. */

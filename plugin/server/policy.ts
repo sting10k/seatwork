@@ -14,7 +14,7 @@ import type { SafetyPolicy } from "./safety/index";
 import type { WorkPolicy } from "./work/store";
 import { ROOM_HOME } from "./paths";
 import { parseJson } from "./persisted";
-import type { Harness } from "./orchestration/seats";
+import type { BuiltIn, Harness } from "./orchestration/seats";
 
 /** Types and loader for policy.json: no defaults here, a broken file stops the plugin. */
 
@@ -102,13 +102,19 @@ export interface RuntimeLeftovers {
   sessions: string[];
 }
 
+/** This machine's ACP agents (shared/acp-agents.json): by agent, the program that runs it, empty where it has none. */
+export interface AcpPolicy {
+  agents: Record<string, { command?: string }>;
+}
+
 /** The room's policy as the running room reads it; `paseoTools` is the Paseo tools each role's seats get, none for a role it leaves out. */
 export interface RuntimePolicy {
   room: RoomPolicy;
   mail: MailPolicy;
   gc: GcPolicy;
   owner: OwnerPolicy;
-  launch: Record<Harness, LaunchPolicy>;
+  launch: Record<BuiltIn, LaunchPolicy>;
+  acp: AcpPolicy;
   claude: ClaudeRuntimePolicy;
   codex: CodexRuntimePolicy;
   pi: PiRuntimePolicy;
@@ -189,6 +195,7 @@ export function loadPolicy(): RuntimePolicy {
       pi: parsed.pi.launch,
       opencode: parsed.opencode.launch,
     },
+    acp: { agents: parsed.acp?.agents ?? {} },
     claude: { deniedSkills: claude.deniedSkills ?? [], disallowedTools: claude.disallowedTools },
     codex: parsed.codex.runtime,
     pi: parsed.pi.runtime,

@@ -1,0 +1,52 @@
+{
+  "$comment": "Agents the room seats through Paseo's generic ACP provider, one profile each: a seat is the provider <agent>-<role> (e.g. agy-lead), which extends Paseo's `acp` with the program the room's policy names at acp.agents.<agent>.command. All of an agent's seats on a machine share one home, the room's folder acp/<agent>, which its owner signs in by hand: the room copies no token and starts no login. The code reads these keys, never an agent's name.",
+  "$comment_keys": "label: the agent's name on the setup screen and in its seats' providers. args: after the program, {home} the shared home. homeEnv: the variable that names that home to the agent. role: how a seat's role reaches the model (channel system: Paseo's system prompt, as on the four CLIs; meta: at path in the session request's _meta, by the fork's S10 option systemPromptMeta, which S2's reload also takes; firstPrompt is not built, as nothing in Paseo lets a plugin change the first prompt another agent gives a seat). sessionMeta: merged into the _meta of every session request (S10). failOnStopReasons: stop reasons that end a turn as failed, coded acp.<reason> (S10). seams: the fork's seams a seat of this agent needs beyond the room's. hook: the room's hook in the home (file; laid, what the room writes there, {command} the line that runs the room's hook script; in shared/harnesses.json's terms its answer and toolName), or null where the agent runs none, its seats then guarded by their permission requests alone. questionTools: its tools that ask a person, refused by the hook. carriers: as in shared/harnesses.json. mode: the session mode its seats start in. failures: what a failed or completed turn tells of its failure, read before anything else: codes, by a failed turn's code; sentences, a completed turn whose final text starts with one, its kind given. signIn: the home is signed in when every file of one of the lists is there; how, what its owner does, {home} the home. keepOutOfCommits: lines the room writes into the local exclude of a seat's git clone when the seat opens. logs: a folder of the home whose files the room's sweep ends.",
+  "agents": {
+    "agy": {
+      "label": "Antigravity",
+      "args": ["--uid=", "--log_dir={home}/logs"],
+      "homeEnv": "GEMINI_HOME",
+      "role": { "channel": "meta", "path": "antigravity.systemPrompt.append" },
+      "$comment_sessionMeta": "The room's tools load up front, as on Claude; the tools that run workflows or sub-agents, ask a person, draw images or schedule a wake are off, as on Claude and Codex; with run_workflow off the server writes no skill file into the seat's folder.",
+      "sessionMeta": {
+        "antigravity": {
+          "eagerMcpServers": ["paseo"],
+          "disabledTools": ["run_workflow", "invoke_subagent", "ask_question", "generate_image", "schedule"]
+        }
+      },
+      "failOnStopReasons": ["refusal"],
+      "seams": ["S10"],
+      "hook": {
+        "file": "config/hooks.json",
+        "answer": "decision",
+        "toolName": "toolCall.name",
+        "laid": {
+          "room-guard": {
+            "enabled": true,
+            "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "{command}", "timeout": 10 }] }]
+          }
+        }
+      },
+      "questionTools": ["ask_question"],
+      "carriers": ["roomToolResult", "turnEnd"],
+      "mode": "yolo",
+      "failures": {
+        "codes": { "acp.refusal": "limited" },
+        "sentences": [
+          { "starts": "Usage Limit Reached", "kind": "limited" },
+          { "starts": "Agent execution error:", "kind": "service" },
+          { "starts": "Agent connection was lost", "kind": "service" }
+        ]
+      },
+      "signIn": {
+        "files": [
+          ["antigravity-acp/settings.json", "antigravity-acp/acp_token.json"],
+          ["antigravity-acp/settings.json", "antigravity-acp/acp_business_token.json"]
+        ],
+        "how": "Sign Antigravity's ACP server in once in its seats' home: start it with GEMINI_HOME={home} from an ACP client that offers its sign-in, and sign in there. The room copies no token and starts no login."
+      },
+      "keepOutOfCommits": ["/skills/system/"],
+      "logs": "logs"
+    }
+  }
+}

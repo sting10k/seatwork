@@ -15,6 +15,7 @@ import TOOLLESS from "../../shared/toolless.json";
 import { toolless } from "../../shared/workflow";
 import { answerTools } from "../room/tool-table";
 import {
+  ACP_DIR,
   CODEX_HOME,
   OPENCODE_CONFIG_HOME,
   PI_HOME,
@@ -25,7 +26,17 @@ import {
   USER_AGENTS_SKILLS,
 } from "../paths";
 import { loadPolicy, type RuntimePolicy } from "../policy";
-import { codexHooks, codexTrust, codexWindowsCommand, gateScript, openCodePlugin, piExtension } from "../safety/hooks";
+import {
+  acpHookCommand,
+  acpHooks,
+  codexHooks,
+  codexTrust,
+  codexWindowsCommand,
+  gateScript,
+  openCodePlugin,
+  piExtension,
+} from "../safety/hooks";
+import { acpAgent, type AcpAgent } from "../../shared/harness";
 import { gitShell } from "../programs";
 import { localSkills, localSkillsOf, skillsIn } from "./local-skills";
 import { codexProjectHookTrust, projectSkillFiles, readHead } from "./project-config";
@@ -33,7 +44,7 @@ import { realOrSelf } from "./registry";
 import { linkTo } from "../files";
 import { parseJson, renameRetrying } from "../persisted";
 import type { TurnEvent } from "../host";
-import type { Harness, Seat } from "./seats";
+import type { BuiltIn, Harness, Seat } from "./seats";
 import { formatToml, keyText, parseToml, type TomlTable } from "../toml";
 
 /** Keeps a seat apart from the user's setup: a home under runtimes/, or launch flags for Claude. */
@@ -418,15 +429,18 @@ function projectSkillsFor(harness: string, cwd: string, policy: RuntimePolicy): 
   );
 }
 
-/** The part of a seat's prompt that lists the skills its agent CLI does not list it: its role's where it lists it none (policy `codex.listSkills` false), each at its SKILL.md in the seat's home, so a skill of its project with the same name is not taken for it; then its project's from folders its CLI does not read (projectSkillsFor); null where nothing is left to list. */
+/** The part of a seat's prompt that lists the skills its agent CLI does not list it: its role's where it lists it none (policy `codex.listSkills` false), each at its SKILL.md in the seat's home, or for an ACP agent's seat at the room's own copy, so a skill of its project with the same name is not taken for it; then its project's from folders its CLI does not read (projectSkillsFor); null where nothing is left to list. */
 export function skillsPrompt(
-  seat: Pick<Seat, "harness" | "role">,
+  seat: Pick<Seat, "harness" | "role" | "agent">,
   cwd: string | null,
   policy: RuntimePolicy,
 ): string | null {
   const home = join(runtimeDir(seat), "skills");
-  const room =
-    seat.harness === "codex" && policy.codex.listSkills === false
+  // the home an ACP agent's seats share holds no role's skills: each is listed at the room's own copy
+  const dirs = roleSkillDirs(seat.role);
+  const room = seat.agent
+    ? skillLines(seat.role, (name) => join(dirs.get(name)!, name, "SKILL.md"))
+    : seat.harness === "codex" && policy.codex.listSkills === false
       ? skillLines(seat.role, (name) => join(home, name, "SKILL.md"))
       : [];
   const project = cwd
@@ -439,9 +453,98 @@ export function skillsPrompt(
   return ["# Skills", "Read a skill's SKILL.md in full before the work its description names.", ...lines].join("\n");
 }
 
-/** The home of a Codex, Pi or OpenCode seat; a Claude seat has none. */
-export function runtimeDir(seat: Pick<Seat, "harness" | "role">): string {
-  return join(RUNTIMES_DIR, seat.harness, seat.role);
+/** The home of a Codex, Pi or OpenCode seat, or the one an ACP agent's seats share; a Claude seat has none. */
+export function runtimeDir(seat: Pick<Seat, "harness" | "role" | "agent">): string {
+  return seat.agent ? acpHome(seat.agent) : join(RUNTIMES_DIR, seat.harness, seat.role);
+}
+
+/** The home every seat of the ACP agent `agent` shares on this machine, which its owner signs in: the room never removes it. */
+export const acpHome = (agent: string): string => join(ACP_DIR, agent);
+
+/** The profile of an ACP agent the room knows; throws for one it does not. */
+function profileOf(agent: string): AcpAgent {
+  const profile = acpAgent(agent);
+  if (!profile) throw new Error(`seatwork: ${agent} is no ACP agent the room knows (shared/acp-agents.json)`);
+  return profile;
+}
+
+/** Whether an ACP agent's home is signed in: every file of one of the lists its profile names is there; the room runs nothing to know it, so a sign-in that has since lapsed reads as signed in. */
+export function signedIn(agent: string): boolean {
+  const home = acpHome(agent);
+  return profileOf(agent).signIn.files.some((files) => files.every((file) => existsSync(join(home, file))));
+}
+
+/** What its owner does to sign an ACP agent's home in, in its profile's words. */
+export const signInWords = (agent: string): string => profileOf(agent).signIn.how.replaceAll("{home}", acpHome(agent));
+
+/** The program and arguments an ACP agent's seats run, from this machine's policy and its profile; null where the policy names no program. */
+export function acpCommand(agent: string, policy: Pick<RuntimePolicy, "acp">): string[] | null {
+  const program = policy.acp.agents[agent]?.command?.trim();
+  if (!program) return null;
+  return [program, ...profileOf(agent).args.map((arg) => arg.replaceAll("{home}", acpHome(agent)))];
+}
+
+/** The folder of git's own files a clone shares with its linked worktrees, for the clone or worktree `cwd` lies in; null where it lies in none. */
+function gitCommonDir(cwd: string): string | null {
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    const dotGit = join(dir, ".git");
+    const stat = statSync(dotGit, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) return dotGit;
+    if (stat?.isFile()) {
+      const linked = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+      if (!linked) return null;
+      const own = path.resolve(dir, linked);
+      const common = join(own, "commondir");
+      return existsSync(common) ? path.resolve(own, readFileSync(common, "utf8").trim()) : own;
+    }
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/** Adds to the local exclude of the clone `cwd` lies in the lines an ACP agent's profile keeps out of commits that it lacks: the file git reads for the clone and every worktree of it, which no commit carries; nothing where `cwd` lies in no clone or the profile names none. */
+export function keepOutOfCommits(agent: string, cwd: string): void {
+  const lines = profileOf(agent).keepOutOfCommits;
+  const common = lines.length ? gitCommonDir(cwd) : null;
+  if (!common) return;
+  const file = join(common, "info", "exclude");
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const had = new Set(text.split(/\r?\n/).map((line) => line.trim()));
+  const added = lines.filter((line) => !had.has(line));
+  if (!added.length) return;
+  ensureDir(join(common, "info"));
+  writeFileSync(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`);
+}
+
+/** Why a seat of the ACP agent `agent` cannot start on this machine, in words that tell its owner what to do; null when it can. */
+export function acpRefusal(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
+  const { label } = profileOf(agent);
+  if (!acpCommand(agent, policy))
+    return `this machine's policy names no program for ${label}: set acp.agents.${agent}.command in the room's policy.json to the path of its ACP server, then Apply on the Seatwork screen`;
+  if (!signedIn(agent)) return `the home ${label}'s seats share is not signed in. ${signInWords(agent)}`;
+  return null;
+}
+
+/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, written empty while safety is off; nothing of its sign-in is touched. */
+function layAcpHome(agent: string, policy: RuntimePolicy): string {
+  const home = acpHome(agent);
+  const { hook, logs } = profileOf(agent);
+  ensureDir(home);
+  if (logs) ensureDir(join(home, logs));
+  if (!hook?.file) return home;
+  if (policy.safety.mode === "off") {
+    if (existsSync(join(home, hook.file))) lay(home, hook.file, "{}\n");
+    return home;
+  }
+  let windows: { sh: string; script: string } | undefined;
+  if (process.platform === "win32") {
+    const sh = gitShell();
+    if (!sh)
+      throw new Error(`a seat of ${agent} on Windows needs Git for Windows on PATH: its sh.exe runs the room's hook`);
+    lay(home, "room-guard.sh", gateScript());
+    windows = { sh, script: join(home, "room-guard.sh") };
+  }
+  lay(home, hook.file, acpHooks(hook.laid, acpHookCommand(agent, windows)));
+  return home;
 }
 
 /** The room's plugins a Claude seat loads from its role's folder, by the name Claude Code's enabledPlugins gives a plugin loaded with --plugin-dir: the room's, and its hook's while safety is on, kept on in the seat's flag settings over a project's that turn them off. */
@@ -541,7 +644,8 @@ function fingerprint(
 }
 
 /** Lays out a seat's home and its role's skills, rebuilding the home when its fingerprint changes; null for Claude, which has none. */
-export function ensureRuntime(seat: Pick<Seat, "harness" | "role">, policy: RuntimePolicy): string | null {
+export function ensureRuntime(seat: Pick<Seat, "harness" | "role" | "agent">, policy: RuntimePolicy): string | null {
+  if (seat.agent) return layAcpHome(seat.agent, policy);
   if (seat.harness === "claude") {
     layClaudePlugins(seat.role, policy.safety.mode !== "off");
     installRoleSkills("", seat);
@@ -549,7 +653,7 @@ export function ensureRuntime(seat: Pick<Seat, "harness" | "role">, policy: Runt
   }
   const dir = runtimeDir(seat);
   const marker = join(dir, MARKER);
-  const own = { harness: seat.harness, role: seat.role };
+  const own = { harness: seat.harness as Exclude<BuiltIn, "claude">, role: seat.role };
   const print = fingerprint(own, policy);
   if (readJsonObject(marker).fingerprint !== print) {
     ensureDir(dir);
@@ -587,11 +691,13 @@ export function layHomes(seats: readonly Seat[], policy: RuntimePolicy): HomesLa
   return laid;
 }
 
-/** The environment every session of a seat opens with (policy `launch.env`), `{runtime}` filled with the seat's home. */
-export function envFor(seat: Pick<Seat, "harness" | "role">, policy: RuntimePolicy): Record<string, string> {
-  const home = seat.harness === "claude" ? "" : runtimeDir(seat);
+/** The environment every session of a seat opens with (policy `launch.env`), `{runtime}` filled with the seat's home; an ACP agent's seat, the variable its profile names its shared home by. */
+export function envFor(seat: Pick<Seat, "harness" | "role" | "agent">, policy: RuntimePolicy): Record<string, string> {
+  if (seat.agent) return { [profileOf(seat.agent).homeEnv]: acpHome(seat.agent) };
+  const harness = seat.harness as BuiltIn;
+  const home = harness === "claude" ? "" : runtimeDir(seat);
   return Object.fromEntries(
-    Object.entries(policy.launch[seat.harness].env).map(([name, value]) => [name, value.replaceAll("{runtime}", home)]),
+    Object.entries(policy.launch[harness].env).map(([name, value]) => [name, value.replaceAll("{runtime}", home)]),
   );
 }
 

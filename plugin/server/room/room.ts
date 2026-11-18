@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync } from "node:fs";
+import { failedByWords } from "../orchestration/recovery";
 import { basename, join } from "node:path";
 import {
   inRoom,
@@ -45,11 +46,13 @@ import {
   describeIsolation,
   ensureRuntime,
   envFor,
+  keepOutOfCommits,
   layHomes,
   roleSkillNames,
   trustSeatFolder,
 } from "../orchestration/runtimes";
-import { enabledSeats, parseSeat } from "../orchestration/seats";
+import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
+import { capabilitiesOf } from "../../shared/harness";
 import { KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, SAFETY_DIR, SEAT_TMP_DIR } from "../paths";
 import { followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
@@ -235,6 +238,19 @@ function gateRoute(safety: Safety, knowledge: Knowledge, engine: MailEngine, log
       return render(cli, {});
     }
   };
+}
+
+/** A room tool's answer to a seat whose CLI takes mail for now on it (shared/harnesses.json, `roomToolResult`), with that mail, then what else the seat should be told, after it, both marked told: once, whichever carrier comes first; a refusal carries none, as its words are the call's error. */
+function withToldNow(engine: MailEngine, knowledge: Knowledge, agentId: string, answer: string): string {
+  const seat = parseSeat(engine.seat(agentId)?.provider);
+  if (!seat || !capabilitiesOf(cliOf(seat))?.carriers.includes("roomToolResult")) return answer;
+  const mail = engine.nowFor(agentId);
+  const notices = knowledge.noticesFor(agentId);
+  const note = [mail?.text, notices?.text].filter(Boolean).join("\n\n");
+  if (!note) return answer;
+  mail?.told();
+  notices?.told();
+  return `${answer}\n\n${note}`;
 }
 
 /** Refuses an agent a seat of the room may not create: a seat of a role its creator's role does not list, or an agent that is no seat of the room (`role` undefined). */
@@ -1044,6 +1060,13 @@ export function startRoom(input: {
       if (inRoom(seat.role)) operators.add(agentId);
       ensureRuntime(seat, policy);
       trustSeatFolder(seat, cwd, policy.codex.projectTrust);
+      // what an ACP agent writes into a seat's folder stays out of its commits, by the clone's own exclude
+      if (seat.agent)
+        try {
+          keepOutOfCommits(seat.agent, cwd);
+        } catch (error) {
+          room.log(`the local exclude of ${cwd} was not written for ${agentId}: ${errorText(error)}`);
+        }
       // a temporary directory per seat: one seat's cleanup cannot take another seat's files
       const tmp = join(SEAT_TMP_DIR, agentId.slice(0, 8));
       mkdirSync(tmp, { recursive: true, mode: 0o700 });
@@ -1059,7 +1082,7 @@ export function startRoom(input: {
     /** A seat's tool call; once the room stops, none starts, and the seat is told to call again. */
     callTool(name, args, me) {
       if (stopping) return Promise.reject(new Error(`${name}: the room is restarting; call it again in a moment`));
-      return tracked(call(name, args, me));
+      return tracked(call(name, args, me).then((answer) => withToldNow(engine, knowledge, me, answer)));
     },
     created(agent) {
       const own = asked.get(agent.id);
@@ -1094,7 +1117,7 @@ export function startRoom(input: {
     async turnEnded(end, startedAt, begun) {
       running.ended(end.seat.id);
       if (!begun) return;
-      await turnEnded(room, end, startedAt);
+      await turnEnded(room, failedByWords(end), startedAt);
     },
     /** A seat finished: mail the app kept for it is let go, before any wait, as the turn it starts may follow at once; one that waits for its changed prompt is reloaded before that mail can start another, and its turns since the last finish are reported once. */
     async finished(seat, finish) {

@@ -206,6 +206,14 @@
       }
     }
   },
+  "acp": {
+    "$comment": "This machine's ACP agents (shared/acp-agents.json), by agent: command, the path of the program that runs it here, empty where the machine has none. A seat of an agent with no command, or whose home its owner has not signed in, is refused at its create, and the setup screen says what to do.",
+    "agents": {
+      "agy": {
+        "command": ""
+      }
+    }
+  },
   "daemon": {
     "$comment": "Daemon-wide switches set at setup and given back at Remove while the room's value still stands; they reach every agent on the host, not only seats. Paseo's orchestration skills stay the owner's choice in Paseo's settings: no seat is offered them, and the Seatwork screen says when they are on. browserTools and enableTerminalAgentHooks: Paseo's browser tools and terminal agent hooks. voice false: dictation and voice mode off, from the daemon's next restart. ownAgentTools roles: an agent of the owner's own claude, codex, pi or opencode keeps the Paseo tools the room's roles use and no other; any other value leaves them as the owner has them. ownAgentMode room: such an agent starts in the mode the room's seats run in (room/models.json modes), as a seat does whatever mode its creator asked; any other value leaves the mode its creator picked.",
     "browserTools": true,

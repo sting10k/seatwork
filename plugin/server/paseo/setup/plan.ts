@@ -1,9 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { allowed, layModels, tiersOf, type Models } from "../../orchestration/models";
+import { allowed, layModels, modeOf, tiersOf, type Models } from "../../orchestration/models";
 import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed } from "../../policy";
-import { HARNESSES, parseSeat, type Harness } from "../../orchestration/seats";
+import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
+import { acpCommand, acpHome } from "../../orchestration/runtimes";
+import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
 import { claudeRoomPlugins } from "../../orchestration/runtimes";
 import { ownTables } from "../../orchestration/onboard";
 import { toolNamesOf } from "../../room/tool-table";
@@ -37,14 +39,18 @@ export type Catalog = (harness: Harness) => Promise<Record<string, CatalogModel>
 /** The Paseo tools a provider gives its agents: all of them but `disabledTools`, or none when not `enabled`. */
 type PaseoTools = { enabled: boolean; disabledTools?: string[] };
 
-/** A seat's provider as Paseo's config holds it. */
+/** A seat's provider as Paseo's config holds it; `command` only for an ACP agent's, whose `options` carry the fork's S10 session options. */
 interface ProviderEntry {
   extends: string;
   label: string;
   description: string;
+  command?: string[];
   paseoTools: PaseoTools;
   env: Record<string, string>;
   options?: {
+    systemPromptMeta?: string;
+    sessionMeta?: Record<string, unknown>;
+    failOnStopReasons?: readonly string[];
     extraArgs?: Record<string, string | null>;
     permission?: Record<string, unknown>;
     sandbox_mode?: string;
@@ -86,8 +92,8 @@ export interface RoomPlan {
   warnings: string[];
 }
 
-const LABEL: Record<Harness, string> = { claude: "Claude", codex: "Codex", pi: "Pi", opencode: "OpenCode" };
-const ISOLATION: Record<Harness, string> = {
+const LABEL: Record<BuiltIn, string> = { claude: "Claude", codex: "Codex", pi: "Pi", opencode: "OpenCode" };
+const ISOLATION: Record<BuiltIn, string> = {
   claude: "on the user's Claude sign-in with the user's settings file switched off",
   codex: "on an isolated Codex runtime (CODEX_HOME per role)",
   pi: "on an isolated Pi runtime (PI_CODING_AGENT_DIR per role)",
@@ -174,13 +180,13 @@ function enabledSeats(
 ): { seats: Record<string, string[]>; enabled: string[]; used: Assigned } {
   const seats: Record<string, string[]> = {};
   const enabled: string[] = [];
-  const enable = (harness: string, role: string, where: string) => {
+  const known = [...HARNESSES, ...Object.keys(ACP_AGENTS)].join(", ");
+  const enable = (cli: string, role: string, where: string) => {
     if (!ROLES.includes(role)) throw new Error(`${where}: unknown role ${role}; roles are ${ROLES.join(", ")}`);
-    if (!(HARNESSES as readonly string[]).includes(harness))
-      throw new Error(`${where}: unknown harness ${harness}; harnesses are ${HARNESSES.join(", ")}`);
-    if (enabled.includes(`${harness}-${role}`)) return;
-    enabled.push(`${harness}-${role}`);
-    (seats[role] ??= []).push(harness);
+    if (!parseSeat(`${cli}-${role}`)) throw new Error(`${where}: unknown harness ${cli}; harnesses are ${known}`);
+    if (enabled.includes(`${cli}-${role}`)) return;
+    enabled.push(`${cli}-${role}`);
+    (seats[role] ??= []).push(cli);
   };
   for (const [role, harnesses] of Object.entries(listed.seats ?? {}))
     for (const harness of harnesses ?? []) enable(harness, role, "paseo/seats.json");
@@ -188,11 +194,11 @@ function enabledSeats(
   for (const provider of used.keys()) {
     const seat = parseSeat(provider);
     if (!seat) throw new Error(`the model table names "${provider}", which is not a seat (<harness>-<role>)`);
-    enable(seat.harness, seat.role, "the model table");
+    enable(cliOf(seat), seat.role, "the model table");
   }
   for (const provider of setup.seats ?? []) {
     const seat = parseSeat(provider);
-    if (seat) enable(seat.harness, seat.role, "setup.json");
+    if (seat) enable(cliOf(seat), seat.role, "setup.json");
   }
   if (enabled.length === 0) throw new Error("paseo/seats.json: no seats enabled");
   return { seats, enabled, used };
@@ -247,10 +253,58 @@ export function claudeReadRules(secret: string, platform: NodeJS.Platform = proc
   return platform === "win32" && path.toLowerCase() !== path ? [rule(path), rule(path.toLowerCase())] : [rule(path)];
 }
 
+/** The Paseo tools a seat of `role` is given: the room's tools come on Paseo's server, so a role with none of them and no Paseo tool allowed is kept off it. */
+function paseoToolsOf(role: string, tools: Tools): PaseoTools {
+  const allow = tools.allow[role] ?? [];
+  return allow.length || toolNamesOf(role).length
+    ? { enabled: true, disabledTools: PASEO_TOOLS.tools.filter((tool) => !allow.includes(tool)) }
+    : { enabled: false };
+}
+
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10; the models the tables give it, by their ids, where they restrict it; null, with a warning, where this machine's policy names no program. */
+function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
+  const { policy, tools, restrictModels, used, warnings } = context;
+  const agent = seat.agent!;
+  const profile = acpAgent(agent)!;
+  const command = acpCommand(agent, { acp: { agents: policy.acp?.agents ?? {} } });
+  if (!command) {
+    warnings.push(
+      `${id} is not set up: this machine's policy names no program for ${profile.label} (acp.agents.${agent}.command)`,
+    );
+    return null;
+  }
+  const allow = tools.allow[seat.role] ?? [];
+  const options = {
+    ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
+    ...(profile.sessionMeta ? { sessionMeta: profile.sessionMeta } : {}),
+    ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
+  };
+  const entry: ProviderEntry = {
+    extends: "acp",
+    label: `${profile.label} ${traits(seat.role).profile}`,
+    description: `${traits(seat.role).profile} seat on ${profile.label}, through Paseo's ACP provider, in the home its seats share (${profile.homeEnv}); Paseo tools: ${allow.join(", ") || "none"}`,
+    command,
+    paseoTools: paseoToolsOf(seat.role, tools),
+    env: { [profile.homeEnv]: acpHome(agent) },
+    ...(Object.keys(options).length ? { options } : {}),
+  };
+  const assigned = used.get(id);
+  if (restrictModels && assigned?.size)
+    entry.models = [...assigned.keys()].map((model, at) => ({
+      id: model,
+      label: model,
+      ...(at ? {} : { isDefault: true }),
+    }));
+  return entry;
+}
+
 /** A seat's provider in Paseo's config: its launch environment, its Paseo tools, its denied tools, its models, and on Claude the room's own plugins kept on. */
-async function providerFor(id: string, context: ProviderContext): Promise<ProviderEntry> {
+async function providerFor(id: string, context: ProviderContext): Promise<ProviderEntry | null> {
   const { roomHome, policy, tools, restrictModels, used, catalogOf, warnings } = context;
-  const { harness, role } = parseSeat(id)!;
+  const seat = parseSeat(id)!;
+  if (seat.agent) return acpProvider(id, seat, context);
+  const role = seat.role;
+  const harness = seat.harness as BuiltIn;
   const allow = tools.allow[role] ?? [];
   const launch = policy[harness].launch as {
     env: Record<string, string>;
@@ -263,11 +317,7 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     extends: harness,
     label: `${LABEL[harness]} ${traits(role).profile}`,
     description: `${traits(role).profile} seat ${ISOLATION[harness]}; Paseo tools: ${allow.join(", ") || "none"}`,
-    // the room's tools come on Paseo's server: a role with none of them and no Paseo tool allowed is kept off it
-    paseoTools:
-      allow.length || toolNamesOf(role).length
-        ? { enabled: true, disabledTools: PASEO_TOOLS.tools.filter((tool) => !allow.includes(tool)) }
-        : { enabled: false },
+    paseoTools: paseoToolsOf(role, tools),
     // the seat's isolation is part of its provider: it holds for a session the plugin did not open
     env: Object.fromEntries(
       Object.entries(launch.env).map(([name, value]) => [name, value.replaceAll("{runtime}", runtime)]),
@@ -332,7 +382,7 @@ async function profilesFor(
     const harness = parseSeat(provider)!.harness;
     const known = (await catalogOf(harness))?.[model];
     // a harness without session modes, or a model without that thinking option, takes no such setting
-    const mode = models.modes[harness];
+    const mode = modeOf(models, provider);
     const thinking =
       seat.thinking && seat.thinking !== "default" && (!known || known.thinking.includes(seat.thinking))
         ? seat.thinking
@@ -404,7 +454,10 @@ export async function planRoom(input: {
     warnings,
   };
   const providers: Record<string, ProviderEntry> = {};
-  for (const id of enabled) providers[id] = await providerFor(id, context);
+  for (const id of enabled) {
+    const entry = await providerFor(id, context);
+    if (entry) providers[id] = entry;
+  }
   const profiles = await profilesFor(shown, models, providers, catalogOf);
 
   return { seats, providers, profiles, models, policy, shipped, warnings, ownTools: ownAgentTools(policy) };

@@ -14,7 +14,8 @@ import { basename, dirname, join } from "node:path";
 import type { Host, LiveSeat } from "./host";
 import type { MailEngine } from "./coordination/engine";
 import { timed } from "./operations/vitals";
-import { PASEO_HOME, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
+import { ACP_DIR, PASEO_HOME, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
+import { ACP_AGENTS } from "../shared/harness";
 import type { GcPolicy, RuntimeLeftovers } from "./policy";
 import { routeOpen } from "../shared/workflow";
 import { ROOM_SENDER } from "./coordination/address";
@@ -195,6 +196,7 @@ export class Collector {
     for (const dir of dropSeatTmp(SEAT_TMP_DIR, [...live.keys()])) this.say(`gc: deleted ${dir}, a closed seat's`);
     const open = new Set([...live.values()].flatMap((seat) => seat.provider || []));
     for (const line of sweepRuntimes(RUNTIMES_DIR, open, this.policy.runtimes)) this.say(`gc: ${line}`);
+    for (const line of sweepAcpLogs(ACP_DIR, Date.now() - KEEP_LOG_DAYS * DAY_MS)) this.say(`gc: ${line}`);
   }
 
   /** A successor holds its handoff in its prompt, and a reviewer's long report is read when its review comes in: the files are copies for people. */
@@ -348,6 +350,18 @@ function dropOld(dir: string, suffix: string, before: number): string[] {
     .filter((path) => statSync(path).mtimeMs < before);
   for (const path of gone) rmSync(path, { force: true });
   return gone;
+}
+
+/** Deletes the log files an ACP agent's home under `acpDir` keeps (shared/acp-agents.json, `logs`) unwritten since `before`; the home and its sign-in stay. */
+export function sweepAcpLogs(acpDir: string, before: number): string[] {
+  const done: string[] = [];
+  for (const [agent, { logs }] of Object.entries(ACP_AGENTS)) {
+    const dir = logs ? join(acpDir, agent, logs) : null;
+    if (!dir || !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const gone = dropUnwrittenAtTop(dir, before);
+    if (gone > 0) done.push(`deleted ${gone} log files not written for ${KEEP_LOG_DAYS} days in ${dir}`);
+  }
+  return done;
 }
 
 /** Deletes the plain files at the top of `dir` unwritten since `before`, of its first REVIEWS_SWEPT_MOST entries; returns how many went. */

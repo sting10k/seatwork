@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { acpAgent } from "../../shared/harness";
 import { join } from "node:path";
 import { ROOM_DIR } from "../paths";
 import type { RoomParams } from "../policy";
@@ -50,9 +51,11 @@ export const tiersOf = (m: Models, role: string): TierGroup | undefined => {
   return group && typeof group === "object" && group.tiers ? group : undefined;
 };
 
-/** The session mode a provider's seat is created in, by the harness its name starts with; null when that harness has none. */
-const modeOf = (m: Models, provider: string): string | null =>
-  m.modes[provider.slice(0, provider.indexOf("-"))] ?? null;
+/** The session mode a provider's seat is created in, by the harness or ACP agent its name starts with: the table's, else the agent's profile's; null when it has none. */
+export const modeOf = (m: Pick<Models, "modes">, provider: string): string | null => {
+  const prefix = provider.slice(0, provider.indexOf("-"));
+  return m.modes[prefix] ?? acpAgent(prefix)?.mode ?? null;
+};
 
 /** A provider as a creator passes it to `create_agent`, with the mode it takes. */
 const withMode = (m: Models, provider: string) => {

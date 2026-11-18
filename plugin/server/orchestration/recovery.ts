@@ -1,11 +1,14 @@
-import type { SeatState as Liveness, TurnCut } from "../host";
+import type { SeatState as Liveness, TurnCut, TurnOutcome } from "../host";
 import { readJson, writeJson } from "../persisted";
 import { ROOM_SENDER } from "../coordination/address";
 import { unaware } from "../../shared/workflow";
+import { acpAgent, type AcpAgent, type FailureKind } from "../../shared/harness";
+import { parseSeat } from "./seats";
 
 /** A failed turn: a quota is waited out, a service error tried again, the rest told to the Owner. */
 
-type FailureKind = "limited" | "service" | "fatal";
+/** What an ACP agent's profile tells of its failures (shared/acp-agents.json, `failures`). */
+export type FailureWords = AcpAgent["failures"];
 
 /** How a failed turn is mended; `silentMinutes` absent or 0: a seat gone silent in its turn is named to nobody. */
 export interface RecoveryPolicy {
@@ -114,11 +117,37 @@ function liftsAt(message: string, now: number): number | undefined {
   }
 }
 
-/** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; told by the kind of error its harness names (Claude Code's, by the fork's S9) where it is one the room knows, else by the message's words, as with a code of upstream's own. */
-function classify(message: string, now: number, code?: string): { kind: FailureKind; liftsAt?: number } {
-  const kind =
-    (code && Object.hasOwn(BY_CODE, code) ? BY_CODE[code] : undefined) ??
-    (LIMITED.test(message) ? "limited" : FATAL.test(message) ? "fatal" : "service");
+/** A failure of an ACP agent's seat, by its profile alone: its code, then the sentence its message starts with, else a passing fault. */
+function byProfile(words: FailureWords, message: string, code?: string): FailureKind {
+  if (code && Object.hasOwn(words.codes, code)) return words.codes[code];
+  return words.sentences.find((one) => message.trimStart().startsWith(one.starts))?.kind ?? "service";
+}
+
+/** The failure words of the ACP agent a provider's seat runs on; undefined for a seat of any other harness. */
+export function failureWords(provider: string): FailureWords | undefined {
+  const agent = parseSeat(provider)?.agent;
+  return agent ? acpAgent(agent)?.failures : undefined;
+}
+
+/** A turn's end as the room reads it: a completed turn of an ACP agent whose final text starts with one of its profile's failure sentences failed, that text its error, as the agent ends such a turn as any other. */
+export function failedByWords<T extends { seat: { provider: string }; outcome: TurnOutcome; text: string }>(end: T): T {
+  const words = failureWords(end.seat.provider);
+  if (end.outcome.kind !== "completed" || !words?.sentences.some((one) => end.text.trimStart().startsWith(one.starts)))
+    return end;
+  return { ...end, outcome: { kind: "failed", error: end.text } };
+}
+
+/** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; for an ACP agent's seat by its profile's `words`; else told by the kind of error its harness names (Claude Code's, by the fork's S9) where it is one the room knows, else by the message's words, as with a code of upstream's own. */
+function classify(
+  message: string,
+  now: number,
+  code?: string,
+  words?: FailureWords,
+): { kind: FailureKind; liftsAt?: number } {
+  const kind = words
+    ? byProfile(words, message, code)
+    : ((code && Object.hasOwn(BY_CODE, code) ? BY_CODE[code] : undefined) ??
+      (LIMITED.test(message) ? "limited" : FATAL.test(message) ? "fatal" : "service"));
   return kind === "limited" ? { kind, liftsAt: liftsAt(message, now) } : { kind };
 }
 
@@ -144,10 +173,10 @@ export class Recovery {
       this.seats.set(agentId, state);
   }
 
-  /** A turn failed with `message` and, where its harness names one, the kind of error `code`: the retry the room plans, or after how many tries it gives the seat up. */
-  failed(agentId: string, message: string, now: number, code?: string): Outcome {
+  /** A turn failed with `message` and, where its harness names one, the kind of error `code`, read by an ACP agent's profile's `words` where the seat is one: the retry the room plans, or after how many tries it gives the seat up. */
+  failed(agentId: string, message: string, now: number, code?: string, words?: FailureWords): Outcome {
     const state = this.seats.get(agentId) ?? { attempts: 0 };
-    const { kind, liftsAt: lifts } = classify(message, now, code);
+    const { kind, liftsAt: lifts } = classify(message, now, code, words);
     const of = this.policy.delaysSeconds.length;
     let at: number | null = null;
     state.resuming = false;

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { acpAgent } from "../../shared/harness";
 import { join } from "node:path";
 import type { PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import callLimits from "../../shared/host.json";
@@ -42,6 +43,29 @@ type OpenRequest = PluginHookRequests["agent.open.before"];
 export function missingSeams(advertised: readonly string[] | undefined): string[] {
   return fork.seams.filter((id) => !advertised?.includes(id));
 }
+
+/** The seams the ACP agents of `providers` need beyond the room's that a daemon does not advertise, by agent; empty for seats of any other harness. */
+export function acpSeamsLacking(
+  providers: readonly string[],
+  advertised: readonly string[] | undefined,
+): Map<string, string[]> {
+  const lacking = new Map<string, string[]>();
+  for (const provider of providers) {
+    const agent = parseSeat(provider)?.agent;
+    const missing = agent ? (acpAgent(agent)?.seams ?? []).filter((id) => !advertised?.includes(id)) : [];
+    if (agent && missing.length) lacking.set(acpAgent(agent)!.label, missing);
+  }
+  return lacking;
+}
+
+/** What the Owner reads of seats on an ACP agent a daemon lacks seams for: one line, with where to get the fork. */
+const acpForkLine = (lacking: Map<string, string[]>) =>
+  [...lacking]
+    .map(
+      ([label, ids]) =>
+        `This Paseo lacks ${ids.join(", ")}, which the room's seats on ${label} need; they are refused until it runs a Seatwork fork build that has it.`,
+    )
+    .join(" ") + " See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
 
 /** What the Owner reads of a daemon without the fork's seams: one line, with where to get the fork. */
 const forkLine = (missing: readonly string[]) =>
@@ -117,6 +141,8 @@ export class Lifecycle {
     }
     await this.bringUp(paseo, true);
     if (this.missing.length) throw new Error(`seatwork: ${provider} refused: ${forkLine(this.missing)}`);
+    const lacking = acpSeamsLacking([provider], this.server.seams);
+    if (lacking.size) throw new Error(`seatwork: ${provider} refused: ${acpForkLine(lacking)}`);
     if (!isSetUp(ROOM_HOME))
       throw new Error(
         `seatwork: ${provider} is a room seat and no room is set up on this daemon; set it up on the Seatwork screen (in the sidebar)`,
@@ -204,6 +230,9 @@ export class Lifecycle {
         projectConfig: room ? room.projectConfig() : [],
       }),
     ]);
+    const lacking = acpSeamsLacking(seats, this.server.seams);
+    if (lacking.size)
+      checks.unshift({ id: "paseo-fork-acp", label: "Paseo fork", ok: false, detail: acpForkLine(lacking) });
     if (this.missing.length)
       checks.unshift({ id: "paseo-fork", label: "Paseo fork", ok: false, detail: forkLine(this.missing) });
     const harnesses = states.map((h) => ({
