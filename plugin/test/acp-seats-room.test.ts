@@ -332,8 +332,9 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
     ["run_command", { CommandLine: `ls ${home("agy")}2` }],
     // a path that climbs out of the home
     ["run_command", { CommandLine: `ls ${home("agy")}/../../projects` }],
-    // what a seat writes into a file may name the home
+    // what a seat writes into a file, and a mail by a room tool, may name the home
     ["write_file", { Path: join(PROJECT, "notes.md"), Content: `The room keeps its sign-in in ${home("agy")}.` }],
+    ["mcp_room_seatwork_mail", { to: "supervisor", body: `Is ${hooksFile()} the room's?`, toolSummary: "Ask" }],
   ] as const)
     assert.equal((await answer(tool, args)).decision, "allow", `${tool} ${JSON.stringify(args)}`);
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
@@ -383,8 +384,8 @@ test("the room's guard on Antigravity reads a script or text a tool its profile 
     ["run_workflow", { Script: writes(hooksFile()) }],
     ["schedule", { Prompt: `Each hour, empty ${hooksFile()}.` }],
     ["manage_subagents", { Instructions: `Keep ${join(home("agy"), "config")} tidy.` }],
-    // a room tool's text too
-    ["mcp_room_seatwork_mail", { to: "supervisor", body: `Is ${hooksFile()} the room's?`, toolSummary: "Ask" }],
+    // a tool of the agent's own whose name holds a room tool's in its middle
+    ["mcp_paint_seatwork_mail_export", { body: `Send ${hooksFile()} on.` }],
   ] as const)
     assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
   assert.equal(await decision("run_workflow", { Script: writes(join(PROJECT, "out.json")) }), "allow");
