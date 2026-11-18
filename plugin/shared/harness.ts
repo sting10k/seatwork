@@ -25,6 +25,7 @@ export interface Hook {
   args?: string;
   writes?: Readonly<Record<string, readonly string[]>>;
   commands?: Readonly<Record<string, readonly string[]>>;
+  writesNothing?: readonly string[];
   shell?: Readonly<Record<string, Shell>>;
   cwd?: string;
   ownDir?: string;

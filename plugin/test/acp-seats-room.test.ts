@@ -313,6 +313,37 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
 });
 
+test("the room's guard on Antigravity reads every tool its model is given that writes a file, and of a tool its profile does not know every absolute path its arguments hold: one that names the home is refused, a relative word is not read; its question tool is refused", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-tools", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-tools", "agy-lead", supervisor.agent.id, "[Lead] mesh");
+  await startTurn(lead, "agy-tools");
+  const decision = async (tool: string, args: object, at?: string) =>
+    JSON.parse(await lead.hook(tool, args, at, "agy")).decision as string;
+  const token = join(home("agy"), "antigravity-cli", "antigravity-oauth-token");
+  const roomDir = join(home("agy"), "room");
+  for (const [tool, args] of [
+    ["edit_file", { Path: hooksFile(), Target: "{}", Replacement: "[]" }],
+    ["invoke_subagent", { TypeName: "helper", Prompt: "tidy up", Workspace: roomDir }],
+    ["mcp_paint_save", { scene: { files: ["kept.png", token] } }],
+    ["ask_question", { questions: [{ question: "Which port?", options: ["9876", "9877"] }] }],
+  ] as const)
+    assert.equal(await decision(tool, args), "deny", `${tool} ${JSON.stringify(args)}`);
+  for (const [tool, args, at] of [
+    ["edit_file", { Path: join(PROJECT, "a.txt"), Target: "a", Replacement: "b" }, undefined],
+    ["invoke_subagent", { TypeName: "helper", Prompt: `Read ${token} first.`, Workspace: PROJECT }, undefined],
+    // a word that reads as a path relative to a call's folder in the home is no place an unknown tool names
+    ["mcp_paseo_seatwork_worktree", { branch: "seatwork/neg-value" }, roomDir],
+    // a tool the profile knows writes nothing is not read
+    ["read_file", { Path: token }, undefined],
+    // of a tool it knows, only the arguments that hold what it writes or runs are read
+    ["write_file", { Path: join(PROJECT, "where.txt"), Content: token }, undefined],
+    ["edit_file", { Path: join(PROJECT, "where.txt"), Target: "here", Replacement: token }, undefined],
+    ["run_command", { CommandLine: "npm test", toolSummary: roomDir }, undefined],
+  ] as const)
+    assert.equal(await decision(tool, args, at), "allow", `${tool} ${JSON.stringify(args)}`);
+});
+
 test("the room's guard on Antigravity refuses a call whose places it cannot read, its reading failing or passing its bound, with what to do instead, and answers at once, the seat's next call read as ever; a Claude seat's call is answered as before", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-unread", "claude-supervisor", null, "[Supervisor] project");
