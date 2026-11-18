@@ -605,7 +605,7 @@
     },
     "seatwork_narrate": {
       "callers": "narrators",
-      "description": "Your answer to the episodes of the room's last message: the lines, each episode's course, the asks and the objections, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
+      "description": "Your answer to the episodes of the room's last message: the lines, the courses set or changed, and the objections, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -615,7 +615,7 @@
             "items": {
               "type": "object",
               "properties": {
-                "text": { "type": "string", "description": "One seat's act, in English." },
+                "text": { "type": "string", "description": "What happened, in English." },
                 "sources": {
                   "type": "array",
                   "items": { "type": "integer" },
@@ -627,37 +627,21 @@
           },
           "courses": {
             "type": "array",
-            "description": "One for each episode.",
+            "description": "One for each episode that sets or changes its Lead's course; empty when none does.",
             "items": {
               "type": "object",
               "properties": {
                 "episode": { "type": "integer" },
-                "same": {
-                  "type": "boolean",
-                  "description": "true when the episode left the Lead's recorded course as it was."
-                },
                 "now": {
                   "type": "string",
-                  "description": "same false, or no course recorded yet: the course in one line."
+                  "description": "The course the episode sets or changes it to, in one line."
                 },
                 "reason_quote": {
                   "type": "string",
-                  "description": "same false: the Lead's reason word for word, from what it said or mailed in the episode; empty for none."
+                  "description": "The Lead's reason word for word, from what it said or mailed in the episode; empty for none."
                 }
               },
-              "required": ["episode", "same"]
-            }
-          },
-          "asks": {
-            "type": "array",
-            "description": "Each mail in which a seat asks another for permission or a decision.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "episode": { "type": "integer" },
-                "mail": { "type": "string", "description": "Its id, as m415." }
-              },
-              "required": ["episode", "mail"]
+              "required": ["episode", "now"]
             }
           },
           "objections": {

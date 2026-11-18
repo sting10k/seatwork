@@ -144,7 +144,6 @@ const OBJECTION_DONE: Record<Outcome, string> = {
   "set aside": "set it aside",
   open: "has not settled it",
 };
-const SUBJECT_CHARS = 200;
 const READING = table.reading;
 
 const hhmm = (at: string): string => at.slice(11, 16);
@@ -421,13 +420,9 @@ export class Timeline {
     });
   }
 
-  /** A mail as an episode's item, marked as one that may ask when it is an ask or goes to a seat not under its sender; `turn` the turn it was sent in, `report` whether it carries that turn's last words. */
+  /** A mail as an episode's item; `turn` the turn it was sent in, `report` whether it carries that turn's last words. */
   private item(mail: MailItem, turn?: string, report = false): RawItem {
-    const asks = isAsk(mail) || mail.to.some((to) => !this.below(mail.sender, to));
-    return {
-      ...mailItem(mail, (seat) => this.named(seat), turn, report),
-      ...(asks ? { asks: true } : {}),
-    };
+    return mailItem(mail, (seat) => this.named(seat), turn, report);
   }
 
   /** An episode of a Lead from its items, at its turn or, for reports alone, at `at`: cut to size, with its recent asks; its course is read when its prompt is built. */
@@ -496,12 +491,11 @@ export class Timeline {
     this.recovered(project);
     this.attempt(`the narration of ${project.root} was not kept`, () => this.keepNarration(project, job, read.checked));
     await this.evaluate(project.root);
-    const { lines, courses, asks, objections, left } = read.checked;
-    const out = left.length ? `; left out: ${left.join("; ")}` : "";
-    return `taken: ${plural(lines.length, "line")}, ${plural(courses.length, "course")}, ${plural(asks.length, "ask")}, ${plural(objections.length, "objection")}${out}. End your turn.`;
+    const { lines, courses, objections } = read.checked;
+    return `taken: ${plural(lines.length, "line")}, ${plural(courses.length, "course")}, ${plural(objections.length, "objection")}. End your turn.`;
   }
 
-  /** Keeps a narration whole, with its turns told: its lines, each course stated, each ask and objection as a line of its own; new work set after a Lead's work closed with no mail from above, and an objection set aside, are what may wake the watching seat, while a change of course the narrator read waits for a digest, as a retelling does, and a Lead's first course after new work from above, its plan, is marked for a digest at once. A course is a change of the one its episode showed, or of one this answer stated before it since a report last closed its Lead's work, as the answer was held to, in a turn that sent the report closing its Lead's work too; a Lead the timeline forgot gets none. */
+  /** Keeps a narration whole, with its turns told: its lines, each course stated, each objection as a line of its own; new work set after a Lead's work closed with no mail from above, and an objection set aside, are what may wake the watching seat, while a change of course the narrator read waits for a digest, as a retelling does, and a Lead's first course after new work from above, its plan, is marked for a digest at once. A course is a change of the one its episode showed, or of one this answer stated before it since a report last closed its Lead's work, in a turn that sent the report closing its Lead's work too; a Lead the timeline forgot gets none. */
   private keepNarration(project: Project, job: Job, checked: Checked): void {
     project.store.atomically(() => {
       this.keepLines(project, job, checked);
@@ -527,7 +521,7 @@ export class Timeline {
     return asked === false;
   }
 
-  /** The lines, courses, asks and objections of a narration; a line its episode's quiet report tells waits for that report to reach the seats it went to. */
+  /** The lines, courses and objections of a narration; a line its episode's quiet report tells waits for that report to reach the seats it went to. */
   private keepLines(project: Project, job: Job, checked: Checked): void {
     const { store } = project;
     const model = this.modelOf(project.root);
@@ -618,23 +612,6 @@ export class Timeline {
       store.setCourse(lead.seat, course.now, since, id);
       // the first course after new work came from above is the Lead's plan, which a digest brings at once
       if (!before && !unasked) store.moveCursor(CURSOR.plan(lead.seat), id);
-    }
-    for (const ask of checked.asks) {
-      const { item } = ask;
-      const to = item.to.map((one) => one.name).join(", ") || "nobody";
-      const subject = item.text.split("\n")[0].slice(0, SUBJECT_CHARS);
-      keep(
-        job.episodes[ask.episode],
-        {
-          at: item.at,
-          text: `${item.from.name} asked ${to} for a decision or permission in m${item.address.slice(5, -2)}, ${READING}: ${subject}`,
-          sources: [item.address],
-          kind: "ask",
-          tier: "store",
-          truncated: item.truncated,
-        },
-        (reached) => knownTo([item], reached),
-      );
     }
     for (const objection of checked.objections) {
       const { item, what, outcome } = objection;

@@ -46,7 +46,7 @@ function narratorStarts(): void {
 const scribe = (): TestSeat | null =>
   starts?.findLast((one) => one.request.config.provider.startsWith("codex-scribe/") && one.seat)?.seat ?? null;
 
-/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or the same with the line `told`. */
+/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or none with the line `told`. */
 async function narrated(course: { now: string } | null, told = "The Lead went on with its work."): Promise<void> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
@@ -55,13 +55,13 @@ async function narrated(course: { now: string } | null, told = "The Lead went on
   assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
     lines: course ? [] : [{ text: told, sources: [1] }],
-    courses: [course ? { episode: 1, same: false, ...course, reason_quote: null } : { episode: 1, same: true }],
+    courses: course ? [{ episode: 1, ...course, reason_quote: null }] : [],
   });
   await turnEnds(narrator, "Narrated.");
 }
 
 let turns = 0;
-/** A turn of the Lead whose report goes up, narrated with its course set to `now`, or the same with the line `told`. */
+/** A turn of the Lead whose report goes up, narrated with its course set to `now`, or none with the line `told`. */
 async function progresses(lead: TestSeat, words: string, course: { now: string } | null, told?: string): Promise<void> {
   mock.timers.tick(1000);
   const turnId = `${lead.agent.id}-${(turns += 1)}`;

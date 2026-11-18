@@ -21,12 +21,6 @@ export interface CheckedCourse {
   quote: string | null;
 }
 
-/** A mail of an episode the narrator named as an ask for permission or a decision. */
-export interface CheckedAsk {
-  episode: number;
-  item: Item;
-}
-
 /** A seat's objection in a mail of an episode, in the narrator's words, and what its Lead did with it. */
 export interface CheckedObjection {
   episode: number;
@@ -35,13 +29,11 @@ export interface CheckedObjection {
   outcome: Outcome;
 }
 
-/** An answer that holds, with what the room left out of it and why, a clause each. */
+/** An answer that holds. */
 export interface Checked {
   lines: CheckedLine[];
   courses: CheckedCourse[];
-  asks: CheckedAsk[];
   objections: CheckedObjection[];
-  left: string[];
 }
 
 /** The limits an answer is held to. */
@@ -89,7 +81,7 @@ const outcomeOf = (value: unknown): Outcome | undefined =>
         .replace(/[_-]/g, " "),
   );
 
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown and stays within its bounds; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a same stands where a course is recorded and a `now` beside it states one where none is, an ask on a mail that may ask, an objection on another seat's mail; an ask on a mail that asks nothing is left out. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown and stays within its bounds; a course or objection rests on its episode, a course is one line within its bound, one an episode, and its reason quotes what its Lead said or mailed in it, an objection is on another seat's mail. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
@@ -97,8 +89,6 @@ export function checkAnswer(
 ): { checked: Checked } | { problems: string[] } {
   const { limits } = context;
   const problems: string[] = [];
-  // what the room's own facts rule out, and the narrator could only leave out, the room leaves out itself
-  const left: string[] = [];
   const numbered = numbering(episodes);
   const at = (n: number) => numbered[n - 1];
   /** The entries of a list the answer gives; `optional` lists may be left out. */
@@ -156,33 +146,25 @@ export function checkAnswer(
   const given = new Map<number, { raw: Record<string, unknown>; label: string }>();
   listOf("courses", false).forEach((raw, index) => {
     const label = `courses[${index}]`;
-    if (!isObject(raw) || typeof raw.same !== "boolean")
-      return problems.push(`${label} has \`episode\` and \`same\` (true or false)`);
+    if (!isObject(raw)) return problems.push(`${label} has \`episode\` and \`now\``);
     const episode = episodeOf(raw.episode, label);
     if (episode === null) return;
     if (given.has(episode)) return problems.push(`${label}: episode ${episode + 1} has a course already`);
     given.set(episode, { raw, label });
   });
   const courses: CheckedCourse[] = [];
-  const stated = new Map<string, string>();
-  const closed = new Map<string, string>();
   episodes.forEach((episode, index) => {
     const entry = given.get(index);
-    const lead = episode.lead;
-    // a course stated before a report closed its Lead's work is not one new work after it changes
-    if (episode.closed && closed.get(lead.seat) !== episode.closed) {
-      closed.set(lead.seat, episode.closed);
-      stated.delete(lead.seat);
-    }
     if (!entry) return;
+    const lead = episode.lead;
     const { raw, label } = entry;
     const now = said(raw.now);
-    // a same stands where a course is recorded, or an earlier episode of this answer stated one; where none is, a now given beside it states one
-    if (raw.same && (!now || episode.course || stated.has(lead.seat))) return;
-    if (!now) return problems.push(`${label}: same is false, so \`now\` is the course in one line`);
+    if (!now)
+      return problems.push(
+        `${label}: \`now\` is the course in one line; an episode that sets or changes no course has no entry`,
+      );
     if (now.length > limits.courseChars)
       problems.push(`${label}: \`now\` is ${now.length} characters; at most ${limits.courseChars}`);
-    stated.set(lead.seat, now);
     const quote = quoteOf(raw.reason_quote);
     if (quote === undefined) problems.push(`${label}: \`reason_quote\` is a string, empty for none`);
     else if (quote !== null && quote.length > limits.quoteChars)
@@ -200,19 +182,6 @@ export function checkAnswer(
         `${label}: its reason_quote is not in ${lead.name}'s own items of episode ${index + 1} word for word: copy the Lead's words, or leave it empty`,
       );
     courses.push({ episode: index, now, quote: quote ?? null });
-  });
-
-  const asks: CheckedAsk[] = [];
-  listOf("asks", true).forEach((raw, index) => {
-    const label = `asks[${index}]`;
-    const id = isObject(raw) ? mailId(raw.mail) : null;
-    if (!isObject(raw) || !id) return problems.push(`${label} has \`episode\` and \`mail\`, a mail id as m412`);
-    const episode = episodeOf(raw.episode, label);
-    if (episode === null) return;
-    const item = mailIn(episode, id);
-    if (!item) return problems.push(`${label}: m${id} is no mail of episode ${episode + 1}`);
-    if (!item.asks) return left.push(`${label}: m${id} goes down from its sender and asks no decision`);
-    if (!asks.some((ask) => ask.item === item)) asks.push({ episode, item });
   });
 
   const objections: CheckedObjection[] = [];
@@ -248,5 +217,5 @@ export function checkAnswer(
   if (problems.length > PROBLEMS_MOST)
     return { problems: [...problems.slice(0, PROBLEMS_MOST), `${problems.length - PROBLEMS_MOST} more like these`] };
   if (problems.length) return { problems };
-  return { checked: { lines, courses, asks, objections, left } };
+  return { checked: { lines, courses, objections } };
 }

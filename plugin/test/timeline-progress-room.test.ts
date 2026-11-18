@@ -56,7 +56,7 @@ async function narrated(now: string): Promise<void> {
   assert.ok(narrator, "the narrator was not started");
   await narrator.call("seatwork_narrate", {
     lines: [],
-    courses: [{ episode: 1, same: false, now, reason_quote: null }],
+    courses: [{ episode: 1, now, reason_quote: null }],
   });
   await turnEnds(narrator, "Narrated.");
 }
@@ -66,7 +66,7 @@ async function narratedSame(): Promise<void> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
   await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
-  await scribe()!.call("seatwork_narrate", { lines: [], courses: [{ episode: 1, same: true }] });
+  await scribe()!.call("seatwork_narrate", { lines: [], courses: [] });
   await turnEnds(scribe()!, "Narrated.");
 }
 
@@ -186,7 +186,7 @@ test("a turn of another of the room's texts the standing narrator ends while the
     deliveredRow(deliveryId("4711"), "RESUME: your last turn was cut off when its session closed"),
     { type: "assistant_message", text: "Resumed." },
   ]);
-  await narrator.call("seatwork_narrate", { lines: [], courses: [{ episode: 1, same: true }] });
+  await narrator.call("seatwork_narrate", { lines: [], courses: [] });
   await turnEnds(narrator, "Narrated.");
   assert.equal(scribe(), narrator, "the narrator was let go");
 });

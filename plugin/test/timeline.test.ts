@@ -263,7 +263,7 @@ async function settle(): Promise<void> {
 }
 
 /** A first course, as the narrator states it for a Lead with none recorded. */
-const SET = { episode: 1, same: false, now: "the parser in two passes", reason_quote: null };
+const SET = { episode: 1, now: "the parser in two passes", reason_quote: null };
 
 /** Which of `nows` a course line tells: the courses a test gave, never the room's words around them. */
 const told = (line: { text: string }, nows: readonly string[]): string =>
@@ -354,7 +354,7 @@ test("an answer whose shape is not the tool's is refused with each field to fix"
     (error: Error) => {
       assert.match(error.message, /lines\[0\]: `sources` lists the numbers of the items it rests on/);
       assert.match(error.message, /lines\[1\] is an object/);
-      assert.match(error.message, /courses\[0\] has `episode` and `same` \(true or false\)/);
+      assert.match(error.message, /courses\[0\]: `now` is the course in one line/);
       assert.match(error.message, /objections\[0\] has `episode`, `mail` .*`outcome` \(taken, set aside or open\)/);
       return true;
     },
@@ -377,36 +377,13 @@ test("a line may name a seat of its episode that none of the items it cites name
   );
 });
 
-test("a same where no course is recorded is taken and records none; a now given beside a same where none is recorded records it", async () => {
-  const r = room();
-  const recorded = () => {
-    const store = r.store();
-    try {
-      return store.course("lead-1")?.now ?? null;
-    } finally {
-      store.close();
-    }
-  };
-  r.leadTurn(["I look at the parser first."]);
-  await r.fire();
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }] });
-  assert.deepEqual(linesOf(r), []);
-  assert.equal(recorded(), null);
-  r.leadTurn(["We build the importer on the streaming parser."]);
-  await r.fire();
-  const now = "the importer on the streaming parser";
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true, now, reason_quote: null }] });
-  assert.equal(recorded(), now);
-  assert.deepEqual(courseLines(r, [now]), [[now, "store"]]);
-});
-
 test("a changed course needs no words of the course it drops: it is taken, and its line holds the course before and the course now", async () => {
   const r = room();
   r.course("the parser in two passes");
   r.leadTurn(["We parse in one pass now."]);
   await r.fire();
   const now = "the parser in one pass";
-  await r.answer({ lines: [], courses: [{ episode: 1, same: false, now, reason_quote: null }] });
+  await r.answer({ lines: [], courses: [{ episode: 1, now, reason_quote: null }] });
   const [line] = linesOf(r).filter((one) => one.kind === "course");
   assert.ok(line.text.includes("the parser in two passes") && line.text.includes(now), line.text);
 });
@@ -509,7 +486,6 @@ test("a course change the narrator read in a turn that closes nothing wakes no o
     courses: [
       {
         episode: 1,
-        same: false,
         now: "reject the candidate and request finite-number validation",
         reason_quote: null,
       },
@@ -538,7 +514,7 @@ test("an objection set aside that no mail told the Supervisor gathers for coales
     await r.fire();
     await r.answer({
       lines: [{ text: "Payments kept the TTL and went on with the parser.", sources: [2] }],
-      courses: [{ episode: 1, same: true }],
+      courses: [],
       objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
     });
     assert.deepEqual(
@@ -591,19 +567,18 @@ test("an objection set aside that no mail told the Supervisor gathers for coales
   }
 });
 
-test("a course change, an ask and an objection the narrator read reach the Supervisor as its reading, apart from the room's facts: in the wake's subject, its lines and its reason, and in a read (the real project, L223)", async () => {
+test("a course change and an objection the narrator read reach the Supervisor as its reading, apart from the room's facts: in the wake's subject, its lines and its reason, and in a read (the real project, L223)", async () => {
   const r = room({ mode: "on" });
   r.course("the parser in two passes");
   const doubt = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
-  const ask = r.mail("peer-2", ["lead-1"], "DECISION_NEEDED: may I push?", "May I push the branch?");
+  r.mail("peer-2", ["lead-1"], "DECISION_NEEDED: may I push?", "May I push the branch?");
   r.timeline.opened("peer-1");
   r.timeline.spent("peer-1", POLICY.spendWakeUsd + 1);
   r.leadTurn(["We drop the two passes and stream the parser; the TTL stays."]);
   await r.fire();
   await r.answer({
     lines: [{ text: "Payments streamed the parser.", sources: [3] }],
-    courses: [{ episode: 1, same: false, now: "a streaming parser", reason_quote: null }],
-    asks: [{ episode: 1, mail: `m${ask.id}` }],
+    courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
     objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
   });
   r.now += POLICY.coalesceMinutes * 60_000;
@@ -611,7 +586,7 @@ test("a course change, an ask and an objection the narrator read reach the Super
   await r.timeline.tick();
   const lines = linesOf(r);
   const read = lines.filter((line) => bounds.readings.includes(line.kind));
-  assert.deepEqual(read.map((line) => line.kind).sort(), ["ask", "course", "narrated", "objection"]);
+  assert.deepEqual(read.map((line) => line.kind).sort(), ["course", "narrated", "objection"]);
   const facts = lines.filter((line) => !bounds.readings.includes(line.kind));
   assert.deepEqual(
     facts.map((line) => line.kind),
@@ -674,7 +649,7 @@ test("a wake the Supervisor answers by asking its Owner with seatwork_owner is a
     await r.fire();
     await r.answer({
       lines: [],
-      courses: [{ episode: 1, same: true }],
+      courses: [],
       objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
     });
     r.now += POLICY.coalesceMinutes * 60_000;
@@ -699,7 +674,6 @@ test("a narrator past scribeRotateTokens is let go, and the next prompt starts a
       courses: [
         {
           episode: 1,
-          same: false,
           now: "streaming parser",
           reason_quote: "batch runs out of memory",
         },
@@ -732,17 +706,16 @@ test("a Lead whose DONE closed its work and is given new work by the seat above 
   assert.doesNotMatch(prompt.slice(prompt.indexOf("## Episode 2")), /the parser in two passes/);
   const csv = {
     episode: 2,
-    same: false,
     now: "the CSV export on the streaming writer",
     reason_quote: null,
   };
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }, csv] });
+  await r.answer({ lines: [], courses: [csv] });
   assert.deepEqual(courseLines(r, [csv.now]), [[csv.now, "store"]]);
 
   const again = r.mail("lead-1", ["sup-1"], "DONE: the CSV export", "Exported 3 files.");
   r.leadTurn(["The export is done."], undefined, again, { to: ["sup-1"], closes: true });
   await r.fire();
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }] });
+  await r.answer({ lines: [], courses: [] });
   const shown = r.timeline.act("sup-1", { do: "course" }) as { courses: { course: string; closed?: string }[] };
   assert.equal(shown.courses[0].course, "the CSV export on the streaming writer");
   assert.ok(shown.courses[0].closed, "a course its Lead's DONE closed is shown closed");
@@ -750,13 +723,13 @@ test("a Lead whose DONE closed its work and is given new work by the seat above 
   r.leadTurn(["Rows are large, so the writer streams them."]);
   await r.fire();
   assert.doesNotMatch(r.lastPrompt(), /Current course: the CSV export/);
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }] });
+  await r.answer({ lines: [], courses: [] });
   r.mail("sup-1", ["lead-1"], "Add a JSON export");
   r.leadTurn(["I build the JSON export beside the CSV one."]);
   await r.fire();
   await r.answer({
     lines: [],
-    courses: [{ episode: 1, same: false, now: "the JSON export beside the CSV one", reason_quote: null }],
+    courses: [{ episode: 1, now: "the JSON export beside the CSV one", reason_quote: null }],
   });
   assert.deepEqual(courseLines(r, [csv.now, "the JSON export beside the CSV one"]), [
     [csv.now, "store"],
@@ -794,7 +767,7 @@ test("each DONE among turns narrated together closes the course before it, howev
   const first = r.mail("lead-1", ["sup-1"], "DONE: the parser", "Merged.");
   r.leadTurn(["The parser is done."], undefined, first, { to: ["sup-1"], closes: true });
   await r.fire();
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }] });
+  await r.answer({ lines: [], courses: [] });
   r.mail("sup-1", ["lead-1"], "Add a CSV export");
   r.leadTurn(["I build the CSV export on the streaming writer."]);
   const second = r.mail("lead-1", ["sup-1"], "DONE: the CSV export", "Exported 3 files.");
@@ -806,7 +779,6 @@ test("each DONE among turns narrated together closes the course before it, howev
     lines: [],
     courses: [
       { ...SET, now: "the CSV export on the streaming writer" },
-      { episode: 2, same: true },
       { ...SET, episode: 3, now: "the JSON export beside the CSV one" },
     ],
   });
@@ -826,7 +798,7 @@ test("a change of course in the turn that sent the report closing its Lead's wor
     r.restart();
     await r.timeline.tick();
     await r.fire();
-    const stream = { episode: 1, same: false, now: "merge the streaming parser" };
+    const stream = { episode: 1, now: "merge the streaming parser" };
     await r.answer({ lines: [], courses: [{ ...stream, reason_quote: null }] });
     assert.deepEqual(courseLines(r, [stream.now]), [[stream.now, "store"]], `closes ${closes}`);
   }
@@ -967,14 +939,14 @@ test("the timeline's every statement uses an index, and what is past keepDays go
   await r.fire();
   await r.answer({
     lines: [{ text: "Payments pushes.", sources: [1] }],
-    courses: [{ episode: 1, same: false, now: "push", reason_quote: null }],
+    courses: [{ episode: 1, now: "push", reason_quote: null }],
   });
   r.leadTurn(["I push again."]);
   await r.fire();
   await r.end();
   r.leadTurn(["Pushed."]);
   await r.fire();
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }] });
+  await r.answer({ lines: [], courses: [] });
   r.timeline.forget("peer-2");
   r.now += 10 * 60_000;
   await r.timeline.tick();
@@ -1016,9 +988,9 @@ test("a turn queued while the narrator states a Lead's first course is shown tha
   r.leadTurn(["Fix negative CLI values and add mi/km in parallel; then a codex review."]);
   await r.fire();
   r.leadTurn(["Kepler handed in mi/km; I wait for the CLI fix, then the codex review."]);
-  await r.answer({ lines: [], courses: [{ episode: 1, same: false, now: first, reason_quote: null }] });
+  await r.answer({ lines: [], courses: [{ episode: 1, now: first, reason_quote: null }] });
   assert.ok(r.lastPrompt().includes(`Current course: ${first}`), "the queued turn is shown the course stored since");
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }] });
+  await r.answer({ lines: [], courses: [] });
   r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
   await r.timeline.tick();
@@ -1038,7 +1010,7 @@ test("a Lead archived while its turn waits for the narrator gets no course back:
     r.timeline.forget("lead-1");
     await r.answer({
       lines: [{ text: "Payments streams the parser.", sources: [1] }],
-      courses: [{ episode: 1, same: false, now: "a streaming parser", reason_quote: null }],
+      courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
     });
     r.now += POLICY.coalesceMinutes * 60_000;
     await r.timeline.tick();
@@ -1074,8 +1046,8 @@ const BOTH = {
     { text: "Billing drafts the invoice export.", sources: [2] },
   ],
   courses: [
-    { episode: 1, same: false, now: "the migration", reason_quote: null },
-    { episode: 2, same: false, now: "the invoice export", reason_quote: null },
+    { episode: 1, now: "the migration", reason_quote: null },
+    { episode: 2, now: "the invoice export", reason_quote: null },
   ],
 };
 
@@ -1129,7 +1101,7 @@ test("a narrator's answer to the prompt in flight when the room started again is
   assert.match(r.lastPrompt(), /## Episode 1: Billing/);
   await r.answer({
     lines: [{ text: "Billing drafts the invoice export.", sources: [1] }],
-    courses: [{ episode: 1, same: false, now: "the invoice export", reason_quote: null }],
+    courses: [{ episode: 1, now: "the invoice export", reason_quote: null }],
   });
   assert.deepEqual(
     linesOf(r)
@@ -1243,7 +1215,7 @@ test("a Lead archived while its turn waits for the narrator gets no course back 
   r.restart();
   await r.answer({
     lines: [{ text: "Payments streams the parser.", sources: [1] }],
-    courses: [{ episode: 1, same: false, now: "a streaming parser", reason_quote: null }],
+    courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
   });
   assert.deepEqual(
     linesOf(r).map((line) => line.kind),
@@ -1302,7 +1274,7 @@ test("a narrator's turn a restart cut after its answer was taken ends, resumed, 
   assert.deepEqual(r.scribe.archived, [], "the narrator is not let go");
   await r.answer({
     lines: [{ text: "Payments runs the migration.", sources: [1] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
   });
   assert.deepEqual(
     linesOf(r)
@@ -1337,7 +1309,7 @@ test("a prompt in flight to a standing narrator the app archived while no plugin
   assert.match(r.lastPrompt(), /I run the migration/);
   await r.answer({
     lines: [{ text: "Payments runs the migration.", sources: [1] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
   });
   assert.deepEqual(
     linesOf(r)
@@ -1371,7 +1343,7 @@ test("a reason_quote left empty is no reason: the answer is taken", async () => 
   await r.fire();
   await r.answer({
     lines: [{ text: "Payments split the importer in two.", sources: [1] }],
-    courses: [{ episode: 1, same: false, now: "two importers", reason_quote: "" }],
+    courses: [{ episode: 1, now: "two importers", reason_quote: "" }],
   });
   assert.deepEqual(
     linesOf(r).map((line) => (line.kind === "course" ? told(line, ["two importers"]) : line.text)),
@@ -1379,7 +1351,36 @@ test("a reason_quote left empty is no reason: the answer is taken", async () => 
   );
 });
 
-test("an ask and an objection hold only on a mail of their episode: one elsewhere or the Lead's own is refused, and one the Lead never answered is open", async () => {
+test("a course entry is its episode and the course it sets or changes, with no same; an episode that changes none gives none", async () => {
+  const r = room();
+  r.course("the parser in two passes");
+  r.leadTurn(["We stream the parser now."]);
+  r.leadTurn(["The streaming parser reads the first file."]);
+  await r.fire();
+  await r.answer({ lines: [], courses: [{ episode: 1, now: "a streaming parser", reason_quote: "" }] });
+  assert.deepEqual(courseLines(r, ["a streaming parser"]), [["a streaming parser", "store"]]);
+});
+
+test("an answer from a narrator opened before its tool changed is taken, its same ignored and its asks keeping no line", async () => {
+  const r = room();
+  r.course("the parser in two passes");
+  const ask = r.mail("lead-1", ["sup-1"], "DECISION_NEEDED: may I push?", "May I push the branch?", {
+    needs: "decision",
+  });
+  r.leadTurn(["I asked whether I may push."]);
+  await r.fire();
+  await r.answer({
+    lines: [],
+    courses: [{ episode: 1, same: false, now: "the parser in two passes", reason_quote: "" }],
+    asks: [{ episode: 1, mail: `m${ask.id}` }],
+  });
+  assert.deepEqual(
+    linesOf(r).filter((line) => line.kind === "ask" || line.kind === "course"),
+    [],
+  );
+});
+
+test("an objection holds only on a mail of its episode: one elsewhere or the Lead's own is refused, and one the Lead never answered is open", async () => {
   const r = room();
   r.course("the cache in front of the store");
   const doubt = r.mail(
@@ -1388,19 +1389,16 @@ test("an ask and an objection hold only on a mail of their episode: one elsewher
     "DECISION_NEEDED: the cache",
     "I doubt the cache holds under load; measure first?",
   );
-  const ask = r.mail("peer-2", ["lead-1"], "DECISION_NEEDED: may I push?", "May I push the branch?");
   const own = r.mail("lead-1", ["peer-1"], "the cache stays", "We keep it.");
   r.leadTurn(["We keep the cache; the load test can wait."]);
   await r.fire();
-  const asks = [{ episode: 1, mail: `m${ask.id}` }];
   const objections = [
     { episode: 1, mail: `m${doubt.id}`, what: "Turing doubts the cache holds under load.", outcome: "set aside" },
   ];
   await assert.rejects(
     r.narrate({
       lines: [],
-      courses: [{ episode: 1, same: true }],
-      asks: [...asks, { episode: 1, mail: "m1" }],
+      courses: [],
       objections: [
         ...objections,
         { episode: 1, mail: "m1", what: "Hopper objects to the cache.", outcome: "open" },
@@ -1408,20 +1406,16 @@ test("an ask and an objection hold only on a mail of their episode: one elsewher
       ],
     }),
     (error: Error) => {
-      assert.match(error.message, /asks\[1\]: m1 is no mail of episode 1/);
       assert.match(error.message, /objections\[1\]: m1 is no mail of episode 1/);
       assert.match(error.message, new RegExp(`objections\\[2\\]: m${own.id} is the Lead's own mail`));
-      assert.doesNotMatch(error.message, /asks\[0\]|objections\[0\]/);
+      assert.doesNotMatch(error.message, /objections\[0\]/);
       return true;
     },
   );
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }], asks, objections });
+  await r.answer({ lines: [], courses: [], objections });
   assert.deepEqual(
     linesOf(r).map((line) => [line.kind, line.tier, line.sources]),
-    [
-      ["ask", "store", [`mail:${ask.id}#0`]],
-      ["objection", "now", [`mail:${doubt.id}#0`]],
-    ],
+    [["objection", "now", [`mail:${doubt.id}#0`]]],
   );
 
   const late = r.mail("peer-2", ["lead-1"], "CANDIDATE: cache", "Done, but I doubt the TTL is right.");
@@ -1472,7 +1466,7 @@ test("the Supervisor paces a Lead: close wakes it at once for a line that wakes,
   await r.fire();
   await r.answer({
     lines: [{ text: "Payments finished the first pass.", sources: [1] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
   });
   await r.timeline.tick();
   assert.equal(wakes().length, 0, "close: a narrated line wakes no one");
@@ -1519,7 +1513,7 @@ test("an objection set aside wakes the Supervisor, unless it raised it itself", 
   await r.fire();
   await r.answer({
     lines: [],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
     objections: [
       { episode: 1, mail: `m${own.id}`, what: "Overseer doubts the cache holds.", outcome: "set aside" },
       { episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" },
@@ -1560,7 +1554,7 @@ test("a review may be an objection: the narrator's objection on a review mail is
   await r.fire();
   await r.answer({
     lines: [],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
     objections: [
       {
         episode: 1,
@@ -1601,7 +1595,7 @@ async function closesWork(r: ReturnType<typeof room>, seat: string, name: string
   await r.fire();
   await r.answer({
     lines: [{ text: `${name} finished step 1.`, sources: [1] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
   });
   const done = r.mail(seat, ["sup-1"], `DONE: the ${name} work`, "Merged; the tests pass.");
   if (!delivered) r.hold(done);
@@ -1609,7 +1603,7 @@ async function closesWork(r: ReturnType<typeof room>, seat: string, name: string
   await r.fire();
   await r.answer({
     lines: [{ text: `${name} merged its work.`, sources: [1] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
   });
 }
 
@@ -1627,7 +1621,7 @@ async function worked(r: ReturnType<typeof room>, n: number, seat = "lead-1", na
     await r.fire();
     await r.answer({
       lines: steps.map((text, i) => ({ text, sources: [i + 1] })),
-      courses: [{ episode: 1, same: true }],
+      courses: [],
     });
     texts.push(...steps);
   }
@@ -1693,7 +1687,7 @@ test("a Lead's first course after new work came to it from above is mailed at on
   await r.fire();
   await r.answer({
     lines: [],
-    courses: [{ episode: 1, same: false, now: "a streaming parser", reason_quote: null }],
+    courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
   });
   r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
@@ -1706,7 +1700,7 @@ test("a Lead's first course after new work came to it from above is mailed at on
   await r.fire();
   await r.answer({
     lines: [],
-    courses: [{ episode: 1, same: false, now: "the exporter", reason_quote: null }],
+    courses: [{ episode: 1, now: "the exporter", reason_quote: null }],
   });
   r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
@@ -1773,13 +1767,13 @@ test("a digest holds the lines of every open Lead, a step whose DONE reached the
   await r.fire();
   await r.answer({
     lines: [{ text: "Payments started the exporter.", sources: [1] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
   });
   r.leadTurn(["Search indexes the first shard."], undefined, null, undefined, "lead-2");
   await r.fire();
   await r.answer({
     lines: [{ text: "Search indexed the first shard.", sources: [1] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
   });
   await closesWork(r, "lead-3", "Export", false);
   r.now += POLICY.digestMinutes * 60_000;
@@ -1804,7 +1798,7 @@ test("lines a digest showed wake no one and are in no later digest, nor shown ag
   await r.fire();
   await r.answer({
     lines: [{ text: "Payments kept the TTL.", sources: [2] }],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
     objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
   });
   const first = await worked(r, POLICY.digestLines);
@@ -1826,7 +1820,7 @@ test("lines a digest showed wake no one and are in no later digest, nor shown ag
   await r.fire();
   await r.answer({
     lines: [],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
     objections: [{ episode: 1, mail: `m${again.id}`, what: "Turing says the cache must go.", outcome: "set aside" }],
   });
   r.now += POLICY.coalesceMinutes * 60_000;
@@ -1882,7 +1876,7 @@ test("the second live run's shape, 21 waiting lines with a reviewer's objection 
   const what = "Hopper said valid negatives are still dropped.";
   await r.answer({
     lines: [],
-    courses: [{ episode: 1, same: true }],
+    courses: [],
     objections: [{ episode: 1, mail: `m${review.id}`, what, outcome: "taken" }],
   });
   const texts = await worked(r, 20);
@@ -1921,62 +1915,10 @@ test("lines the Supervisor read with do=read wake it for nothing, and a wake sti
   assert.deepEqual(r.withdrawn, [wakes()[0].id], "a wake is withdrawn once");
 });
 
-test("an ask holds only on a mail that asks a decision or goes up from its sender: a Lead's request for review or challenge sent down to its own Peer is left out as one", async () => {
-  const r = room();
-  r.course("the parser in two passes");
-  const review = r.mail("lead-1", ["peer-2"], "re-review the parser fix", "APPROVE or CHANGES?", {
-    needs: "reply",
-  });
-  const challenge = r.mail("lead-1", ["peer-1"], "try to break the other algorithm", "Break it.", {
-    needs: "reply",
-  });
-  const up = r.mail("lead-1", ["sup-1"], "DECISION_NEEDED: may I push?", "May I push the branch?", {
-    needs: "decision",
-  });
-  const permission = r.mail("peer-1", ["lead-1"], "reply: peer [Peer] parser", "May I run the mutation check?", {
-    needs: "reply",
-  });
-  r.leadTurn(["I sent the fix for review and asked about the push."]);
-  await r.fire();
-  const asks = (mails: { id: number }[]) => mails.map((mail) => ({ episode: 1, mail: `m${mail.id}` }));
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }], asks: asks([review, challenge, up, permission]) });
-  assert.deepEqual(
-    linesOf(r)
-      .filter((line) => line.kind === "ask")
-      .map((line) => line.sources[0]),
-    [up, permission].map((mail) => `mail:${mail.id}#0`),
-  );
-});
-
-test("an entry the room's own facts leave out, an ask on a mail that goes down, is left out and named in the answer, and the rest of the call is taken", async () => {
-  const r = room({ mode: "on" });
-  r.course("the parser in two passes");
-  const down = r.mail("lead-1", ["peer-2"], "re-review the parser fix", "APPROVE or CHANGES?", { needs: "reply" });
-  r.mail("peer-2", ["lead-1"], "REVIEW from peer [Peer:review] the parser", "No blocker.", { signal: "REVIEW" });
-  r.leadTurn(["I sent the fix for review; the review found no blocker."]);
-  await r.fire();
-  const taken = await r.narrate({
-    lines: [{ text: "Payments sent the parser fix to Hopper for review.", sources: [1] }],
-    courses: [
-      {
-        episode: 1,
-        same: false,
-        now: "the parser in one pass",
-        reason_quote: null,
-      },
-    ],
-    asks: [{ episode: 1, mail: `m${down.id}` }],
-  });
-  assert.match(taken, /^taken: 1 line, 1 course, 0 asks, 0 objections; left out: /);
-  assert.match(taken, new RegExp(`asks\\[0\\]: m${down.id} goes down from its sender and asks no decision`));
-  const kept = linesOf(r);
-  assert.deepEqual(kept.map((line) => line.kind).sort(), ["course", "narrated"]);
-});
-
 test("a course or line past its bound is refused with its length and the bound; one at its bound is kept whole", async () => {
   const r = room();
   const line = (text: string) => ({ text, sources: [1] });
-  const course = (now: string) => ({ episode: 1, same: false, now, reason_quote: null });
+  const course = (now: string) => ({ episode: 1, now, reason_quote: null });
   const sized = (length: number) => `Payments ${"x".repeat(length - "Payments ".length)}`;
   r.leadTurn(["We go step by step."]);
   await r.fire();
@@ -2001,7 +1943,7 @@ test("a course or line past its bound is refused with its length and the bound; 
   assert.equal(linesOf(r).find((one) => one.kind === "narrated")!.text, sized(bounds.lineChars));
 });
 
-test("a Lead's DECISION_NEEDED sent up as its turn's report is a mail of its episode: the narrator names it as an ask", async () => {
+test("a Lead's DECISION_NEEDED sent up as its turn's report is a mail of its episode, its words shown once", async () => {
   const r = room();
   r.course("the parser in two passes");
   const final = "DECISION_NEEDED: keep sample beside ddof, or drop it? I recommend dropping it.";
@@ -2010,12 +1952,6 @@ test("a Lead's DECISION_NEEDED sent up as its turn's report is a mail of its epi
   r.leadTurn(["Step 2 waits on the owner.", final], undefined, report);
   await r.fire();
   assert.match(r.lastPrompt(), new RegExp(`mail m${report.id} from Payments`));
-  await r.answer({ lines: [], courses: [{ episode: 1, same: true }], asks: [{ episode: 1, mail: `m${report.id}` }] });
-  const asks = linesOf(r).filter((line) => line.kind === "ask");
-  assert.deepEqual(
-    asks.map((line) => line.sources),
-    [[`mail:${report.id}#0`]],
-  );
   assert.equal(r.lastPrompt().split(final).length - 1, 1, "its words are shown once");
 });
 
@@ -2088,10 +2024,7 @@ async function courseAfterLines(r: ReturnType<typeof room>, turns: string[][]) {
   const told = turns.flat();
   await r.answer({
     lines: told.map((text, n) => ({ text: `Payments: ${text}`, sources: [n + 2] })),
-    courses: [
-      { episode: 1, same: false, now: "a streaming parser", reason_quote: null },
-      ...turns.map((_, n) => ({ episode: n + 2, same: true })),
-    ],
+    courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
   });
   const lines = linesOf(r);
   const course = lines.find((line) => line.kind === "course")!;
@@ -2144,10 +2077,7 @@ test("a wake lists the lines that woke it by their time, whatever order the narr
   await r.fire();
   await r.answer({
     lines: [],
-    courses: [
-      { episode: 1, same: true },
-      { episode: 2, same: true },
-    ],
+    courses: [],
     objections: [
       { episode: 2, mail: `m${second.id}`, what: "Turing says the retries hide the outage.", outcome: "set aside" },
       { episode: 1, mail: `m${first.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" },

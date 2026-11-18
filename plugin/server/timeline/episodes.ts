@@ -29,7 +29,7 @@ export interface Named {
   role: string;
 }
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in, `asks` on a mail that may ask: it needs a decision, or goes to a seat not under its sender; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them, and as progress the next one may replace it first; `known` the seats besides its sender and recipients that know it: what a seat said in a turn, and mail it sent in it, is known to whom the turn's report went; `reportTo` the seats that report went to quiet, which know it once the report reached them. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `known` the seats besides its sender and recipients that know it: what a seat said in a turn, and mail it sent in it, is known to whom the turn's report went; `reportTo` the seats that report went to quiet, which know it once the report reached them. */
 export interface RawItem {
   address: string;
   at: string;
@@ -38,7 +38,6 @@ export interface RawItem {
   to: Named[];
   text: string;
   turn?: string;
-  asks?: boolean;
   report?: boolean;
   unread?: boolean;
   known?: string[];
@@ -184,7 +183,7 @@ function partHead(episode: Episode, part: string, ref: string | undefined, same:
   return `Mail to ${lead} that came after that turn began, by time; one that came before it ended came at a step the record does not show:`;
 }
 
-/** One prompt to the narrator: the episodes, each with its course and the course it must state when none is recorded, then the flags to learn from. */
+/** One prompt to the narrator: the episodes, each with its course, then the flags to learn from. */
 export function promptOf(
   episodes: readonly Episode[],
   options: { flags: readonly ShownFlag[]; bounds?: { linesMost: number; lineChars: number; courseChars: number } },
@@ -200,7 +199,7 @@ export function promptOf(
     out.push(
       "",
       `## Episode ${index + 1}: ${episode.lead.name} (${episode.lead.role})${episode.flushed ? ": reports from below as they came; the Lead's answer comes with a later episode" : episode.turn?.goesOn ? ": its turns so far; it has not come to rest, and its turns after come with a later episode" : ""}`,
-      `Current course: ${episode.course ?? (episode.closed ? "none: its last work closed with its report; state a course only if this episode starts new work" : statesCourse(episode) ? "none recorded yet: state the Lead's course" : "none recorded yet")}`,
+      `Current course: ${episode.course ?? (episode.closed ? "none: its last work closed with its report; state a course only if this episode starts new work" : "none recorded yet")}`,
     );
     out.push("Items:");
     let part = "got";
@@ -222,10 +221,6 @@ export function promptOf(
   }
   return out.join("\n");
 }
-
-/** Whether the narrator is asked for the Lead's course from this episode: none was ever recorded, and the Lead acted in it. */
-const statesCourse = (episode: Episode): boolean =>
-  episode.course === null && !episode.flushed && episode.closed === null;
 
 /** The seats an item reached: its sender, its recipients, unless it is a report sent quiet that has not reached them, and the seats a turn's report told of it; `reached` the seats such a report reached. */
 const seatsOf = (item: RawItem, reached: readonly string[]): string[] => [

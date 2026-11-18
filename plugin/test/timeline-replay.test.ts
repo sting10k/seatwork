@@ -210,22 +210,20 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       numbers.set(address, { episode, n: Number(shown[1]) });
     }
     const lines = [];
-    const asks = [];
     for (const line of run.narration) {
       if (!unsaid.has(line.line) || line.kind === "course") continue;
       const at = line.sources.map((source) => numbers.get(source) ?? numbers.get(reportOf.get(source) ?? source));
       if (at.some((one) => !one) || new Set(at.map((one) => one!.episode)).size !== 1) continue;
       unsaid.delete(line.line);
-      if (line.kind === "ask") asks.push({ episode: at[0]!.episode + 1, mail: line.mail });
-      else lines.push({ text: line.text, sources: at.map((one) => one!.n) });
+      if (line.kind !== "ask") lines.push({ text: line.text, sources: at.map((one) => one!.n) });
     }
-    const courses = episodeTurns.map((ref, index) => {
+    const courses = episodeTurns.flatMap((ref, index) => {
       const course = run.narration.find((line) => line.kind === "course" && ref && line.turn === ref);
-      if (!course) return { episode: index + 1, same: true };
+      if (!course) return [];
       unsaid.delete(course.line);
-      return { episode: index + 1, same: false, now: course.now, reason_quote: null };
+      return [{ episode: index + 1, now: course.now, reason_quote: null }];
     });
-    return JSON.stringify({ lines, courses, asks, objections: [] });
+    return JSON.stringify({ lines, courses, objections: [] });
   };
   const events: { at: number; order: number; act: () => unknown }[] = [
     {
@@ -301,7 +299,7 @@ test("the Linux run of 1.9.4 replayed: every line the room still makes is kept a
   const run = linux as Run;
   const replayed = await replay(run, "linux");
   assert.deepEqual(replayed.unsaid, [], "the narrator said every line of the run");
-  assert.deepEqual(kinds(replayed.lines), { ask: 1, course: 4, fact: 5, narrated: 42 });
+  assert.deepEqual(kinds(replayed.lines), { course: 4, fact: 5, narrated: 42 });
   assert.equal(run.live.wakes.length, 6);
   assert.deepEqual(
     replayed.wakes.map((wake) => wake.lines.map((line) => line.text)),
