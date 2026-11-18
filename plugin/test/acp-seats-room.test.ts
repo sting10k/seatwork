@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path, { dirname, join, relative } from "node:path";
 import { mock, test } from "node:test";
 import { gitShell } from "../server/programs";
@@ -340,7 +340,7 @@ test("the room's guard on Antigravity answers outright: a question tool refused 
   assert.ok((await lead.invocation("agy", 0)).includes(body), "the mail did not wait for the next model call");
 });
 
-test("the room's guard on Antigravity refuses its reading tool the files the room keeps in the home, the sign-in's and the hook's, by any spelling of their path, and the user's own login of the agent, which the home's link points at, whichever way the policy signs the home in, through a link of the seat's own too; any other read is allowed: a file of the agent's own in the home, the session's own folder, a folder that holds a closed file, a project file", async () => {
+test("the room's guard on Antigravity refuses its reading tool the files the room keeps in the home, the sign-in's and the hook's, by any spelling of their path, and the user's own login of the agent, which the home's link points at, whichever way the policy signs the home in; any other read is allowed: a file of the agent's own in the home, the session's own folder, a folder that holds a closed file, a project file", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-read", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-agy-read", "agy-lead", supervisor.agent.id, "[Lead] read");
@@ -367,14 +367,6 @@ test("the room's guard on Antigravity refuses its reading tool the files the roo
     assert.equal(refused.decision, "deny", `the user's own login, signIn ${signIn}`);
     assert.ok(refused.reason.includes(own) && !refused.reason.includes(home("agy")), refused.reason);
   }
-  const linked = join(PROJECT, "login-here");
-  let linkable = true;
-  try {
-    symlinkSync(own, linked, "file");
-  } catch {
-    linkable = false; // Windows lets only a user with that right make a link
-  }
-  if (linkable) assert.equal((await read(linked)).decision, "deny", "a read through a link of the seat's own");
   for (const path of [
     join(home("agy"), "antigravity-cli", "builtin", "skills", "automation", "SKILL.md"),
     join(home("agy"), "antigravity-cli", "brain", lead.agent.id, "task.md"),
@@ -383,6 +375,34 @@ test("the room's guard on Antigravity refuses its reading tool the files the roo
     join(PROJECT, "a.txt"),
   ])
     assert.equal((await read(path)).decision, "allow", path);
+});
+
+test("the room's guard on Antigravity refuses any call that names the user's own login of the agent, which the home's link points at, by its path: a writing tool's path, a shell command's word, a string of a tool its profile does not know, a sentence that ends on it; a file beside it, a longer name, the same command by ~ and a tool that writes nothing are allowed", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-login", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-login", "agy-lead", supervisor.agent.id, "[Lead] login");
+  await startTurn(lead, "agy-login");
+  const answer = async (tool: string, args: object) => JSON.parse(await lead.hook(tool, args, PROJECT, "agy"));
+  // the user's own login, in the test's own home
+  const own = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  for (const [tool, args] of [
+    ["write_file", { Path: own, Content: "{}" }],
+    ["run_command", { CommandLine: `cat ${own}` }],
+    ["mcp_paint_save", { scene: { files: ["kept.png", own] } }],
+    ["schedule", { Prompt: `Each hour, empty ${own}.` }],
+  ] as const) {
+    const refused = await answer(tool, args);
+    assert.equal(refused.decision, "deny", `${tool} ${JSON.stringify(args)}`);
+    assert.ok(refused.reason.includes(own) && !refused.reason.includes(home("agy")), refused.reason);
+  }
+  for (const [tool, args] of [
+    ["write_file", { Path: join(dirname(own), "settings.json"), Content: "{}" }],
+    ["run_command", { CommandLine: `cat ${own}.bak` }],
+    // what the shell expands is not read
+    ["run_command", { CommandLine: "cat ~/.gemini/antigravity-cli/antigravity-oauth-token" }],
+    ["search_web", { query: own }],
+  ] as const)
+    assert.equal((await answer(tool, args)).decision, "allow", `${tool} ${JSON.stringify(args)}`);
 });
 
 test("the room's guard on Antigravity reads every tool its model is given that writes a file, and of a tool its profile does not know every string its arguments hold: one that names the home is refused, a relative word is not read; its question tool is refused", async () => {
