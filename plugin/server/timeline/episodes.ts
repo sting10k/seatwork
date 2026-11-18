@@ -248,8 +248,8 @@ export function promptOf(
   return out.join("\n");
 }
 
-/** Whether the narrator must state the Lead's course from this episode: none was ever recorded, and the Lead acted in it. */
-export const statesCourse = (episode: Episode): boolean =>
+/** Whether the narrator is asked for the Lead's course from this episode: none was ever recorded, and the Lead acted in it. */
+const statesCourse = (episode: Episode): boolean =>
   episode.course === null && !episode.flushed && episode.closed === null;
 
 /** The seats an item reached: its sender, its recipients, unless it is a report sent quiet that has not reached them, and the seats a turn's report told of it; `reached` the seats such a report reached. */

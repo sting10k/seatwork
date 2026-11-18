@@ -8,7 +8,7 @@ import { keptOutOfGit, Sqlite } from "../sqlite";
 export type Tier = "store" | "now";
 export type LineKind = "narrated" | "fact" | "course" | "ask" | "objection" | "missed" | "degraded" | "back";
 
-/** A line as kept; `sources` are record addresses, `reasonVerified` null where no reason was quoted, `knownTo` the seats that sent or were sent every mail it rests on, or were shown it by a read. */
+/** A line as kept; `sources` are record addresses, `reasonVerified` true for a quoted reason found word for word in its sources, null where none was quoted, `knownTo` the seats that sent or were sent every mail it rests on, or were shown it by a read. */
 export interface Line {
   id: number;
   at: string;
@@ -17,7 +17,7 @@ export interface Line {
   role: string;
   text: string;
   sources: string[];
-  reasonVerified: boolean | null;
+  reasonVerified: true | null;
   byCode: boolean;
   kind: LineKind;
   tier: Tier;
@@ -102,7 +102,7 @@ const toLine = (row: Record<string, unknown>): Line => ({
   role: String(row.role),
   text: String(row.text),
   sources: JSON.parse(String(row.sources)) as string[],
-  reasonVerified: flag01(row.reason_verified),
+  reasonVerified: row.reason_verified === 1 ? true : null,
   byCode: row.by_code === 1,
   kind: row.kind as LineKind,
   tier: row.tier as Tier,
@@ -162,7 +162,7 @@ export class TimelineStore extends Sqlite {
         line.role,
         line.text,
         JSON.stringify(line.sources),
-        line.reasonVerified === null ? null : line.reasonVerified ? 1 : 0,
+        line.reasonVerified ? 1 : null,
         line.byCode ? 1 : 0,
         line.kind,
         line.tier,

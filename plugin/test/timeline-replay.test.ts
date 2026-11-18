@@ -211,13 +211,8 @@ async function replay(run: Run, name: string): Promise<Replayed> {
   const answerTo = (prompt: string): string => {
     const numbers = new Map<string, { episode: number; n: number }>();
     const episodeTurns: (string | null)[] = [];
-    const shownCourses: (string | null)[] = [];
     for (const row of prompt.split("\n")) {
       if (row.startsWith("## Episode ")) episodeTurns.push(null);
-      if (row.startsWith("Current course: ")) {
-        const shown = row.slice("Current course: ".length);
-        shownCourses.push(shown.startsWith("none recorded yet") ? null : shown);
-      }
       const episode = episodeTurns.length - 1;
       const span = /from (\d\d:\d\d:\d\d) to (\d\d:\d\d:\d\d)/.exec(row);
       if (span && episodeTurns[episode] === null)
@@ -243,9 +238,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       const course = run.narration.find((line) => line.kind === "course" && ref && line.turn === ref);
       if (!course) return { episode: index + 1, same: true };
       unsaid.delete(course.line);
-      // the run's narrator changed the course whole: what it drops is all of the course shown
-      const dropped = shownCourses[index];
-      return { episode: index + 1, same: false, now: course.now, reason_quote: null, asked: null, dropped };
+      return { episode: index + 1, same: false, now: course.now, reason_quote: null, asked: null };
     });
     return JSON.stringify({ lines, courses, asks, objections: [] });
   };

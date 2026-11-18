@@ -640,10 +640,9 @@
                   "type": "boolean",
                   "description": "true when the episode left the Lead's recorded course as it was."
                 },
-                "now": { "type": "string", "description": "same false: the course in one line." },
-                "dropped": {
+                "now": {
                   "type": "string",
-                  "description": "same false, where the episode shows a course: the words of it the Lead dropped or replaced, copied from it. A part done, a review round, a send-back or a retry drops nothing: then same is true."
+                  "description": "same false, or no course recorded yet: the course in one line."
                 },
                 "reason_quote": {
                   "type": "string",

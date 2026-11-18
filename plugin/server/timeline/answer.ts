@@ -1,5 +1,4 @@
-import table from "../../shared/timeline.json";
-import { numbering, statesCourse, type Ask, type Episode, type Item } from "./episodes";
+import { numbering, type Ask, type Episode, type Item } from "./episodes";
 
 /** The narrator's answer as its tool takes it: held to what its prompt showed, each way it falls short said back to the narrator, so it fixes its call in the same turn. */
 
@@ -56,7 +55,6 @@ export interface AnswerLimits {
 }
 
 const OUTCOMES: readonly Outcome[] = ["taken", "set aside", "open"];
-const ORDER = new RegExp(`(?<![\\p{L}])(?:${table.orderWords.join("|")})(?![\\p{L}])`, "iu");
 const PROBLEMS_MOST = 20;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -93,17 +91,11 @@ const outcomeOf = (value: unknown): Outcome | undefined =>
         .replace(/[_-]/g, " "),
   );
 
-/** Whether a name stands as a whole word of its own in a text, in any case: "Turing" is met in "turing's split", not in "Turingmachine". */
-function names(text: string, name: string): boolean {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").test(text);
-}
-
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown, may name only its Lead, the seats of the items it cites and those their words name, quotes only words they hold and stays within its bounds, and one that orders a step against a mail sent in its turn is marked; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a changed course names the words of the course shown that it drops, an ask on a mail that may ask, an objection on another seat's mail, and a Lead with no course recorded is given one; an ask on a mail that asks nothing and a course's asked that none of its episode's asks is are left out, the course kept. `seats` names every seat of the project by name. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all but for what the room's own facts rule out, which it leaves out and names: a line needs items of one episode it was shown, quotes only words they hold and stays within its bounds; a course, ask or objection rests on its episode, a course's reason quotes what its Lead said or mailed in it, a same stands where a course is recorded and a `now` beside it states one where none is, an ask on a mail that may ask, an objection on another seat's mail; an ask on a mail that asks nothing and a course's asked that none of its episode's asks is are left out, the course kept. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
-  context: { seats: ReadonlyMap<string, readonly string[]>; limits: AnswerLimits },
+  context: { limits: AnswerLimits },
 ): { checked: Checked } | { problems: string[] } {
   const { limits } = context;
   const problems: string[] = [];
@@ -111,12 +103,6 @@ export function checkAnswer(
   const left: string[] = [];
   const numbered = numbering(episodes);
   const at = (n: number) => numbered[n - 1];
-  /** The first seat a text names that is none of `allowed` and that the words of none of `cited` name. */
-  const stranger = (text: string, allowed: ReadonlySet<string>, cited: readonly Item[]): string | undefined =>
-    [...context.seats].find(
-      ([name, seats]) =>
-        names(text, name) && !seats.some((seat) => allowed.has(seat)) && !cited.some((item) => names(item.text, name)),
-    )?.[0];
   /** The entries of a list the answer gives; `optional` lists may be left out. */
   const listOf = (key: string, optional: boolean): unknown[] => {
     const value = answer[key];
@@ -156,15 +142,6 @@ export function checkAnswer(
     if (numbers.some((n) => at(n).episode !== episode))
       return problems.push(`${label} cites items of more than one episode; a line rests on the items of one`);
     const items = numbers.map((n) => at(n).item);
-    const allowed = new Set([
-      episodes[episode].lead.seat,
-      ...items.flatMap((item) => [item.from.seat, ...item.to.map((one) => one.seat)]),
-    ]);
-    const named = stranger(text, allowed, items);
-    if (named)
-      problems.push(
-        `${label} names ${named}, who is in none of the items it cites: cite the item ${named} is in, or leave ${named} out`,
-      );
     const quote = quoteOf(raw.reason_quote);
     if (quote === undefined) problems.push(`${label}: \`reason_quote\` is a string, empty for none`);
     else if (quote !== null && quote.length > limits.quoteChars)
@@ -179,7 +156,7 @@ export function checkAnswer(
       problems.push(`episode ${episode + 1} has more than ${limits.linesMost} lines: keep the ones that matter most`);
     lines.push({
       episode,
-      text: unordered(text, items) ? `${text} (order not verified)` : text,
+      text,
       sources: items.map((item) => item.address),
       numbers,
       reasonVerified: quote ? true : null,
@@ -208,31 +185,14 @@ export function checkAnswer(
       closed.set(lead.seat, episode.closed);
       stated.delete(lead.seat);
     }
-    if (!entry || entry.raw.same) {
-      // a same holds only where a course is recorded, or an earlier episode of this answer stated one
-      if (statesCourse(episode) && !stated.has(lead.seat))
-        problems.push(
-          `episode ${index + 1}: no course is recorded for ${lead.name}, so same is no answer: give same false and the course its items show in \`now\``,
-        );
-      return;
-    }
+    if (!entry) return;
     const { raw, label } = entry;
     const now = said(raw.now);
+    // a same stands where a course is recorded, or an earlier episode of this answer stated one; where none is, a now given beside it states one
+    if (raw.same && (!now || episode.course || stated.has(lead.seat))) return;
     if (!now) return problems.push(`${label}: same is false, so \`now\` is the course in one line`);
     if (now.length > limits.courseChars)
       problems.push(`${label}: \`now\` is ${now.length} characters; at most ${limits.courseChars}`);
-    // a change names what of the course it leaves, so a step taken on the way is no change
-    const before = [episode.course, stated.get(lead.seat)].filter((one): one is string => !!one);
-    const dropped = quoteOf(raw.dropped);
-    if (before.length && dropped === undefined) problems.push(`${label}: \`dropped\` is a string`);
-    else if (before.length && dropped === null)
-      problems.push(
-        `${label}: same is false, so \`dropped\` is the words of the course episode ${index + 1} shows that ${lead.name} dropped or replaced, copied from it; a part done, a review round, a send-back or a retry drops nothing, so give same true`,
-      );
-    else if (dropped && !before.some((course) => norm(course).includes(norm(dropped))))
-      problems.push(
-        `${label}: its dropped is not in the course episode ${index + 1} shows word for word: copy the words ${lead.name} dropped, or give same true`,
-      );
     stated.set(lead.seat, now);
     const quote = quoteOf(raw.reason_quote);
     if (quote === undefined) problems.push(`${label}: \`reason_quote\` is a string, empty for none`);
@@ -295,8 +255,6 @@ export function checkAnswer(
     if (!what) return problems.push(`${label}: \`what\` is empty`);
     if (what.length > limits.lineChars)
       problems.push(`${label}: \`what\` is ${what.length} characters; at most ${limits.lineChars}`);
-    const named = stranger(what, new Set([lead.seat, item.from.seat, ...item.to.map((one) => one.seat)]), [item]);
-    if (named) problems.push(`${label} names ${named}, who is not in m${id}: leave ${named} out`);
     // a Lead takes or sets aside only what it answered: something it said or sent after the objection
     const items = episodes[episode].items;
     const answered = items
@@ -311,13 +269,4 @@ export function checkAnswer(
     return { problems: [...problems.slice(0, PROBLEMS_MOST), `${problems.length - PROBLEMS_MOST} more like these`] };
   if (problems.length) return { problems };
   return { checked: { lines, courses, asks, objections, left } };
-}
-
-/** Whether a line tells one act after another where the record keeps no order: it rests on a step of a turn and on a mail sent in that turn other than its report, which comes after every step. A word match, so the line is marked, not refused. */
-function unordered(text: string, items: readonly Item[]): boolean {
-  if (!ORDER.test(text)) return false;
-  const sentIn = new Set(
-    items.flatMap((item) => (item.kind === "mail" && item.turn && !item.report ? [item.turn] : [])),
-  );
-  return items.some((item) => item.kind !== "mail" && item.turn !== undefined && sentIn.has(item.turn));
 }

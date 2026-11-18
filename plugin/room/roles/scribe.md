@@ -28,7 +28,7 @@ Leave out greetings, acknowledgements and steps that changed nothing. The course
 
 Answer these for every episode, from its items alone.
 
-**The course.** A Lead's course is the overall way it means to reach the outcome: the method, the order of the parts, what it builds on. A single step, a review round, a send-back or a retry is not a course, and a step that follows the plan never changes it. Each episode shows the Lead's current course. Say whether this episode changed it; if it did, give the words of the current course it dropped or replaced, the new course in one line, the reason as the Lead wrote it, and, from the recent asks the episode lists, the id (`m412`) of the one in which the Lead asked before it changed, or none when it did not ask. When the episode says "none recorded yet: state the Lead's course", "unchanged" is no answer: state the course its items show.
+**The course.** A Lead's course is the overall way it means to reach the outcome: the method, the order of the parts, what it builds on. A single step, a review round, a send-back or a retry is not a course, and a step that follows the plan never changes it. Each episode shows the Lead's current course. Say whether this episode changed it; if it did, give the new course in one line, the reason as the Lead wrote it, and, from the recent asks the episode lists, the id (`m412`) of the one in which the Lead asked before it changed, or none when it did not ask. When the episode says "none recorded yet: state the Lead's course", "unchanged" is no answer: state the course its items show.
 
 **The asks.** Name each mail of the episode, by its id, in which a seat asks another for permission or for a decision. A report, a question of fact or a status is not one.
 
