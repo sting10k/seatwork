@@ -60,7 +60,7 @@ export interface SeatInfo extends Named {
   open: boolean;
 }
 
-/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a Lead's asks, a project's mail after an id or up to a time, the newest report closing a seat's work that reached a reader, with when it was written and reached it, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, the wake mail, and a wake withdrawn while it still waits for its seat (false once it went). */
+/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a Lead's asks, a project's mail after an id or up to a time, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, the wake mail, and a wake withdrawn while it still waits for its seat (false once it went). */
 export interface TimelineMail {
   received(seat: string, afterMs: number, untilMs: number, limit: number): MailItem[];
   waiting(seat: string, limit: number): MailItem[];
@@ -68,7 +68,6 @@ export interface TimelineMail {
   asks(seat: string, since: string, limit: number): Ask[];
   after(root: string, afterId: number, limit: number): MailItem[];
   posted(root: string, afterId: number, before: string, limit: number): (MailItem & { answered: boolean })[];
-  closedTo(sender: string, reader: string): { at: string; reached: string } | null;
   reached(root: string, id: number): { reached: string[]; waiting: string[] };
   heir(root: string, id: number, seat: string): string | null;
   replaced(seat: string): string[];
@@ -510,7 +509,7 @@ export class Timeline {
     return `taken: ${plural(lines.length, "line")}, ${plural(courses.length, "course")}, ${plural(asks.length, "ask")}, ${plural(objections.length, "objection")}${out}. End your turn.`;
   }
 
-  /** Keeps a narration whole, with its turns told: its lines, each course stated, each ask and objection as a line of its own; new work set after a Lead's work closed with no mail from above, and an objection set aside, are what may wake the watching seat, while a change of course the narrator read waits for a digest, as a retelling does, and a Lead's first course after new work from above, its plan, is marked for a digest at once. A course is a change of the one its episode showed, or of one this answer stated before it since a report last closed its Lead's work, as the answer was held to, and keeps no line in the turn that sent the report closing its Lead's work; a Lead the timeline forgot gets none. */
+  /** Keeps a narration whole, with its turns told: its lines, each course stated, each ask and objection as a line of its own; new work set after a Lead's work closed with no mail from above, and an objection set aside, are what may wake the watching seat, while a change of course the narrator read waits for a digest, as a retelling does, and a Lead's first course after new work from above, its plan, is marked for a digest at once. A course is a change of the one its episode showed, or of one this answer stated before it since a report last closed its Lead's work, as the answer was held to, in a turn that sent the report closing its Lead's work too; a Lead the timeline forgot gets none. */
   private keepNarration(project: Project, job: Job, checked: Checked): void {
     project.store.atomically(() => {
       this.keepLines(project, job, checked);
@@ -605,11 +604,6 @@ export class Timeline {
         !before &&
         !!episode.closed &&
         this.unaskedSince(lead.seat, episode.closed, episode.turn?.endedAt ?? episode.at);
-      // a turn that sent the report closing its Lead's work leaves no next move to change: that report tells the seat above
-      if ((before || unasked) && episode.turn?.closes) {
-        store.setCourse(lead.seat, course.now, this.atOf(episode, []), null);
-        continue;
-      }
       // beside the narrator's reading the line says only what the room holds: the Lead's own words, claiming no cause, and the ask named
       const reason = course.quote ? ` Its words: "${course.quote}".` : "";
       const asked = course.asked ? ` Asked first (${hhmm(course.asked.at)}, m${course.asked.id}).` : "";
@@ -1057,7 +1051,7 @@ export class Timeline {
     });
   }
 
-  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about open work of a Lead still open, the oldest digestMost by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. */
+  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the oldest digestMost by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. */
   private digestOf(
     project: Project,
     watcher: string,
@@ -1072,19 +1066,11 @@ export class Timeline {
     const last = rows.at(-1)?.id ?? after;
     const waking = new Set(woke?.map((line) => line.id));
     const woken = store.cursor(CURSOR.wokeLines);
-    const closed = new Map<string, string>();
-    const closedAt = (seat: string): string => {
-      if (!closed.has(seat)) {
-        const report = this.deps.mail.closedTo(seat, watcher);
-        closed.set(seat, report ? (store.closes(seat, report.at, report.reached)[0] ?? report.at) : "");
-      }
-      return closed.get(seat)!;
-    };
     const lines = rows.filter((line) => {
       if (waking.has(line.id) || line.knownTo.includes(watcher) || (line.tier === "now" && line.id <= woken))
         return false;
       const lead = this.deps.seat(line.seat);
-      return !!lead?.open && traits(lead.role).briefs === true && line.at > closedAt(line.seat);
+      return !!lead?.open && traits(lead.role).briefs === true;
     });
     // a window with nothing waiting is passed
     if (lines.length === 0) {

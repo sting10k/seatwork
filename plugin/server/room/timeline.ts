@@ -12,7 +12,6 @@ import { loadRegistry, projectHomeOf, projectsNamed, registeredRoots } from "../
 import { toollessRefusal } from "../orchestration/runtimes";
 import { parseSeat } from "../orchestration/seats";
 import { PROJECT_FILES } from "../paths";
-import { CLOSES_WORK } from "../signals";
 import type { RuntimePolicy } from "../policy";
 import { isAsk } from "../timeline/facts";
 import { Timeline, type SeatInfo, type TimelineMail } from "../timeline/index";
@@ -94,7 +93,6 @@ function timelineMail(engine: MailEngine): TimelineMail {
         .mailStoreOf(root)
         ?.postedUntil(afterId, before, limit)
         .map((mail) => ({ ...item(mail), answered: mail.answeredAt !== null })) ?? [],
-    closedTo: (sender, reader) => own(reader)?.newestReached(sender, reader, [...CLOSES_WORK]) ?? null,
     reached(root, id) {
       const deliveries = engine.mailStoreOf(root)?.deliveries(id) ?? [];
       const seatsIn = (states: readonly string[]) =>

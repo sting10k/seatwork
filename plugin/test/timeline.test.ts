@@ -13,7 +13,6 @@ import tools from "../shared/tools.json";
 import bounds from "../shared/timeline.json";
 import signals from "../shared/signals.json";
 import { plansOf } from "./support/plans";
-import { CLOSES_WORK } from "../server/signals";
 
 const WORDS = new Set([...signals.signals, ...signals.room, ...signals.notices].map((row) => row.name));
 
@@ -94,12 +93,6 @@ function room(
     running: (seat) => running.has(seat),
     record: (_root, ref) => records.get(ref) ?? [],
     mail: {
-      closedTo: (sender, reader) => {
-        const one = delivered.findLast(
-          (each) => each.seat === reader && each.mail.sender === sender && CLOSES_WORK.has(each.mail.signal),
-        );
-        return one ? { at: one.mail.at, reached: new Date(one.at).toISOString() } : null;
-      },
       received: (seat, afterMs, untilMs) =>
         delivered.filter((one) => one.seat === seat && one.at > afterMs && one.at <= untilMs).map((one) => one.mail),
       heir: () => null,
@@ -886,7 +879,7 @@ test("each DONE among turns narrated together closes the course before it, howev
   assert.deepEqual(r.posted, []);
 });
 
-test("a turn that sent the report closing its Lead's work keeps no course change, nor new work no mail from above asked for, after a restart too: that report tells the Supervisor; a report that closed nothing keeps it (the real project, L223)", async () => {
+test("a change of course in the turn that sent the report closing its Lead's work gets its line, after a restart too, as in a turn that closes nothing, and so does new work no mail from above asked for", async () => {
   for (const closes of [true, false]) {
     const r = room({ mode: "on" });
     r.course("the parser in two passes");
@@ -897,7 +890,7 @@ test("a turn that sent the report closing its Lead's work keeps no course change
     await r.fire();
     const stream = { episode: 1, same: false, now: "merge the streaming parser" };
     await r.answer({ lines: [], courses: [{ ...stream, reason_quote: null, asked: null }] });
-    assert.equal(linesOf(r).filter((line) => line.kind === "course").length, closes ? 0 : 1, `closes ${closes}`);
+    assert.deepEqual(courseLines(r, [stream.now]), [[stream.now, "store"]], `closes ${closes}`);
   }
   const r = room({ mode: "on" });
   const first = r.mail("lead-1", ["sup-1"], "DONE: the parser", "Merged.");
@@ -908,7 +901,10 @@ test("a turn that sent the report closing its Lead's work keeps no course change
   r.leadTurn(["I added a CSV export and it is done."], undefined, again, { to: ["sup-1"], closes: true });
   await r.fire();
   await r.answer({ lines: [], courses: [{ ...SET, now: "a CSV export" }] });
-  assert.deepEqual(courseLines(r, [SET.now, "a CSV export"]), [[SET.now, "store"]]);
+  assert.deepEqual(courseLines(r, [SET.now, "a CSV export"]), [
+    [SET.now, "store"],
+    ["a CSV export", "now"],
+  ]);
 });
 
 test("the room writes fact lines from a Lead's verdicts and merges a repeat; a Lead's REJECT wakes no one", async () => {
@@ -1790,19 +1786,7 @@ test("lines below digestLines go once the oldest has waited digestMinutes, so th
   assert.ok(r.posted[0].body.includes(text));
 });
 
-test("no digest goes for work whose closing report reached the Supervisor, nor with nothing waiting, nor while its turn runs; in shadow one is only recorded (the real project, m235)", async () => {
-  const closed = room({ mode: "on" });
-  closed.course("the parser in two passes");
-  await closesWork(closed, "lead-1", "Payments");
-  closed.now += 8 * 3_600_000;
-  await closed.timeline.tick();
-  assert.deepEqual(closed.posted, [], "the Supervisor was mailed work its Lead reported done to it");
-  const read = (closed.timeline.act("sup-1", { do: "read" }) as { lines: { text: string }[] }).lines;
-  assert.ok(
-    read.some((line) => line.text === "Payments finished step 1."),
-    "the closed work's lines left the read",
-  );
-
+test("no digest goes with nothing waiting, nor while its turn runs; in shadow one is only recorded (the real project, m235)", async () => {
   const idle = room({ mode: "on" });
   idle.course("the parser in two passes");
   idle.now += 8 * 3_600_000;
@@ -1831,7 +1815,7 @@ test("no digest goes for work whose closing report reached the Supervisor, nor w
   assert.deepEqual(kept(shadow, "digest"), { sent: 0, shadow: 1 });
 });
 
-test("the lines of open work alone go: new work after a close, a Lead at work, and a step whose DONE still waits for the Supervisor, not a step whose DONE reached it", async () => {
+test("a digest holds the lines of every open Lead, a step whose DONE reached the Supervisor among them: no closing report is taken to have told what came before it", async () => {
   const r = room({ mode: "on" });
   for (const [seat, name] of [
     ["lead-2", "Search"],
@@ -1861,9 +1845,13 @@ test("the lines of open work alone go: new work after a close, a Lead at work, a
   await r.timeline.tick();
   assert.equal(r.posted.length, 1);
   const { body } = r.posted[0];
-  for (const text of ["Payments started the exporter.", "Search indexed the first shard.", "Export finished step 1."])
+  for (const text of [
+    "Payments finished step 1.",
+    "Payments started the exporter.",
+    "Search indexed the first shard.",
+    "Export finished step 1.",
+  ])
     assert.ok(body.includes(text), `the digest lacks: ${text}`);
-  assert.ok(!body.includes("Payments finished step 1."), "the digest tells work whose DONE reached the Supervisor");
 });
 
 test("lines a digest showed wake no one and are in no later digest, nor shown again by a read; a wake that goes carries the lines waiting with it, so no digest follows it", async () => {

@@ -377,22 +377,6 @@ export class MailStore extends Sqlite {
     return messages.map((message) => ({ ...message, to: to.get(message.id) ?? [] }));
   }
 
-  /** The newest mail `sender` sent with one of `signals` that reached `reader`: when it was written and when it reached the reader; null for none. */
-  newestReached(sender: string, reader: string, signals: readonly string[]): { at: string; reached: string } | null {
-    return (
-      this.row<{ at: string; reached: string }>(
-        `SELECT m.at, d.delivered_at AS reached FROM messages m INDEXED BY messages_by_sender
-           CROSS JOIN deliveries d ON d.message_id = m.id AND d.seat = ?
-         WHERE m.sender = ? AND m.signal IN (SELECT value FROM json_each(?)) AND d.state IN ('delivered', 'read')
-           AND d.delivered_at IS NOT NULL
-         ORDER BY m.id DESC LIMIT 1`,
-        reader,
-        sender,
-        JSON.stringify(signals),
-      ) ?? null
-    );
-  }
-
   /** What reached a seat after `after` and up to `until`, by when it was delivered, oldest first, at most `limit`, with its recipients. */
   deliveredTo(seat: string, after: string, until: string, limit: number): (Message & { to: string[] })[] {
     return this.withRecipients(

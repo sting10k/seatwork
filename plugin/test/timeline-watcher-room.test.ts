@@ -245,8 +245,8 @@ for (const harness of ["claude", "codex"])
     store.close();
     assert.deepEqual(
       digests && { sent: digests.sent, rode: digests.rode, scheduled: digests.scheduled },
-      { sent: 0, rode: 1, scheduled: 0 },
-      "the digest the turn carried is not counted as one that rode on it",
+      { sent: 1, rode: 1, scheduled: 0 },
+      "the digest the turn carried is not counted as one that rode on it, beside the one the wake carried",
     );
 
     const more = Array.from({ length: 8 }, (_, n) => `Imports post batch ${n + 1}.`);
