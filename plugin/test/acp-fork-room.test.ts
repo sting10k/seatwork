@@ -37,14 +37,16 @@ const create = (provider: string) =>
   call("agent.create.before", agentCreate({ provider, cwd: PROJECT, title: "[Lead] mesh" }), context);
 
 test("on a Paseo without S10 a seat on Antigravity is refused, naming it, a Claude seat is not, the screen offers Antigravity as not ready for it, and names S10 in its checks only while an Antigravity seat is chosen", async () => {
-  await assert.rejects(create("agy-lead"), /\bS10\b.*Antigravity/);
+  const said =
+    "This Paseo lacks S10, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+  await assert.rejects(create("agy-lead"), { message: `seatwork: agy-lead refused: ${said}` });
   await create("claude-lead");
   const agy = (await screen()).harnesses.find((one) => one.id === "agy");
   assert.equal(agy?.available, false, "Antigravity offered as ready on a Paseo without S10");
   assert.match(agy?.why ?? "", /\bS10\b/);
   const check = (await screen()).checks.find((one) => one.id === "paseo-fork-acp");
   assert.equal(check?.ok, false);
-  assert.match(check?.detail ?? "", /\bS10\b/);
+  assert.equal(check?.detail, said);
   assert.equal(
     (await screen()).checks.filter((one) => one.id === "paseo-fork").length,
     0,

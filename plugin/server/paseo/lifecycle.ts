@@ -58,6 +58,8 @@ export function acpSeamsLacking(
   return lacking;
 }
 
+const GET_FORK = "See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+
 /** What the Owner reads of seats on an ACP agent a daemon lacks seams for: one line, with where to get the fork. */
 const acpForkLine = (lacking: Map<string, string[]>) =>
   [...lacking]
@@ -65,11 +67,11 @@ const acpForkLine = (lacking: Map<string, string[]>) =>
       ([label, ids]) =>
         `This Paseo lacks ${ids.join(", ")}, which the room's seats on ${label} need; they are refused until it runs a Seatwork fork build that has it.`,
     )
-    .join(" ") + " See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+    .join(" ") + ` ${GET_FORK}`;
 
 /** What the Owner reads of a daemon without the fork's seams: one line, with where to get the fork. */
 const forkLine = (missing: readonly string[]) =>
-  `This Paseo lacks ${missing.join(", ")}: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/nghiant0704/seatwork#install`;
+  `This Paseo lacks ${missing.join(", ")}: the room runs only on the Seatwork fork of Paseo. ${GET_FORK}`;
 
 /** Whether a seat opening now is offered the room's decisions: by the running room's policy, else by the policy on file; off where neither reads. */
 function decisionsIn(room: Room | null): boolean {

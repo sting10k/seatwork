@@ -667,14 +667,19 @@ test("on a Paseo without a seam the room calls, the set-up room does not start: 
   console.log = console.error = () => {};
   const dispose = contribute(lacking.server);
   try {
+    const said =
+      "This Paseo lacks S3: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
     const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
-    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS3\b/);
+    await assert.rejects(lacking.call("agent.create.before", peer, context), {
+      message: `seatwork: claude-peer refused: ${said}`,
+    });
     await assert.rejects(lacking.call("rpc setup.init", { models: {}, chime: true }, context), /\bS3\b/);
     const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
     assert.deepEqual(
       screen.checks.filter((check) => check.ok === false && /\bS3\b/.test(check.detail)).map((check) => check.id),
       ["paseo-fork"],
     );
+    assert.equal(screen.checks.find((check) => check.id === "paseo-fork")?.detail, said);
   } finally {
     await dispose();
     Object.assign(console, output);
