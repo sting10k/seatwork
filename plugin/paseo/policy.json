@@ -207,7 +207,7 @@
     }
   },
   "acp": {
-    "$comment": "This machine's ACP agents (shared/acp-agents.json), by agent: command, the path of the program that runs it here, empty where the machine has none. A seat of an agent with no command, or whose home its owner has not signed in, is refused at its create, and the setup screen says what to do.",
+    "$comment": "This machine's ACP agents (shared/acp-agents.json), by agent: command, the path of the program that runs it here, empty where the machine has none. An agent with no command, or whose home its owner has not signed in, gets no provider and its seats are refused at their create; the setup screen says what to do.",
     "agents": {
       "agy": {
         "command": ""
@@ -264,7 +264,7 @@
     }
   },
   "safety": {
-    "$comment": "The room's safety district. mode on: each seat runs the room's hook, on which the room's own lines ride inside a turn (its knowledge notices, the timeline's digest), and the room keeps its record of hand-ins and ACCEPTs; off: neither. Nothing reads a seat's commands or writes: what refuses a call is the harness's own rules, claude.disallowedTools and the same prefixes as a Codex seat's forbidden rules.",
+    "$comment": "The room's safety district. mode on: each seat runs the room's hook, on which the room's own lines ride inside a turn (its knowledge notices, the timeline's digest), and the room keeps its record of hand-ins and ACCEPTs; off: neither. Nothing reads a seat's commands or writes: what refuses a call is the harness's own rules, claude.disallowedTools and the same prefixes as a Codex seat's forbidden rules; on an ACP agent the hook also refuses a call whose arguments name the home its seats share, where its sign-in and the hook itself lie.",
     "mode": "on"
   },
   "room": {

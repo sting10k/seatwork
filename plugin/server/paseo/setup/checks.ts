@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { acpAgent } from "../../../shared/harness";
 import { parseSeat } from "../../orchestration/seats";
-import { acpHome, signedIn, signInWords } from "../../orchestration/runtimes";
+import { acpHome, acpRefusal, signInOf, signInUnknownWords } from "../../orchestration/runtimes";
+import { loadPolicy } from "../../policy";
 import { join } from "node:path";
 import { readJson } from "../../persisted";
 import type { PaseoApi } from "../api";
@@ -125,15 +126,19 @@ export async function setupChecks(
       detail: `${olderSeats.length} open seat${many ? "s" : ""} started on a prompt the room has since changed, and ${many ? "keep" : "keeps"} it: ${olderSeats.slice(0, 5).join(", ")}${olderSeats.length > 5 ? ", …" : ""}. Archive a seat and create it again to give it the new one.`,
     });
   }
+  const acp = seats.some((seat) => parseSeat(seat)?.agent) ? { acp: loadPolicy().acp } : null;
   for (const agent of new Set(seats.flatMap((seat) => parseSeat(seat)?.agent ?? []))) {
-    const signed = signedIn(agent);
+    const refused = acpRefusal(agent, acp!);
+    const signIn = signInOf(agent);
     checks.push({
       id: `acp-${agent}`,
       label: acpAgent(agent)!.label,
-      ok: signed,
-      detail: signed
-        ? `Its seats' home is signed in: ${acpHome(agent)}. The room cannot tell from here whether that sign-in still holds.`
-        : `Its seats' home is not signed in, and a seat of it is refused. ${signInWords(agent)}`,
+      ok: refused ? false : signIn === "in" ? true : null,
+      detail: refused
+        ? `Its seats are not set up, and a seat of it is refused: ${refused}`
+        : signIn === "in"
+          ? `Its seats' home is signed in: ${acpHome(agent)}. The room cannot tell from here whether that sign-in still holds.`
+          : signInUnknownWords(agent, acp!),
     });
   }
   if (seats.some((seat) => seat.startsWith("pi-"))) {

@@ -4,7 +4,7 @@ import { allowed, layModels, modeOf, tiersOf, type Models } from "../../orchestr
 import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
-import { acpCommand, acpHome } from "../../orchestration/runtimes";
+import { acpCommand, acpHome, acpHookDir, acpRefusal } from "../../orchestration/runtimes";
 import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
 import { claudeRoomPlugins } from "../../orchestration/runtimes";
 import { ownTables } from "../../orchestration/onboard";
@@ -46,11 +46,12 @@ interface ProviderEntry {
   description: string;
   command?: string[];
   paseoTools: PaseoTools;
-  env: Record<string, string>;
+  env?: Record<string, string>;
   options?: {
     systemPromptMeta?: string;
     sessionMeta?: Record<string, unknown>;
     failOnStopReasons?: readonly string[];
+    additionalDirectories?: string[];
     extraArgs?: Record<string, string | null>;
     permission?: Record<string, unknown>;
     sandbox_mode?: string;
@@ -261,31 +262,33 @@ function paseoToolsOf(role: string, tools: Tools): PaseoTools {
     : { enabled: false };
 }
 
-/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10; the models the tables give it, by their ids, where they restrict it; null, with a warning, where this machine's policy names no program. */
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10, its hook folder among the session's directories; the models the tables give it, by their ids, where they restrict it; null, with a warning, where this machine's policy names no program or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
   const { policy, tools, restrictModels, used, warnings } = context;
   const agent = seat.agent!;
   const profile = acpAgent(agent)!;
-  const command = acpCommand(agent, { acp: { agents: policy.acp?.agents ?? {} } });
-  if (!command) {
-    warnings.push(
-      `${id} is not set up: this machine's policy names no program for ${profile.label} (acp.agents.${agent}.command)`,
-    );
+  const acp = { acp: { agents: policy.acp?.agents ?? {} } };
+  const refused = acpRefusal(agent, acp);
+  const command = acpCommand(agent, acp);
+  if (refused || !command) {
+    warnings.push(`${id} is not set up: ${refused}`);
     return null;
   }
   const allow = tools.allow[seat.role] ?? [];
+  const hookDir = acpHookDir(agent);
   const options = {
     ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
     ...(profile.sessionMeta ? { sessionMeta: profile.sessionMeta } : {}),
     ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
+    ...(hookDir ? { additionalDirectories: [hookDir] } : {}),
   };
   const entry: ProviderEntry = {
     extends: "acp",
     label: `${profile.label} ${traits(seat.role).profile}`,
-    description: `${traits(seat.role).profile} seat on ${profile.label}, through Paseo's ACP provider, in the home its seats share (${profile.homeEnv}); Paseo tools: ${allow.join(", ") || "none"}`,
+    description: `${traits(seat.role).profile} seat on ${profile.label}, through Paseo's ACP provider, in the home its seats share (${acpHome(agent)}); Paseo tools: ${allow.join(", ") || "none"}`,
     command,
     paseoTools: paseoToolsOf(seat.role, tools),
-    env: { [profile.homeEnv]: acpHome(agent) },
+    ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
     ...(Object.keys(options).length ? { options } : {}),
   };
   const assigned = used.get(id);

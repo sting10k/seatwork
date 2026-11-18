@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { capabilitiesOf } from "../../shared/harness";
+import { isAbsolute, join, resolve } from "node:path";
+import { acpAgent, capabilitiesOf, type Hook } from "../../shared/harness";
+import { ACP_DIR } from "../paths";
 
 /** The thin hooks each agent CLI runs before every tool call, and the answer each reads: the room's own lines ride on it inside a seat's turn; a hook finds the room by GATE_ENV. */
 
@@ -20,7 +22,7 @@ const ASK_ME = "Ask me in your final message: a question asked here keeps you in
 const at = (body: Record<string, unknown>, path: string): unknown =>
   path.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], body);
 
-/** Answers one hook in the shape its CLI reads: a question tool of its CLI's is refused, since nobody sees a question asked there, in plain words to a seat told nothing of the room (`plain`); any other call runs, with `note` riding on it where the CLI's hook carries one; `noted` says it did. Nothing of the call but its tool's name is read. */
+/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, `note` where the CLI takes mail for now there; else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`); any other call runs, with `note` riding on it where the CLI's hook carries one; `noted` says it did. Nothing of the call but its tool's name, and on an ACP agent its arguments and folder, is read. */
 export function answerHook(
   cli: Cli,
   body: Record<string, unknown>,
@@ -28,14 +30,59 @@ export function answerHook(
   note?: string,
 ): { type: string; text: string; noted: boolean } {
   const capabilities = capabilitiesOf(cli);
-  const tool = String(at(body, capabilities?.hook?.toolName ?? "tool_name") ?? "");
+  const hook = capabilities?.hook;
+  if (hook?.event && hook.noteEvent && at(body, hook.event) === hook.noteEvent) {
+    const carried = capabilities!.carriers.includes("invocationNote") ? note : undefined;
+    return { ...renderNote(carried), noted: Boolean(carried) };
+  }
+  const tool = String(at(body, hook?.toolName ?? "tool_name") ?? "");
   if (capabilities?.questionTools.includes(tool))
     return { ...render(cli, { refused: plain ? ASK_ME : ASK_BY_MAIL }), noted: false };
+  const home = hook && acpAgent(cli) ? namesHome(join(ACP_DIR, cli), hook, body) : null;
+  if (home) return { ...render(cli, { refused: plain ? notYours(home) : roomsOwn(home) }), noted: false };
   const carried = capabilities?.carriers.includes("hookNote") ? note : undefined;
   return { ...render(cli, { note: carried }), noted: Boolean(carried) };
 }
 
-/** An answer in the shape its CLI reads (shared/harnesses.json): hook JSON for Claude and Codex, the note alone for the room's extension or plugin, which ask about no question tool, an allow or a refusal with its reason for a hook that carries no note. */
+const notYours = (home: string) =>
+  `This call names ${home}, a folder that is not yours to read or change. Work in your own folders.`;
+const roomsOwn = (home: string) =>
+  `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
+
+/** The shared home `home` where a call's arguments name it: a text holding its path, ending there or at a separator, or a path that, taken from the call's folder, lies in it; the session's own folder in it (`ownDir`) left out; null where none does. */
+function namesHome(home: string, hook: Hook, body: Record<string, unknown>): string | null {
+  const windows = process.platform === "win32";
+  const plainPath = (path: string) => {
+    const slashed = path.replaceAll("\\", "/");
+    return windows ? slashed.toLowerCase() : slashed;
+  };
+  const root = plainPath(home).replace(/\/+$/, "");
+  const own = hook.ownDir ? at(body, hook.ownDir) : undefined;
+  const ownPath = typeof own === "string" && own ? plainPath(own).replace(/\/+$/, "") : null;
+  const cwd = hook.cwd ? at(body, hook.cwd) : undefined;
+  const holds = (path: string) => {
+    const rest = ownPath ? path.split(ownPath).join("") : path;
+    for (let found = rest.indexOf(root); found >= 0; found = rest.indexOf(root, found + 1))
+      if (!/[\w.-]/.test(rest[found + root.length] ?? "")) return true;
+    return false;
+  };
+  const inside = (text: string) => {
+    if (holds(plainPath(text))) return true;
+    if (text.includes("\n") || text.length > 4096 || (!isAbsolute(text) && typeof cwd !== "string")) return false;
+    return holds(plainPath(typeof cwd === "string" ? resolve(cwd, text) : resolve(text)));
+  };
+  const texts = (value: unknown): string[] =>
+    typeof value === "string"
+      ? [value]
+      : Array.isArray(value)
+        ? value.flatMap(texts)
+        : value && typeof value === "object"
+          ? Object.values(value).flatMap(texts)
+          : [];
+  return hook.args && texts(at(body, hook.args)).some(inside) ? home : null;
+}
+
+/** An answer in the shape its CLI reads (shared/harnesses.json): hook JSON for Claude and Codex, the note alone for the room's extension or plugin, which ask about no question tool, an allow or a refusal with its reason, each said outright, for a hook that carries no note. */
 export function render(cli: Cli, answer: { refused?: string; note?: string }): { type: string; text: string } {
   const shape = capabilitiesOf(cli)?.hook?.answer ?? "hookSpecificOutput";
   if (shape === "note")
@@ -43,14 +90,23 @@ export function render(cli: Cli, answer: { refused?: string; note?: string }): {
       ? { type: "application/json", text: JSON.stringify({ note: answer.note }) }
       : { type: "text/plain", text: "" };
   if (shape === "decision")
-    return answer.refused
-      ? { type: "application/json", text: JSON.stringify({ decision: "deny", reason: answer.refused }) }
-      : { type: "text/plain", text: "" };
+    return {
+      type: "application/json",
+      text: JSON.stringify(answer.refused ? { decision: "deny", reason: answer.refused } : { decision: "allow" }),
+    };
   if (!answer.refused && !answer.note) return { type: "text/plain", text: "" };
   const output = answer.refused
     ? { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: answer.refused }
     : { hookEventName: "PreToolUse", additionalContext: answer.note };
   return { type: "application/json", text: JSON.stringify({ hookSpecificOutput: output }) };
+}
+
+/** The answer of the hook that puts a note before a model call (`noteAnswer` injectSteps): the note as a system message, or nothing to add. */
+function renderNote(note: string | undefined): { type: string; text: string } {
+  return {
+    type: "application/json",
+    text: JSON.stringify(note ? { injectSteps: [{ systemMessage: { systemMessage: note } }] } : {}),
+  };
 }
 
 const ASK_SECONDS = 4;
@@ -186,18 +242,37 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The line an ACP agent's hook runs for the room, which it splits as a shell would and runs with no shell: the script inline, or on Windows Git's sh.exe `sh` on the script laid at `script`; its last word names the agent to the room. */
-export function acpHookCommand(cli: Cli, windows?: { sh: string; script: string }): string {
-  if (!windows) return shLine(gateScript(), "room-guard", cli);
-  const quoted = (path: string) => `"${path.replaceAll("\\", "/").replace(/["$`]/g, "\\$&")}"`;
-  return `${quoted(windows.sh)} ${quoted(windows.script)} ${cli}`;
+/** The script an ACP agent's hook runs: it hands the payload to the room, once, and prints the answer; where the room gives none, it prints its second argument, the answer that lets the agent go on as the room's own allow does. */
+export function acpGateScript(): string {
+  return `# The room's hook: tells the room of this call and prints its answer, or, where the room gives none, the second argument.
+url="\${${GATE_ENV.url}:-}"
+answer=""
+[ -z "$url" ] || answer=$(curl --silent --fail --max-time "\${${GATE_ENV.seconds}:-${ASK_SECONDS}}" --header "Content-Type: application/json" --header "X-Seat: \${${GATE_ENV.seat}:-}" --data-binary @- "$url?cli=$1" 2>/dev/null)
+[ -n "$answer" ] || answer="\${2:-}"
+printf '%s' "$answer"
+exit 0
+`;
 }
 
-/** What the room writes into an ACP agent's hooks file: the profile's form with `{command}` filled in, wherever it stands. */
-export function acpHooks(laid: unknown, command: string): string {
+/** The line an ACP agent's hook runs for the room, which its agent runs through a shell: the script inline, or on Windows Git's sh.exe `sh` on the script laid at `script`; its words name the agent to the room, then the answer to print where the room gives none (`silent`). */
+export function acpHookCommand(cli: Cli, silent?: string, windows?: { sh: string; script: string }): string {
+  if (!windows)
+    return shLine(
+      acpGateScript(),
+      "room-guard",
+      cli,
+      ...(silent === undefined ? [] : [`'${silent.replace(/'/g, "'\\''")}'`]),
+    );
+  const quoted = (text: string) => `"${text.replace(/["$`\\]/g, "\\$&")}"`;
+  const path = (file: string) => quoted(file.replaceAll("\\", "/"));
+  return [path(windows.sh), path(windows.script), cli, ...(silent === undefined ? [] : [quoted(silent)])].join(" ");
+}
+
+/** What the room writes into an ACP agent's hooks file: the profile's form with each `{command:<event>}` filled by `line(event)` and `{command}` by `line(null)`, wherever it stands. */
+export function acpHooks(laid: unknown, line: (event: string | null) => string): string {
   const fill = (value: unknown): unknown =>
     typeof value === "string"
-      ? value.replaceAll("{command}", command)
+      ? value.replace(/\{command(?::([A-Za-z]+))?\}/g, (_, event?: string) => line(event ?? null))
       : Array.isArray(value)
         ? value.map(fill)
         : value && typeof value === "object"

@@ -27,6 +27,7 @@ import {
 } from "../paths";
 import { loadPolicy, type RuntimePolicy } from "../policy";
 import {
+  acpGateScript,
   acpHookCommand,
   acpHooks,
   codexHooks,
@@ -468,14 +469,34 @@ function profileOf(agent: string): AcpAgent {
   return profile;
 }
 
-/** Whether an ACP agent's home is signed in: every file of one of the lists its profile names is there; the room runs nothing to know it, so a sign-in that has since lapsed reads as signed in. */
-export function signedIn(agent: string): boolean {
+/** Whether an ACP agent's home is signed in, as the room tells it running nothing: `in` where every file of one of the lists its profile names is there, so a sign-in that has since lapsed reads as in; `unknown` where they are not and the agent may keep its login in this system's credential store; `out` otherwise. */
+export type SignIn = "in" | "out" | "unknown";
+
+/** Whether an ACP agent's home is signed in: see `SignIn`. */
+export function signInOf(agent: string): SignIn {
   const home = acpHome(agent);
-  return profileOf(agent).signIn.files.some((files) => files.every((file) => existsSync(join(home, file))));
+  const { signIn } = profileOf(agent);
+  if (signIn.files.some((files) => files.every((file) => existsSync(join(home, file))))) return "in";
+  return signIn.keyringOn?.includes(process.platform) ? "unknown" : "out";
 }
 
-/** What its owner does to sign an ACP agent's home in, in its profile's words. */
-export const signInWords = (agent: string): string => profileOf(agent).signIn.how.replaceAll("{home}", acpHome(agent));
+/** A command line as a person types it: a word with a space or a quote in quotes. */
+const typed = (words: readonly string[]): string =>
+  words.map((word) => (/[\s"]/.test(word) ? `"${word.replaceAll('"', '\\"')}"` : word)).join(" ");
+
+/** What its owner does to sign an ACP agent's home in, in its profile's words, with the command that does it on this machine. */
+export function signInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
+  const { signIn } = profileOf(agent);
+  const program = policy.acp.agents[agent]?.command?.trim() || "<its program>";
+  const login = typed([program, ...(signIn.login ?? []).map((arg) => arg.replaceAll("{home}", acpHome(agent)))]);
+  return signIn.how.replaceAll("{login}", login).replaceAll("{home}", acpHome(agent));
+}
+
+/** What the Seatwork screen says of an ACP agent's home whose sign-in the room cannot tell. */
+export function signInUnknownWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
+  const { label } = profileOf(agent);
+  return `The room cannot tell whether the home ${label}'s seats share (${acpHome(agent)}) is signed in: on this system ${label} may keep its login in the system's credential store, under one name for every home, so its seats are set up and may run on a login made elsewhere. If you have not signed this home in: ${signInWords(agent, policy)}`;
+}
 
 /** The program and arguments an ACP agent's seats run, from this machine's policy and its profile; null where the policy names no program. */
 export function acpCommand(agent: string, policy: Pick<RuntimePolicy, "acp">): string[] | null {
@@ -519,20 +540,29 @@ export function keepOutOfCommits(agent: string, cwd: string): void {
 export function acpRefusal(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
   const { label } = profileOf(agent);
   if (!acpCommand(agent, policy))
-    return `this machine's policy names no program for ${label}: set acp.agents.${agent}.command in the room's policy.json to the path of its ACP server, then Apply on the Seatwork screen`;
-  if (!signedIn(agent)) return `the home ${label}'s seats share is not signed in. ${signInWords(agent)}`;
+    return `this machine's policy names no program for ${label}: set acp.agents.${agent}.command in the room's policy.json to the path of its program, then Apply on the Seatwork screen`;
+  if (signInOf(agent) === "out")
+    return `the home ${label}'s seats share (${acpHome(agent)}) is not signed in. ${signInWords(agent, policy)}`;
   return null;
 }
 
-/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, written empty while safety is off; nothing of its sign-in is touched. */
+/** The folder of an ACP agent's home its profile hands every session as an additional directory, where the room's hook lies; null where it hands none. */
+export function acpHookDir(agent: string): string | null {
+  const dir = profileOf(agent).hook?.dir;
+  return dir ? join(acpHome(agent), dir) : null;
+}
+
+/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, in its hook folder or the home, written empty while safety is off; nothing of its sign-in is touched. */
 function layAcpHome(agent: string, policy: RuntimePolicy): string {
   const home = acpHome(agent);
   const { hook, logs } = profileOf(agent);
   ensureDir(home);
   if (logs) ensureDir(join(home, logs));
   if (!hook?.file) return home;
+  const folder = acpHookDir(agent) ?? home;
+  ensureDir(folder);
   if (policy.safety.mode === "off") {
-    if (existsSync(join(home, hook.file))) lay(home, hook.file, "{}\n");
+    if (existsSync(join(folder, hook.file))) lay(folder, hook.file, "{}\n");
     return home;
   }
   let windows: { sh: string; script: string } | undefined;
@@ -540,10 +570,16 @@ function layAcpHome(agent: string, policy: RuntimePolicy): string {
     const sh = gitShell();
     if (!sh)
       throw new Error(`a seat of ${agent} on Windows needs Git for Windows on PATH: its sh.exe runs the room's hook`);
-    lay(home, "room-guard.sh", gateScript());
-    windows = { sh, script: join(home, "room-guard.sh") };
+    lay(folder, "room-guard.sh", acpGateScript());
+    windows = { sh, script: join(folder, "room-guard.sh") };
   }
-  lay(home, hook.file, acpHooks(hook.laid, acpHookCommand(agent, windows)));
+  const silent = (event: string | null) =>
+    event && hook.silent && Object.hasOwn(hook.silent, event) ? JSON.stringify(hook.silent[event]) : undefined;
+  lay(
+    folder,
+    hook.file,
+    acpHooks(hook.laid, (event) => acpHookCommand(agent, silent(event), windows)),
+  );
   return home;
 }
 
@@ -693,7 +729,10 @@ export function layHomes(seats: readonly Seat[], policy: RuntimePolicy): HomesLa
 
 /** The environment every session of a seat opens with (policy `launch.env`), `{runtime}` filled with the seat's home; an ACP agent's seat, the variable its profile names its shared home by. */
 export function envFor(seat: Pick<Seat, "harness" | "role" | "agent">, policy: RuntimePolicy): Record<string, string> {
-  if (seat.agent) return { [profileOf(seat.agent).homeEnv]: acpHome(seat.agent) };
+  if (seat.agent) {
+    const { homeEnv } = profileOf(seat.agent);
+    return homeEnv ? { [homeEnv]: acpHome(seat.agent) } : {};
+  }
   const harness = seat.harness as BuiltIn;
   const home = harness === "claude" ? "" : runtimeDir(seat);
   return Object.fromEntries(

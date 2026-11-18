@@ -117,10 +117,10 @@ function liftsAt(message: string, now: number): number | undefined {
   }
 }
 
-/** A failure of an ACP agent's seat, by its profile alone: its code, then the sentence its message starts with, else a passing fault. */
+/** A failure of an ACP agent's seat, by its profile alone: its code, then the first of its sentences its message holds, else a passing fault. */
 function byProfile(words: FailureWords, message: string, code?: string): FailureKind {
   if (code && Object.hasOwn(words.codes, code)) return words.codes[code];
-  return words.sentences.find((one) => message.trimStart().startsWith(one.starts))?.kind ?? "service";
+  return words.sentences.find((one) => message.includes(one.text))?.kind ?? "service";
 }
 
 /** The failure words of the ACP agent a provider's seat runs on; undefined for a seat of any other harness. */
@@ -132,7 +132,7 @@ export function failureWords(provider: string): FailureWords | undefined {
 /** A turn's end as the room reads it: a completed turn of an ACP agent whose final text starts with one of its profile's failure sentences failed, that text its error, as the agent ends such a turn as any other. */
 export function failedByWords<T extends { seat: { provider: string }; outcome: TurnOutcome; text: string }>(end: T): T {
   const words = failureWords(end.seat.provider);
-  if (end.outcome.kind !== "completed" || !words?.sentences.some((one) => end.text.trimStart().startsWith(one.starts)))
+  if (end.outcome.kind !== "completed" || !words?.sentences.some((one) => end.text.trimStart().startsWith(one.text)))
     return end;
   return { ...end, outcome: { kind: "failed", error: end.text } };
 }

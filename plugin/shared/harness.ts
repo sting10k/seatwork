@@ -12,12 +12,20 @@ export type Carrier = keyof typeof TABLE.carriers;
 /** A failure's kind: a quota, a refused account or prompt, or a passing fault. */
 export type FailureKind = "limited" | "service" | "fatal";
 
-/** The room's hook in a seat's home: its answer's shape, where it sends the tool's name, and, for an ACP agent, the file it is laid in under the home and what is written there. */
+/** The room's hook in a seat's home: its answer's shape, where it sends the tool's name; for an ACP agent, where it is laid and what is written there, and what more it reads of a call (shared/acp-agents.json, `$comment_keys`). */
 export interface Hook {
   answer: HookAnswer;
   toolName: string;
+  dir?: string;
   file?: string;
   laid?: unknown;
+  args?: string;
+  cwd?: string;
+  ownDir?: string;
+  event?: string;
+  noteEvent?: string;
+  noteAnswer?: "injectSteps";
+  silent?: Readonly<Record<string, unknown>>;
 }
 
 /** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person. */
@@ -31,7 +39,7 @@ export interface Capabilities {
 export interface AcpAgent extends Capabilities {
   label: string;
   args: readonly string[];
-  homeEnv: string;
+  homeEnv?: string;
   role: { channel: "system" | "meta"; path?: string };
   sessionMeta?: Record<string, unknown>;
   failOnStopReasons?: readonly string[];
@@ -39,11 +47,17 @@ export interface AcpAgent extends Capabilities {
   mode?: string;
   failures: {
     codes: Readonly<Record<string, FailureKind>>;
-    sentences: readonly { starts: string; kind: FailureKind }[];
+    sentences: readonly { text: string; kind: FailureKind }[];
   };
-  signIn: { files: readonly (readonly string[])[]; how: string };
+  signIn: {
+    files: readonly (readonly string[])[];
+    keyringOn?: readonly string[];
+    login?: readonly string[];
+    how: string;
+  };
   keepOutOfCommits: readonly string[];
   logs?: string;
+  sessions?: readonly string[];
 }
 
 const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string }>>;

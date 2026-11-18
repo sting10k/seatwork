@@ -16,6 +16,7 @@ import type { MailEngine } from "./coordination/engine";
 import { timed } from "./operations/vitals";
 import { ACP_DIR, PASEO_HOME, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
 import { ACP_AGENTS } from "../shared/harness";
+import { parseSeat } from "./orchestration/seats";
 import type { GcPolicy, RuntimeLeftovers } from "./policy";
 import { routeOpen } from "../shared/workflow";
 import { ROOM_SENDER } from "./coordination/address";
@@ -196,7 +197,7 @@ export class Collector {
     for (const dir of dropSeatTmp(SEAT_TMP_DIR, [...live.keys()])) this.say(`gc: deleted ${dir}, a closed seat's`);
     const open = new Set([...live.values()].flatMap((seat) => seat.provider || []));
     for (const line of sweepRuntimes(RUNTIMES_DIR, open, this.policy.runtimes)) this.say(`gc: ${line}`);
-    for (const line of sweepAcpLogs(ACP_DIR, Date.now() - KEEP_LOG_DAYS * DAY_MS)) this.say(`gc: ${line}`);
+    for (const line of sweepAcpLogs(ACP_DIR, Date.now() - KEEP_LOG_DAYS * DAY_MS, open)) this.say(`gc: ${line}`);
   }
 
   /** A successor holds its handoff in its prompt, and a reviewer's long report is read when its review comes in: the files are copies for people. */
@@ -352,14 +353,23 @@ function dropOld(dir: string, suffix: string, before: number): string[] {
   return gone;
 }
 
-/** Deletes the log files an ACP agent's home under `acpDir` keeps (shared/acp-agents.json, `logs`) unwritten since `before`; the home and its sign-in stay. */
-export function sweepAcpLogs(acpDir: string, before: number): string[] {
+/** Deletes the log files an ACP agent's home under `acpDir` keeps (shared/acp-agents.json, `logs`) unwritten since `before`, and, once no seat of the agent is open (`open`, by provider), the session files of its `sessions` folders unwritten since then; the home and its sign-in stay. */
+export function sweepAcpLogs(acpDir: string, before: number, open: ReadonlySet<string>): string[] {
   const done: string[] = [];
-  for (const [agent, { logs }] of Object.entries(ACP_AGENTS)) {
+  const inUse = new Set([...open].flatMap((provider) => parseSeat(provider)?.agent ?? []));
+  for (const [agent, { logs, sessions }] of Object.entries(ACP_AGENTS)) {
     const dir = logs ? join(acpDir, agent, logs) : null;
-    if (!dir || !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
-    const gone = dropUnwrittenAtTop(dir, before);
-    if (gone > 0) done.push(`deleted ${gone} log files not written for ${KEEP_LOG_DAYS} days in ${dir}`);
+    if (dir && statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+      const gone = dropUnwrittenAtTop(dir, before);
+      if (gone > 0) done.push(`deleted ${gone} log files not written for ${KEEP_LOG_DAYS} days in ${dir}`);
+    }
+    if (inUse.has(agent)) continue;
+    for (const folder of sessions ?? []) {
+      const path = join(acpDir, agent, folder);
+      if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) continue;
+      const gone = dropUnwritten(path, before).gone;
+      if (gone > 0) done.push(`deleted ${gone} session files not written for ${KEEP_LOG_DAYS} days in ${path}`);
+    }
   }
   return done;
 }
