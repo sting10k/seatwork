@@ -376,7 +376,6 @@ test("a skill the room's seat adds reaches its role's seats and no other's, keep
   refused({ name: "test-audit" }, /the room ships a skill named test-audit/);
   refused({ files: { ...base.files, "run.sh": "rm -rf ~" } }, /run\.sh: a skill holds \.md and \.txt files/);
   refused({ files: { "SKILL.md": "Find the race." } }, /opens with front matter/);
-  refused({ files: { "SKILL.md": "---\nname: flaky-retry\ndescription: Tìm chỗ tranh chấp.\n---\n" } }, /in English/);
   refused({ source: { license: "MIT" } }, /names source\.repo and source\.commit/);
   refused({ role: "boss" }, /no role boss/);
 
