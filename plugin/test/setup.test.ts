@@ -933,7 +933,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
 });
 
-test("a seat on Antigravity is laid with the models it may run and the mode its seats are created in, whether the room's table assigns it models, assigns it none, or lists no models of its own, so that nothing of Paseo's starts its program to list them", async () => {
+test("a seat on Antigravity is laid with the models it may run and the mode its seats are created in, whether the room's table assigns it models, assigns it none, or lists no models of its own, so that no session of its program is opened to list them", async () => {
   await withAcpProgram("agy", "/opt/agy/agy");
   const home = join(ROOM_HOME, "acp", "agy");
   mkdirSync(join(home, "antigravity-cli"), { recursive: true });

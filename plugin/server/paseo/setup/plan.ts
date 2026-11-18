@@ -316,7 +316,7 @@ function filledMeta(meta: Record<string, unknown>, questionTools: readonly strin
   return fill(meta) as Record<string, unknown>;
 }
 
-/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10; its lists, for the fork's S11, so that nothing of Paseo's starts the program to learn them: the models the tables give it where they restrict it, else its profile's, and the mode its seats are created in, none where the profile names none; null, with a warning, where this Paseo lacks a seam the profile names, where this machine's policy names no program or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10; its lists, for the fork's S11, so that no session of it is opened to learn them: the models the tables give it where they restrict it, else its profile's, and the mode its seats are created in, none where the profile names none; null, with a warning, where this Paseo lacks a seam the profile names, where this machine's policy names no program or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
   const { policy, tools, restrictModels, used, warnings, seams } = context;
   const agent = seat.agent!;

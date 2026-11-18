@@ -7,7 +7,7 @@ import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { agentCreate, FORK_SEAMS } from "./support/server";
 import { until } from "./support/until";
 
-/** A Paseo with S10 and without S11, as both machines run today: nothing of the room lays a provider of Antigravity, whose profile needs S11, so nothing of Paseo's starts its program to list it. */
+/** A Paseo with S10 and without S11, as both machines run today: nothing of the room lays a provider of Antigravity, whose profile needs S11, so Paseo has no provider of the room's to run its program for, to list it or to check its version. */
 
 const patches: { providers?: Record<string, unknown> }[] = [];
 const config: Record<string, any> = {
