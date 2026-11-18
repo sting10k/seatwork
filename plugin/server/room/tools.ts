@@ -164,7 +164,7 @@ function seatRows(room: RoomContext, me: string, live: ReadonlyMap<string, LiveS
   return rows;
 }
 
-/** A seat asks its Owner a question on the app's list, or settles one it asked. */
+/** A seat asks its Owner a question on the app's list, or settles one it asked; an answer or refusal names the ones it has open. */
 function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>): string {
   const open = () => room.owed.asked(me).map((item) => ({ id: item.question, question: item.what }));
   if (args.do === "settle") {
@@ -173,8 +173,9 @@ function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>)
       throw new Error(
         refusal({
           code: "INVALID_ARGUMENT",
-          message: `no question of yours numbered ${JSON.stringify(args.id ?? null)} waits on your Owner`,
+          message: `no question of yours numbered ${JSON.stringify(args.id ?? null)} waits on your Owner; \`fix.open\` lists those that do`,
           retryable: false,
+          fix: { open: open() },
         }),
       );
     return JSON.stringify({ settled: id, open: open() });
@@ -184,7 +185,9 @@ function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>)
     return JSON.stringify({ asked, open: open() });
   } catch (error) {
     if (error instanceof OwnerAskRefused)
-      throw new Error(refusal({ code: "INVALID_ARGUMENT", message: error.message, retryable: false }));
+      throw new Error(
+        refusal({ code: "INVALID_ARGUMENT", message: error.message, retryable: false, fix: { open: open() } }),
+      );
     throw error;
   }
 }

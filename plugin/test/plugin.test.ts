@@ -1345,6 +1345,31 @@ test("a turn that failed for good is listed for the app until that seat works ag
   assert.deepEqual(await waiting(), [], "a seat the daemon no longer has");
 });
 
+test("a seat refused a fourth question, or a settle of a number it has not open, is told the questions it has open, by number", async () => {
+  const supervisor = await seat("supervisor-forgets", "claude-supervisor", null, "[Supervisor] project");
+  await startTurn(supervisor, "f1");
+  const questions = ["Which region goes first?", "Keep the old API?", "Ship on Friday?"];
+  for (const question of questions) await supervisor.call("seatwork_owner", { do: "ask", question });
+  const refused = async (args: Record<string, unknown>) => {
+    const error = await supervisor.call("seatwork_owner", args).then(
+      () => assert.fail(`${JSON.stringify(args)} was taken`),
+      (thrown: Error) => thrown,
+    );
+    return JSON.stringify(JSON.parse(error.message));
+  };
+  for (const args of [
+    { do: "ask", question: "Rename the package?" },
+    { do: "settle", id: 9 },
+  ]) {
+    const told = await refused(args);
+    for (const [index, question] of questions.entries())
+      assert.ok(
+        told.includes(JSON.stringify({ id: index + 1, question })),
+        `${args.do}: the refusal does not name question ${index + 1}`,
+      );
+  }
+});
+
 test("a question a seat puts on its Owner's list stays through its turns, those its Owner writes in among them, and goes when the seat settles it, or with the seat", async () => {
   const supervisor = await seat("supervisor-asks", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-asks", "claude-lead", supervisor.agent.id, "[Lead] stream");
