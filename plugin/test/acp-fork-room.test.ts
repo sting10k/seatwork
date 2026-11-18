@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pluginRoom } from "./support/plugin";
+import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
+import { agentCreate, FORK_SEAMS } from "./support/server";
+
+/** A Paseo without the seam an ACP agent's profile needs (S10 for Antigravity): only the seats on that agent are refused. */
+
+const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead", "agy-lead"], {
+  seams: FORK_SEAMS.filter((id) => id !== "S10"),
+  policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy-acp" }),
+  before: () => {
+    const table = join(ROOM_HOME, "room", "models.json");
+    const models = JSON.parse(readFileSync(table, "utf8"));
+    models.seats.lead.alternatives = ["agy-lead/agy-model"];
+    writeFileSync(table, JSON.stringify(models));
+    // its home signed in, so only the seam is lacking
+    const home = join(ROOM_HOME, "acp", "agy", "antigravity-acp");
+    mkdirSync(home, { recursive: true });
+    for (const file of ["settings.json", "acp_token.json"]) writeFileSync(join(home, file), "{}");
+  },
+});
+
+/** The Seatwork screen's checks, on an app whose config names this plugin's folder. */
+const screen = async () => {
+  client.config = { get: async () => ({ config: { plugins: { seatwork: { path: PLUGIN_DIR } } } }) };
+  client.providers = { waitForReady: async () => ({ entries: [] }) };
+  return ((await call("rpc setup.state", {}, context)) as { checks: { id: string; ok: boolean; detail?: string }[] })
+    .checks;
+};
+
+const create = (provider: string) =>
+  call("agent.create.before", agentCreate({ provider, cwd: PROJECT, title: "[Lead] mesh" }), context);
+
+test("on a Paseo without S10 a seat on Antigravity is refused, naming it, a Claude seat is not, and the screen names S10 only while an Antigravity seat is chosen", async () => {
+  await assert.rejects(create("agy-lead"), /\bS10\b.*Antigravity/);
+  await create("claude-lead");
+  const check = (await screen()).find((one) => one.id === "paseo-fork-acp");
+  assert.equal(check?.ok, false);
+  assert.match(check?.detail ?? "", /\bS10\b/);
+  assert.equal(
+    (await screen()).filter((one) => one.id === "paseo-fork").length,
+    0,
+    "the room's own fork check named a seam only an agent needs",
+  );
+
+  const seats = join(ROOM_HOME, "seats.json");
+  const chosen = JSON.parse(readFileSync(seats, "utf8"));
+  writeFileSync(seats, JSON.stringify({ ...chosen, providers: ["claude-supervisor", "claude-lead"] }));
+  assert.equal(
+    (await screen()).find((one) => one.id === "paseo-fork-acp"),
+    undefined,
+  );
+});

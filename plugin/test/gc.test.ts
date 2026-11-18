@@ -24,6 +24,7 @@ import {
   dropSeatTmp,
   KEEP_LOG_DAYS,
   REVIEWS_SWEPT_MOST,
+  sweepAcpLogs,
   sweepRuntimes,
   type DistrictRecords,
 } from "../server/gc";
@@ -679,4 +680,20 @@ test("a GC step of the room's own that holds the event loop past its bound is sa
   const faults = lines.filter((line) => incidentOf(line)?.startsWith("gc|"));
   assert.equal(faults.length, 1, lines.join("\n"));
   assert.match(faults[0], /slow rows/);
+});
+
+test("GC deletes the log files an ACP agent's home keeps once unwritten past the keep, and leaves the home's sign-in and newer logs", () => {
+  const acp = join(ROOM_HOME, "acp-swept");
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  const put = (path: string, aged: boolean) => {
+    mkdirSync(join(acp, path, ".."), { recursive: true });
+    writeFileSync(join(acp, path), "x");
+    if (aged) utimesSync(join(acp, path), old, old);
+  };
+  put("agy/logs/old.log", true);
+  put("agy/logs/new.log", false);
+  put("agy/antigravity-acp/acp_token.json", true);
+  sweepAcpLogs(acp, Date.now() - KEEP_LOG_DAYS * 86_400_000);
+  assert.deepEqual(readdirSync(join(acp, "agy", "logs")), ["new.log"]);
+  assert.ok(existsSync(join(acp, "agy", "antigravity-acp", "acp_token.json")));
 });

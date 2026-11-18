@@ -19,7 +19,7 @@ import shippedPolicy from "../paseo/policy.json";
 import { loadPolicy } from "../server/policy";
 import { ensureRuntime, envFor, runtimeDir } from "../server/orchestration/runtimes";
 import { parseToml } from "../server/toml";
-import { parseSeat } from "../server/orchestration/seats";
+import { parseSeat, type BuiltIn } from "../server/orchestration/seats";
 import { toolNamesOf } from "../server/room/tool-table";
 import { HARNESSES } from "../server/orchestration/seats";
 import workflow from "../shared/workflow.json";
@@ -89,7 +89,7 @@ test("the provider written for a seat starts it as the plugin does: the same env
     assert.deepEqual(provider.env, envFor(seat, policy), id);
     // Claude Code's own settings ride with its flags, as --settings
     const { settings, ...flags } = provider.options?.extraArgs ?? {};
-    assert.deepEqual(flags, policy.launch[seat.harness].extraArgs ?? {}, id);
+    assert.deepEqual(flags, policy.launch[seat.harness as BuiltIn].extraArgs ?? {}, id);
     assert.equal(settings !== undefined, seat.harness === "claude", id);
     if (seat.harness === "claude")
       for (const denied of [...claudeReadRules(posix.join(PASEO_HOME, "local-credential")), "Skill(skill:design)"])
@@ -119,7 +119,7 @@ test("every seat setup writes, of each role on each harness, has options Paseo's
 
   for (const id of seats) {
     assert.ok(id in providers, id);
-    const parsed = schemas[parseSeat(id)!.harness].safeParse(providers[id].options ?? {});
+    const parsed = schemas[parseSeat(id)!.harness as BuiltIn].safeParse(providers[id].options ?? {});
     assert.ok(parsed.success, `${id}: ${JSON.stringify(parsed.error?.issues)}`);
   }
 });
@@ -847,4 +847,74 @@ test("a Codex Scribe starts with Codex's goals off when the room's policy gives 
     applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
   );
   assert.equal(written()["codex-scribe"].options?.features?.goals, false);
+});
+
+/** Sets up the room, then writes, as its owner does in the room's policy.json, the program of an ACP agent. */
+async function withAcpProgram(agent: string, command: string): Promise<void> {
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const policy = JSON.parse(readFileSync(file, "utf8"));
+  policy.acp.agents[agent] = { command };
+  writeFileSync(file, JSON.stringify(policy));
+}
+
+test("a room has no seat on an ACP agent until its owner chooses one for a role", async () => {
+  const { providers } = await setUpRoom(source, {}, paseoAccepts);
+  assert.deepEqual(
+    Object.keys(providers).filter((id) => parseSeat(id)?.harness === "acp"),
+    [],
+  );
+});
+
+test("a Lead on Antigravity is written as Paseo's ACP provider running the program the owner named, in the home its seats share, with the options the fork's S10 reads and the Paseo tools of the role's Claude seat", async () => {
+  await withAcpProgram("agy", "/opt/agy/agy-acp");
+  const patches: unknown[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: { claude: { enabled: true } }, agentProfiles: [] } }),
+      patch: async (patch: unknown) => void patches.push(patch),
+    },
+  };
+  await setUpRoom(source, { seats: ["claude-lead", "agy-lead"] }, (planned) =>
+    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
+  );
+  const written = patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).find((patch) => patch.providers)!
+    .providers as Record<string, Record<string, unknown>>;
+  const home = join(ROOM_HOME, "acp", "agy");
+  const { description, ...entry } = written["agy-lead"];
+  assert.deepEqual(entry, {
+    extends: "acp",
+    label: "Antigravity Lead",
+    command: ["/opt/agy/agy-acp", "--uid=", `--log_dir=${home}/logs`],
+    paseoTools: written["claude-lead"].paseoTools,
+    env: { GEMINI_HOME: home },
+    options: {
+      systemPromptMeta: "antigravity.systemPrompt.append",
+      sessionMeta: {
+        antigravity: {
+          eagerMcpServers: ["paseo"],
+          disabledTools: ["run_workflow", "invoke_subagent", "ask_question", "generate_image", "schedule"],
+        },
+      },
+      failOnStopReasons: ["refusal"],
+    },
+  });
+  assert.equal(typeof description, "string");
+
+  // the ACP provider schema of the fork tree the plugin's @getpaseo packages link to, as its daemon is built
+  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
+  const { ACPProviderOptionsSchema } = require(join(built, "server", "server", "agent", "providers", "acp-options.js"));
+  for (const key of Object.keys(entry.options as object))
+    assert.ok(key in ACPProviderOptionsSchema.shape, `the fork's ACP provider options know ${key} (S10)`);
+  const parsed = ACPProviderOptionsSchema.safeParse(entry.options);
+  assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+});
+
+test("a seat on an ACP agent whose program this machine's policy does not name is not written, and setup says what to set", async () => {
+  const { providers, warnings } = await setUpRoom(source, { seats: ["agy-lead"] }, paseoAccepts);
+  assert.equal(providers["agy-lead"], undefined);
+  assert.ok(
+    warnings.some((w) => w.includes("agy-lead") && w.includes("acp.agents.agy.command")),
+    warnings.join("\n"),
+  );
 });

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { acpAgent } from "../../shared/harness";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoWith } from "./git";
@@ -252,9 +253,18 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       held: () => tool("seatwork_inbox", {}),
       adopt: (agentId) => tool("seatwork_adopt", { agent_id: agentId }),
       // the harness asks the room only where the hook the room laid in the seat's home names the tool
+      // an ACP agent's hook sends what Antigravity's server gives a PreToolUse command (hooks.py, read and not run)
       hook: async (tool_name, tool_input, at = cwd, cli = "claude") =>
         harnessAsks(cli, parseSeat(provider)?.role ?? "", tool_name)
-          ? (await post(`${gate}?cli=${cli}`, { tool_name, tool_input, cwd: at }, { "x-seat": id })).text()
+          ? (
+              await post(
+                `${gate}?cli=${cli}`,
+                acpAgent(cli)
+                  ? { toolCall: { name: tool_name, args: tool_input }, conversationId: id, workspacePaths: [at] }
+                  : { tool_name, tool_input, cwd: at },
+                { "x-seat": id },
+              )
+            ).text()
           : "",
     };
   }

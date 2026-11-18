@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeRoleDir, runtimeDir } from "../../server/orchestration/runtimes";
+import { acpHome, claudeRoleDir, runtimeDir } from "../../server/orchestration/runtimes";
+import { acpAgent } from "../../shared/harness";
 
 /** Whether a harness asks a hook group for a tool, by the rule Claude Code documents and Codex's source holds (codex-rs hooks, `HookMatcher`): no matcher, "" or "*" asks at every tool, one of letters, digits, `_` and `|` names tools exactly, any other is a regular expression found anywhere in the name; a model of the harnesses, read and not run. */
 export function selects(matcher: string | undefined, tool: string): boolean {
@@ -9,8 +10,19 @@ export function selects(matcher: string | undefined, tool: string): boolean {
   return new RegExp(matcher).test(tool);
 }
 
-/** The PreToolUse groups of the room's hook laid in the home of a seat of `role` on `cli`: Claude's in the role's plugin folder, Codex's in the seat's home; none where the room laid no hook. */
+/** Whether Antigravity's ACP server asks a hook group for a tool, by its `hooks.py` `match_tool`: no matcher or "*" asks at every tool, any other is a regular expression the whole name must match; read and not run. */
+const acpSelects = (matcher: string | undefined, tool: string): boolean =>
+  !matcher || matcher === "*" || new RegExp(`^(?:${matcher})$`).test(tool);
+
+/** The PreToolUse groups of the room's hook laid in the home of a seat of `role` on `cli`: Claude's in the role's plugin folder, Codex's in the seat's home, an ACP agent's in the file its profile names in the home its seats share, of every enabled entry there; none where the room laid no hook. */
 export function laidGroups(cli: string, role: string): { matcher?: string; hooks: { command: string }[] }[] {
+  const agent = acpAgent(cli);
+  if (agent) {
+    const laid = agent.hook?.file ? join(acpHome(cli), agent.hook.file) : null;
+    if (!laid || !existsSync(laid)) return [];
+    const entries = Object.values(JSON.parse(readFileSync(laid, "utf8")) as Record<string, any>);
+    return entries.filter((entry) => entry?.enabled !== false).flatMap((entry) => entry?.PreToolUse ?? []);
+  }
   const file =
     cli === "claude"
       ? join(claudeRoleDir(role), "room-guard", "hooks", "hooks.json")
@@ -20,4 +32,4 @@ export function laidGroups(cli: string, role: string): { matcher?: string; hooks
 
 /** Whether the harness of a seat of `role` asks the room's hook before a call of `tool`, by what the room laid. */
 export const harnessAsks = (cli: string, role: string, tool: string): boolean =>
-  laidGroups(cli, role).some((group) => selects(group.matcher, tool));
+  laidGroups(cli, role).some((group) => (acpAgent(cli) ? acpSelects : selects)(group.matcher, tool));

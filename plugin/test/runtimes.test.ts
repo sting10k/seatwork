@@ -26,7 +26,8 @@ import {
   trustSeatFolder,
 } from "../server/orchestration/runtimes";
 import { gitShell } from "../server/programs";
-import { claudePlugin, codexHookHash, codexWindowsCommand } from "../server/safety/hooks";
+import { acpHookCommand, claudePlugin, codexHookHash, codexWindowsCommand } from "../server/safety/hooks";
+import { parseSeat } from "../server/orchestration/seats";
 import { laidGroups, selects } from "./support/harness-hooks";
 import { keyText, parseToml, type TomlTable } from "../server/toml";
 import { addSkill, listSkills, removeSkill } from "../server/orchestration/local-skills";
@@ -453,4 +454,25 @@ test("a Codex seat's home holds its folder at the policy's trust, under the one 
   assert.equal(codexTrustKey("\\\\?\\D:\\Work\\My Project", "win32"), "d:\\work\\my project");
   assert.equal(codexTrustKey("D:\\Work\\Proj", "win32"), "d:\\work\\proj");
   assert.equal(codexTrustKey("/home/u/Proj", "linux"), "/home/u/Proj");
+});
+
+test("the room's hook is laid once in the home an ACP agent's seats share, in the file its profile names, as a line its server runs with no shell; with safety off a file laid before is emptied", () => {
+  installRoom([]);
+  const policy = loadPolicy();
+  const lead = parseSeat("agy-lead")!;
+  const home = ensureRuntime(lead, policy)!;
+  assert.equal(ensureRuntime(parseSeat("agy-peer")!, policy), home);
+  const file = join(home, "config", "hooks.json");
+  const groups = JSON.parse(readFileSync(file, "utf8"))["room-guard"].PreToolUse;
+  assert.equal(groups.length, 1);
+  const command = groups[0].hooks[0].command;
+  if (process.platform === "win32")
+    assert.equal(command, acpHookCommand("agy", { sh: gitShell()!, script: join(home, "room-guard.sh") }));
+  else assert.match(command, /^\/bin\/sh -c '[\s\S]+' room-guard agy$/);
+
+  ensureRuntime(lead, { ...policy, safety: { ...policy.safety, mode: "off" } });
+  assert.equal(readFileSync(file, "utf8"), "{}\n");
+  rmSync(file);
+  ensureRuntime(lead, { ...policy, safety: { ...policy.safety, mode: "off" } });
+  assert.ok(!existsSync(file), "a hooks file was written for a room with safety off");
 });
