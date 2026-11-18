@@ -462,7 +462,7 @@ export function runtimeDir(seat: Pick<Seat, "harness" | "role" | "agent">): stri
   return seat.agent ? acpHome(seat.agent) : join(RUNTIMES_DIR, seat.harness, seat.role);
 }
 
-/** The home every seat of the ACP agent `agent` shares on this machine, which its owner signs in: the room never removes it. */
+/** The home every seat of the ACP agent `agent` shares on this machine, signed in by its owner, or by the room's link to the user's own login where this machine's policy asks: the room never removes it. */
 export const acpHome = (agent: string): string => join(ACP_DIR, agent);
 
 /** The profile of an ACP agent the room knows; throws for one it does not. */
@@ -482,10 +482,12 @@ export type SignInWay = "own" | "link";
 export const signInWayOf = (agent: string, policy: Pick<RuntimePolicy, "acp">): SignInWay =>
   policy.acp.agents[agent]?.signIn === "link" && profileOf(agent).signIn.link ? "link" : "own";
 
-/** The room's link for an ACP agent's sign-in: at the file its program keeps its token in, in the agent's home, pointing at the same file under the user's own home (the profile's `signIn.link`); null where the profile names none. */
-export function signInLink(agent: string): { at: string; to: string } | null {
+/** The room's link for an ACP agent's sign-in: at the file its program keeps its token in, in the agent's home, pointing at the same file under the user's own home (the profile's `signIn.link`), with the arguments that sign that login in where the profile names them; null where the profile names none. */
+export function signInLink(agent: string): { at: string; to: string; login?: readonly string[] } | null {
   const link = profileOf(agent).signIn.link;
-  return link ? { at: join(acpHome(agent), link.file), to: join(USER_HOME, link.home, link.file) } : null;
+  return link
+    ? { at: join(acpHome(agent), link.file), to: join(USER_HOME, link.home, link.file), login: link.login }
+    : null;
 }
 
 /** Whether an ACP agent's home is signed in: see `SignIn`. */
@@ -525,11 +527,27 @@ export function signInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): 
   const program = policy.acp.agents[agent]?.command?.trim() || "<its program>";
   const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
   if (link && !existsSync(link.to))
-    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself (run ${typed([program])} and log in), then press Apply on the Seatwork screen.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself, which keeps your own login in that file${link.login ? ` (in a terminal: ${typed([program, ...link.login])})` : ""}, then press Apply on the Seatwork screen; the room looks only for that file.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
   if (link)
-    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and no link is at ${link.at}: press Apply on the Seatwork screen, which makes it.${process.platform === "win32" ? ` Windows makes a symbolic link only for a user with that right (Developer Mode, or an administrator); where it refuses, the room makes no copy instead: turn Developer Mode on, or set signIn to "own" and sign the room's home in by itself.` : ""}`;
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and no link is at ${link.at}: press Apply on the Seatwork screen, which makes it. If none is there after Apply, this system refused to make one (Windows refuses some users), and the room makes no copy instead: set signIn to "own" and sign the room's home in by itself.`;
   const login = typed([program, ...(signIn.login ?? []).map((arg) => arg.replaceAll("{home}", acpHome(agent)))]);
   return signIn.how.replaceAll("{login}", login).replaceAll("{home}", acpHome(agent));
+}
+
+/** What the Seatwork screen says of a way of signing in this machine's policy names for an ACP agent that the room does not take (a value it does not know, or a link where the agent's profile names none), and what is in force instead; null where the policy's way is in force. */
+export function signInWayNote(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
+  const { label, signIn } = profileOf(agent);
+  const named = policy.acp.agents[agent]?.signIn;
+  if (named === undefined || named === "own" || (named === "link" && signIn.link)) return null;
+  return `This machine's policy says acp.agents.${agent}.signIn is ${JSON.stringify(named)}, which the room does not take for ${label} (it takes ${signIn.link ? '"own" or "link"' : '"own"'}): "own" is in force.`;
+}
+
+/** Why a seat on an ACP agent is not offered to a role on the setup screen yet, or null where it is: the room's refusal, except where the next Apply signs its home in by the room's link, to the user's own login that is there. */
+export function acpUnready(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
+  const refused = acpRefusal(agent, policy);
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  if (!refused || !link || !acpCommand(agent, policy)) return refused;
+  return existsSync(link.to) && !lstatSync(link.at, { throwIfNoEntry: false }) ? null : refused;
 }
 
 /** What the Seatwork screen says of an ACP agent's home that is signed in, and by which way. */

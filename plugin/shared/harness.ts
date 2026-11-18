@@ -12,6 +12,9 @@ export type Carrier = keyof typeof TABLE.carriers;
 /** A failure's kind: a quota, a refused account or prompt, or a passing fault. */
 export type FailureKind = "limited" | "service" | "fatal";
 
+/** The grammar a shell tool's commands are read in: a POSIX shell's, or PowerShell's. */
+export type Shell = "sh" | "powershell";
+
 /** The room's hook in a seat's home: its answer's shape, where it sends the tool's name; for an ACP agent, where it is laid and what is written there, and what more it reads of a call (shared/acp-agents.json, `$comment_keys`). */
 export interface Hook {
   answer: HookAnswer;
@@ -22,6 +25,7 @@ export interface Hook {
   args?: string;
   writes?: Readonly<Record<string, readonly string[]>>;
   commands?: Readonly<Record<string, readonly string[]>>;
+  shell?: Readonly<Record<string, Shell>>;
   cwd?: string;
   ownDir?: string;
   event?: string;
@@ -46,6 +50,7 @@ export interface AcpAgent extends Capabilities {
   sessionMeta?: Record<string, unknown>;
   failOnStopReasons?: readonly string[];
   seams: readonly string[];
+  models?: readonly string[];
   mode?: string;
   failures: {
     codes: Readonly<Record<string, FailureKind>>;
@@ -55,7 +60,7 @@ export interface AcpAgent extends Capabilities {
     files: readonly (readonly string[])[];
     keyringOn?: readonly string[];
     login?: readonly string[];
-    link?: { home: string; file: string };
+    link?: { home: string; file: string; login?: readonly string[] };
     how: string;
   };
   keepOutOfCommits: readonly string[];

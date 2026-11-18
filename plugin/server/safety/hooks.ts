@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
-import { acpAgent, capabilitiesOf, type Hook } from "../../shared/harness";
+import { acpAgent, capabilitiesOf, type Hook, type Shell } from "../../shared/harness";
 import { ACP_DIR } from "../paths";
 
 /** The thin hooks each agent CLI runs before every tool call, and the answer each reads: the room's own lines ride on it inside a seat's turn; a hook finds the room by GATE_ENV. */
@@ -49,7 +49,60 @@ const notYours = (home: string) =>
 const roomsOwn = (home: string) =>
   `This call names ${home}, where the room keeps the sign-in and hooks of your agent, which no seat reads or changes. Work in your own folders.`;
 
-/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox: it reads no other argument (a room tool's, the text a seat writes into a file, a read's), and catches no path a command builds from variables, `~`, globs or a `cd` of its own, nor one reached through a link. */
+/** The words a shell reads in a command before it runs it, expanding nothing: quotes group and are taken off ('…' as written, PowerShell's with '' for a quote; "…" with sh's \ before $ ` " \ or PowerShell's ` before any character, PowerShell's with "" for a quote), an escape outside quotes keeps the next character (sh's \, PowerShell's `), and a blank or ; | & < > ( ) = ends a word, as sh's ` does; a $(…) inside double quotes, and sh's `…` there, is read as a command of its own. */
+function shellWords(command: string, shell: Shell): string[] {
+  const escape = shell === "sh" ? "\\" : "`";
+  const ends = shell === "sh" ? /[\s;|&<>()`=]/ : /[\s;|&<>()=]/;
+  const words: string[] = [];
+  const inner: string[] = [];
+  let word = "";
+  let started = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (ch === escape) {
+      i += 1;
+      if (i < command.length && command[i] !== "\n") word += command[i];
+      started = true;
+    } else if (ch === "'") {
+      started = true;
+      for (i += 1; i < command.length; i += 1) {
+        if (command[i] !== "'") word += command[i];
+        else if (shell === "powershell" && command[i + 1] === "'") word += command[(i += 1)];
+        else break;
+      }
+    } else if (ch === '"') {
+      started = true;
+      for (i += 1; i < command.length; i += 1) {
+        const c = command[i];
+        if (c === escape && (shell === "powershell" || /[$`"\\\n]/.test(command[i + 1] ?? ""))) {
+          i += 1;
+          if (i < command.length && command[i] !== "\n") word += command[i];
+        } else if (c === '"' && shell === "powershell" && command[i + 1] === '"') word += command[(i += 1)];
+        else if (c === '"') break;
+        else {
+          const sub = c === "$" && command[i + 1] === "(" ? ")" : c === "`" && shell === "sh" ? "`" : null;
+          if (sub) {
+            const from = i + (sub === ")" ? 2 : 1);
+            const to = command.indexOf(sub, from);
+            inner.push(command.slice(from, to < 0 ? undefined : to));
+          }
+          word += c;
+        }
+      }
+    } else if (ends.test(ch)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  return [...words, ...inner.flatMap((text) => shellWords(text, shell))];
+}
+
+/** The shared home `home` where a call names a place in it, else null: the target path of a file-writing tool (the profile's `writes`) or a word of a shell command that reads as a path (`commands`), its words read as the agent's shell on this system reads them (`shell`, sh where none is named: `shellWords`), each taken from the call's folder and resolved, so a climb back into the home is caught; the session's own folder in the home (`ownDir`) is left to it. It is no sandbox. It reads no other argument: a room tool's, the text a seat writes into a file, a read's. It catches no place a command reaches by what the shell expands or the program does: a variable ($HOME, $env:USERPROFILE, %USERPROFILE%), ~, a glob or a brace that matches the home, a path built from pieces (a variable joined to the rest, a string a program puts together), a cd of its own followed by a relative path, a path a program reads from a file or its settings, a link into the home; nor cmd.exe's ^ escape. */
 function namesHome(home: string, hook: Hook, tool: string, body: Record<string, unknown>): string | null {
   const windows = process.platform === "win32";
   const plainPath = (path: string) => {
@@ -74,9 +127,9 @@ function namesHome(home: string, hook: Hook, tool: string, body: Record<string, 
       const value = args && typeof args === "object" ? (args as Record<string, unknown>)[key] : undefined;
       return typeof value === "string" ? [value] : [];
     });
+  const shell = hook.shell?.[process.platform] ?? "sh";
   const words = texts(hook.commands?.[tool])
-    .flatMap((command) => command.split(/[\s;|&<>()`=]+/))
-    .map((word) => word.replace(/^['"]+|['"]+$/g, ""))
+    .flatMap((command) => shellWords(command, shell))
     .filter((word) => /^[.\\/]|[\\/]/.test(word));
   return [...texts(hook.writes?.[tool]), ...words].some(names) ? home : null;
 }

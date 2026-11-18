@@ -1,7 +1,14 @@
 import { execFile } from "node:child_process";
-import { acpAgent } from "../../../shared/harness";
+import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
 import { parseSeat } from "../../orchestration/seats";
-import { acpRefusal, signedInWords, signInOf, signInUnknownWords } from "../../orchestration/runtimes";
+import {
+  acpRefusal,
+  acpUnready,
+  signedInWords,
+  signInOf,
+  signInUnknownWords,
+  signInWayNote,
+} from "../../orchestration/runtimes";
 import { loadPolicy } from "../../policy";
 import { join } from "node:path";
 import { readJson } from "../../persisted";
@@ -127,19 +134,24 @@ export async function setupChecks(
       detail: `${olderSeats.length} open seat${many ? "s" : ""} started on a prompt the room has since changed, and ${many ? "keep" : "keeps"} it: ${olderSeats.slice(0, 5).join(", ")}${olderSeats.length > 5 ? ", …" : ""}. Archive a seat and create it again to give it the new one.`,
     });
   }
-  const acp = chosen.some((seat) => parseSeat(seat)?.agent) ? { acp: loadPolicy().acp } : null;
-  for (const agent of new Set(chosen.flatMap((seat) => parseSeat(seat)?.agent ?? []))) {
+  // an agent whose program this machine's policy names is told of before a seat of it is chosen, as the screen offers it only once it can run
+  const acp = setup ? { acp: loadPolicy().acp } : null;
+  const named = acp ? Object.keys(ACP_AGENTS).filter((agent) => acp.acp.agents[agent]?.command?.trim()) : [];
+  for (const agent of new Set([...chosen.flatMap((seat) => parseSeat(seat)?.agent ?? []), ...named])) {
     const refused = acpRefusal(agent, acp!);
     const signIn = signInOf(agent, acp!);
+    const way = signInWayNote(agent, acp!);
+    const words = refused
+      ? `Its seats are not set up, and a seat of it is refused: ${refused}`
+      : signIn === "in"
+        ? signedInWords(agent, acp!)
+        : signInUnknownWords(agent, acp!);
     checks.push({
       id: `acp-${agent}`,
       label: acpAgent(agent)!.label,
-      ok: refused ? false : signIn === "in" ? true : null,
-      detail: refused
-        ? `Its seats are not set up, and a seat of it is refused: ${refused}`
-        : signIn === "in"
-          ? signedInWords(agent, acp!)
-          : signInUnknownWords(agent, acp!),
+      ok: refused || way ? false : signIn === "in" ? true : null,
+      detail: way ? `${way} ${words}` : words,
+      ...(refused && !acpUnready(agent, acp!) && { applies: true }),
     });
   }
   if (seats.some((seat) => seat.startsWith("pi-"))) {

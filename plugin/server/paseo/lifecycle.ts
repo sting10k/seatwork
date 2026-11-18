@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { acpAgent } from "../../shared/harness";
+import { ACP_AGENTS, acpAgent } from "../../shared/harness";
 import { join } from "node:path";
 import type { PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import callLimits from "../../shared/host.json";
@@ -7,7 +7,7 @@ import { collectFiles } from "../gc";
 import { projectTables, writeProjectModels } from "../orchestration/onboard";
 import fork from "../../shared/seams.json";
 import { ROOM_ROLE } from "../../shared/workflow";
-import { layHomes, type HomesLaid } from "../orchestration/runtimes";
+import { acpUnready, layHomes, type HomesLaid } from "../orchestration/runtimes";
 import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
 import { decisionsOn, loadPolicy } from "../policy";
@@ -246,6 +246,21 @@ export class Lifecycle {
         defaultThinking: m.defaultThinking ?? "",
       })),
     }));
+    // an ACP agent whose program this machine's policy names is offered as the CLIs are, ready once a seat of it can run
+    const policy = setup ? loadPolicy() : null;
+    const agents = policy ? Object.keys(ACP_AGENTS).filter((agent) => policy.acp.agents[agent]?.command?.trim()) : [];
+    for (const agent of agents) {
+      const profile = acpAgent(agent)!;
+      const missing = profile.seams.filter((id) => !this.server.seams?.includes(id));
+      const why = missing.length ? acpForkLine(new Map([[profile.label, missing]])) : acpUnready(agent, policy!);
+      harnesses.push({
+        id: agent as never,
+        label: profile.label,
+        available: !why,
+        why: why ?? "",
+        models: (profile.models ?? []).map((id) => ({ id, label: id, thinking: [], defaultThinking: "" })),
+      });
+    }
     return {
       version: this.version,
       home: ROOM_HOME,
