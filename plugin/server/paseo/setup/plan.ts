@@ -4,7 +4,7 @@ import { allowed, layModels, modeOf, tiersOf, type Models } from "../../orchestr
 import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed, type RuntimePolicy } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
-import { acpCommand, acpHome, acpRefusal } from "../../orchestration/runtimes";
+import { acpCommand, acpHome, acpModels, acpRefusal } from "../../orchestration/runtimes";
 import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
 import { claudeRoomPlugins } from "../../orchestration/runtimes";
 import { ownTables } from "../../orchestration/onboard";
@@ -316,44 +316,60 @@ function filledMeta(meta: Record<string, unknown>, questionTools: readonly strin
   return fill(meta) as Record<string, unknown>;
 }
 
-/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's program on the home all its seats share, the Paseo tools of its role, and its profile's session options for the fork's S10; its lists, for the fork's S11, so that no session of it is opened to learn them: the models the tables give it where they restrict it, else its profile's, and the mode its seats are created in, none where the profile names none; null, with a warning, where this Paseo lacks a seam the profile names, where this machine's policy names no program or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
-function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
-  const { policy, tools, restrictModels, used, warnings, seams } = context;
-  const agent = seat.agent!;
+/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10; or why none starts: this Paseo lacks a seam the profile names, this machine's policy names no program, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+export function acpLaunch(
+  agent: string,
+  policy: Record<string, any>,
+  seams: readonly string[] | undefined,
+): { command: string[]; env?: Record<string, string>; options?: ProviderEntry["options"] } | { refused: string } {
   const profile = acpAgent(agent)!;
   const lacked = lackedSeams(agent, seams);
-  if (lacked.length) {
-    warnings.push(
-      `${id} is not set up: this Paseo lacks ${lacked.join(", ")}, which the room's seats on ${profile.label} need`,
-    );
-    return null;
-  }
+  if (lacked.length)
+    return { refused: `this Paseo lacks ${lacked.join(", ")}, which the room's seats on ${profile.label} need` };
   const acp = { acp: { agents: policy.acp?.agents ?? {} } };
   const refused = acpRefusal(agent, acp);
   const command = acpCommand(agent, acp);
-  if (refused || !command) {
-    warnings.push(`${id} is not set up: ${refused}`);
-    return null;
-  }
-  const allow = tools.allow[seat.role] ?? [];
+  if (refused || !command) return { refused: refused! };
   const options = {
     ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
     ...(profile.sessionMeta ? { sessionMeta: filledMeta(profile.sessionMeta, profile.questionTools) } : {}),
     ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
   };
+  return {
+    command,
+    ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
+  };
+}
+
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's launch on this machine (acpLaunch), the Paseo tools of its role, and its lists, for the fork's S11, so that no session of it is opened to learn them: the models the tables give it where they restrict it, else this machine's (acpModels), each with the label the agent gave it where this machine read one, and the mode its seats are created in, none where the profile names none; null, with a warning, where it cannot be started (acpLaunch). */
+function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
+  const { policy, tools, restrictModels, used, warnings, seams } = context;
+  const agent = seat.agent!;
+  const profile = acpAgent(agent)!;
+  const launch = acpLaunch(agent, policy, seams);
+  if ("refused" in launch) {
+    warnings.push(`${id} is not set up: ${launch.refused}`);
+    return null;
+  }
+  const allow = tools.allow[seat.role] ?? [];
   const entry: ProviderEntry = {
     extends: "acp",
     label: `${profile.label} ${traits(seat.role).profile}`,
     description: `${traits(seat.role).profile} seat on ${profile.label}, through Paseo's ACP provider, in the home its seats share (${acpHome(agent)}); Paseo tools: ${allow.join(", ") || "none"}`,
-    command,
+    command: launch.command,
     paseoTools: paseoToolsOf(seat.role, tools),
-    ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
-    ...(Object.keys(options).length ? { options } : {}),
+    ...(launch.env ? { env: launch.env } : {}),
+    ...(launch.options ? { options: launch.options } : {}),
   };
+  const offered = acpModels(agent, { acp: { agents: policy.acp?.agents ?? {} } });
+  const labels = new Map(offered.map((model) => [model.id, model.label]));
   const assigned = used.get(id);
-  const models = restrictModels && assigned?.size ? [...assigned.keys()] : (profile.models ?? []);
-  if (models.length)
-    entry.models = models.map((model, at) => ({ id: model, label: model, ...(at ? {} : { isDefault: true }) }));
+  const models =
+    restrictModels && assigned?.size
+      ? [...assigned.keys()].map((model) => ({ id: model, label: labels.get(model) ?? model }))
+      : offered;
+  if (models.length) entry.models = models.map((model, at) => ({ ...model, ...(at ? {} : { isDefault: true }) }));
   entry.modes = profile.mode ? [{ id: profile.mode, label: profile.mode, isDefault: true }] : [];
   return entry;
 }

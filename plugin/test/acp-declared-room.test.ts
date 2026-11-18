@@ -10,6 +10,7 @@ import { until } from "./support/until";
 /** A Paseo with S10 and without S11, as both machines run today: nothing of the room lays a provider of Antigravity, whose profile needs S11, so Paseo has no provider of the room's to run its program for, to list it or to check its version. */
 
 const patches: { providers?: Record<string, unknown> }[] = [];
+const probes: number[] = [];
 const config: Record<string, any> = {
   providers: { claude: { enabled: true } },
   agentProfiles: [],
@@ -43,7 +44,12 @@ Object.assign(client, {
       for (const id of patch.removeProviders ?? []) delete config.providers[id];
     },
   },
-  providers: { refresh: async () => {}, waitForReady: async () => ({ entries: [] }) },
+  providers: {
+    refresh: async () => {},
+    waitForReady: async () => ({ entries: [] }),
+    // as a daemon without S11 takes the call: never answered, the client giving up after 60 s
+    probeAcp: () => (probes.push(1), new Promise(() => {})),
+  },
 });
 
 /** The providers of Antigravity's seats the room has given Paseo in any patch. */
@@ -86,3 +92,14 @@ test("on a Paseo without S11 the room lays no provider of Antigravity at its sta
   );
   assert.deepEqual(agyLaid(), [], "a create laid a provider of Antigravity");
 });
+
+test(
+  "on a Paseo without S11 a press for Antigravity's models is refused at once in the room's words, naming S11, and starts nothing",
+  { timeout: 10_000 },
+  async () => {
+    await assert.rejects(call("rpc setup.acp-models", { agent: "agy" }, context), (error: Error) =>
+      error.message.startsWith("This Paseo lacks S11"),
+    );
+    assert.equal(probes.length, 0, "the room asked a Paseo without S11 to read the models");
+  },
+);

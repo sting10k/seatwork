@@ -597,6 +597,19 @@ export function acpCommand(agent: string, policy: Pick<RuntimePolicy, "acp">): s
   return [program, ...profileOf(agent).args.map((arg) => arg.replaceAll("{home}", acpHome(agent)))];
 }
 
+/** The models an ACP agent's seats are offered and laid with on this machine: those its owner had read from the agent itself, kept in this machine's policy, where it holds any, each with the label the agent gave it; else its profile's, each labelled by its id. */
+export function acpModels(agent: string, policy: Pick<RuntimePolicy, "acp">): { id: string; label: string }[] {
+  const read = policy.acp.agents[agent]?.models;
+  const kept = Array.isArray(read)
+    ? read.flatMap((model) =>
+        typeof model?.id === "string" && model.id
+          ? [{ id: model.id, label: typeof model.label === "string" && model.label ? model.label : model.id }]
+          : [],
+      )
+    : [];
+  return kept.length ? kept : (profileOf(agent).models ?? []).map((id) => ({ id, label: id }));
+}
+
 /** The folder of git's own files a clone shares with its linked worktrees, for the clone or worktree `cwd` lies in; null where it lies in none. */
 function gitCommonDir(cwd: string): string | null {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {

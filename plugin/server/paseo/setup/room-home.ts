@@ -104,6 +104,14 @@ export function stampVersion(roomHome: string, version: string): void {
   writePrivate(join(roomHome, "setup.json"), json({ ...readSetup(roomHome), version }));
 }
 
+/** Keeps in a room home's policy the models its owner had read from an ACP agent itself, in place of any read before: a key setup keeps as the owner's change. */
+export function keepAcpModels(roomHome: string, agent: string, models: { id: string; label: string }[]): void {
+  const file = join(roomHome, "policy.json");
+  const policy = parseJson(readFileSync(file, "utf8"));
+  policy.acp.agents[agent].models = models;
+  writePrivate(file, json(policy));
+}
+
 /** Writes the room home for a plan, keeping mail, logs and the registry; `seatsOnly` only adds seats. */
 export function writeRoomHome(input: {
   plan: RoomPlan;

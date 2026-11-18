@@ -7,7 +7,7 @@ import { collectFiles } from "../gc";
 import { projectTables, writeProjectModels } from "../orchestration/onboard";
 import fork from "../../shared/seams.json";
 import { ROOM_ROLE } from "../../shared/workflow";
-import { acpUnready, layHomes, type HomesLaid } from "../orchestration/runtimes";
+import { acpModels, acpUnready, layHomes, type HomesLaid } from "../orchestration/runtimes";
 import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
 import { decisionsOn, loadPolicy } from "../policy";
@@ -27,7 +27,8 @@ import { addSeats, setUpRoom, sourceOf } from "./setup/init";
 import { giveBack, keepSwitches, lastSet, leaveAtUninstall, noteSet, takeRoomOut } from "./setup/leave";
 import { applyWithSdk, roomSetOf } from "./setup/paseo-config";
 import { roomModels, type Setup } from "./setup/plan";
-import { isSetUp, readSetup } from "./setup/room-home";
+import { GET_FORK, readAcpModels } from "./setup/acp-models";
+import { isSetUp, keepAcpModels, readSetup } from "./setup/room-home";
 import { parseJson } from "../persisted";
 
 /** The room's life on one daemon: started once it is set up, on files of the plugin's version only, brought to it first after an update, and hooked to Paseo's events only while it runs; its tools given to each seat Paseo opens and answered by the room running at the call; set up and taken out from the screen, and Paseo left as it was found when the plugin is uninstalled. */
@@ -57,8 +58,6 @@ export function acpSeamsLacking(
   }
   return lacking;
 }
-
-const GET_FORK = "See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
 
 /** What the Owner reads of seats on an ACP agent a daemon lacks seams for: one line, with where to get the fork. */
 const acpForkLine = (lacking: Map<string, string[]>) =>
@@ -260,7 +259,7 @@ export class Lifecycle {
         label: profile.label,
         available: !why,
         why: why ?? "",
-        models: (profile.models ?? []).map((id) => ({ id, label: id, thinking: [], defaultThinking: "" })),
+        models: acpModels(agent, policy!).map((model) => ({ ...model, thinking: [], defaultThinking: "" })),
       });
     }
     return {
@@ -296,6 +295,16 @@ export class Lifecycle {
       await this.restart();
       return { seats: Object.keys(plan.providers), removed, notes };
     });
+  }
+
+  /** Reads an ACP agent's models from the agent itself on its owner's press, and keeps them as this machine's list, which the screen offers and its seats' providers carry from then on; nothing else reads them. */
+  async acpModels(paseo: PaseoApi, agent: string): Promise<{ models: number; at: string }> {
+    if (!isSetUp(ROOM_HOME)) throw new Error("no room is set up on this daemon");
+    const models = await readAcpModels(paseo, this.server.seams, agent, loadPolicy());
+    const at = new Date().toISOString();
+    // kept between setups, never during one, which writes the same file
+    await this.oneAtATime(async () => keepAcpModels(ROOM_HOME, agent, models));
+    return { models: models.length, at };
   }
 
   /** Stops the room and takes it out of Paseo, once every seat of a project is archived; the room's own seats it archives itself, and a removal that changed nothing starts the room again. */
