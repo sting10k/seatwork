@@ -383,11 +383,22 @@ test("the room's policy, its rights opened or made read-only by hand, is its own
   }
 });
 
-test("a Lead chosen on an ACP agent whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async () => {
+test("a Lead chosen on an ACP agent whose program is not named, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async () => {
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
   await init(same);
-  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
   const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  // no program named: Apply goes through, the Lead keeps its seat, and the screen says what to set
+  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "" }));
+  await init(agy);
+  assert.equal(
+    JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider,
+    "pi-lead/m",
+    "the Lead lost the seat it ran on",
+  );
+  const unnamed = (await state()).checks.find((one) => one.id === "acp-agy");
+  assert.equal(unnamed?.ok, false, "the screen said nothing of the seat chosen");
+  assert.ok(unnamed?.detail.includes("set acp.agents.agy.command"), unnamed?.detail);
+  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
   const { notes } = await init(agy);
   const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
   assert.equal(lead(), "pi-lead/m", "the Lead lost the seat it ran on");
