@@ -15,13 +15,12 @@ import { until } from "./support/until";
 
 /** Seats on ACP agents, each agent a profile of data: Antigravity's as shipped, and a made-up one that differs from it in every capability and that no code names. */
 
-// a made-up agent: its home named by a variable, its role in Paseo's system prompt, a session field, a failing stop reason, no seam beyond the room's, no hook, a question tool of its own, mail for now by a carrier the room does not build, else at a turn's end, a mode, other failures, two sign-in files and no credential store, a line kept out of commits, a logs folder
+// a made-up agent: its home named by a variable, its role in Paseo's system prompt, a failing stop reason, no seam beyond the room's, no hook, a question tool of its own, mail for now by a carrier the room does not build, else at a turn's end, a mode, other failures, two sign-in files and no credential store, a line kept out of commits, a logs folder
 (ACP_AGENTS as Record<string, AcpAgent>).kite = {
   label: "Kite",
   args: ["serve", "--state={home}"],
   homeEnv: "KITE_HOME",
   role: { channel: "system" },
-  sessionMeta: { kite: { quiet: true } },
   failOnStopReasons: ["max_tokens"],
   seams: [],
   hook: null,

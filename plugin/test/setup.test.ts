@@ -869,7 +869,7 @@ test("a room has no seat on an ACP agent until its owner chooses one for a role"
   );
 });
 
-test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S10 beside its question tool turned off, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
+test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S10, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   await withAcpProgram("agy", "/opt/agy/agy");
@@ -917,7 +917,6 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
     paseoTools: providers["claude-lead"].paseoTools,
     options: {
       systemPromptMeta: "antigravity.systemPrompt.append",
-      sessionMeta: { antigravity: { disabledTools: ["ask_question"] } },
     },
     models: (ACP_AGENTS.agy.models ?? []).map((id, at) => ({ id, label: id, ...(at ? {} : { isDefault: true }) })),
     modes: [{ id: "default", label: "default", isDefault: true }],
@@ -967,15 +966,14 @@ test("a seat on Antigravity is laid with the models it may run and the mode its 
   );
 });
 
-test("a seat on an agent whose role goes in Paseo's system prompt is written with the variable that names its home, its fixed session fields and the stop reasons that fail its turn, no mode where it names none, and no folder of a hook it does not run; the fork's ACP provider takes those options", async () => {
-  // a made-up agent, unlike Antigravity in each of these: its home named by a variable, its role in Paseo's system prompt, session fields, a stop reason that fails its turn, no hook
+test("a seat on an agent whose role goes in Paseo's system prompt is written with the variable that names its home and the stop reasons that fail its turn, no mode where it names none, and no folder of a hook it does not run; the fork's ACP provider takes those options", async () => {
+  // a made-up agent, unlike Antigravity in each of these: its home named by a variable, its role in Paseo's system prompt, a stop reason that fails its turn, no hook
   const agents = ACP_AGENTS as Record<string, AcpAgent>;
   agents.kite = {
     label: "Kite",
     args: ["serve", "--state={home}"],
     homeEnv: "KITE_HOME",
     role: { channel: "system" },
-    sessionMeta: { kite: { quiet: true } },
     failOnStopReasons: ["max_tokens"],
     seams: [],
     hook: null,
@@ -997,7 +995,7 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
       {
         command: ["/opt/kite/kite", "serve", `--state=${home}`],
         env: { KITE_HOME: home },
-        options: { sessionMeta: { kite: { quiet: true } }, failOnStopReasons: ["max_tokens"] },
+        options: { failOnStopReasons: ["max_tokens"] },
         // it names no mode, so it declares none; it lists no models, so none is declared and Paseo asks it
         models: undefined,
         modes: [],
