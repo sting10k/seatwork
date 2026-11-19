@@ -64,7 +64,7 @@ export class Collector {
     private readonly districts: readonly DistrictRecords[] = [],
   ) {}
 
-  /** One full pass: idle seats, orphan heartbeats, seat leftovers, finished mail past the mail's days, seats long gone and the districts' records past the logs' days, old handoffs and review reports; what it did, line by line, or null when a pass was already running. */
+  /** One full pass: idle seats, seat leftovers, finished mail past the mail's days, seats long gone and the districts' records past the logs' days, old handoffs and review reports; what it did, line by line, or null when a pass was already running. */
   async run(): Promise<string[] | null> {
     if (this.running) return null;
     this.running = true;
@@ -74,8 +74,6 @@ export class Collector {
       const live = await this.attempt("listing the open seats", () => this.host.live());
       if (live) {
         await this.attempt("archiving idle seats", () => this.archiveIdleSeats(live));
-        if (this.policy.deleteOrphanHeartbeats)
-          await this.attempt("deleting heartbeats", () => this.dropWakers((agentId) => !live.has(agentId)));
         await this.attempt("clearing what closed seats left", () => this.clearLeftovers(live));
       }
       const cutoff = new Date(Date.now() - this.keepMailDays * DAY_MS);
@@ -114,15 +112,11 @@ export class Collector {
     this.heard?.push(line);
   }
 
-  /** A seat was archived: bounce its mail, forget what the room holds of it, delete its heartbeats. */
+  /** A seat was archived: bounce its mail and forget what the room holds of it. */
   async onArchived(agentId: string): Promise<void> {
     if (!this.engine.seat(agentId)) return;
     this.forgetAgent(agentId);
     await this.attempt(`bouncing the mail of ${agentId}`, () => this.engine.deliver(agentId));
-    if (this.policy.deleteOrphanHeartbeats)
-      await this.attempt(`deleting the heartbeats of ${agentId}`, () =>
-        this.dropWakers((target) => target === agentId),
-      );
   }
 
   /** Runs one step of a pass; a failure is logged by name and ends that step only. */
@@ -181,15 +175,6 @@ export class Collector {
         );
       }
     }
-  }
-
-  /** Deletes the app's timers that wake seats `orphaned` says are gone, or that the app finished. */
-  private async dropWakers(orphaned: (agentId: string) => boolean): Promise<void> {
-    const { deleted, failed } = await this.host.dropWakers((agentId) =>
-      !this.engine.seat(agentId) ? null : orphaned(agentId) ? "gone" : "live",
-    );
-    for (const line of deleted) this.say(`gc: deleted ${line}`);
-    for (const line of failed) this.say(`gc: could not delete ${line}`);
   }
 
   /** The files the open seats do not need: temporary directories and agent CLI leftovers of seats that are closed. */

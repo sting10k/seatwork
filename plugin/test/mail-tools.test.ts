@@ -202,7 +202,7 @@ test("a mail to a seat the room has forgotten is refused with a message, as one 
     now: () => new Date(at),
   });
   tree(engine, id, [[id.peer, "[Peer] indexer"]]);
-  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
   const gc = new Collector(
     room.host as never,
     engine,

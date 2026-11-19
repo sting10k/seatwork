@@ -43,12 +43,9 @@ A Peer knows nothing of the room: it takes your brief and your mail for the word
 
 ## Launch
 
-`create_agent` with:
-- `title` `[Peer] <verb + 3 words>`, as `[Peer] Review the parser change`. The room names the Peer, and the app shows the name before your words.
-- `labels`: for a seat of a spec, `{"{{spec_label}}": "<spec>"}`, the spec `search`, `scout`, `review` or `arch`. A `search`, `scout` or `review` seat writes nothing; an `arch` seat writes its design.
-- `provider`, its mode as `settings.modeId` and thinking, from the table.
-- the brief as `initialPrompt`.
-- for Peers that write at the same time, a branch and worktree each, as tests and git read the whole tree: `seatwork_worktree` `make` with a `name` has the app make one where it keeps its worktrees, and you open the Peer with `create_agent` and the `workspaceId` it gives. One Peer writing at a time, and Peers that write nothing, share your tree.
+Open a Peer with `seatwork_open`: the `tier` of the table below whose use fits, a `spec` where the work is one (the spec `search`, `scout` or `review` writes nothing; `arch` writes its design), a `title` of a verb and three words, as `Review the parser change`, and the brief as `brief`. The room names the Peer, and the app shows the name before your words.
+
+Peers that write at the same time get a branch and worktree each, as tests and git read the whole tree: `seatwork_worktree` `make` with a `name` has the app make one, and `seatwork_open` with that `worktree` opens the Peer in it. One Peer writing at a time, and Peers that write nothing, share your tree.
 
 A Peer has no room tools. Then take other ready work and end the turn. Mail to a running seat waits for its turn to end; sent with `now` it is read at the seat's next tool call, and only `{{stop}}` ends the turn.
 

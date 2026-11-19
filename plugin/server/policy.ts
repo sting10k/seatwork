@@ -93,7 +93,6 @@ interface RoomPolicy {
 export interface GcPolicy {
   everyMinutes: number;
   idleHoursBeforeArchive: Record<string, number>;
-  deleteOrphanHeartbeats: boolean;
   tellParent: boolean;
   runtimes: Partial<Record<Harness, RuntimeLeftovers>>;
 }

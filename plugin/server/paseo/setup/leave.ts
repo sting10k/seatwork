@@ -31,9 +31,8 @@ interface Before {
   ownTools: Record<string, { listed: boolean; paseoTools: Record<string, unknown> | null }>;
 }
 
-/** One of Paseo's own providers as it stood before the room first turned it off: whether the daemon had an entry for it, and the entry's switch, null where it named none. */
+/** One of Paseo's own providers as it stood before the room turned it off, kept only while the room keeps it off: its entry's switch, null where it had no entry or the entry named none. */
 interface ProviderBefore {
-  listed: boolean;
   enabled: boolean | null;
 }
 
@@ -74,7 +73,7 @@ export async function keepSwitches(paseo: PaseoApi): Promise<void> {
   writeJson(file, before, 0o600);
 }
 
-/** Keeps each of these providers of Paseo's own as it stands, once, before the room first turns it off. */
+/** Keeps each of these providers of Paseo's own as it stands, before the room turns it off where no record of it is kept. */
 export async function keepProviders(paseo: PaseoApi, ids: readonly string[]): Promise<void> {
   const kept = readRoomFile<Record<string, ProviderBefore>>(PROVIDERS_FILE) ?? {};
   const fresh = ids.filter((id) => !Object.hasOwn(kept, id));
@@ -83,7 +82,7 @@ export async function keepProviders(paseo: PaseoApi, ids: readonly string[]): Pr
   const providers = (config.providers ?? {}) as Record<string, any>;
   for (const id of fresh) {
     const enabled = providers[id]?.enabled;
-    kept[id] = { listed: id in providers, enabled: typeof enabled === "boolean" ? enabled : null };
+    kept[id] = { enabled: typeof enabled === "boolean" ? enabled : null };
   }
   mkdirSync(ROOM_HOME, { recursive: true, mode: 0o700 });
   writeJson(join(ROOM_HOME, PROVIDERS_FILE), kept, 0o600);
@@ -110,6 +109,7 @@ export async function giveBack(
   const now = config as Record<string, any>;
   const wasOn = readRoomFile<Record<string, ProviderBefore>>(PROVIDERS_FILE) ?? {};
   const providers = providersBack(wasOn, (now.providers ?? {}) as Record<string, any>, keptOff);
+  const kept = Object.fromEntries(Object.entries(wasOn).filter(([id]) => !providers.dropped.includes(id)));
   const patch: Record<string, unknown> = {};
   /** Whether a switch the daemon named before still holds what the room set and held something else then. */
   const ours = (was: boolean | null, is: unknown, set: unknown) =>
@@ -135,6 +135,7 @@ export async function giveBack(
   const back = { ...tools.back, ...providers.back };
   if (Object.keys(back).length) patch.providers = back;
   if (Object.keys(patch).length > 0) await paseo.config.patch(patch as never);
+  if (providers.dropped.length) writeJson(join(ROOM_HOME, PROVIDERS_FILE), kept, 0o600);
   return patch.features ? ["Dictation and voice mode are as they were from the daemon's next restart."] : [];
 }
 
@@ -155,17 +156,20 @@ function ownToolsBack(
   return { remove, back };
 }
 
-/** How Paseo's own providers the room turned off and keeps off no more are given back where they are still off: an entry the room added goes, the owner's keeps what else it holds, and a switch the owner had set is set again. */
+/** How Paseo's own providers the room turned off and keeps off no more are given back where they are still off: an entry the room added goes, the owner's keeps what else it holds, and a switch the owner had set is set again; `dropped`, the records of each such provider, given back or found no longer off, since an off met later is the owner's. */
 function providersBack(
   was: Record<string, ProviderBefore>,
   providers: Record<string, any>,
   keptOff: readonly string[],
-): { remove: string[]; back: Record<string, Record<string, unknown>> } {
+): { remove: string[]; back: Record<string, Record<string, unknown>>; dropped: string[] } {
   const remove: string[] = [];
   const back: Record<string, Record<string, unknown>> = {};
+  const dropped: string[] = [];
   for (const [id, before] of Object.entries(was)) {
     const now = providers[id];
-    if (keptOff.includes(id) || now?.enabled !== false) continue;
+    if (keptOff.includes(id)) continue;
+    dropped.push(id);
+    if (now?.enabled !== false) continue;
     if (before.enabled !== null) {
       if (before.enabled) back[id] = { enabled: true };
       continue;
@@ -175,7 +179,7 @@ function providersBack(
     remove.push(id);
     if (Object.keys(rest).length) back[id] = rest;
   }
-  return { remove, back };
+  return { remove, back, dropped };
 }
 
 /** The room's archived seats as Paseo keeps them, with the Claude session each wrote. */

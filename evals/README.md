@@ -3,7 +3,7 @@
 Each case opens one seat of a role in a real room and grades its turn. The room is the plugin as it ships, loaded into a real daemon of the Paseo fork (`daemon/daemon.mjs`) with throwaway homes, and set up through its own `setup.init`. The person's part is played through the daemon's client: the case's project is opened in Paseo and registered by a seat of the room's own, and every seat is created as the app creates one, its session opened by the room's hooks.
 
 Every agent but the seat under test is answered by `daemon/scripted-provider.mjs` and only holds state: a turn the room opens for it waits until the case ends it, with the calls and last words the case gives. The seat under test runs one turn:
-- on the script harness, its right turn (`script`) or its wrong one (`wrong`), played inside the turn the daemon runs: each call goes to Paseo's MCP server, which carries the room's real tools beside Paseo's own (a `create_agent` goes through the room's hooks), or runs in the project, and is recorded in the turn's timeline;
+- on the script harness, its right turn (`script`) or its wrong one (`wrong`), played inside the turn the daemon runs: each call goes to Paseo's MCP server, which carries the room's real tools beside Paseo's own (a seat that `seatwork_open` opens goes through the room's create hook), or runs in the project, and is recorded in the turn's timeline;
 - on a real harness, its agent CLI, through the client the daemon builds from the provider the room's setup wrote.
 
 The turn opens with the case's prompt, or with what the room delivered to the seat. Once the room has acted on its finish (S6), the run is graded on:

@@ -231,7 +231,7 @@ test("a new seat is held to the model table in force, whatever its creator's pro
   assert.deepEqual(await onto("claude-peer", "claude-sonnet-5-5"), ["claude-sonnet-5-5", "low"]);
   await assert.rejects(
     create("claude-peer", "claude-opus-4-8"),
-    /claude-peer\/claude-opus-4-8 refused: the room's table lists for peer only claude-peer\/claude-haiku-5-5, .*Create the seat again/,
+    /claude-peer\/claude-opus-4-8 refused: the room's table lists for peer only claude-peer\/claude-haiku-5-5, /,
   );
 
   const shop = join(PROJECT, "..", "shop");

@@ -41,7 +41,7 @@ export interface Placed {
 export type Released = { name: string; next: string } & ({ removed: string } | { left: string });
 
 const PLACED_NEXT =
-  'create_agent with this workspaceId opens the seat in the worktree; once its work is merged and its seat archived, seatwork_worktree do: "done" lets the worktree go';
+  'seatwork_open with this worktree\'s name opens the seat in it; once its work is merged and its seat archived, seatwork_worktree do: "done" lets the worktree go';
 
 /** What the room knows of the seat that calls: its id, its task key, and whether it opens seats. */
 export interface WorktreeCaller {
@@ -86,6 +86,24 @@ export async function placeInWorktree(
   const made = await room.host.makeWorktree(root, branch, name);
   store.placeWorktree({ folder: made.directory, name, branch, workspace: made.workspaceId, madeBy: caller.task });
   return { name, worktree: made.directory, branch, workspaceId: made.workspaceId, next: PLACED_NEXT };
+}
+
+/** The worktree `name` names among those the caller's task made that stand with their workspace, to open a seat in; else the names of all such, which a refusal lists. */
+export function ownWorktree(
+  store: WorkStore,
+  task: string,
+  name: string,
+): { folder: string; workspaceId: string } | { own: string[] } {
+  const usable = (tree: { made_by: string | null; workspace: string | null; folder: string }) =>
+    tree.made_by === task && tree.workspace !== null && stands(tree.folder);
+  const held = store.worktreeOf(name);
+  if (held?.name === name && usable(held)) return { folder: held.folder, workspaceId: held.workspace! };
+  return {
+    own: store
+      .listWorktrees(LISTED_MOST)
+      .worktrees.filter(usable)
+      .map((tree) => tree.name),
+  };
 }
 
 /** The project's worktrees by name with the seat that started in each, at most `limit`. */

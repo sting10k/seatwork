@@ -3,28 +3,9 @@
   "paseoTools": {
     "$comment": "allow: the Paseo tools each role's seats get; setup turns off every other tool Paseo offers (shared/paseo-tools.json). A Lead gets no tool that reads other agents: their titles, providers and asks name the seats above its Owner, whom it knows only as its owner; the PERMISSION mail carries the ask it answers.",
     "allow": {
-      "hq": [
-        "create_agent",
-        "get_agent_status",
-        "get_agent_activity",
-        "list_agents",
-        "archive_agent",
-        "list_providers",
-        "list_models",
-        "create_workspace",
-        "list_workspaces"
-      ],
-      "supervisor": [
-        "create_agent",
-        "create_workspace",
-        "list_workspaces",
-        "get_agent_status",
-        "get_agent_activity",
-        "list_agents",
-        "archive_agent",
-        "respond_to_permission"
-      ],
-      "lead": ["create_agent", "archive_agent", "respond_to_permission"],
+      "hq": ["get_agent_status", "get_agent_activity", "list_agents", "archive_agent", "list_providers", "list_models"],
+      "supervisor": ["get_agent_status", "get_agent_activity", "list_agents", "archive_agent", "respond_to_permission"],
+      "lead": ["archive_agent", "respond_to_permission"],
       "peer": [],
       "scribe": []
     }
@@ -226,7 +207,7 @@
     "chime": true
   },
   "gc": {
-    "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor or Lead, as whether one's context is worth keeping is the call of the seat above; a heartbeat of a seat archived or gone, or one the app finished, is deleted; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",
+    "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor or Lead, as whether one's context is worth keeping is the call of the seat above; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",
     "everyMinutes": 10,
     "idleHoursBeforeArchive": {
       "hq": 0,
@@ -235,7 +216,6 @@
       "peer": 48,
       "scribe": 48
     },
-    "deleteOrphanHeartbeats": true,
     "tellParent": true,
     "$comment_runtimes": "What an agent CLI leaves in a seat's home (runtimes/<harness>/<role>) and GC clears, only while none of its seats is open: a running CLI loses nothing and an open seat can still be resumed. rebuilt: entries the CLI makes again (temporary folders, log database), deleted whole. sessions: folders of session records; a file goes once unwritten for keepLogDays (shared/settings.json), with the transcript of its archived seat. Untouched: a Claude seat has no home of its own, and OpenCode keeps sessions in the user's own storage.",
     "runtimes": {

@@ -1563,6 +1563,12 @@ test("while this machine's policy names an ACP agent's program, every setup keep
   agyProgram("");
   await init();
   assert.deepEqual(daemon.config.providers.antigravity, mine);
+  agyProgram("/opt/agy/bin/agy");
+  await init();
+  assert.equal(agyProvider()?.enabled, false, "named again");
+  agyProgram("");
+  await init();
+  assert.deepEqual(daemon.config.providers.antigravity, mine, "named again, given back again");
   // named again, and turned on by hand before Remove: it stays as the owner has it
   agyProgram("/opt/agy/bin/agy");
   await init();
@@ -1587,6 +1593,48 @@ test("Remove gives Paseo's own provider the room kept off back as it stood befor
     await call("rpc setup.remove", {}, context);
 
     assert.deepEqual(daemon.config.providers.antigravity, was);
+  }
+  delete daemon.config.providers.antigravity;
+});
+
+test("an off the owner sets by hand once the room stopped keeping Paseo's own provider off stays theirs, at the next setup and at Remove, whether the room gave it back or found it turned on by hand", async () => {
+  for (const before of ["given back", "turned on by hand"]) {
+    delete daemon.config.providers.antigravity;
+    await init();
+    agyProgram("/opt/agy/bin/agy");
+    await init();
+    if (before === "turned on by hand") agyProvider()!.enabled = true;
+    agyProgram("");
+    await init();
+    daemon.config.providers.antigravity = { enabled: false };
+    await init();
+    assert.deepEqual(agyProvider(), { enabled: false }, `${before}, the next setup`);
+
+    await call("rpc setup.remove", {}, context);
+
+    assert.deepEqual(agyProvider(), { enabled: false }, `${before}, Remove`);
+  }
+  delete daemon.config.providers.antigravity;
+});
+
+test("an off the owner sets by hand while the room keeps no provider off is what a later give-back returns to, once the program is named and unnamed again, or at Remove", async () => {
+  for (const end of ["unnamed", "removed"]) {
+    delete daemon.config.providers.antigravity;
+    await init();
+    agyProgram("/opt/agy/bin/agy");
+    await init();
+    agyProgram("");
+    await init();
+    daemon.config.providers.antigravity = { enabled: false };
+    agyProgram("/opt/agy/bin/agy");
+    await init();
+    if (end === "unnamed") {
+      agyProgram("");
+      await init();
+      assert.deepEqual(agyProvider(), { enabled: false }, "named again, then unnamed");
+    }
+    await call("rpc setup.remove", {}, context);
+    assert.deepEqual(agyProvider(), { enabled: false }, end);
   }
   delete daemon.config.providers.antigravity;
 });
