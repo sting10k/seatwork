@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { RouteServer } from "../server/http-routes";
 import { gitShell } from "../server/programs";
-import { Safety } from "../server/safety/index";
+import { RoomHook } from "../server/hook/index";
 import {
   answerHook,
   claudePlugin,
@@ -18,7 +18,7 @@ import {
   openCodePlugin,
   piExtension,
   SKILLS_ENV,
-} from "../server/safety/hooks";
+} from "../server/hook/hooks";
 import { addSkill, removeSkill } from "../server/orchestration/local-skills";
 import { claudeSkillsList, ensureRuntime } from "../server/orchestration/runtimes";
 import { loadPolicy } from "../server/policy";
@@ -154,11 +154,11 @@ test("each CLI's hook carries the payload and the seat to the room, and prints e
 });
 
 test("on Windows with Git the room lays Claude's hook as Git's sh.exe on the room's scripts laid in the plugin folder, which Claude starts with no shell: no line goes to Git Bash", () => {
-  const dir = "C:\\Users\\ann\\.config\\seatwork\\safety\\claude";
+  const dir = "C:\\Users\\ann\\.config\\seatwork\\hook\\claude";
   const git = "D:\\Program Files\\Git\\bin\\sh.exe";
   const files = claudePlugin("win32", { dir, sh: git });
   const { PreToolUse, SessionStart } = JSON.parse(files["hooks/hooks.json"]).hooks;
-  const forward = "C:/Users/ann/.config/seatwork/safety/claude";
+  const forward = "C:/Users/ann/.config/seatwork/hook/claude";
   assert.deepEqual(
     [PreToolUse[0].hooks[0].command, PreToolUse[0].hooks[0].args],
     [git, [`${forward}/hooks/room-guard.sh`, "claude"]],
@@ -177,7 +177,7 @@ test("on Windows with Git the room lays Claude's hook as Git's sh.exe on the roo
 
 test("the room's start lays Claude's hook for this machine, and the hook it laid hands the room the call", async () => {
   const dir = join(DIR, "installed");
-  new Safety({ dir, policy: () => ({ mode: "on" }), seat: () => null, log: () => {} }).install();
+  new RoomHook({ dir, policy: () => ({ mode: "on" }), seat: () => null, log: () => {} }).install();
   const hook = JSON.parse(readFileSync(join(dir, "claude", "hooks", "hooks.json"), "utf8")).hooks.PreToolUse[0]
     .hooks[0];
   if (WINDOWS) assert.deepEqual([hook.command, hook.args.length], [sh(), 2], "Git's sh.exe on the laid script");
@@ -193,6 +193,18 @@ test("the room's start lays Claude's hook for this machine, and the hook it laid
   } finally {
     await live.close();
   }
+});
+
+test("with the policy's hook off, a hook an open seat still runs from an earlier setup is answered with nothing, so its call runs, a question tool's too", () => {
+  const answer = (mode: "on" | "off") =>
+    new RoomHook({
+      dir: join(DIR, "unlaid"),
+      policy: () => ({ mode }),
+      seat: () => ({ role: "lead" }),
+      log: () => {},
+    }).answer("claude", { tool_name: "request_user_input", tool_input: {} }, "lead-1", () => "a mail for now").text;
+  assert.match(answer("on"), /"permissionDecision":\s*"deny"/);
+  assert.equal(answer("off"), "");
 });
 
 test("a call the room does not answer runs: no address, a room that is down, a refused request, or no answer in time", async () => {

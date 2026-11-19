@@ -44,7 +44,7 @@ test("a seat named by the short id its mail's header shows is the seat its whole
   const lead = await seat("b7c1e0f2-lead", "claude-lead", sup.agent.id, "[Lead] short ids", dir);
   const peer = await seat("c7c1e0f2-peer", "claude-peer", lead.agent.id, "[Peer] short ids", dir);
   for (const word of [short(peer), `peer ${short(peer)}`])
-    assert.match(await lead.call("seatwork_safety", { seat: word }), new RegExp(peer.agent.id), word);
+    assert.match(await lead.call("seatwork_acceptance", { seat: word }), new RegExp(peer.agent.id), word);
 
   const made = JSON.parse(
     await lead.call("seatwork_followups", {
@@ -85,7 +85,7 @@ test("a word a tool's `seat` takes is refused for what is wrong with it: a short
     [theirs.agent.id, "NOT_YOUR_SEAT"],
     ["2a1b2c3d", "UNKNOWN_SEAT"],
   ])
-    await assert.rejects(lead.call("seatwork_safety", { seat: word }), new RegExp(`"code":"${code}"`), word);
+    await assert.rejects(lead.call("seatwork_acceptance", { seat: word }), new RegExp(`"code":"${code}"`), word);
 });
 
 test("a timeline read for a seat by a short id two Leads share is refused, not read for one of them", async () => {

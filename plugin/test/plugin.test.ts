@@ -1886,11 +1886,11 @@ test("a copy of a writer's candidate is asked for by its Owner or a seat beside 
     [beside, lead],
   ])
     assert.match(
-      await asker.call("seatwork_safety", { seat: of.agent.id }),
+      await asker.call("seatwork_acceptance", { seat: of.agent.id }),
       new RegExp(`^${of.agent.id} has no commit past its start yet: there is nothing to copy`),
     );
   assert.match(
-    await other.call("seatwork_safety", { seat: writer.agent.id }).catch((error: Error) => error.message),
+    await other.call("seatwork_acceptance", { seat: writer.agent.id }).catch((error: Error) => error.message),
     /"code":"NOT_YOUR_SEAT"/,
   );
 });

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Message } from "../coordination/store";
 import type { TurnEvent } from "../host";
 import { redact } from "../redact";
@@ -10,6 +10,7 @@ import { isoTime } from "./lint";
 import { ftsQueries, fuse, pack, QUERY_CHARS } from "./search";
 import { KnowledgeStore, type Decision, type Filters, type Found, type Source } from "./store";
 import { PROJECT_FILES } from "../paths";
+import type { OwnSwitches } from "../orchestration/registry";
 import { ROLES, shownAs, toldOf, unaware } from "../../shared/workflow";
 import mailConfig from "../../shared/mail.json";
 import bounds from "../../shared/knowledge.json";
@@ -29,6 +30,7 @@ export interface KnowledgePolicy {
 interface KnowledgeDeps {
   roomDir: string;
   policy(): KnowledgePolicy | undefined;
+  own(root: string): OwnSwitches["knowledge"];
   projectOf(agentId: string): string | null;
   projects(): string[];
   projectsNamed(word: string): string[];
@@ -248,6 +250,7 @@ export class Knowledge {
       projectsNamed: deps.projectsNamed,
       rootOf: deps.rootOf,
       decided: deps.decided,
+      open: (root) => this.refuseOff(root, true),
       now: () => this.now(),
     });
   }
@@ -262,19 +265,61 @@ export class Knowledge {
     }
   }
 
-  /** Whether the district runs: the policy turns it on and its numbers are in range. */
-  get on(): boolean {
+  /** The policy whose numbers are in range, which any store's work needs; undefined where there is none or a number is out of range. */
+  private get kept(): KnowledgePolicy | undefined {
     const policy = this.deps.policy();
-    if (policy?.mode !== "on") return false;
+    if (!policy) return undefined;
     const bad = outOfRange(policy);
     if (bad && bad !== this.refused) this.deps.log(`knowledge: off, the policy's knowledge.${bad} is out of range`);
     this.refused = bad;
-    return bad === null;
+    return bad === null ? policy : undefined;
   }
 
-  /** Whether the room's decisions are on: the district runs and its policy turns them on. */
-  get decisionsOn(): boolean {
-    return this.on && this.deps.policy()?.decisions === "on";
+  /** The project's own value of a key of the district at `root`, undefined where it gives none or for the room's own seats. */
+  private ownAt(root: string | null, key: "mode" | "decisions"): "on" | "off" | undefined {
+    return root ? this.deps.own(root)?.[key] : undefined;
+  }
+
+  /** Whether the district runs for the store at `root` (the room's for null): its numbers in range and the mode in force there on, the project's own where it gives one. */
+  onAt(root: string | null): boolean {
+    const policy = this.kept;
+    return policy !== undefined && (this.ownAt(root, "mode") ?? policy.mode) === "on";
+  }
+
+  /** Whether decisions are on at `root` (the room's for null): the district runs there and the decisions key in force there is on. */
+  decisionsOnAt(root: string | null): boolean {
+    return this.onAt(root) && (this.ownAt(root, "decisions") ?? this.deps.policy()?.decisions) === "on";
+  }
+
+  /** Whether the district runs for a seat: at its project's store, the room's for a seat in none. */
+  private onFor(agent: string): boolean {
+    return this.onAt(this.deps.projectOf(agent));
+  }
+
+  /** The home of the project at `root` whose own settings turn `key` off; null where they do not. */
+  private offBy(root: string | null, key: "mode" | "decisions"): string | null {
+    return root && this.ownAt(root, key) === "off" ? this.deps.homeOf(root) : null;
+  }
+
+  /** The settings file of the project at `root` whose own value turns its decisions off; null where they are on or the room's policy turns them off. */
+  decisionsOffBy(root: string | null): string | null {
+    if (this.decisionsOnAt(root)) return null;
+    const home = this.offBy(root, "mode") ?? (this.onAt(root) ? this.offBy(root, "decisions") : null);
+    return home && join(home, PROJECT_FILES.settings);
+  }
+
+  /** Refuses a call at `root` while the district, or with `decisions` its decisions, is off there, saying where it is off: the project's own settings, or the room's policy. */
+  private refuseOff(root: string | null, decisions: boolean): void {
+    const own = (home: string) =>
+      `${basename(home)}'s own settings (\`knowledge\` in ${join(home, PROJECT_FILES.settings)})`;
+    if (!this.onAt(root)) {
+      const home = this.offBy(root, "mode");
+      throw new KnowledgeRefused(`the knowledge district is off in ${home ? own(home) : "this room's policy"}`);
+    }
+    if (decisions && !this.decisionsOnAt(root)) {
+      const home = this.offBy(root, "decisions");
+      throw new KnowledgeRefused(home ? `decisions are off in ${own(home)}` : DECISIONS_OFF);
+    }
   }
 
   private now(): Date {
@@ -310,7 +355,7 @@ export class Knowledge {
   ): { project: string | null; inForce: Decision[]; ended: number; endedList: Decision[] } {
     const project = this.deps.rootOf(folder);
     const scopes = project ? [`project:${project}`, "room"] : ["room"];
-    const book = this.decisionsOn ? this.existing(null) : null;
+    const book = this.decisionsOnAt(project) ? this.existing(null) : null;
     if (!book) return { project, inForce: [], ended: 0, endedList: [] };
     return {
       project,
@@ -322,12 +367,12 @@ export class Knowledge {
 
   /** A turn began: its start time is the time of the words that opened it. */
   turnStarted(agent: string): void {
-    if (this.on) this.started.set(agent, this.now().toISOString());
+    if (this.onFor(agent)) this.started.set(agent, this.now().toISOString());
   }
 
   /** The room started this seat with a brief of its own: its first prompt is not a person's words. */
   briefed(agent: string): void {
-    if (this.on) this.briefedSeats.add(agent);
+    if (this.onFor(agent)) this.briefedSeats.add(agent);
   }
 
   /** Keeps an ended turn once; a turn that cannot be kept is logged and passed over; `kept` is told where a kept turn is and when it began and ended. */
@@ -335,7 +380,7 @@ export class Knowledge {
     const startedAt = this.started.get(turn.agent) ?? turn.startedAt;
     this.started.delete(turn.agent);
     const roomBriefed = this.briefedSeats.delete(turn.agent);
-    if (!this.on) return false;
+    if (!this.onFor(turn.agent)) return false;
     const ref = turnRef(turn.agent, turn.turnId, turn.events, startedAt);
     try {
       const store = this.storeOf(this.deps.projectOf(turn.agent));
@@ -368,8 +413,8 @@ export class Knowledge {
 
   /** A seat's context was compacted, as its timeline or its reported context size shows: where its brief is kept, the mail threads it is in and its project's open follow-ups are told it again, and the room hears of it, as a seat whose prompt holds other decisions than those in force is laid the one in force while its context is small. */
   compacted(agent: string): void {
-    if (!this.on) return;
-    if (this.decisionsOn)
+    if (!this.onFor(agent)) return;
+    if (this.decisionsOnAt(this.deps.projectOf(agent)))
       this.attempt(`the compaction of ${agent} was not followed`, () => this.follow.compacted(agent));
     this.attempt(`${agent} is not told again after its compaction`, () => {
       this.existing(null)?.tally("seat-compacted");
@@ -382,7 +427,7 @@ export class Knowledge {
 
   /** What the seat that takes `agent`'s place is told of the old seat's record, none for `plain` one that has no tool to read it; null when there is none. */
   forSuccessor(agent: string, plain = false): string[] | null {
-    if (!this.on || plain) return null;
+    if (!this.onFor(agent) || plain) return null;
     const lines = this.attempt(`nothing could be kept for the successor of ${agent}`, () => this.recordPointer(agent));
     return lines?.length ? lines : null;
   }
@@ -405,19 +450,21 @@ export class Knowledge {
 
   /** The block of decisions in force for a seat of `role` in `cwd`, null for none or while decisions are off; undefined where the store cannot be read now. */
   inForceFor(cwd: string, role: string | undefined): string | null | undefined {
-    if (!this.decisionsOn) return null;
+    if (!this.decisionsOnAt(this.deps.rootOf(cwd))) return null;
     return this.attempt("the decisions in force were not read", () => this.decisions.promptFor(cwd, toldOf(role)));
   }
 
   /** What a seat should be told now, and the call that marks it told; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */
   noticesFor(agent: string, opening = false): { text: string; told(): void } | null {
-    if (!this.on || unaware(this.deps.roleOf(agent))) return null;
+    if (unaware(this.deps.roleOf(agent))) return null;
     const now = this.now().getTime();
     const flight = this.telling.get(agent);
     if (flight && !flight.lost && now - flight.at < TELLING_MS) return null;
     try {
-      const notes = [...(this.notes.get(agent) ?? [])];
-      const owed = this.decisionsOn ? this.follow.owed(agent, opening) : null;
+      const root = this.deps.projectOf(agent);
+      // the district's own lines while it runs for the seat; what another district tells rides whatever its mode
+      const notes = this.onAt(root) ? [...(this.notes.get(agent) ?? [])] : [];
+      const owed = this.follow.owed(agent, opening);
       const also = this.alsoTells(agent, opening);
       if (notes.length === 0 && !owed && !also) return null;
       const lines = notes.map((note) => note.line);
@@ -483,15 +530,12 @@ export class Knowledge {
 
   /** The minute's pass: mail read into the record. */
   tick(): void {
-    if (!this.on) return;
     this.readMail();
   }
 
   /** One call of the knowledge tool; `decide` and `withdraw` are checked and kept, the rest answered. */
   act(agent: string, args: Record<string, unknown>): unknown {
     if (args.do !== "decide" && args.do !== "withdraw") return this.recall(agent, args);
-    if (!this.on) throw new KnowledgeRefused("the knowledge district is off in this room's policy");
-    if (!this.decisionsOn) throw new KnowledgeRefused(DECISIONS_OFF);
     this.followed(agent, args);
     const recorded = this.decisions.record(agent, args, args.do);
     this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent));
@@ -515,9 +559,8 @@ export class Knowledge {
 
   /** Reads the mail posted since the last read into each store, a few batches per store. */
   readMail(): number {
-    if (!this.on) return 0;
     let added = 0;
-    for (const root of [null, ...this.deps.projects()])
+    for (const root of [null, ...this.deps.projects()].filter((one) => this.onAt(one)))
       added += this.attempt(`the mail of ${root ?? "the room"} was not read`, () => this.readMailOf(root)) ?? 0;
     return added;
   }
@@ -561,20 +604,26 @@ export class Knowledge {
     return added;
   }
 
-  /** The store a seat reads: its project's, the room's for `room`, or another project named by folder or name. */
-  private storeFor(agent: string, project: unknown): KnowledgeStore | null {
+  /** The project whose store a seat reads: its own, the room's (null) for `room`, or another project named by folder or name. */
+  private rootFor(agent: string, project: unknown): string | null {
     const named = typeof project === "string" ? project.trim() : "";
-    if (!named) return this.existing(this.deps.projectOf(agent));
-    if (named === "room") return this.existing(null);
+    if (!named) return this.deps.projectOf(agent);
+    if (named === "room") return null;
     const roots = this.deps.projectsNamed(named);
     if (roots.length > 1) throw new KnowledgeRefused(`more than one project is named ${named}: give its full path`);
     if (roots.length === 0) throw new KnowledgeRefused(`no project of the room is named ${named}`);
-    return this.existing(roots[0]);
+    return roots[0];
+  }
+
+  /** The store a seat reads, where it exists. */
+  private storeFor(agent: string, project: unknown): KnowledgeStore | null {
+    return this.existing(this.rootFor(agent, project));
   }
 
   /** One read call of the knowledge tool, with what the seat should be told added to its answer. */
   recall(agent: string, args: Record<string, unknown>): unknown {
-    if (!this.on) throw new KnowledgeRefused("the knowledge district is off in this room's policy");
+    const list = args.do === "list";
+    this.refuseOff(list ? this.deps.projectOf(agent) : this.rootFor(agent, args.project), list);
     this.followed(agent, args);
     return this.withNotices(agent, this.answer(agent, args) as Record<string, unknown>);
   }
@@ -591,7 +640,6 @@ export class Knowledge {
   private answer(agent: string, args: Record<string, unknown>): unknown {
     const action = String(args.do ?? "");
     if (action === "list") {
-      if (!this.decisionsOn) throw new KnowledgeRefused(DECISIONS_OFF);
       return this.decisions.list(agent, args);
     }
     const store = this.storeFor(agent, args.project);
@@ -616,7 +664,7 @@ export class Knowledge {
       }
       default:
         throw new KnowledgeRefused(
-          `\`do\` is search, view, expand${this.decisionsOn ? ", pack, decide, withdraw or list" : " or pack"}`,
+          `\`do\` is search, view, expand${this.decisionsOnAt(this.deps.projectOf(agent)) ? ", pack, decide, withdraw or list" : " or pack"}`,
         );
     }
   }
@@ -718,7 +766,7 @@ export class Knowledge {
   /** Drops what is past the policy's days or size from every store of the room, a bounded part a pass; the GC calls it. */
   expire(): number {
     const policy = this.deps.policy();
-    if (!policy || !this.on) return 0;
+    if (!policy || outOfRange(policy)) return 0;
     const now = this.now().getTime();
     const before = new Date(now - policy.keepDays * 86_400_000);
     let gone = 0;
@@ -745,7 +793,8 @@ export class Knowledge {
   /** What the room's operator reads of the district: whether it runs, and the room store's counts of the last day. */
   reading(): Record<string, unknown> {
     const since = new Date(this.now().getTime() - 86_400_000).toISOString();
-    return { on: this.on, lastDay: this.on ? (this.existing(null)?.tallies(since) ?? {}) : {} };
+    const on = this.onAt(null);
+    return { on, lastDay: on ? (this.existing(null)?.tallies(since) ?? {}) : {} };
   }
 
   /** A runtime closed and took its turn with it: no end comes for the turn that started. */

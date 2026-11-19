@@ -4,7 +4,7 @@ import CONFIG from "../../shared/project-config.json";
 import { isObject } from "../../shared/json";
 import { PROJECT_FILES } from "../paths";
 import { parseJson, readJson, writeJson } from "../persisted";
-import { codexHookHash } from "../safety/hooks";
+import { codexHookHash } from "../hook/hooks";
 import type { RuntimePolicy } from "../policy";
 import { parseToml, type TomlTable } from "../toml";
 import { projectFolders } from "./instructions";

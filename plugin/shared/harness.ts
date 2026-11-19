@@ -70,7 +70,7 @@ export interface AcpAgent extends Capabilities {
   sessions?: readonly string[];
 }
 
-const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string }>>;
+const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string; hook?: boolean }>>;
 const BUILT_IN = TABLE.harnesses as Readonly<Record<string, Omit<Capabilities, "questionTools">>>;
 
 /** The ACP agents the room knows, by name. */
@@ -89,13 +89,15 @@ export function capabilitiesOf(cli: string): Capabilities | null {
   return { ...BUILT_IN[cli], questionTools: TABLE.questionTools };
 }
 
-/** The carriers a CLI's seats take mail for now by inside a turn, in order: those the room builds, the turn's end left out. */
-export function inTurnCarriers(capabilities: Capabilities | null): Carrier[] {
-  return (capabilities?.carriers ?? []).filter((carrier) => CARRIERS[carrier].built && CARRIERS[carrier].when);
+/** The carriers a CLI's seats take mail for now by inside a turn, in order: those the room builds, the turn's end left out, and those of the room's hook only where it carries the room's lines to the seat (`hooked`). */
+export function inTurnCarriers(capabilities: Capabilities | null, hooked: boolean): Carrier[] {
+  return (capabilities?.carriers ?? []).filter(
+    (carrier) => CARRIERS[carrier].built && CARRIERS[carrier].when && (hooked || !CARRIERS[carrier].hook),
+  );
 }
 
 /** When a seat in a turn reads mail for now, in the sender's receipt: by its first carrier inside a turn, null where it reads it only at the turn's end. */
-export function readsNowWhen(capabilities: Capabilities | null): string | null {
-  const first = inTurnCarriers(capabilities)[0];
+export function readsNowWhen(capabilities: Capabilities | null, hooked: boolean): string | null {
+  const first = inTurnCarriers(capabilities, hooked)[0];
   return first ? CARRIERS[first].when : null;
 }

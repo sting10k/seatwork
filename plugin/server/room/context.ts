@@ -12,7 +12,7 @@ import type { Rotations } from "../orchestration/rotation";
 import type { Rounds } from "../orchestration/rounds";
 import type { TaskKeys } from "../orchestration/task-keys";
 import type { RuntimePolicy } from "../policy";
-import type { Safety } from "../safety/index";
+import type { Acceptance } from "../acceptance/index";
 import type { Timeline } from "../timeline/index";
 import type { OwedList } from "./status";
 import type { WorkStores } from "../work/stores";
@@ -37,7 +37,7 @@ export interface RoomContext {
   rotations: Rotations;
   draws: Draws;
   owed: OwedList;
-  safety: Safety;
+  acceptance: Acceptance;
   knowledge: Knowledge;
   operations: Operations;
   timeline: Timeline;

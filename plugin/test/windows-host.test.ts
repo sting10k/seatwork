@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { addSkill } from "../server/orchestration/local-skills";
 import { findProgram, gitShell, launchOf, type Machine } from "../server/programs";
-import { codexWindowsCommand } from "../server/safety/hooks";
+import { codexWindowsCommand } from "../server/hook/hooks";
 import { claudeReadRules } from "../server/paseo/setup/plan";
 import { exampleCwd, swapIn } from "../server/paseo/setup/room-home";
 import { toTrash } from "../server/paseo/setup/trash";

@@ -102,7 +102,13 @@ export function decisionsPanel(client: PluginClientContext) {
         {decisions.isError ? (
           <Text style={muted}>The decisions could not be read: {String(decisions.error)}</Text>
         ) : null}
-        {data?.off ? (
+        {data?.off && data.offBy ? (
+          <Text style={muted}>
+            Decisions are off in this project, by its own settings ({data.offBy}): no seat of it records one and no
+            prompt carries them. Those recorded are kept. To give it the room's again, ask HQ to register it with
+            decisions "room", or take the key out of that file.
+          </Text>
+        ) : data?.off ? (
           <Text style={muted}>
             Decisions are off in this room: no seat records one and no prompt carries them. Those recorded are kept. To
             turn them on, set knowledge.decisions to "on" in the room's policy.json; the room reads it at its next

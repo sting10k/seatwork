@@ -149,7 +149,7 @@
     },
     "seatwork_register_project": {
       "callers": "room",
-      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or `timeline` to replace them. Its purpose is a project decision, not a file.",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its purpose is a project decision, not a file. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or knowledge.decisions, in place of the room's; room: the room's again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -169,11 +169,10 @@
             "type": "object",
             "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge, lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
           },
-          "timeline": {
-            "type": "string",
-            "enum": ["off", "shadow", "on", "room"],
-            "description": "This project's own timeline mode, in place of the room's (the policy's timeline.mode); room: the room's again."
-          }
+          "timeline": { "type": "string", "enum": ["off", "shadow", "on", "room"] },
+          "acceptance": { "type": "string", "enum": ["on", "off", "room"] },
+          "knowledge": { "type": "string", "enum": ["on", "off", "room"] },
+          "decisions": { "type": "string", "enum": ["on", "off", "room"] }
         },
         "required": ["path"]
       }
@@ -370,7 +369,7 @@
         "required": ["do"]
       }
     },
-    "seatwork_safety": {
+    "seatwork_acceptance": {
       "callers": "any",
       "description": "A copy of the commit a turn of a writer `seat` last moved its tree's HEAD to, to run the acceptance evidence apart from the tree it works in. A writer leaves `seat` out for its own work.",
       "inputSchema": {

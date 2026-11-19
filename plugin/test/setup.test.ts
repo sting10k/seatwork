@@ -478,7 +478,7 @@ test("setting the room up again puts back a key the room cannot run without, and
   const file = join(ROOM_HOME, "policy.json");
   const changed = JSON.parse(readFileSync(file, "utf8"));
   delete changed.mail.dedupeSeconds;
-  changed.safety.mode = "off";
+  changed.hook.mode = "off";
   delete changed.knowledge.mode;
   writeFileSync(file, JSON.stringify(changed));
   assert.throws(loadPolicy, /mail\.dedupeSeconds/);
@@ -488,7 +488,7 @@ test("setting the room up again puts back a key the room cannot run without, and
   const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "paseo", "policy.json"), "utf8"));
   const policy = loadPolicy();
   assert.equal(policy.mail.dedupeSeconds, shipped.mail.dedupeSeconds);
-  assert.equal(policy.safety.mode, "off");
+  assert.equal(policy.hook.mode, "off");
   assert.equal("mode" in JSON.parse(readFileSync(file, "utf8")).knowledge, false);
   assert.ok(policyWarnings(warnings).some((warning) => warning.includes("mail.dedupeSeconds")));
 });
@@ -1021,4 +1021,24 @@ test("a seat on an ACP agent whose program this machine's policy does not name i
     warnings.some((w) => w.includes("agy-lead") && w.includes("acp.agents.agy.command")),
     warnings.join("\n"),
   );
+});
+
+test("a room home whose policy has the safety block an earlier release shipped, unchanged, is set up with the hook and acceptance blocks as shipped and no safety block left", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  for (const name of ["policy.shipped.json", "policy.json"]) {
+    const file = join(ROOM_HOME, name);
+    const earlier = JSON.parse(readFileSync(file, "utf8"));
+    delete earlier.hook;
+    delete earlier.acceptance;
+    earlier.safety = { $comment: "The room's safety district.", mode: "on" };
+    writeFileSync(file, JSON.stringify(earlier));
+  }
+
+  const { warnings } = await setUpRoom(source, {}, paseoAccepts);
+
+  const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "paseo", "policy.json"), "utf8"));
+  const laid = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8"));
+  assert.deepEqual([laid.hook, laid.acceptance, "safety" in laid], [shipped.hook, shipped.acceptance, false]);
+  assert.deepEqual(policyWarnings(warnings), []);
+  assert.equal(loadPolicy().hook.mode, "on");
 });

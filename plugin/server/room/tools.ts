@@ -2,12 +2,11 @@ import { inRoom, narrates, owns, shownAs, unaware } from "../../shared/workflow"
 import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
-import { describeProjects, registerProject, unregisterProject } from "../orchestration/onboard";
+import { describeProjects, registerProject, unregisterProject, type OwnWords } from "../orchestration/onboard";
 import { retryNote } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { describeSeats, type SeatRow } from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
-import type { TimelineMode } from "../orchestration/registry";
 import { leftOut, TOOL_NAMES } from "./tool-table";
 import { refusal } from "../refusal";
 import { WorkError } from "../work/store";
@@ -97,8 +96,8 @@ function followupFrom(
 
 const said = (value: unknown) => String(value ?? "").trim();
 
-/** seatwork_safety: a copy of the commit a turn of a writer's own last moved HEAD to, for the seat `me`. */
-async function safetyTool(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
+/** seatwork_acceptance: a copy of the commit a turn of a writer's own last moved HEAD to, for the seat `me`. */
+async function acceptanceTool(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
   const { engine } = room;
   const mine = (seat: SeatRecord) => {
     const owner = engine.parentOf(seat.agentId);
@@ -106,9 +105,9 @@ async function safetyTool(room: RoomContext, me: string, args: Record<string, un
   };
   const writeUnder = "a writer under you, or beside you under one Owner";
   const word = said(args.seat);
-  const writer = word ? seatOf(room, "seatwork_safety", word, mine, writeUnder) : me;
-  if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_safety: give the \`seat\` of ${writeUnder}`);
-  return room.safety.copy(writer);
+  const writer = word ? seatOf(room, "seatwork_acceptance", word, mine, writeUnder) : me;
+  if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_acceptance: give the \`seat\` of ${writeUnder}`);
+  return room.acceptance.copy(writer);
 }
 
 /** The open seats under `me`, each below its Owner, in the order the room registered them; to a seat at home in the room, each project's narrator as well, which has no Owner. */
@@ -266,7 +265,7 @@ export function roomTools(room: RoomContext): ToolCall {
     }
   });
 
-  add("seatwork_safety", (args, me) => safetyTool(room, me, args));
+  add("seatwork_acceptance", (args, me) => acceptanceTool(room, me, args));
 
   add("seatwork_timeline", (args, me) => {
     try {
@@ -331,7 +330,7 @@ export function roomTools(room: RoomContext): ToolCall {
     const child = seatOf(room, "seatwork_adopt", word, () => true, "in the room");
     const result = await engine.adopt(me, child);
     if (!result.ok) throw new Error(`seatwork_adopt refused: ${result.reason}`);
-    room.safety.adopted(taskOf(room, child), taskOf(room, me));
+    room.acceptance.adopted(taskOf(room, child), taskOf(room, me));
     const seat = engine.seat(child)!;
     if (result.previous !== me && !unaware(seat.role))
       await engine.post({
@@ -351,19 +350,25 @@ export function roomTools(room: RoomContext): ToolCall {
 
   const projects = () => room.host.projects();
   add("seatwork_projects", () => describeProjects(projects));
-  add("seatwork_register_project", (args) =>
-    registerProject(
+  add("seatwork_register_project", async (args, me) => {
+    const answer = await registerProject(
       projects,
       {
         path: String(args.path ?? ""),
         name: args.name ? String(args.name) : undefined,
         law: args.law ? String(args.law) : undefined,
         models: args.models ?? undefined,
-        timeline: args.timeline as TimelineMode | "room" | undefined,
+        timeline: args.timeline as OwnWords["timeline"],
+        acceptance: args.acceptance as OwnWords["acceptance"],
+        knowledge: args.knowledge as OwnWords["knowledge"],
+        decisions: args.decisions as OwnWords["decisions"],
       },
       room.addSeats,
-    ),
-  );
+    );
+    // a project's decisions turned on or off reach its open seats as a recorded decision does
+    if (args.decisions !== undefined || args.knowledge !== undefined) room.knowledge.follow.decided(me);
+    return answer;
+  });
   add("seatwork_unregister_project", (args) =>
     unregisterProject(
       String(args.project ?? ""),

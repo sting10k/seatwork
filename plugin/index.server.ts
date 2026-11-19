@@ -30,7 +30,9 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(roomDecisions, async ({ folder, earlier }, { paseo }) => {
     const room = await life.current(paseo);
-    return room ? room.decisions(folder, earlier) : { project: null, off: false, inForce: [], earlier: 0, closed: [] };
+    return room
+      ? room.decisions(folder, earlier)
+      : { project: null, off: false, offBy: null, inForce: [], earlier: 0, closed: [] };
   });
   server.handle(roomFollowups, async ({ folder, closed }, { paseo }) => {
     const room = await life.current(paseo);

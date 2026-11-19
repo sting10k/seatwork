@@ -61,6 +61,7 @@ export const PI_HOME = process.env.PI_CODING_AGENT_DIR?.trim() || join(USER_HOME
 export const OPENCODE_CONFIG_HOME = process.env.OPENCODE_CONFIG_DIR?.trim() || join(USER_HOME, ".config", "opencode");
 export const USER_AGENTS_SKILLS = join(USER_HOME, ".agents", "skills");
 
-export const SAFETY_DIR = join(ROOM_HOME, "safety");
+export const ACCEPTANCE_DIR = join(ROOM_HOME, "acceptance");
+export const HOOK_DIR = join(ROOM_HOME, "hook");
 export const KNOWLEDGE_DIR = join(ROOM_HOME, "knowledge");
 export const OPERATIONS_DIR = join(ROOM_HOME, "operations");

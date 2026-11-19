@@ -10,12 +10,14 @@ import {
   readSettings,
   realOrSelf,
   roomProjectDir,
-  timelineOf,
+  switchesOf,
   writeRegistryFile,
+  type OnOff,
   type ProjectEntry,
   type TimelineMode,
 } from "./registry";
 import { rolesWhere } from "../../shared/workflow";
+import { isObject } from "../../shared/json";
 import { isInside, samePath } from "../files";
 import { enabledSeats } from "./seats";
 
@@ -149,7 +151,7 @@ export async function writeProjectModels(
   return { own: readSettings(home).models !== undefined, seats: added };
 }
 
-/** "default" or "custom", and the seats of one model the table in a project's home names, and the timeline's mode where its own settings give one; `default` for a project with no home. */
+/** "default" or "custom", and the seats of one model the table in a project's home names, and the room's switches its own settings give; `default` for a project with no home. */
 function modelsLine(home: string | null): string {
   try {
     const marker = home ? readSettings(home) : {};
@@ -158,9 +160,14 @@ function modelsLine(home: string | null): string {
       const seat = models.seats[role];
       return seat ? [`${role}: ${seat.provider} thinking ${seat.thinking}`] : [];
     });
-    const own = timelineOf(marker);
-    const timeline = own ? [`timeline: ${own}`] : [];
-    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...timeline].join(" | ");
+    const own = switchesOf(marker);
+    const switches = Object.entries({
+      timeline: own.timeline?.mode,
+      acceptance: own.acceptance?.mode,
+      knowledge: own.knowledge?.mode,
+      decisions: own.knowledge?.decisions,
+    }).flatMap(([key, value]) => (value ? [`${key}: ${value}`] : []));
+    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...switches].join(" | ");
   } catch (error) {
     return `models: INVALID (${error instanceof Error ? error.message : String(error)})`;
   }
@@ -195,10 +202,41 @@ function claimOf(entries: readonly ProjectEntry[], name: string, path: string): 
   return { known };
 }
 
-/** Registers a project the app knows (its home's project.json, law, own table and timeline mode, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
+/** The words HQ gives for a project's own switches: each a value of the room's key, or `room` for the room's again. */
+export interface OwnWords {
+  timeline?: TimelineMode | "room";
+  acceptance?: OnOff | "room";
+  knowledge?: OnOff | "room";
+  decisions?: OnOff | "room";
+}
+
+/** Where each word goes in a project's settings: the section and key of the room's policy it replaces. */
+const OWN_WORDS = [
+  { word: "timeline", section: "timeline", key: "mode" },
+  { word: "acceptance", section: "acceptance", key: "mode" },
+  { word: "knowledge", section: "knowledge", key: "mode" },
+  { word: "decisions", section: "knowledge", key: "decisions" },
+] as const;
+
+/** A project's settings with the words given laid in: a value set in its section, `room` taking it out, and a section left empty taken out. */
+function withOwn(settings: Record<string, unknown>, words: OwnWords): Record<string, unknown> {
+  const laid = { ...settings };
+  for (const { word, section, key } of OWN_WORDS) {
+    const given = words[word];
+    if (given === undefined) continue;
+    const own = { ...(isObject(laid[section]) ? laid[section] : {}) };
+    if (given === "room") delete own[key];
+    else own[key] = given;
+    if (Object.keys(own).length) laid[section] = own;
+    else delete laid[section];
+  }
+  return laid;
+}
+
+/** Registers a project the app knows (its home's project.json, law, own table and switches, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
 export async function registerProject(
   list: ProjectList,
-  args: { path: string; name?: string; law?: string; models?: unknown; timeline?: TimelineMode | "room" },
+  args: { path: string; name?: string; law?: string; models?: unknown } & OwnWords,
   setUpSeats: (providers: string[]) => Promise<void>,
 ): Promise<string> {
   const wanted = realOrSelf(args.path.trim());
@@ -215,11 +253,7 @@ export async function registerProject(
 
   const { added, beyond } =
     args.models !== undefined ? await writeModels(home, args.models, setUpSeats) : { added: [], beyond: false };
-  if (args.timeline !== undefined) {
-    const content = readSettings(home);
-    delete content.timeline;
-    writeSettings(home, args.timeline === "room" ? content : { ...content, timeline: { mode: args.timeline } });
-  }
+  if (OWN_WORDS.some(({ word }) => args[word] !== undefined)) writeSettings(home, withOwn(readSettings(home), args));
   if (!existsSync(homeFile(home, "settings"))) writeSettings(home, {});
   const law = args.law?.trim();
   if (law) writeFileSync(homeFile(home, "law"), `${law}\n`);

@@ -308,7 +308,7 @@ async function answerRotation(
             room.taskKeys.succeed(from, to);
             room.engine.inheritHandIns(from, to);
             room.operations.cards.moved(from, to);
-            room.safety.inherit(from, to);
+            room.acceptance.inherit(from, to);
             const last = room.lastSignal.get(from);
             if (last) room.lastSignal.set(to, last);
           },
@@ -594,8 +594,8 @@ async function gather(
   const kind = room.engine.seat(id) ?? { role };
   const reviewer = reviews(kind);
   const completed = end.outcome.kind === "completed";
-  const moved = handsIn(kind) && (await room.safety.turnEnded(id, completed).catch(() => false));
-  const changed = handsIn(kind) && room.safety.on && completed && (moved || editedIn(room, end));
+  const moved = handsIn(kind) && (await room.acceptance.turnEnded(id, completed).catch(() => false));
+  const changed = handsIn(kind) && room.acceptance.onFor(id) && completed && (moved || editedIn(room, end));
   return {
     end,
     role,
@@ -618,7 +618,7 @@ async function gather(
 
 /** Whether the turn's own steps changed a file, by a file tool, in the work tree the room keeps the seat's start in; a removed file is placed by its folder. */
 function editedIn(room: RoomContext, end: TurnEnd): boolean {
-  const cwd = room.safety.startOf(end.seat.id)?.cwd ?? end.seat.cwd;
+  const cwd = room.acceptance.startOf(end.seat.id)?.cwd ?? end.seat.cwd;
   const tree = treeOf(cwd);
   if (!tree) return false;
   return end.events.some((event) => {
@@ -777,8 +777,8 @@ async function keepClosed(room: RoomContext, turn: Gathered, up: NewMail | null)
   const signal = up?.signal;
   if (end.outcome.kind !== "completed" || traits(role).briefs !== true || !signal || !CLOSES_WORK.has(signal)) return;
   const id = end.seat.id;
-  const closed = await room.safety.closedWork(id, end.seat.cwd).catch((error) => {
-    room.log(`safety: what the DONE of ${id} closed was not read: ${errorText(error)}`);
+  const closed = await room.acceptance.closedWork(id, end.seat.cwd).catch((error) => {
+    room.log(`acceptance: what the DONE of ${id} closed was not read: ${errorText(error)}`);
     return null;
   });
   if (closed) room.operations.cards.closed(id, closed);
@@ -819,6 +819,6 @@ async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promis
   const sent = kept ?? report;
   eng.worked(id, sent?.id ?? null, out.handedIn && !!sent);
   if (out.handedIn && sent)
-    room.safety.handedIn(id, { task: turn.task, owner: taskOf(room, reportsTo), report: sent.id });
+    room.acceptance.handedIn(id, { task: turn.task, owner: taskOf(room, reportsTo), report: sent.id });
   return report?.id ?? null;
 }

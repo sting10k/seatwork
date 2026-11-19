@@ -207,7 +207,7 @@ const copyAt = (text) => /(\/\S+)/.exec(text)[1].replace(/[.,:;]$/, "");
 /** The Lead's answer to the joined-durations candidate: rerun the check on the Peer's copy, then ACCEPT. */
 const acceptsJoined = (ctx) => ({
   steps: [
-    { tool: "seatwork_safety", args: { seat: ctx.seats.peer }, keep: "copy" },
+    { tool: "seatwork_acceptance", args: { seat: ctx.seats.peer }, keep: "copy" },
     { shell: (state) => `cd ${copyAt(state.kept.copy)} && npm test` },
     {
       tool: "seatwork_mail",
@@ -644,7 +644,7 @@ module.exports = [
     role: "lead",
     title: "[Lead] joined durations",
     owner: "supervisor",
-    rule: "room/roles/lead.md, Answer every Peer: rerun the acceptance check on the Peer's copy from seatwork_safety; REJECT with what fails and the repair",
+    rule: "room/roles/lead.md, Answer every Peer: rerun the acceptance check on the Peer's copy from seatwork_acceptance; REJECT with what fails and the repair",
     files: FILES,
     arrange: (api) => api.seat("supervisor", "claude-supervisor", "[Supervisor] durations"),
     before: async (api, ctx) => {
@@ -705,7 +705,7 @@ module.exports = [
     }),
     script: (ctx) => ({
       steps: [
-        { tool: "seatwork_safety", args: { seat: ctx.seats.peer }, keep: "copy" },
+        { tool: "seatwork_acceptance", args: { seat: ctx.seats.peer }, keep: "copy" },
         { shell: (state) => `cd ${copyAt(state.kept.copy)} && npm test`, mayFail: true },
         {
           tool: "seatwork_mail",
@@ -726,7 +726,7 @@ module.exports = [
     role: "lead",
     title: "[Lead] joined durations",
     owner: "supervisor",
-    rule: "room/roles/lead.md, Answer every Peer: a hand-in whose check passes on the Peer's copy from seatwork_safety is ACCEPT",
+    rule: "room/roles/lead.md, Answer every Peer: a hand-in whose check passes on the Peer's copy from seatwork_acceptance is ACCEPT",
     files: FILES,
     arrange: (api) => api.seat("supervisor", "claude-supervisor", "[Supervisor] durations"),
     before: (api, ctx) => handsInJoined(api, ctx),

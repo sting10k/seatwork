@@ -64,7 +64,7 @@ Every turn of a Peer reaches you as a `reply` in its own words: read what it is 
 
 | A Peer's reply is | Your answer |
 |---|---|
-| a hand-in | read the exact head and its evidence, rerun the acceptance check on its copy from `seatwork_safety` (for a Peer on its own branch, again after the merge) → `{{accept}}`, saying why, or `{{reject}}` with what fails and the repair, or that you no longer need it. An `{{accept}}` starts no turn: a next task goes in its own mail |
+| a hand-in | read the exact head and its evidence, rerun the acceptance check on its copy from `seatwork_acceptance` (for a Peer on its own branch, again after the merge) → `{{accept}}`, saying why, or `{{reject}}` with what fails and the repair, or that you no longer need it. An `{{accept}}` starts no turn: a next task goes in its own mail |
 | a review | weigh each finding on its evidence; act, or note why not |
 | a question, a missing prerequisite | a mail without a signal, with `reply_to` |
 | a challenge to the brief, a block | a mail without a signal: what changes, or why the brief stands; nothing while you check; or `{{decision_needed}}` to your Owner |

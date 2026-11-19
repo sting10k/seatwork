@@ -396,7 +396,7 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     entry.disallowedTools = [...new Set([...claudeDisallowed(policy, role), ...bare, ...deniedSkills, ...secrets])];
     const plugins = {
       ...(launch.settings?.enabledPlugins as Record<string, boolean>),
-      ...claudeRoomPlugins(policy.safety.mode !== "off"),
+      ...claudeRoomPlugins(policy.hook.mode !== "off"),
     };
     // Claude Code's own settings go as its --settings flag, into which Paseo folds its own (fastMode)
     const settings = JSON.stringify({ ...launch.settings, enabledPlugins: plugins });

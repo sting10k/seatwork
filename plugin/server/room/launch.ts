@@ -3,7 +3,16 @@ import { join } from "node:path";
 import { inRoom, narrates, toldOf, unaware } from "../../shared/workflow";
 import type { Host } from "../host";
 import { fitSeat, loadModels, modeOf, projectModels, stepUp, type Models, type SeatFit } from "../orchestration/models";
-import { atOrMain, checkPlacement, findProject, homeFile, loadRegistry, projectBlock } from "../orchestration/registry";
+import {
+  atOrMain,
+  checkPlacement,
+  findProject,
+  homeFile,
+  loadRegistry,
+  projectBlock,
+  switchesOf,
+  type OwnSwitches,
+} from "../orchestration/registry";
 import {
   claudeRoleDir,
   ensureRuntime,
@@ -74,6 +83,10 @@ function projectAt(cwd: string, role: string, provider: string): Project | null 
 /** The folder a reviewing seat writes the long part of its report in: `reviews` in its project's home, else in the room's temporary folder. */
 const reviewsFolder = (project: Project | null): string =>
   project?.home ? homeFile(project.home, "reviews") : join(SEAT_TMP_DIR, "reviews");
+
+/** Whether decisions are on for a seat of `project`: its own value where its settings give one, else the room's. */
+const decisionsAt = (policy: RuntimePolicy, project: Project | null): boolean =>
+  decisionsOn(policy, project ? switchesOf(project.settings).knowledge : undefined);
 
 /** The table in force at a project: the room's, with the project's own differences laid over it. */
 function tableOf(project: Project | null): { models: Models; own: string | null } {
@@ -149,7 +162,7 @@ export function promptText(
         harness: parsed.harness,
         spec: seat.spec,
         params: policy.room.params,
-        decisions: decisionsOn(policy),
+        decisions: decisionsAt(policy, project),
         models,
         reviews: reviewsFolder(project),
       }),
@@ -165,8 +178,12 @@ export function promptText(
 /** The mark of a prompt text: its hash, cut short. */
 const markOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-/** The mark of what the room ships of a seat's prompt, the same in every project: its role page and spec on the room's table, its project's folders left as named, and its skills; undefined where it cannot be worked out now. */
-export function roomMark(seat: Pick<SeatRecord, "provider" | "spec">, policy: RuntimePolicy): string | undefined {
+/** The mark of what the room ships of a seat's prompt, the same in every project that holds the decisions switch alike (`own`, the project's knowledge keys): its role page and spec on the room's table, its project's folders left as named, and its skills; undefined where it cannot be worked out now. */
+export function roomMark(
+  seat: Pick<SeatRecord, "provider" | "spec">,
+  policy: RuntimePolicy,
+  own?: OwnSwitches["knowledge"],
+): string | undefined {
   const parsed = parseSeat(seat.provider);
   if (!parsed) return undefined;
   try {
@@ -174,7 +191,7 @@ export function roomMark(seat: Pick<SeatRecord, "provider" | "spec">, policy: Ru
       harness: parsed.harness,
       spec: seat.spec,
       params: policy.room.params,
-      decisions: decisionsOn(policy),
+      decisions: decisionsOn(policy, own),
       models: loadModels(),
       reviews: "{{reviews_folder}}",
     });
@@ -233,7 +250,7 @@ function seatPrompt(
     harness: seat.harness,
     spec,
     params: policy.room.params,
-    decisions: decisionsOn(policy),
+    decisions: decisionsAt(policy, project),
     models,
     reviews: reviewsFolder(project),
   });

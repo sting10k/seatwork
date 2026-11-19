@@ -26,6 +26,7 @@ import {
   loadRegistry,
   projectHomeOf,
   projectRootOf,
+  projectSwitches,
   projectsNamed,
   realOrSelf,
   registeredRoots,
@@ -52,7 +53,7 @@ import {
 } from "../orchestration/runtimes";
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
 import { capabilitiesOf } from "../../shared/harness";
-import { KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, SAFETY_DIR, SEAT_TMP_DIR } from "../paths";
+import { HOOK_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../paths";
 import { followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
 import { Operations, OperationsRefused, writePolicyKey } from "../operations/index";
@@ -62,8 +63,10 @@ import { OwedList, roomStatus } from "./status";
 import { folderDecisions, folderFollowups, personClose, seatShown } from "./owner";
 import type { Changed } from "../screens";
 import { Knowledge } from "../knowledge/index";
-import { Safety } from "../safety/index";
-import { render, SKILLS_ENV, type Cli } from "../safety/hooks";
+import { Acceptance } from "../acceptance/index";
+import { EARLIER_STORE } from "../acceptance/carry";
+import { RoomHook } from "../hook/index";
+import { render, SKILLS_ENV, type Cli } from "../hook/hooks";
 import { WorkStores } from "../work/stores";
 import { errorText, fromRoom, namedSeat, taskOf, type RoomContext } from "./context";
 import { seatLabel } from "../coordination/envelope";
@@ -176,6 +179,7 @@ function startKnowledge(
   return new Knowledge({
     roomDir: KNOWLEDGE_DIR,
     policy: () => policy.knowledge,
+    own: (root) => projectSwitches(root).knowledge,
     projectOf: (id) => engine.projectOf(id),
     projects: registeredRoots,
     projectsNamed,
@@ -205,20 +209,32 @@ function startKnowledge(
   });
 }
 
-/** The Safety district over the room's seats. */
-function startSafety(engine: MailEngine, policy: RuntimePolicy, log: (message: string) => void): Safety {
-  const safety: Safety = new Safety({
-    dir: SAFETY_DIR,
-    policy: () => policy.safety,
+/** The acceptance district over the room's seats, its store carried from its earlier name where it has none: the mode in force for a seat is its project's own where it gives one, else the room's. */
+function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (message: string) => void): Acceptance {
+  const acceptance = new Acceptance({
+    dir: ACCEPTANCE_DIR,
+    modeOf: (id) => {
+      const root = id ? engine.projectOf(id) : null;
+      return (root && projectSwitches(root).acceptance?.mode) || (policy.acceptance?.mode ?? "on");
+    },
     seat: (id) => engine.seat(id) ?? null,
     log,
   });
-  if (safety.on) safety.install();
-  return safety;
+  // an error of the room's start, as a seat's home not laid is: an install reads it in the daemon's log
+  const failed = acceptance.carry(EARLIER_STORE);
+  if (failed) console.error(`seatwork: acceptance: ${failed}`);
+  return acceptance;
+}
+
+/** The room's hook, laid where the policy's hook is on. */
+function startHook(engine: MailEngine, policy: RuntimePolicy, log: (message: string) => void): RoomHook {
+  const hook = new RoomHook({ dir: HOOK_DIR, policy: () => policy.hook, seat: (id) => engine.seat(id) ?? null, log });
+  if (hook.on) hook.install();
+  return hook;
 }
 
 /** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first. */
-function gateRoute(safety: Safety, knowledge: Knowledge, engine: MailEngine, log: (message: string) => void): Route {
+function gateRoute(hook: RoomHook, knowledge: Knowledge, engine: MailEngine, log: (message: string) => void): Route {
   return async (body, request) => {
     const cli = (request.query.get("cli") ?? "claude") as Cli;
     try {
@@ -231,7 +247,7 @@ function gateRoute(safety: Safety, knowledge: Knowledge, engine: MailEngine, log
         taken.notices = knowledge.noticesFor(seat);
         return [taken.mail?.text, taken.notices?.text].filter(Boolean).join("\n\n") || undefined;
       };
-      const answered = safety.answer(cli, JSON.parse(body) as Record<string, unknown>, seat, note);
+      const answered = hook.answer(cli, JSON.parse(body) as Record<string, unknown>, seat, note);
       if (answered.noted) taken.mail?.told();
       if (answered.noted) taken.notices?.told();
       return { type: answered.type, text: answered.text };
@@ -277,9 +293,9 @@ function checkBudget(operations: Operations, request: SeatLaunch): void {
 }
 
 /** The room's loopback server: the hook's route, listening on the policy's port. */
-function serve(room: RoomContext, safety: Safety, knowledge: Knowledge) {
+function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   const routes = new RouteServer(serverToken(join(ROOM_MAIL, "token")));
-  routes.route("gate", gateRoute(safety, knowledge, room.engine, room.log));
+  routes.route("gate", gateRoute(hook, knowledge, room.engine, room.log));
   let port = room.policy.mail.port;
   let unbound: string | null = null;
   const started = routes
@@ -567,7 +583,7 @@ async function seatCreated(
   room.operations.opened(agent.id);
   if (parent && room.policy.mail.gatherReviews && reviews(record)) room.gate.launched(parent.agentId, agent.id);
   try {
-    await room.safety.started(agent.id, agent.cwd);
+    await room.acceptance.started(agent.id, agent.cwd);
   } catch (error) {
     room.log(`the room did not note where a seat starts: ${String(error)}`);
   }
@@ -733,7 +749,8 @@ function startOperations(
       },
       roomMark: (id) => {
         const seat = room().engine.seat(id);
-        return (seat && roomMark(seat, policy)) ?? null;
+        const root = room().engine.projectOf(id);
+        return (seat && roomMark(seat, policy, root ? projectSwitches(root).knowledge : undefined)) ?? null;
       },
       version,
       seams,
@@ -828,7 +845,8 @@ export function startRoom(input: {
   });
   const knowledge = startKnowledge(engine, policy, () => room, log, input.changed);
   engine.appendix = (agentId) => knowledge.appendix(agentId);
-  const safety = startSafety(engine, policy, log);
+  const acceptance = startAcceptance(engine, policy, log);
+  const hook = startHook(engine, policy, log);
   const operators = new Set<string>();
   operations = startOperations(policy, version, input.seams, operators, () => room);
   engine.holds = (seat) => operations.holds(seat);
@@ -849,7 +867,6 @@ export function startRoom(input: {
     engine,
     knowledge,
     operations,
-    safety,
     policy,
     log,
     taskOf: (seat) => taskOf(room, seat),
@@ -887,7 +904,7 @@ export function startRoom(input: {
       input.changed("waiting");
       input.changed("status");
     }),
-    safety,
+    acceptance,
     knowledge,
     operations,
     timeline,
@@ -949,8 +966,9 @@ export function startRoom(input: {
       const laid = toldOf(seat.role).length > 0 ? { laid: decisionsMark(block) } : {};
       return now && { mark: now.mark, ...laid, text: () => now.text };
     },
+    // where decisions are off at the seat's project none is in force, so a project turned on, off or back to the room's is followed as a recorded decision is
     decisions: (seat) => {
-      if (!knowledge.decisionsOn || toldOf(seat.role).length === 0) return undefined;
+      if (toldOf(seat.role).length === 0) return undefined;
       const block = inForce(seat);
       return block === undefined ? undefined : { block, mark: decisionsMark(block) };
     },
@@ -969,7 +987,7 @@ export function startRoom(input: {
     if (task) room.rounds.forget(task);
     room.lastUsage.delete(agentId);
     room.briefs.delete(agentId);
-    safety.forget(agentId);
+    acceptance.forget(agentId);
     knowledge.forget(agentId);
     operations.forget(agentId);
     timeline.forget(agentId);
@@ -979,8 +997,8 @@ export function startRoom(input: {
     finishes.forget(agentId);
   };
   const gc = new Collector(host, engine, policy.gc, log, forget, policy.mail.keepDays, policy.mail.expireUnreadDays, [
-    { what: "seat starts", expire: (before) => safety.expire(before) },
-    { what: "verdict records (accepts, hand-ins)", expire: () => safety.expireGates(new Date()) },
+    { what: "seat starts", expire: (before) => acceptance.expire(before) },
+    { what: "verdict records (accepts, hand-ins)", expire: () => acceptance.expireGates(new Date()) },
     { what: "knowledge record", expire: () => knowledge.expire() },
     { what: "task rounds", expire: (before) => room.rounds.expire(before) },
     { what: "task keys", expire: () => room.taskKeys.expire((seat) => engine.seat(seat) !== undefined) },
@@ -1001,7 +1019,7 @@ export function startRoom(input: {
     },
     { what: "worktree folders the app had left on disk", went: "are removed", expire: () => finishWorktrees(room) },
   ]);
-  const served = serve(room, safety, knowledge);
+  const served = serve(room, hook, knowledge);
   const timers = startTimers(room, gc, reloads);
   const ownedNow = followOwned(policy);
   const pending = new Set<Promise<unknown>>();
@@ -1076,7 +1094,7 @@ export function startRoom(input: {
         ...envFor(seat, policy),
         ...tempEnv(tmp),
         ...(seat.harness === "claude" ? { [SKILLS_ENV]: claudeSkillsList(seat.role) } : {}),
-        ...safety.env(agentId, served.routes.routeUrl(served.port(), "gate")),
+        ...hook.env(agentId, served.routes.routeUrl(served.port(), "gate")),
       };
       ownedNow();
       return { env, persist: Object.keys(env), mcpServers: serversAt(agentId, seat.role) };
@@ -1097,7 +1115,7 @@ export function startRoom(input: {
         ),
       );
     },
-    /** A turn of a seat began: each turn is kept on record but a narrator's, the timeline's to read, and a seat's turns kept to the bound go to it now; the districts that read a seat's work from its start are told only of a turn that opens it, not one its background work woke, and the gate and safety never of a narrator's. */
+    /** A turn of a seat began: each turn is kept on record but a narrator's, the timeline's to read, and a seat's turns kept to the bound go to it now; the districts that read a seat's work from its start are told only of a turn that opens it, not one its background work woke, and the gate and acceptance never of a narrator's. */
     turnStarted(seat, turn) {
       if (!running.started(seat.id, turn)) return;
       const opens = finishes.began(seat.id);
@@ -1113,7 +1131,7 @@ export function startRoom(input: {
       timeline.turnStarted(seat.id);
       if (narrator) return;
       room.gate.turnStarted(seat.id);
-      safety.turnStarted(seat.id);
+      acceptance.turnStarted(seat.id);
     },
     /** A turn of a seat ended; one that never began, as when its process died between turns, is kept toward no finish: a seat at rest hears none, and a held seat's finish reports the turns it ran. */
     async turnEnded(end, startedAt, begun) {
@@ -1195,7 +1213,7 @@ export function startRoom(input: {
       await Promise.allSettled(pending);
       room.works.close();
       engine.close();
-      safety.close();
+      acceptance.close();
       knowledge.close();
       timeline.close();
       operations.close();

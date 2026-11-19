@@ -39,6 +39,7 @@ export const roomDecisions = defineRpc({
   output: z.object({
     project: z.string().nullable(),
     off: z.boolean(),
+    offBy: z.string().nullable(),
     inForce: z.array(decision),
     earlier: z.number(),
     closed: z.array(decision),

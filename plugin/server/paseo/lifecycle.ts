@@ -11,6 +11,7 @@ import { acpModels, acpUnready, layHomes, type HomesLaid } from "../orchestratio
 import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
 import { decisionsOn, loadPolicy } from "../policy";
+import { projectRootOf, projectSwitches } from "../orchestration/registry";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
 import { startRoom, type Room } from "../room/room";
 import type { Changed } from "../screens";
@@ -72,10 +73,11 @@ const acpForkLine = (lacking: Map<string, string[]>) =>
 const forkLine = (missing: readonly string[]) =>
   `This Paseo lacks ${missing.join(", ")}: the room runs only on the Seatwork fork of Paseo. ${GET_FORK}`;
 
-/** Whether a seat opening now is offered the room's decisions: by the running room's policy, else by the policy on file; off where neither reads. */
-function decisionsIn(room: Room | null): boolean {
+/** Whether a seat opening now in `cwd` is offered decisions: by its project's own value where it gives one, else by the running room's policy, else by the policy on file; off where neither reads. */
+function decisionsIn(room: Room | null, cwd: string): boolean {
   try {
-    return decisionsOn(room?.policy ?? loadPolicy());
+    const root = projectRootOf(cwd);
+    return decisionsOn(room?.policy ?? loadPolicy(), root ? projectSwitches(root).knowledge : undefined);
   } catch {
     return false;
   }
@@ -160,7 +162,7 @@ export class Lifecycle {
     const seat = parseSeat(request.provider);
     if (!seat || request.purpose === "history") return undefined;
     const room = await this.current(paseo);
-    const tools = [...request.tools, ...this.tools.of(seat.role, decisionsIn(room))];
+    const tools = [...request.tools, ...this.tools.of(seat.role, decisionsIn(room, request.cwd))];
     const opened = room?.opened(request.agentId, request.provider, request.cwd);
     return opened
       ? {

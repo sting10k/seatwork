@@ -10,6 +10,8 @@ import { parserRepo, type TestSeat, turnOf as begun } from "./support/seats";
 import { cardsOf } from "./support/cards";
 import { pluginRoom } from "./support/plugin";
 import { startsNoted, turnHeadNoted } from "./support/start";
+import { databaseIn } from "../server/acceptance/store";
+import { ACCEPTANCE_DIR } from "../server/paths";
 
 const {
   call,
@@ -92,9 +94,9 @@ const noteOf = (receipt: string): string => JSON.parse(receipt).note ?? "";
 /** The DONE reports a Supervisor has been handed. */
 const dones = (sup: TestSeat) => sup.inbox.filter((text) => /subject="DONE/.test(text));
 
-/** Rows of a table of the safety store. */
+/** Rows of a table of the acceptance store. */
 function rows(sql: string, ...params: string[]): Record<string, unknown>[] {
-  const store = new DatabaseSync(join(ROOM_HOME, "safety", "safety.db"), { readOnly: true });
+  const store = new DatabaseSync(databaseIn(ACCEPTANCE_DIR), { readOnly: true });
   try {
     return store
       .prepare(sql)
@@ -121,9 +123,9 @@ async function handedIn(name: string, brief = BRIEF) {
   return { dir, sup, lead, peer };
 }
 
-/** The ACCEPTs the safety store keeps of a writer's work. */
+/** The ACCEPTs the acceptance store keeps of a writer's work. */
 function accepts(writer: string): { task: string; head: string; base: string }[] {
-  const store = new DatabaseSync(join(ROOM_HOME, "safety", "safety.db"), { readOnly: true });
+  const store = new DatabaseSync(databaseIn(ACCEPTANCE_DIR), { readOnly: true });
   try {
     return store.prepare("SELECT task, head, base FROM accepts WHERE writer = ? ORDER BY id").all(writer) as never;
   } finally {
@@ -445,7 +447,7 @@ test("an acceptance copy is the commit a turn of the writer's own last moved HEA
   const { dir, lead, peer } = await handedIn("accept-copy");
   mkdirSync(join(dir, "node_modules"));
   appendFileSync(join(dir, "src", "parse.js"), "const n10 = 10;\n");
-  const said = await lead.call("seatwork_safety", { seat: peer.agent.id });
+  const said = await lead.call("seatwork_acceptance", { seat: peer.agent.id });
   const copy = /at (.+?): the commit/.exec(said)![1];
   const text = readFileSync(join(copy, "src", "parse.js"), "utf8");
   assert.match(text, /const n9 = 9;/);

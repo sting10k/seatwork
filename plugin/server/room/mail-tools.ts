@@ -359,11 +359,11 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     const unread = eng.handInsWaiting(from, seat);
     if (verdictOf(signal) === "accepted" && traits(sender.role).judges === true && eng.parentOf(seat) === from)
       try {
-        room.safety.accepted({ accepter: from, writer: seat, task, unread: unread.length > 0 });
+        room.acceptance.accepted({ accepter: from, writer: seat, task, unread: unread.length > 0 });
       } catch (error) {
-        room.log(`safety: the ACCEPT of ${seat}'s work was not kept: ${errorText(error)}`);
+        room.log(`acceptance: the ACCEPT of ${seat}'s work was not kept: ${errorText(error)}`);
       }
-    room.safety.judged(task, verdictOf(signal)!, unread);
+    room.acceptance.judged(task, verdictOf(signal)!, unread);
   }
   // what the judged seat said since, which the verdict answers, is read now, while the judge can still act on it
   const read = judged.flatMap(({ seat }) => eng.takeAnswered(from, seat, mail.id));
@@ -377,7 +377,9 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     sent: mail.id,
     to: sentTo,
     thread: mail.thread,
-    state: where.judging ? recordedOn(eng, from, where.judging) : stateOf(eng, mail, [draft.to].flat(), where, now),
+    state: where.judging
+      ? recordedOn(eng, from, where.judging)
+      : stateOf(eng, mail, [draft.to].flat(), where, now ? { hooked: room.policy.hook.mode !== "off" } : undefined),
     ...(notes.length ? { note: notes.join("; ") } : {}),
     ...(read.length ? { replies_read: digest(read.map((one) => eng.shown(one, from))) } : {}),
   });
@@ -440,7 +442,7 @@ function judgedGone(
   const [seat] = to;
   if (to.length !== 1 || gone.length !== 1 || gone[0] !== seat || !verdictOf(String(args.signal ?? ""))) return null;
   if (!room.engine.isAncestor(from, seat)) return null;
-  const handed = room.safety.unjudgedOf(seat, taskOf(room, from));
+  const handed = room.acceptance.unjudgedOf(seat, taskOf(room, from));
   return handed.length > 0 ? { seat, task: handed[0].task, reports: handed.map((one) => one.report) } : null;
 }
 
@@ -581,8 +583,14 @@ function startsNoTurn(eng: MailEngine, from: string, draft: NewMail, signal: str
   return !ask || (!DECIDES.has(ask.signal) && ask.needs !== "decision");
 }
 
-/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), else for its turn's end. */
-function stateOf(eng: MailEngine, mail: Mail, to: readonly string[], where: Recipients, now = false): string {
+/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`, given whether the room's hook is laid, which carries the room's lines) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), else for its turn's end. */
+function stateOf(
+  eng: MailEngine,
+  mail: Mail,
+  to: readonly string[],
+  where: Recipients,
+  now?: { hooked: boolean },
+): string {
   const deliveries = eng.storeOf(to[0], false)?.deliveries(mail.id) ?? [];
   const named = (seat: string) => eng.label(seat, mail.sender);
   const said = to.map((seat) => {
@@ -591,7 +599,7 @@ function stateOf(eng: MailEngine, mail: Mail, to: readonly string[], where: Reci
       return "delivered: the recipient was at rest, and this mail started its turn";
     if (now && one.state === "queued" && eng.takesNow(seat) && IN_A_TURN.includes(where.states.get(seat) ?? "")) {
       const reader = parseSeat(eng.seat(seat)?.provider);
-      const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)));
+      const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)), now.hooked);
       return when
         ? `the recipient is in a turn: it reads this ${when}, or when that turn ends if it makes none`
         : "the recipient is in a turn: it reads this when that turn ends";
