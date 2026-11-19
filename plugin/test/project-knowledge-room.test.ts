@@ -11,6 +11,9 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 /** A project's own `knowledge` keys in its project.json replace the room's for it: `mode` whether its turns and mail are kept and searched, `decisions` whether its seats record and read decisions. */
 
 const SETTINGS = (name: string) => join(ROOM_HOME, "projects", name, "project.json");
+/** Whether a refusal names `file`: as written, or as the JSON of the error that carries it writes a path, each backslash doubled. */
+const names = (error: Error, file: string): boolean =>
+  error.message.includes(file) || error.message.includes(JSON.stringify(file).slice(1, -1));
 const own = (name: string, knowledge: Record<string, string>): string => {
   const folder = join(PROJECT, "..", name);
   registerProject(folder, name, { "project.json": JSON.stringify({ knowledge }) });
@@ -67,8 +70,7 @@ test("a project whose own settings turn knowledge off keeps none of its Lead's t
   assert.ok(hits(await searched(loudLead, "tokenizer streams", (answer) => hits(answer) > 0)) > 0);
   await assert.rejects(
     quietLead.call("seatwork_knowledge", { do: "search", q: "tokenizer streams" }),
-    (error: Error) =>
-      error.message.includes("the knowledge district is off") && error.message.includes(SETTINGS("quiet")),
+    (error: Error) => error.message.includes("the knowledge district is off") && names(error, SETTINGS("quiet")),
   );
   writeFileSync(SETTINGS("quiet"), "{}");
   assert.equal(
@@ -144,8 +146,7 @@ test("a project HQ turns decisions off for in a room that has them on: an open s
     /decisions: off/,
   );
   assert.deepEqual(JSON.parse(readFileSync(SETTINGS("turning"), "utf8")).knowledge, { decisions: "off" });
-  const inProject = (error: Error) =>
-    error.message.includes("decisions are off") && error.message.includes(SETTINGS("turning"));
+  const inProject = (error: Error) => error.message.includes("decisions are off") && names(error, SETTINGS("turning"));
   await assert.rejects(supervisor.call("seatwork_knowledge", rule("Every change gets one review.")), inProject);
   await assert.rejects(
     hq.call("seatwork_knowledge", {
