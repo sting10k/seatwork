@@ -64,7 +64,6 @@ import { folderDecisions, folderFollowups, personClose, seatShown } from "./owne
 import type { Changed } from "../screens";
 import { Knowledge } from "../knowledge/index";
 import { Acceptance } from "../acceptance/index";
-import { EARLIER_STORE } from "../acceptance/carry";
 import { RoomHook } from "../hook/index";
 import { render, SKILLS_ENV, type Cli } from "../hook/hooks";
 import { WorkStores } from "../work/stores";
@@ -209,9 +208,9 @@ function startKnowledge(
   });
 }
 
-/** The acceptance district over the room's seats, its store carried from its earlier name where it has none: the mode in force for a seat is its project's own where it gives one, else the room's. */
+/** The acceptance district over the room's seats: the mode in force for a seat is its project's own where it gives one, else the room's. */
 function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (message: string) => void): Acceptance {
-  const acceptance = new Acceptance({
+  return new Acceptance({
     dir: ACCEPTANCE_DIR,
     modeOf: (id) => {
       const root = id ? engine.projectOf(id) : null;
@@ -220,10 +219,6 @@ function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (messag
     seat: (id) => engine.seat(id) ?? null,
     log,
   });
-  // an error of the room's start, as a seat's home not laid is: an install reads it in the daemon's log
-  const failed = acceptance.carry(EARLIER_STORE);
-  if (failed) console.error(`seatwork: acceptance: ${failed}`);
-  return acceptance;
 }
 
 /** The room's hook, laid where the policy's hook is on. */
