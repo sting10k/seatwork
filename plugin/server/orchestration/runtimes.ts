@@ -26,7 +26,7 @@ import {
   ROLE_SKILLS_DIR,
   ROOM_DIR,
   RUNTIMES_DIR,
-  SAFETY_DIR,
+  HOOK_DIR,
   USER_AGENTS_SKILLS,
   USER_HOME,
 } from "../paths";
@@ -644,7 +644,7 @@ export function acpRefusal(agent: string, policy: Pick<RuntimePolicy, "acp">): s
   return null;
 }
 
-/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, written empty while safety is off, with what an earlier release laid in its place cleared, its folders too once empty; nothing of its sign-in is touched. */
+/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, written empty while the hook is off, with what an earlier release laid in its place cleared, its folders too once empty; nothing of its sign-in is touched. */
 function layAcpHome(agent: string, policy: RuntimePolicy): string {
   const home = acpHome(agent);
   const { hook, logs } = profileOf(agent);
@@ -654,7 +654,7 @@ function layAcpHome(agent: string, policy: RuntimePolicy): string {
   for (const file of hook.laidBefore ?? []) clearLaid(home, file);
   const folder = path.dirname(join(home, hook.file));
   ensureDir(folder);
-  if (policy.safety.mode === "off") {
+  if (policy.hook.mode === "off") {
     if (existsSync(join(home, hook.file))) lay(home, hook.file, "{}\n");
     return home;
   }
@@ -689,14 +689,14 @@ function clearLaid(home: string, file: string): void {
     rmdirSync(folder);
 }
 
-/** The room's plugins a Claude seat loads from its role's folder, by the name Claude Code's enabledPlugins gives a plugin loaded with --plugin-dir: the room's, and its hook's while safety is on, kept on in the seat's flag settings over a project's that turn them off. */
+/** The room's plugins a Claude seat loads from its role's folder, by the name Claude Code's enabledPlugins gives a plugin loaded with --plugin-dir: the room's, and its hook's while the hook is on, kept on in the seat's flag settings over a project's that turn them off. */
 export function claudeRoomPlugins(hooked: boolean): Record<string, boolean> {
   return Object.fromEntries(
     [CLAUDE_ROOM_PLUGIN, ...(hooked ? [CLAUDE_HOOK_PLUGIN] : [])].map((name) => [`${name}@inline`, true]),
   );
 }
 
-/** The folder of plugins a Claude seat of this role loads with --plugin-dir: the room's, holding the role's skills, and the room's hook while safety is on. */
+/** The folder of plugins a Claude seat of this role loads with --plugin-dir: the room's, holding the role's skills, and the room's hook while it is on. */
 export function claudeRoleDir(role: string): string {
   return join(ROLE_SKILLS_DIR, "claude", role);
 }
@@ -711,15 +711,25 @@ export function claudeSkillsList(role: string): string {
   return join(claudeRoleDir(role), CLAUDE_ROOM_PLUGIN, SKILLS_LIST);
 }
 
-/** Lays a Claude role's folder of plugins: the room's plugin manifest, and the room's hook plugin linked in while safety is on. */
+/** Lays a Claude role's folder of plugins: the room's plugin manifest, and the room's hook plugin linked in while the hook is on. A link to the hook's folder under its earlier name is laid again to this one once it is there; that folder is left as it is, for the seats opened on it. */
 function layClaudePlugins(role: string, hooked: boolean): void {
   const dir = claudeRoleDir(role);
   const manifest = { name: CLAUDE_ROOM_PLUGIN, description: "The room's skills for this role." };
   lay(dir, join(CLAUDE_ROOM_PLUGIN, ".claude-plugin", "plugin.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const hook = join(dir, CLAUDE_HOOK_PLUGIN);
-  if (hooked) share(dir, SAFETY_DIR, "claude", CLAUDE_HOOK_PLUGIN);
-  else if (lstatSync(hook, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(hook);
+  const linked = lstatSync(hook, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  if (!hooked) {
+    if (linked) unlinkSync(hook);
+    return;
+  }
+  const folder = join(HOOK_DIR, "claude");
+  if (linked && existsSync(folder) && linkedTo(hook) !== path.resolve(folder)) unlinkSync(hook);
+  share(dir, HOOK_DIR, "claude", CLAUDE_HOOK_PLUGIN);
 }
+
+/** The folder a link points at, as an absolute path. */
+const linkedTo = (link: string): string =>
+  path.resolve(path.dirname(link), readlinkSync(link).replace(/^\\\\\?\\/, ""));
 
 /** Why a seat of `role` may not start on `harness`: the role starts with no tool and shared/toolless.json gives the harness no way to hold it there, or holds it there by refusing every call, its answer's too; null when it may. */
 export function toollessRefusal(role: string, harness: Harness): string | null {
@@ -748,7 +758,7 @@ export default function (pi: any) {
 
 /** Lays out a seat's home for its harness. */
 function build(seat: { harness: Exclude<Harness, "claude">; role: string }, dir: string, policy: RuntimePolicy): void {
-  const hooked = policy.safety.mode !== "off";
+  const hooked = policy.hook.mode !== "off";
   switch (seat.harness) {
     case "codex":
       return buildCodex(dir, seat.role, policy.codex, hooked, codexRules(seat.role, policy.claude?.disallowedTools));
@@ -775,7 +785,7 @@ function fingerprint(
       JSON.stringify([
         RUNTIME_VERSION,
         policy[harness],
-        policy.safety.mode ?? "on",
+        policy.hook.mode ?? "on",
         text,
         skills,
         toolless(role),
@@ -789,7 +799,7 @@ function fingerprint(
 export function ensureRuntime(seat: Pick<Seat, "harness" | "role" | "agent">, policy: RuntimePolicy): string | null {
   if (seat.agent) return layAcpHome(seat.agent, policy);
   if (seat.harness === "claude") {
-    layClaudePlugins(seat.role, policy.safety.mode !== "off");
+    layClaudePlugins(seat.role, policy.hook.mode !== "off");
     installRoleSkills("", seat);
     return null;
   }

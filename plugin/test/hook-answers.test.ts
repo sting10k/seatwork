@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { RouteServer } from "../server/http-routes";
 import { gitShell } from "../server/programs";
-import { Safety } from "../server/acceptance/index";
+import { RoomHook } from "../server/hook/index";
 import {
   answerHook,
   claudePlugin,
@@ -154,11 +154,11 @@ test("each CLI's hook carries the payload and the seat to the room, and prints e
 });
 
 test("on Windows with Git the room lays Claude's hook as Git's sh.exe on the room's scripts laid in the plugin folder, which Claude starts with no shell: no line goes to Git Bash", () => {
-  const dir = "C:\\Users\\ann\\.config\\seatwork\\safety\\claude";
+  const dir = "C:\\Users\\ann\\.config\\seatwork\\hook\\claude";
   const git = "D:\\Program Files\\Git\\bin\\sh.exe";
   const files = claudePlugin("win32", { dir, sh: git });
   const { PreToolUse, SessionStart } = JSON.parse(files["hooks/hooks.json"]).hooks;
-  const forward = "C:/Users/ann/.config/seatwork/safety/claude";
+  const forward = "C:/Users/ann/.config/seatwork/hook/claude";
   assert.deepEqual(
     [PreToolUse[0].hooks[0].command, PreToolUse[0].hooks[0].args],
     [git, [`${forward}/hooks/room-guard.sh`, "claude"]],
@@ -177,7 +177,7 @@ test("on Windows with Git the room lays Claude's hook as Git's sh.exe on the roo
 
 test("the room's start lays Claude's hook for this machine, and the hook it laid hands the room the call", async () => {
   const dir = join(DIR, "installed");
-  new Safety({ dir, modeOf: () => "on", seat: () => null, log: () => {} }).install();
+  new RoomHook({ dir, policy: () => ({ mode: "on" }), seat: () => null, log: () => {} }).install();
   const hook = JSON.parse(readFileSync(join(dir, "claude", "hooks", "hooks.json"), "utf8")).hooks.PreToolUse[0]
     .hooks[0];
   if (WINDOWS) assert.deepEqual([hook.command, hook.args.length], [sh(), 2], "Git's sh.exe on the laid script");

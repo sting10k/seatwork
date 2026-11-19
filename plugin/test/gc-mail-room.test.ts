@@ -6,8 +6,8 @@ import { pluginRoom } from "./support/plugin";
 import type { TestSeat } from "./support/seats";
 import { MailStore } from "../server/coordination/store";
 import { Rounds } from "../server/orchestration/rounds";
-import { SafetyStore } from "../server/acceptance/store";
-import { PROJECT_FILES, SAFETY_DIR } from "../server/paths";
+import { AcceptanceStore } from "../server/acceptance/store";
+import { PROJECT_FILES, ACCEPTANCE_DIR } from "../server/paths";
 
 /** The room's own clean-up keeps finished mail on the mail's days, while what it holds of seats and tasks keeps the logs' days. */
 
@@ -35,9 +35,9 @@ function seedNow(): void {
   mail.mark("peer-k", [done.id], "delivered", "idle");
   finished = done.id;
   mail.close();
-  const safety = new SafetyStore(SAFETY_DIR, 5000);
-  safety.noteStart("gone-writer", PROJECT, null);
-  safety.close();
+  const acceptance = new AcceptanceStore(ACCEPTANCE_DIR, 5000);
+  acceptance.noteStart("gone-writer", PROJECT, null);
+  acceptance.close();
   new Rounds(ROUNDS).handedIn("gone-task");
 }
 
@@ -83,9 +83,9 @@ test("finished mail ten days old stays while a seat start, a task round and an a
 
   await cleanAfter(10);
   assert.equal(mailKept(), true, "finished mail ten days old was swept");
-  const safety = new SafetyStore(SAFETY_DIR, 5000);
-  const start = safety.startOf("gone-writer");
-  safety.close();
+  const acceptance = new AcceptanceStore(ACCEPTANCE_DIR, 5000);
+  const start = acceptance.startOf("gone-writer");
+  acceptance.close();
   assert.equal(start, null, "a seat start ten days old was kept");
   assert.equal(new Rounds(ROUNDS).open("gone-task"), false, "a task round ten days old was kept");
   assert.equal(await refusal(sup, lead), "UNKNOWN_RECIPIENT", "an archived seat gone ten days is still remembered");

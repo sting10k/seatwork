@@ -37,7 +37,7 @@ import { parseSeat } from "../server/orchestration/seats";
 import { laidGroups, selects } from "./support/harness-hooks";
 import { keyText, parseToml, type TomlTable } from "../server/toml";
 import { addSkill, listSkills, removeSkill } from "../server/orchestration/local-skills";
-import { LOCAL_SKILLS_DIR, SAFETY_DIR } from "../server/paths";
+import { HOOK_DIR, LOCAL_SKILLS_DIR } from "../server/paths";
 
 const seat = { harness: "codex", role: "peer" } as const;
 const userConfig = join(USER_CODEX, "config.toml");
@@ -58,7 +58,7 @@ function policyWith(over: Partial<CodexRuntimePolicy> = {}): RuntimePolicy {
     ...over,
   };
   // the room's hook is laid in by its own test below; these read the stripping alone
-  return { codex, safety: { mode: "off" } } as RuntimePolicy;
+  return { codex, hook: { mode: "off" } } as RuntimePolicy;
 }
 
 /** The config.toml a new Codex seat gets when the user's own config is `user`. */
@@ -215,17 +215,17 @@ test("a skill several roles share is given to each role the room's map names, an
   assert.ok(existsSync(join(claudeSkillsDir("lead"), "seat-law", "references", "room-law.md")));
 });
 
-test("a seat's home holds the room's hook while safety is on: Codex's hooks.json with its trust, Pi's extension, OpenCode's plugin, and a Claude role's plugin folder the hook's plugin", () => {
+test("a seat's home holds the room's hook while it is on: Codex's hooks.json with its trust, Pi's extension, OpenCode's plugin, and a Claude role's plugin folder the hook's plugin", () => {
   for (const [path, text] of Object.entries(claudePlugin())) {
-    mkdirSync(dirname(join(SAFETY_DIR, "claude", path)), { recursive: true });
-    writeFileSync(join(SAFETY_DIR, "claude", path), text);
+    mkdirSync(dirname(join(HOOK_DIR, "claude", path)), { recursive: true });
+    writeFileSync(join(HOOK_DIR, "claude", path), text);
   }
   const homes = (mode: "on" | "off") => {
     const policy = {
       ...policyWith(),
       pi: { shareFiles: [], shareDirs: [], settings: { extensions: [], packages: [] } },
       opencode: { shareEntries: [], config: {} },
-      safety: { mode },
+      hook: { mode },
     } as RuntimePolicy;
     for (const harness of ["codex", "pi", "opencode"] as const) {
       rmSync(runtimeDir({ harness, role: "lead" }), { recursive: true, force: true });
@@ -461,7 +461,7 @@ test("a Codex seat's home holds its folder at the policy's trust, under the one 
   assert.equal(codexTrustKey("/home/u/Proj", "linux"), "/home/u/Proj");
 });
 
-test("the room's hook is laid once in the home an ACP agent's seats share, in the file its profile names in the home's own config, a line per event its server runs through a shell; with safety off a file laid before is emptied", () => {
+test("the room's hook is laid once in the home an ACP agent's seats share, in the file its profile names in the home's own config, a line per event its server runs through a shell; with the hook off a file laid before is emptied", () => {
   installRoom([]);
   const policy = loadPolicy();
   const lead = parseSeat("agy-lead")!;
@@ -486,9 +486,9 @@ test("the room's hook is laid once in the home an ACP agent's seats share, in th
       silent.map((one) => `/bin/sh -c '${acpGateScript().replace(/'/g, "'\\''")}' room-guard agy '${one}'`),
     );
 
-  ensureRuntime(lead, { ...policy, safety: { ...policy.safety, mode: "off" } });
+  ensureRuntime(lead, { ...policy, hook: { mode: "off" } });
   assert.equal(readFileSync(file, "utf8"), "{}\n");
   rmSync(file);
-  ensureRuntime(lead, { ...policy, safety: { ...policy.safety, mode: "off" } });
-  assert.ok(!existsSync(file), "a hooks file was written for a room with safety off");
+  ensureRuntime(lead, { ...policy, hook: { mode: "off" } });
+  assert.ok(!existsSync(file), "a hooks file was written for a room with the hook off");
 });

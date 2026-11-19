@@ -33,7 +33,7 @@ function leadAndPeer() {
   const room = mailRoom(engine, {
     host: { live: async () => openList(Object.keys(handles))() },
     taskKeys: { of: (seat: string) => seat, before: () => [] },
-    safety: {
+    acceptance: {
       accepted: async () => {},
       judged: () => {},
     },

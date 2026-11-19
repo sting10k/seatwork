@@ -13,6 +13,8 @@ import { parserRepo, projectFolder, turnOf, type TestSeat } from "./support/seat
 import { until } from "./support/until";
 import { startsNoted } from "./support/start";
 import { FORK_SEAMS } from "./support/server";
+import { databaseIn } from "../server/acceptance/store";
+import { ACCEPTANCE_DIR } from "../server/paths";
 
 /** The run cards a room keeps of each Lead run, read from its operations store, over every path a Lead run takes. */
 
@@ -419,16 +421,16 @@ test("a card closed done keeps the writers its ACCEPTs took, the base their work
     "swept-hand-in",
   );
   await lead.mail({ to: peer.agent.id, signal: "ACCEPT", subject: "one more constant", body: "Read and run." });
-  const safety = new DatabaseSync(join(ROOM_HOME, "safety", "safety.db"));
-  const accepted = safety.prepare("SELECT base FROM accepts WHERE accepter = ?").get(lead.agent.id)!.base;
+  const acceptance = new DatabaseSync(databaseIn(ACCEPTANCE_DIR));
+  const accepted = acceptance.prepare("SELECT base FROM accepts WHERE accepter = ?").get(lead.agent.id)!.base;
   await done(lead, "the parser reads one more constant");
   const kept = () => cardsOf(lead.agent.id).map((card) => [card.closed_by, card.writers, card.base, card.worktree]);
   assert.deepEqual(kept(), [["done", 1, accepted, 0]], "the card did not keep its ACCEPT's writer and base");
-  const open = safety.prepare("SELECT count(*) AS n FROM accepts WHERE accepter = ? AND done_at IS NULL");
+  const open = acceptance.prepare("SELECT count(*) AS n FROM accepts WHERE accepter = ? AND done_at IS NULL");
   assert.equal(open.get(lead.agent.id)!.n, 0, "the DONE left its ACCEPT open");
 
   // what the room's sweep does once the covered ACCEPTs are past their keep
-  safety.prepare("DELETE FROM accepts WHERE accepter = ?").run(lead.agent.id);
-  safety.close();
+  acceptance.prepare("DELETE FROM accepts WHERE accepter = ?").run(lead.agent.id);
+  acceptance.close();
   assert.deepEqual(kept(), [["done", 1, accepted, 0]]);
 });

@@ -7,7 +7,6 @@ import type { Message } from "../coordination/store";
 import type { Host } from "../host";
 import type { Knowledge } from "../knowledge/index";
 import type { Operations } from "../operations/index";
-import type { Safety } from "../acceptance/index";
 import {
   loadRegistry,
   projectHomeOf,
@@ -37,7 +36,6 @@ interface TimelineRoom {
   engine: MailEngine;
   knowledge: Knowledge;
   operations: Operations;
-  safety: Safety;
   policy: RuntimePolicy;
   log(message: string): void;
   taskOf(seat: string): string;

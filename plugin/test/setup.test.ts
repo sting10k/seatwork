@@ -478,7 +478,7 @@ test("setting the room up again puts back a key the room cannot run without, and
   const file = join(ROOM_HOME, "policy.json");
   const changed = JSON.parse(readFileSync(file, "utf8"));
   delete changed.mail.dedupeSeconds;
-  changed.safety.mode = "off";
+  changed.hook.mode = "off";
   delete changed.knowledge.mode;
   writeFileSync(file, JSON.stringify(changed));
   assert.throws(loadPolicy, /mail\.dedupeSeconds/);
@@ -488,7 +488,7 @@ test("setting the room up again puts back a key the room cannot run without, and
   const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "paseo", "policy.json"), "utf8"));
   const policy = loadPolicy();
   assert.equal(policy.mail.dedupeSeconds, shipped.mail.dedupeSeconds);
-  assert.equal(policy.safety.mode, "off");
+  assert.equal(policy.hook.mode, "off");
   assert.equal("mode" in JSON.parse(readFileSync(file, "utf8")).knowledge, false);
   assert.ok(policyWarnings(warnings).some((warning) => warning.includes("mail.dedupeSeconds")));
 });

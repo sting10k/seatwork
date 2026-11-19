@@ -1,24 +1,22 @@
 import { runGit } from "../git";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { buildCopy, releaseCopies } from "./copy";
 import { ACCEPTS_READ, KEEP_DAYS, OPEN_MOST, UNJUDGED_MOST } from "./bounds";
 import { stamp } from "../gc";
 import { CONTROLS_DIR } from "../paths";
-import { gitShell } from "../programs";
-import { answerHook, claudePlugin, GATE_ENV, type Cli } from "../hook/hooks";
-import { databaseIn, SafetyStore } from "./store";
-import { handsIn, unaware, type SeatKind } from "../../shared/workflow";
+import { AcceptanceStore, databaseIn } from "./store";
+import { handsIn, type SeatKind } from "../../shared/workflow";
 
-/** The Safety district: the room's hook, hand-in and ACCEPT records, and copies. */
+/** The acceptance district: the room's record of work handed in, from a seat's turns and git, never its hook: hand-ins, ACCEPTs, what a DONE closes, and copies of a head handed in. */
 
-/** The policy's safety section: `off` lays no hook on a seat and keeps no hand-in or ACCEPT record. */
-export interface SafetyPolicy {
+/** The policy's acceptance section: `off` keeps no record of work handed in. */
+export interface AcceptancePolicy {
   mode?: "on" | "off";
 }
 
-/** What the district needs of the room: a folder for its store and hooks, the mode in force for a seat (`modeOf`: its project's own where it gives one, else the room's; the room's for null), and the role and spec of a seat (`seat`). */
-interface SafetyDeps {
+/** What the district needs of the room: a folder for its store, the mode in force for a seat (`modeOf`: its project's own where it gives one, else the room's; the room's for null), and the role and spec of a seat (`seat`). */
+interface AcceptanceDeps {
   dir: string;
   modeOf(agentId: string | null): "on" | "off";
   seat(agentId: string): SeatKind | null;
@@ -29,61 +27,32 @@ const BUSY_MS = 2000;
 const GIT_TRIES_MS = [3000, 10_000];
 const SUCCEEDED_KEPT = 256;
 
-/** The work a DONE closed: see `Safety.closedWork`. */
+/** The work a DONE closed: see `Acceptance.closedWork`. */
 export interface Closed {
   head: string | null;
   base: string;
   writers: { seat: string; cwd: string | null }[];
 }
 
-/** The Safety district: the room's hook, the hand-in and ACCEPT records, and what a DONE closes. */
-export class Safety {
-  private storeHandle: SafetyStore | null = null;
+/** The acceptance district: the hand-in and ACCEPT records, and what a DONE closes. */
+export class Acceptance {
+  private storeHandle: AcceptanceStore | null = null;
   private closed = false;
   private readonly succeeded = new Set<string>();
   private readonly opening = new Map<string, Promise<void>>();
 
-  constructor(private readonly deps: SafetyDeps) {}
+  constructor(private readonly deps: AcceptanceDeps) {}
 
-  /** Whether the district keeps a seat's record and carries the room's lines on its hook's answers: the mode in force for it. */
+  /** Whether the district keeps a seat's record: the mode in force for it. */
   onFor(agentId: string | null): boolean {
     return this.deps.modeOf(agentId) !== "off";
   }
 
   /** The district's store, opened on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
-  store(): SafetyStore {
-    if (this.closed) throw new Error("safety: the district is closed: the room stopped");
-    if (!this.storeHandle) this.storeHandle = new SafetyStore(this.deps.dir, BUSY_MS);
+  store(): AcceptanceStore {
+    if (this.closed) throw new Error("acceptance: the district is closed: the room stopped");
+    if (!this.storeHandle) this.storeHandle = new AcceptanceStore(this.deps.dir, BUSY_MS);
     return this.storeHandle;
-  }
-
-  /** Lays down Claude's plugin folder, on Windows its hook run by Git's sh.exe on the scripts laid in it; idempotent. */
-  install(): void {
-    const dir = join(this.deps.dir, "claude");
-    const sh = process.platform === "win32" ? gitShell() : null;
-    for (const [path, text] of Object.entries(claudePlugin(process.platform, { dir, sh })))
-      writeIfChanged(join(dir, path), text, 0o600);
-  }
-
-  /** The env a seat's session opens with, the hook laid or not: its hooks find the room by it. */
-  env(agentId: string, url: string): Record<string, string> {
-    return { [GATE_ENV.url]: url, [GATE_ENV.seat]: agentId };
-  }
-
-  /** One hook's question, answered in its CLI's shape, its refusals whatever the mode; `note` is asked for what rides on the answer only where the answer carries it and the mode in force for the seat is on, and `noted` says it did; a call refused because reading its places failed is logged. */
-  answer(
-    cli: Cli,
-    body: Record<string, unknown>,
-    agentId: string | null,
-    note?: () => string | undefined,
-  ): { type: string; text: string; noted: boolean } {
-    const role = agentId ? this.deps.seat(agentId)?.role : undefined;
-    const answered = answerHook(cli, body, unaware(role), this.onFor(agentId) ? note : undefined);
-    if (answered.fault)
-      this.deps.log(
-        `safety: a ${cli} call of ${agentId ?? "a seat"} was refused, its places not read: ${answered.fault}`,
-      );
-    return answered;
   }
 
   /** A turn of a seat opens: the seat is noted as seen, and for a seat that hands work in, the HEAD its tree stands at, which its turn's end is read against, unless its last turn did not complete and its work's first HEAD stands. */
@@ -98,13 +67,13 @@ export class Safety {
         .then((head) => {
           if (head.out) this.store().noteTurnHead(agentId, head.out);
         })
-        .catch((error) => this.deps.log(`safety: the turn head of ${agentId} was not read: ${errorText(error)}`))
+        .catch((error) => this.deps.log(`acceptance: the turn head of ${agentId} was not read: ${errorText(error)}`))
         .finally(() => {
           if (this.opening.get(agentId) === read) this.opening.delete(agentId);
         });
       this.opening.set(agentId, read);
     } catch (error) {
-      this.deps.log(`safety: seat ${agentId} was not noted as seen: ${errorText(error)}`);
+      this.deps.log(`acceptance: seat ${agentId} was not noted as seen: ${errorText(error)}`);
     }
   }
 
@@ -129,7 +98,7 @@ export class Safety {
     const head = await gitOut(cwd, ["rev-parse", "HEAD"], 1 << 20);
     if (!head.answered)
       this.deps.log(
-        `safety: git gave no start commit for ${agentId} in ${cwd} in two tries; an ACCEPT of it keeps no record`,
+        `acceptance: git gave no start commit for ${agentId} in ${cwd} in two tries; an ACCEPT of it keeps no record`,
       );
     if (!head.out) return;
     this.store().noteStart(agentId, cwd, head.out);
@@ -150,7 +119,7 @@ export class Safety {
   /** A copy of the commit a turn of a writer's own last moved HEAD to, for an acceptance run apart; a writer none of whose turns did has none to copy. */
   async copy(writer: string): Promise<string> {
     if (!this.onFor(writer))
-      return `No copy of ${writer}'s work: safety is off where it works, so the room keeps no record of the commits its turns made. Check its work in its tree.`;
+      return `No copy of ${writer}'s work: acceptance is off where it works, so the room keeps no record of the commits its turns made. Check its work in its tree.`;
     const start = this.store().startOf(writer);
     const head = this.store().headsOf(writer)?.moved;
     if (!start || !head || head === start.start_head)
@@ -220,7 +189,7 @@ export class Safety {
     if (!store) return 0;
     const { gone, dropped } = store.expireGates(new Date(now.getTime() - KEEP_DAYS * 86_400_000), OPEN_MOST);
     if (dropped)
-      this.deps.log(`safety: ${dropped} open ACCEPT(s) past the ${OPEN_MOST} kept were dropped, oldest first`);
+      this.deps.log(`acceptance: ${dropped} open ACCEPT(s) past the ${OPEN_MOST} kept were dropped, oldest first`);
     return gone + dropped;
   }
 
@@ -230,10 +199,10 @@ export class Safety {
     if (this.succeeded.delete(agentId)) return;
     try {
       const gone = releaseCopies(CONTROLS_DIR, agentId.slice(0, 8));
-      if (gone.length) this.deps.log(`safety: ${gone.length} acceptance copies of ${agentId} went with it`);
+      if (gone.length) this.deps.log(`acceptance: ${gone.length} copies of ${agentId} went with it`);
     } catch (error) {
       this.deps.log(
-        `safety: the copies of ${agentId} were left for GC: ${error instanceof Error ? error.message : String(error)}`,
+        `acceptance: the copies of ${agentId} were left for GC: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
@@ -250,7 +219,7 @@ export class Safety {
   }
 
   /** The store when the room has one; a look or a sweep never makes an empty one. */
-  private existing(): SafetyStore | null {
+  private existing(): AcceptanceStore | null {
     if (this.closed) return null;
     return this.storeHandle ?? (existsSync(databaseIn(this.deps.dir)) ? this.store() : null);
   }
@@ -271,10 +240,3 @@ async function gitOut(
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-function writeIfChanged(path: string, text: string, mode: number): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  if (existsSync(path) && readFileSync(path, "utf8") === text) return;
-  writeFileSync(path, text, { mode });
-  chmodSync(path, mode);
-}

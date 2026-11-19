@@ -325,10 +325,6 @@ export async function launch(
   // a seat started past it would lose the project's model table and instruction files unseen
   if (project?.broken)
     throw new Error(`seatwork: ${seat.provider} refused: ${project.broken}; fix it and create the seat again`);
-  if (project?.home && policy.safety.mode === "off" && switchesOf(project.settings).safety?.mode === "on")
-    throw new Error(
-      `seatwork: ${seat.provider} refused: \`safety\` in ${homeFile(project.home, "settings")} is on and the room's safety is off: the room lays its hook for the whole machine or not at all. Turn safety.mode on in the room's policy.json and press Apply on the Seatwork screen, or take the project's key out; then create the seat again`,
-    );
   const { models, own } = tableOf(project);
   const spec = request.spec;
   if (spec && !knownSpecs().includes(spec))

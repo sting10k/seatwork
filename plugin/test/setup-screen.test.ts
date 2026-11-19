@@ -26,8 +26,8 @@ import { until } from "./support/until";
 import { agentCreate, FORK_SEAMS, fakeServer } from "./support/server";
 import contribute from "../index.server";
 import settings from "../shared/settings.json";
-import { PASEO_HOME } from "../server/paths";
-import { SafetyStore } from "../server/acceptance/store";
+import { ACCEPTANCE_DIR, PASEO_HOME } from "../server/paths";
+import { AcceptanceStore } from "../server/acceptance/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
@@ -1061,7 +1061,7 @@ test("a seat's start commit is noted before the app hears the seat is set up, an
   const agent = { id: "start-1", provider: "claude-peer", cwd: repo, title: "[Peer] start", parentAgentId: null };
   await call("agent.create.after", { agent }, context);
 
-  const store = new SafetyStore(join(ROOM_HOME, "safety"), 1000);
+  const store = new AcceptanceStore(ACCEPTANCE_DIR, 1000);
   try {
     assert.equal(store.startOf("start-1")?.start_head, git(repo, "rev-parse", "HEAD"));
     store.noteStart("start-2", repo, null);

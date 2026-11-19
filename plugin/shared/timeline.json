@@ -7,7 +7,7 @@
   "heldMinutes": 15,
   "$comment_asks": "overdueAskMinutes: how long a Lead's ask for a decision (shared/signals.json) waits unanswered before it is a line that wakes the watching seat, unless the ask went to it.",
   "overdueAskMinutes": 60,
-  "$comment_bounds": "linesMost: lines kept from one episode. lineChars, quoteChars, courseChars: the longest line or objection, quoted reason and course kept. answerMinutes: how long the room waits for the narrator's answer before it counts the narrator as failed. readMost: lines one read returns. digestMost: a safety stop on the lines one digest shows, where a mailed one shows no more than its reader is handed whole; the first written go, and the rest are counted and come first in the next. flagChars: the longest reason of a flag.",
+  "$comment_bounds": "linesMost: lines kept from one episode. lineChars, quoteChars, courseChars: the longest line or objection, quoted reason and course kept. answerMinutes: how long the room waits for the narrator's answer before it counts the narrator as failed. readMost: lines one read returns. digestMost: a hard stop on the lines one digest shows, where a mailed one shows no more than its reader is handed whole; the first written go, and the rest are counted and come first in the next. flagChars: the longest reason of a flag.",
   "linesMost": 6,
   "lineChars": 400,
   "quoteChars": 300,

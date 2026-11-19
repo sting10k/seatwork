@@ -7,7 +7,7 @@ import { errorText } from "./context";
 
 const COLD_MS = settings.cacheColdMinutes * 60_000;
 
-/** What reloading the open seats needs: the app, the seats' records, the prompt in force for a seat (undefined where it cannot be worked out now): its mark, the mark of the decisions block it carries for a role told decisions, and its text; the block of decisions in force for a seat and its mark (undefined for a role told none, while decisions are off, or where they cannot be read now); and the room's log. */
+/** What reloading the open seats needs: the app, the seats' records, the prompt in force for a seat (undefined where it cannot be worked out now): its mark, the mark of the decisions block it carries for a role told decisions, and its text; the block of decisions in force for a seat and its mark (null where decisions are off at its project; undefined for a role told none, or where they cannot be read now); and the room's log. */
 export interface ReloadDeps {
   host: Pick<Host, "live" | "reload">;
   engine: Pick<MailEngine, "seat" | "rememberSeat" | "allSeats">;
@@ -16,7 +16,7 @@ export interface ReloadDeps {
   log(line: string): void;
 }
 
-/** A seat behind on the decisions it reads: `note` while it is owed the block in force, `opened` once a turn of it began after the last change, `reload` while the prompt last laid for it carries another block, `rest` when its rest began (ms since the epoch; null in a turn, 0 until the app says), `compacted` once a turn of it was compacted while `reload`, `change` the change that last marked it. */
+/** A seat behind on the decisions it reads: `note` while it is owed the block in force, `opened` once a turn of it began after the last change, `reload` while the prompt last laid for it carries another block or is not the one in force, `rest` when its rest began (ms since the epoch; null in a turn, 0 until the app says), `compacted` once a turn of it was compacted while `reload`, `change` the change that last marked it. */
 interface Behind {
   note: boolean;
   opened: boolean;
@@ -70,14 +70,16 @@ export class PromptReloads {
     void this.cold();
   }
 
-  /** Marks a seat behind where what it reads, or the prompt last laid for it, holds other decisions than those in force, and forgets one that holds them; `fresh`: a change, so a turn under way began before it. */
+  /** Marks a seat behind where what it reads, or the prompt last laid for it, holds other decisions than those in force, or that prompt is not the one in force, as where its project's decisions were turned on or off, and forgets one that holds them; `fresh`: a change, so a turn under way began before it. */
   private mark(record: SeatRecord, change: number, fresh: boolean): void {
     const id = record.agentId;
     const now = this.deps.decisions(record);
     if (!now) return;
     const was = this.behind.get(id);
     const note = readBy(record) !== now.mark;
-    const reload = record.decisions?.laid !== now.mark && !this.waiting.has(id);
+    const laidNow = record.prompt === undefined ? undefined : this.deps.prompt(record)?.mark;
+    const moved = laidNow !== undefined && laidNow !== record.prompt;
+    const reload = (record.decisions?.laid !== now.mark || moved) && !this.waiting.has(id);
     if (!note && !reload) {
       this.behind.delete(id);
       return;

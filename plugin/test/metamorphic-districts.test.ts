@@ -158,8 +158,8 @@ const ONE_TROUBLE: [string, string][] = [
     "mail: delivery to 9b2504e0-4f89-11d3-9a0c-0305e82c3302 failed: refused",
   ],
   [
-    "safety: call failed with 8f14e45fceea167a5a36dedd4bea2543 not read",
-    "safety: call failed with c4ca4238a0b923820dcc509a6f75849b not read",
+    "hook: call failed with 8f14e45fceea167a5a36dedd4bea2543 not read",
+    "hook: call failed with c4ca4238a0b923820dcc509a6f75849b not read",
   ],
   [
     "knowledge: the turn peer-a:t1 was not kept: database is locked",
@@ -170,7 +170,7 @@ const ONE_TROUBLE: [string, string][] = [
     "room: the file ~/.config/room/a.json could not be read",
     "room: the file ~/.config/room/b/c.json could not be read",
   ],
-  ["safety: the store at /tmp/x1/db failed", "safety: the store at /var/folders/zz/T/y2/db failed"],
+  ["acceptance: the store at /tmp/x1/db failed", "acceptance: the store at /var/folders/zz/T/y2/db failed"],
   ["gc: the sweep failed at 2026-10-14T09:00:00.123Z: EACCES", "gc: the sweep failed at 2026-10-15T23:59:59Z: EACCES"],
   ["work: issue 'sw-abc' was not marked", "work: issue 'sw-xyz' was not marked"],
   ["knowledge:   the turn  x1  was not kept:   locked", "knowledge: the turn x2 was not kept: locked"],

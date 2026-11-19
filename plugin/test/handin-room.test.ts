@@ -8,6 +8,8 @@ import { pluginRoom } from "./support/plugin";
 import { ROOM_HOME } from "./support/room";
 import { parserRepo, turnOf, type TestSeat } from "./support/seats";
 import { startsNoted, turnHeadNoted } from "./support/start";
+import { databaseIn } from "../server/acceptance/store";
+import { ACCEPTANCE_DIR } from "../server/paths";
 
 const { call, context, seat, endTurn } = pluginRoom(["claude-lead", "claude-peer"]);
 
@@ -57,7 +59,7 @@ async function turn(
 
 /** The mails the room keeps as hand-ins of `writer`. */
 function handIns(writer: string): unknown[] {
-  const store = new DatabaseSync(join(ROOM_HOME, "safety", "safety.db"), { readOnly: true });
+  const store = new DatabaseSync(databaseIn(ACCEPTANCE_DIR), { readOnly: true });
   try {
     return store
       .prepare("SELECT report FROM handins WHERE writer = ? ORDER BY at, report")
@@ -150,12 +152,12 @@ test("the acceptance copy holds the commit a turn of the writer's own last moved
   const { tree, lead, peer } = await opened("handin-copy");
   const file = join(tree, "src", "parse.js");
   await turn(peer, "p1", () => appendFileSync(file, "const n9 = 9;\n"), [edit(file)], "Done, uncommitted.");
-  const none = await lead.call("seatwork_safety", { seat: peer.agent.id });
+  const none = await lead.call("seatwork_acceptance", { seat: peer.agent.id });
   assert.match(none, /no commit past its start/, none);
   await turn(peer, "p2", () => git(tree, "commit", "-qam", "one more constant"), [shell("git commit")], "Committed.");
   const sha = git(tree, "rev-parse", "HEAD").trim();
   appendFileSync(file, "const n10 = 10;\n");
-  const said = await lead.call("seatwork_safety", { seat: peer.agent.id });
+  const said = await lead.call("seatwork_acceptance", { seat: peer.agent.id });
   const copy = /at (.+?): the commit/.exec(said)?.[1];
   assert.ok(copy, said);
   assert.match(said, new RegExp(`the commit ${sha.slice(0, 8)} `));
@@ -173,9 +175,9 @@ test("of two Peers taking turns in one tree, each one's copy holds the commit it
   await turn(a, "a1", commit(dir), [shell("git commit -qam 'one more constant'")], "Done.");
   const own = git(dir, "rev-parse", "HEAD").trim();
   await turn(b, "b1", () => {}, [shell("npm test")], "The tests pass; nothing to change yet.");
-  const none = await lead.call("seatwork_safety", { seat: b.agent.id });
+  const none = await lead.call("seatwork_acceptance", { seat: b.agent.id });
   assert.match(none, /no commit past its start/, none);
-  const ofA = await lead.call("seatwork_safety", { seat: a.agent.id });
+  const ofA = await lead.call("seatwork_acceptance", { seat: a.agent.id });
   assert.match(ofA, new RegExp(`the commit ${own.slice(0, 8)} `), ofA);
   await turn(
     b,
@@ -189,13 +191,13 @@ test("of two Peers taking turns in one tree, each one's copy holds the commit it
     "Committed.",
   );
   const mine = git(dir, "rev-parse", "HEAD").trim();
-  const ofB = await lead.call("seatwork_safety", { seat: b.agent.id });
+  const ofB = await lead.call("seatwork_acceptance", { seat: b.agent.id });
   assert.match(ofB, new RegExp(`the commit ${mine.slice(0, 8)} `), ofB);
 });
 
-/** Every row of every table of the safety store, as text. */
-function safetyRecord(): string {
-  const store = new DatabaseSync(join(ROOM_HOME, "safety", "safety.db"), { readOnly: true });
+/** Every row of every table of the acceptance store, as text. */
+function acceptanceRecord(): string {
+  const store = new DatabaseSync(databaseIn(ACCEPTANCE_DIR), { readOnly: true });
   try {
     const tables = store
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -207,11 +209,11 @@ function safetyRecord(): string {
   }
 }
 
-test("a writer's tool calls of every kind leave the safety record as it was: the hook reads none of them", async () => {
+test("a writer's tool calls of every kind leave the acceptance record as it was: the hook reads none of them", async () => {
   const { tree, peer } = await opened("handin-calls");
   await call("agent.turn.before", { agent: peer.agent, turnId: "p1", turn: turnOf("p1") }, context);
   await turnHeadNoted(peer.agent.id);
-  const before = safetyRecord();
+  const before = acceptanceRecord();
   for (const [tool, input] of [
     ["Bash", { command: "rm -rf build" }],
     ["Write", { file_path: join(tree, "a.ts"), content: "x" }],
@@ -223,6 +225,6 @@ test("a writer's tool calls of every kind leave the safety record as it was: the
   ] as const) {
     await peer.hook(tool, input, tree);
   }
-  assert.equal(safetyRecord(), before);
+  assert.equal(acceptanceRecord(), before);
   await endTurn(peer, [{ type: "assistant_message", text: "Done." }], "p1");
 });

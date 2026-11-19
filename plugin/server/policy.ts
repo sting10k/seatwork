@@ -11,7 +11,8 @@ import type { TimelinePolicy } from "./timeline/index";
 import type { BudgetPolicy } from "./operations/budget";
 import type { McpPolicy } from "./orchestration/role-mcp";
 import type { InstructionFiles } from "./orchestration/instructions";
-import type { SafetyPolicy } from "./acceptance/index";
+import type { AcceptancePolicy } from "./acceptance/index";
+import type { HookPolicy } from "./hook/index";
 import type { WorkPolicy } from "./work/store";
 import { ROOM_HOME } from "./paths";
 import { parseJson } from "./persisted";
@@ -120,7 +121,8 @@ export interface RuntimePolicy {
   codex: CodexRuntimePolicy;
   pi: PiRuntimePolicy;
   opencode: OpenCodeRuntimePolicy;
-  safety: SafetyPolicy;
+  hook: HookPolicy;
+  acceptance?: AcceptancePolicy;
   knowledge?: KnowledgePolicy;
   budget?: BudgetPolicy;
   mcp?: McpPolicy;
@@ -164,7 +166,7 @@ export const REQUIRED_KEYS = [
   "pi.runtime",
   "opencode.launch",
   "opencode.runtime",
-  "safety",
+  "hook",
 ];
 
 /** The value at a dotted key of a parsed policy; undefined where a part of the way is not there. */
@@ -201,7 +203,8 @@ export function loadPolicy(): RuntimePolicy {
     codex: parsed.codex.runtime,
     pi: parsed.pi.runtime,
     opencode: parsed.opencode.runtime,
-    safety: parsed.safety,
+    hook: parsed.hook,
+    acceptance: parsed.acceptance,
     knowledge: parsed.knowledge,
     budget: parsed.budget,
     mcp: parsed.mcp,

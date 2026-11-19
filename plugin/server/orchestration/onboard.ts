@@ -163,7 +163,7 @@ function modelsLine(home: string | null): string {
     const own = switchesOf(marker);
     const switches = Object.entries({
       timeline: own.timeline?.mode,
-      safety: own.safety?.mode,
+      acceptance: own.acceptance?.mode,
       knowledge: own.knowledge?.mode,
       decisions: own.knowledge?.decisions,
     }).flatMap(([key, value]) => (value ? [`${key}: ${value}`] : []));
@@ -205,7 +205,7 @@ function claimOf(entries: readonly ProjectEntry[], name: string, path: string): 
 /** The words HQ gives for a project's own switches: each a value of the room's key, or `room` for the room's again. */
 export interface OwnWords {
   timeline?: TimelineMode | "room";
-  safety?: OnOff | "room";
+  acceptance?: OnOff | "room";
   knowledge?: OnOff | "room";
   decisions?: OnOff | "room";
 }
@@ -213,7 +213,7 @@ export interface OwnWords {
 /** Where each word goes in a project's settings: the section and key of the room's policy it replaces. */
 const OWN_WORDS = [
   { word: "timeline", section: "timeline", key: "mode" },
-  { word: "safety", section: "safety", key: "mode" },
+  { word: "acceptance", section: "acceptance", key: "mode" },
   { word: "knowledge", section: "knowledge", key: "mode" },
   { word: "decisions", section: "knowledge", key: "decisions" },
 ] as const;

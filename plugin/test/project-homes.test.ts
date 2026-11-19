@@ -273,12 +273,12 @@ test("a reviewing seat of a project is told the folder of its project's home its
 
 test("a project's own switches written again within the clock's step, at the same size and time, are read as last written", () => {
   const folder = join(PROJECT, "..", "stamped");
-  registerProject(folder, "stamped", { "project.json": JSON.stringify({ safety: { mode: "off" } }) });
+  registerProject(folder, "stamped", { "project.json": JSON.stringify({ acceptance: { mode: "off" } }) });
   const file = join(home("stamped"), "project.json");
   const at = new Date();
   utimesSync(file, at, at);
-  assert.equal(projectSwitches(folder).safety?.mode, "off");
-  writeFileSync(file, `${JSON.stringify({ safety: { mode: "on" } })} `);
+  assert.equal(projectSwitches(folder).acceptance?.mode, "off");
+  writeFileSync(file, `${JSON.stringify({ acceptance: { mode: "on" } })} `);
   utimesSync(file, at, at);
-  assert.equal(projectSwitches(folder).safety?.mode, "on");
+  assert.equal(projectSwitches(folder).acceptance?.mode, "on");
 });

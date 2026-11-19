@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import { readCards } from "./support/cards";
 import { pluginRoom } from "./support/plugin";
-import { KNOWLEDGE_DIR, OPERATIONS_DIR, SAFETY_DIR } from "../server/paths";
+import { KNOWLEDGE_DIR, OPERATIONS_DIR, ACCEPTANCE_DIR } from "../server/paths";
 import { KnowledgeStore } from "../server/knowledge/store";
 import { OperationsStore } from "../server/operations/store";
 import { Rounds } from "../server/orchestration/rounds";
 import { TaskKeys } from "../server/orchestration/task-keys";
-import { SafetyStore } from "../server/acceptance/store";
+import { AcceptanceStore } from "../server/acceptance/store";
 import { WorkStore } from "../server/work/store";
 import { TimelineStore } from "../server/timeline/store";
 
@@ -35,10 +35,10 @@ const goneCard = (lead: string) => ({
 function seedLongAgo(home: string): void {
   mock.timers.enable({ apis: ["Date"], now: LONG_AGO });
   try {
-    const safety = new SafetyStore(SAFETY_DIR, 5000);
-    safety.noteStart("gone-seat", PROJECT, null);
-    safety.handedUp({ task: "gone-seat", report: 1, writer: "gone-seat", owner: "gone-lead" }, 10);
-    safety.close();
+    const acceptance = new AcceptanceStore(ACCEPTANCE_DIR, 5000);
+    acceptance.noteStart("gone-seat", PROJECT, null);
+    acceptance.handedUp({ task: "gone-seat", report: 1, writer: "gone-seat", owner: "gone-lead" }, 10);
+    acceptance.close();
     const knowledge = new KnowledgeStore(KNOWLEDGE_DIR, 5000);
     knowledge.logSearch({ seat: "gone-seat", task: "gone-seat", phrases: ["x"], matched: [], hits: [], shown: 0 });
     knowledge.close();

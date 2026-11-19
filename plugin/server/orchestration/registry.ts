@@ -125,14 +125,17 @@ export type OnOff = (typeof ON_OFF)[number];
 /** The keys of the room's policy a project may give in its project.json, in the policy's shape: each a part of the room's section, with the words each key takes. */
 const OWN: Record<string, Record<string, readonly string[]>> = {
   timeline: { mode: TIMELINE_MODES },
-  safety: { mode: ON_OFF },
+  acceptance: { mode: ON_OFF },
   knowledge: { mode: ON_OFF, decisions: ON_OFF },
 };
+
+/** Keys a project's settings may not give, as they are the machine's: the room's hook, laid for every seat on the machine or for none, by the name its policy gives it now and the one it had before. */
+const ROOM_ONLY = ["hook", "safety"];
 
 /** The room's switches a project's settings give for that project alone, each in the policy's shape; a key absent where they give none. */
 export interface OwnSwitches {
   timeline?: { mode: TimelineMode };
-  safety?: { mode: OnOff };
+  acceptance?: { mode: OnOff };
   knowledge?: { mode?: OnOff; decisions?: OnOff };
 }
 
@@ -153,6 +156,9 @@ export function switchesOf(settings: Record<string, unknown>): OwnSwitches {
 
 /** What to fix where a project's settings give one of the room's switches in a shape the room does not read; null where none. */
 function switchFault(settings: Record<string, unknown>, file: string): string | null {
+  const machine = ROOM_ONLY.find((one) => settings[one] !== undefined);
+  if (machine)
+    return `\`${machine}\` in ${file} is the room's hook, which is laid for every seat on the machine and is the room's policy's alone (\`hook\` in its policy.json): take it out`;
   const key = Object.keys(OWN).find((one) => settings[one] !== undefined && !readable(one, settings[one]));
   if (!key) return null;
   const names = Object.entries(OWN[key]);

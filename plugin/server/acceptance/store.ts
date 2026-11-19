@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { SQL_DIR } from "../paths";
 import { Sqlite } from "../sqlite";
 
-/** The safety store: seats' starts and heads, hand-ins, ACCEPTs. */
+/** The acceptance store: seats' starts and heads, hand-ins, ACCEPTs. */
 
 /** A hand-in that went up and no verdict judged: the writer's task (its rotation chain's key), the mail it went up in, and the seat that wrote it. */
 export interface UnjudgedHandIn {
@@ -31,8 +31,8 @@ function madeDatabaseIn(dir: string): string {
 
 const SEEN_EVERY_MS = 86_400_000;
 
-/** The Safety district's SQLite store; every statement it runs has an index. */
-export class SafetyStore extends Sqlite {
+/** The acceptance district's SQLite store; every statement it runs has an index. */
+export class AcceptanceStore extends Sqlite {
   constructor(
     dir: string,
     busyTimeoutMs: number,
@@ -41,7 +41,7 @@ export class SafetyStore extends Sqlite {
     super(madeDatabaseIn(dir), {
       busyTimeoutMs,
       scripts: join(SQL_DIR, "acceptance"),
-      name: "the safety store",
+      name: "the acceptance store",
       now,
     });
   }

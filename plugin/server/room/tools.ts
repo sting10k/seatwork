@@ -96,8 +96,8 @@ function followupFrom(
 
 const said = (value: unknown) => String(value ?? "").trim();
 
-/** seatwork_safety: a copy of the commit a turn of a writer's own last moved HEAD to, for the seat `me`. */
-async function safetyTool(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
+/** seatwork_acceptance: a copy of the commit a turn of a writer's own last moved HEAD to, for the seat `me`. */
+async function acceptanceTool(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
   const { engine } = room;
   const mine = (seat: SeatRecord) => {
     const owner = engine.parentOf(seat.agentId);
@@ -105,9 +105,9 @@ async function safetyTool(room: RoomContext, me: string, args: Record<string, un
   };
   const writeUnder = "a writer under you, or beside you under one Owner";
   const word = said(args.seat);
-  const writer = word ? seatOf(room, "seatwork_safety", word, mine, writeUnder) : me;
-  if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_safety: give the \`seat\` of ${writeUnder}`);
-  return room.safety.copy(writer);
+  const writer = word ? seatOf(room, "seatwork_acceptance", word, mine, writeUnder) : me;
+  if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_acceptance: give the \`seat\` of ${writeUnder}`);
+  return room.acceptance.copy(writer);
 }
 
 /** The open seats under `me`, each below its Owner, in the order the room registered them; to a seat at home in the room, each project's narrator as well, which has no Owner. */
@@ -195,15 +195,6 @@ function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>)
 /** A call of one of the room's tools by the seat `me`, answered as text; a refusal throws, with what the seat can act on. */
 export type ToolCall = (name: string, args: Record<string, unknown>, me: string) => Promise<string>;
 
-/** A project's own safety word, refused as `on` while the room's is off: the room's hook is laid for every seat of a role or agent on the machine, or for none. */
-function ownSafety(room: RoomContext, word: unknown): OwnWords["safety"] {
-  if (word === "on" && room.policy.safety.mode === "off")
-    throw new Error(
-      "safety: on is refused while the room's safety is off: the room lays its hook for the whole machine or not at all. Turn safety.mode on in the room's policy.json and press Apply on the Seatwork screen, then give this project nothing (the room's) or off",
-    );
-  return word as OwnWords["safety"];
-}
-
 /** The room's tools, each run for the seat that called it, which must be one the room registered. */
 export function roomTools(room: RoomContext): ToolCall {
   const { engine } = room;
@@ -274,7 +265,7 @@ export function roomTools(room: RoomContext): ToolCall {
     }
   });
 
-  add("seatwork_safety", (args, me) => safetyTool(room, me, args));
+  add("seatwork_acceptance", (args, me) => acceptanceTool(room, me, args));
 
   add("seatwork_timeline", (args, me) => {
     try {
@@ -339,7 +330,7 @@ export function roomTools(room: RoomContext): ToolCall {
     const child = seatOf(room, "seatwork_adopt", word, () => true, "in the room");
     const result = await engine.adopt(me, child);
     if (!result.ok) throw new Error(`seatwork_adopt refused: ${result.reason}`);
-    room.safety.adopted(taskOf(room, child), taskOf(room, me));
+    room.acceptance.adopted(taskOf(room, child), taskOf(room, me));
     const seat = engine.seat(child)!;
     if (result.previous !== me && !unaware(seat.role))
       await engine.post({
@@ -368,7 +359,7 @@ export function roomTools(room: RoomContext): ToolCall {
         law: args.law ? String(args.law) : undefined,
         models: args.models ?? undefined,
         timeline: args.timeline as OwnWords["timeline"],
-        safety: ownSafety(room, args.safety),
+        acceptance: args.acceptance as OwnWords["acceptance"],
         knowledge: args.knowledge as OwnWords["knowledge"],
         decisions: args.decisions as OwnWords["decisions"],
       },
