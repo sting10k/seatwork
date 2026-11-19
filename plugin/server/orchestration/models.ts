@@ -57,28 +57,13 @@ export const modeOf = (m: Pick<Models, "modes">, provider: string): string | nul
   return m.modes[prefix] ?? acpAgent(prefix)?.mode ?? null;
 };
 
-/** A provider's mode as its creator reads it, with what an ACP agent's profile says of its asks; undefined for none. */
-const modeShown = (m: Pick<Models, "modes">, provider: string): string | undefined => {
-  const mode = modeOf(m, provider);
-  if (!mode) return undefined;
-  const asks = acpAgent(provider.slice(0, provider.indexOf("-")))?.asksPermission;
-  return asks === false ? `\`${mode}\`, which asks no permission` : `\`${mode}\``;
-};
-
-/** A provider as a creator passes it to `create_agent`, with the mode it takes. */
-const withMode = (m: Models, provider: string) => `\`${provider}\` (${modeShown(m, provider) ?? "no mode"})`;
-
 /** A role's models as its Owner reads them: one row a tier, in the table's order. */
-function tierTable(m: Models, tiers: Record<string, Tier>): string {
+function tierTable(tiers: Record<string, Tier>): string {
   const rows = Object.entries(tiers).map(
     ([tier, t]) =>
-      `| ${tier} | ${t.providers.map((p) => withMode(m, p)).join(" · ")} | ${t.thinking} | ${t.use ?? "—"} | ${t.never ?? "—"} |`,
+      `| ${tier} | ${t.providers.map((p) => `\`${p}\``).join(" · ")} | ${t.thinking} | ${t.use ?? "—"} | ${t.never ?? "—"} |`,
   );
-  return [
-    "| Tier | `provider` (`settings.modeId`) for `create_agent` | thinking | Use for | Never for |",
-    "|---|---|---|---|---|",
-    ...rows,
-  ].join("\n");
+  return ["| `tier` | `provider` | thinking | Use for | Never for |", "|---|---|---|---|---|", ...rows].join("\n");
 }
 const snake = (name: string) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
@@ -97,15 +82,14 @@ export function promptVars(m: Models, params: RoomParams): Record<string, string
     const seat = m.seats[role];
     if (!seat) continue;
     vars[`${role}_provider`] = seat.provider;
-    vars[`${role}_mode`] = modeShown(m, seat.provider) ?? "none (leave it out)";
     vars[`${role}_thinking`] = seat.thinking;
-    vars[`${role}_alternatives`] = (seat.alternatives ?? []).map((p) => withMode(m, p)).join(", ") || "none";
+    vars[`${role}_alternatives`] = (seat.alternatives ?? []).map((p) => `\`${p}\``).join(", ") || "none";
   }
   for (const role of rolesWhere((role) => role.models === "tiers")) {
     const group = tiersOf(m, role);
     if (!group) continue;
     const models = new Set(Object.values(group.tiers).flatMap((tier) => tier.providers)).size;
-    vars[`${role}_table`] = [tierTable(m, group.tiers), tableNote(role, models)].filter(Boolean).join("\n\n");
+    vars[`${role}_table`] = [tierTable(group.tiers), tableNote(role, models)].filter(Boolean).join("\n\n");
     for (const [word, value] of Object.entries(group)) if (typeof value === "string") vars[snake(word)] = value;
   }
   for (const [name, value] of Object.entries(params))

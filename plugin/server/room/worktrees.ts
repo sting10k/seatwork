@@ -41,7 +41,7 @@ export interface Placed {
 export type Released = { name: string; next: string } & ({ removed: string } | { left: string });
 
 const PLACED_NEXT =
-  'create_agent with this workspaceId opens the seat in the worktree; once its work is merged and its seat archived, seatwork_worktree do: "done" lets the worktree go';
+  'seatwork_open with this worktree\'s name opens the seat in it; once its work is merged and its seat archived, seatwork_worktree do: "done" lets the worktree go';
 
 /** What the room knows of the seat that calls: its id, its task key, and whether it opens seats. */
 export interface WorktreeCaller {

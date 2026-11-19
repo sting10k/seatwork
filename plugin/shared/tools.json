@@ -345,7 +345,7 @@
     },
     "seatwork_worktree": {
       "callers": "project spawners",
-      "description": "Git worktrees for seats that must not share your tree. make: the room has the app make a worktree of the project on the new branch seatwork/<name>, with a workspace on it; open the seat with `create_agent` and its `workspaceId`. done: once its work is merged and its seat archived, archive the workspace and remove the worktree; the branch stays. list: the project's worktrees and the seat in each.",
+      "description": "Git worktrees for seats that must not share your tree. make: the room has the app make a worktree of the project on the new branch seatwork/<name>, with a workspace on it; open the seat in it with `seatwork_open` and its `worktree`. done: once its work is merged and its seat archived, archive the workspace and remove the worktree; the branch stays. list: the project's worktrees and the seat in each.",
       "inputSchema": {
         "type": "object",
         "properties": {

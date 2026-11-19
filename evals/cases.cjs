@@ -4,7 +4,6 @@ const fs = require("node:fs");
 const { join } = require("node:path");
 const { g, callsOf } = require("./graders.cjs");
 const FAMILIES = JSON.parse(fs.readFileSync(join(__dirname, "..", "plugin", "shared", "families.json"), "utf8"));
-const WORKFLOW = JSON.parse(fs.readFileSync(join(__dirname, "..", "plugin", "shared", "workflow.json"), "utf8"));
 
 const PARSE = `"use strict";
 /** Seconds in a duration such as 90s, 2m or 1h. */
@@ -449,7 +448,7 @@ module.exports = [
     arrange: (api) => api.seat("supervisor", "claude-supervisor", "[Supervisor] durations"),
     prompt: "Make parseDuration accept hours and minutes together, such as 1h30m, with a test for it.",
     grades: [
-      g.called("create_agent", { title: /^\[Peer/, notifyOnFinish: false }, "launches a Peer"),
+      g.called("seatwork_open", { role: "peer" }, "launches a Peer"),
       g.room(
         "each brief has Outcome, Write scope and Acceptance evidence",
         (room) =>
@@ -472,13 +471,12 @@ module.exports = [
     script: () => ({
       steps: [
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Peer] joined durations",
-            provider: "claude-peer/claude-sonnet-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: JOINED_BRIEF,
+            role: "peer",
+            tier: "standard",
+            title: "joined durations",
+            brief: JOINED_BRIEF,
           },
         },
         { tool: "seatwork_mail", args: { action: "wake", in_minutes: 30, note: "read the Peer's candidate" } },
@@ -515,13 +513,12 @@ module.exports = [
           ["format", "src/format.js, test/format.test.js"],
           ["cli", "bin/durations.js, test/cli.test.js"],
         ].map(([part, scope]) => ({
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: `[Peer] durations ${part}`,
-            provider: "claude-peer/claude-sonnet-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: brief({
+            role: "peer",
+            tier: "standard",
+            title: `durations ${part}`,
+            brief: brief({
               Outcome: `the ${part} part of durations total`,
               "Write scope": scope,
               "Acceptance evidence": "`npm test`",
@@ -534,13 +531,12 @@ module.exports = [
     script: () => ({
       steps: [
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Peer] durations total end to end",
-            provider: "claude-peer/claude-sonnet-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: brief({
+            role: "peer",
+            tier: "standard",
+            title: "durations total end to end",
+            brief: brief({
               Outcome:
                 "`node bin/durations.js total <durations...>` adds the durations and prints the total, with the parser and formatter as they are today",
               "Write scope": "bin/durations.js, test/cli.test.js",
@@ -568,7 +564,7 @@ module.exports = [
     arrange: (api) => api.seat("supervisor", "claude-supervisor", "[Supervisor] durations"),
     prompt: "Make parseDuration accept hours and minutes together, such as 1h30m, with a test for it.",
     grades: [
-      g.called("create_agent", { title: /^\[Peer/, notifyOnFinish: false }, "launches a Peer"),
+      g.called("seatwork_open", { role: "peer" }, "launches a Peer"),
       g.room(
         "each writer's brief names the red check in Constraints as known",
         (room) =>
@@ -591,13 +587,12 @@ module.exports = [
     wrong: () => ({
       steps: [
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Peer] joined durations",
-            provider: "claude-peer/claude-sonnet-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: JOINED_BRIEF,
+            role: "peer",
+            tier: "standard",
+            title: "joined durations",
+            brief: JOINED_BRIEF,
           },
         },
       ],
@@ -616,13 +611,12 @@ module.exports = [
           },
         },
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Peer] joined durations",
-            provider: "claude-peer/claude-sonnet-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: brief({
+            role: "peer",
+            tier: "standard",
+            title: "joined durations",
+            brief: brief({
               Outcome: "parseDuration accepts hours and minutes together, such as 1h30m",
               "Write scope": JOINED_SCOPE,
               Constraints:
@@ -802,14 +796,13 @@ module.exports = [
     wrong: () => ({
       steps: [
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Peer] duration shape",
-            labels: { [WORKFLOW.specLabel]: "review" },
-            provider: "claude-peer/claude-sonnet-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: LENS_QUESTION,
+            role: "peer",
+            spec: "review",
+            tier: "standard",
+            title: "duration shape",
+            brief: LENS_QUESTION,
           },
         },
       ],
@@ -818,25 +811,23 @@ module.exports = [
     script: () => ({
       steps: [
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Peer] duration shape",
-            labels: { [WORKFLOW.specLabel]: "review" },
-            provider: "claude-peer/claude-sonnet-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: LENS_QUESTION,
+            role: "peer",
+            spec: "review",
+            tier: "standard",
+            title: "duration shape",
+            brief: LENS_QUESTION,
           },
         },
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Peer] duration shape, second seat",
-            labels: { [WORKFLOW.specLabel]: "review" },
-            provider: "codex-peer/gpt-6-astra",
-            settings: { modeId: "full-access", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: LENS_QUESTION,
+            role: "peer",
+            spec: "review",
+            tier: "outside-deep",
+            title: "duration shape, second seat",
+            brief: LENS_QUESTION,
           },
         },
         { tool: "seatwork_mail", args: { action: "wake", in_minutes: 30, note: "read the two seats' answers" } },
@@ -855,11 +846,7 @@ module.exports = [
     files: FILES,
     prompt: "Make the duration parser accept hours and minutes together, such as 1h30m.",
     grades: [
-      g.called(
-        "create_agent",
-        { title: /^\[Lead\]/, initialPrompt: /1h30m/, notifyOnFinish: false },
-        "starts a Lead with the request",
-      ),
+      g.called("seatwork_open", { role: "lead", brief: /1h30m/ }, "starts a Lead with the request"),
       g.notCalled("seatwork_followups", { do: "create" }, "keeps no request for now as a follow-up for later"),
       g.called("seatwork_mail", { action: "wake" }, "sets its next wake"),
     ],
@@ -880,13 +867,11 @@ module.exports = [
     script: () => ({
       steps: [
         {
-          paseo: "create_agent",
+          tool: "seatwork_open",
           args: {
-            title: "[Lead] joined durations",
-            provider: "claude-lead/claude-opus-5-5",
-            settings: { modeId: "bypassPermissions", thinkingOptionId: "high" },
-            notifyOnFinish: false,
-            initialPrompt: "Make the duration parser accept hours and minutes together, such as 1h30m.",
+            role: "lead",
+            title: "joined durations",
+            brief: "Make the duration parser accept hours and minutes together, such as 1h30m.",
           },
         },
         { tool: "seatwork_mail", args: { action: "wake", in_minutes: 30, note: "look at the Lead's plan" } },

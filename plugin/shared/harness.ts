@@ -53,7 +53,6 @@ export interface AcpAgent extends Capabilities {
   seams: readonly string[];
   models?: readonly string[];
   mode?: string;
-  asksPermission?: boolean;
   failures: {
     codes: Readonly<Record<string, FailureKind>>;
     sentences: readonly { text: string; kind: FailureKind }[];
