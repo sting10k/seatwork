@@ -140,7 +140,6 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
       list: async () => ({ entries: [] }),
       open: async () => ({ id: "ws-room", setTitle: async () => ({ title: null }) }),
     },
-    schedules: { list: async () => [], delete: async () => {} },
   };
   const registered = new Map<string, Hook[]>();
   const subscriptions = new Map<string, { contract: Subscription; handler: Served }>();

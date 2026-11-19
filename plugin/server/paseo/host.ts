@@ -182,8 +182,6 @@ function oneLine(text: string): string {
 }
 
 export class PaseoHost implements Host {
-  private wakerLock: Promise<unknown> = Promise.resolve();
-
   constructor(
     private readonly paseo: PaseoApi,
     private readonly limits: HostLimits = callLimits,
@@ -368,7 +366,7 @@ export class PaseoHost implements Host {
       cursor = info?.hasMore && info.nextCursor ? info.nextCursor : undefined;
       if (!cursor) return out;
     }
-    // a seat missing from a cut list would read as gone, and its heartbeats would be deleted
+    // a seat missing from a cut list would read as gone
     throw new Error(`Paseo lists more than ${LIST_PAGES * LIST_PAGE_SIZE} open agents`);
   }
 
@@ -476,35 +474,6 @@ export class PaseoHost implements Host {
     const paseo = this.paseo;
     const { projects } = await within(this.limits.readSeconds, "the list of projects", () => paseo.projects.list());
     return projects.map((project) => ({ name: project.projectDisplayName, path: project.projectRootPath }));
-  }
-
-  /** A heartbeat is a Paseo schedule aimed at a seat; one pass at a time, and one that cannot be deleted does not stop the rest. */
-  dropWakers(seat: (agentId: string) => "gone" | "live" | null): Promise<{ deleted: string[]; failed: string[] }> {
-    const run = this.wakerLock.then(async () => {
-      const deleted: string[] = [];
-      const failed: string[] = [];
-      const schedules = await within(this.limits.readSeconds, "the list of schedules", () =>
-        this.paseo.schedules.list(),
-      );
-      for (const schedule of schedules) {
-        const target = schedule.target?.type === "agent" ? schedule.target.agentId : undefined;
-        const state = target ? seat(target) : null;
-        // a schedule aimed at an agent that is not the room's is the user's own, finished or not
-        if (!target || state === null || (state === "live" && schedule.status !== "completed")) continue;
-        const what = `heartbeat ${schedule.id} (${schedule.name ?? ""}) of ${target}`;
-        try {
-          await within(this.limits.writeSeconds, `the delete of ${what}`, () =>
-            this.paseo.schedules.delete(schedule.id),
-          );
-          deleted.push(what);
-        } catch (error) {
-          failed.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-      return { deleted, failed };
-    });
-    this.wakerLock = run.catch(() => undefined);
-    return run;
   }
 
   /** Paseo refuses a reload mid-turn with a PaseoAgentReloadError, read by its code: the plugin has no @getpaseo/client to import the class from. */

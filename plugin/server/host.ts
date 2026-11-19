@@ -127,8 +127,6 @@ export interface Host {
   prompts(agentId: string, limit: number): Promise<string[] | null>;
   /** The projects the app knows, by folder. */
   projects(): Promise<{ name: string; path: string }[]>;
-  /** Deletes the app's timers that wake a seat `seat` calls gone, or a live one's the app finished (null: not the room's agent); names what went and what could not. */
-  dropWakers(seat: (agentId: string) => "gone" | "live" | null): Promise<{ deleted: string[]; failed: string[] }>;
   /** Where the app listens for programs on this machine: `host:port`, a port, or a socket path. */
   address(): string;
   /** Gives a seat a new system prompt, keeping its session and history: at once where it is at rest or closed; "running" where the app refused it for a turn under way, which a reload never cuts. */

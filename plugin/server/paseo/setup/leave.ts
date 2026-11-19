@@ -31,9 +31,8 @@ interface Before {
   ownTools: Record<string, { listed: boolean; paseoTools: Record<string, unknown> | null }>;
 }
 
-/** One of Paseo's own providers as it stood before the room first turned it off: whether the daemon had an entry for it, and the entry's switch, null where it named none. */
+/** One of Paseo's own providers as it stood before the room first turned it off: its entry's switch, null where it had no entry or the entry named none. */
 interface ProviderBefore {
-  listed: boolean;
   enabled: boolean | null;
 }
 
@@ -83,7 +82,7 @@ export async function keepProviders(paseo: PaseoApi, ids: readonly string[]): Pr
   const providers = (config.providers ?? {}) as Record<string, any>;
   for (const id of fresh) {
     const enabled = providers[id]?.enabled;
-    kept[id] = { listed: id in providers, enabled: typeof enabled === "boolean" ? enabled : null };
+    kept[id] = { enabled: typeof enabled === "boolean" ? enabled : null };
   }
   mkdirSync(ROOM_HOME, { recursive: true, mode: 0o700 });
   writeJson(join(ROOM_HOME, PROVIDERS_FILE), kept, 0o600);
