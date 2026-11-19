@@ -111,8 +111,7 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
     }
   };
   const settings = read("settings", () => readSettings(home), {});
-  if (settings.timeline !== undefined && timelineOf(settings) === null)
-    broken ??= `\`timeline\` in ${homeFile(home, "settings")} is ${JSON.stringify(settings.timeline).slice(0, 60)}, and only { "mode": ${TIMELINE_MODES.map((mode) => `"${mode}"`).join(" | ")} } is read there: set it so or take it out`;
+  broken ??= switchFault(settings, homeFile(home, "settings"));
   const law = read("law", () => lawText(home), null);
   return { home, settings, broken, law };
 }
@@ -120,23 +119,75 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
 /** The timeline's modes, as the room's policy and a project's own settings give them. */
 export const TIMELINE_MODES = ["off", "shadow", "on"] as const;
 export type TimelineMode = (typeof TIMELINE_MODES)[number];
+const ON_OFF = ["on", "off"] as const;
+export type OnOff = (typeof ON_OFF)[number];
 
-/** The mode a project's settings give its own timeline, the shape of the room's with `mode` alone; null where they give none or one not of that shape. */
-export function timelineOf(settings: Record<string, unknown>): TimelineMode | null {
-  const own = settings.timeline;
-  if (!isObject(own) || Object.keys(own).length !== 1) return null;
-  return TIMELINE_MODES.find((mode) => mode === own.mode) ?? null;
+/** The keys of the room's policy a project may give in its project.json, in the policy's shape: each a part of the room's section, with the words each key takes. */
+const OWN: Record<string, Record<string, readonly string[]>> = {
+  timeline: { mode: TIMELINE_MODES },
+  safety: { mode: ON_OFF },
+  knowledge: { mode: ON_OFF, decisions: ON_OFF },
+};
+
+/** The room's switches a project's settings give for that project alone, each in the policy's shape; a key absent where they give none. */
+export interface OwnSwitches {
+  timeline?: { mode: TimelineMode };
+  safety?: { mode: OnOff };
+  knowledge?: { mode?: OnOff; decisions?: OnOff };
 }
 
-/** The mode the project registered at `root` gives its own timeline in its project.json; null where it gives none or that file cannot be read. */
-export function ownTimeline(root: string): TimelineMode | null {
+/** Whether a project's settings give `key` in the shape the room reads: an object of some of its keys, each one of its words. */
+function readable(key: string, value: unknown): boolean {
+  const shape = OWN[key];
+  if (!isObject(value)) return false;
+  const given = Object.entries(value);
+  return given.length > 0 && given.every(([name, word]) => shape[name]?.includes(word as string) === true);
+}
+
+/** The room's switches a project's settings give, those of a shape the room reads. */
+export function switchesOf(settings: Record<string, unknown>): OwnSwitches {
+  return Object.fromEntries(Object.keys(OWN).flatMap((key) => (readable(key, settings[key]) ? [[key, settings[key]]] : [])));
+}
+
+/** What to fix where a project's settings give one of the room's switches in a shape the room does not read; null where none. */
+function switchFault(settings: Record<string, unknown>, file: string): string | null {
+  const key = Object.keys(OWN).find((one) => settings[one] !== undefined && !readable(one, settings[one]));
+  if (!key) return null;
+  const names = Object.entries(OWN[key]);
+  const shape = names
+    .map(([name, words]) => `"${name}"${names.length > 1 ? "?" : ""}: ${words.map((word) => `"${word}"`).join(" | ")}`)
+    .join(", ");
+  return `\`${key}\` in ${file} is ${JSON.stringify(settings[key]).slice(0, 60)}, and only { ${shape} } is read there: set it so or take it out`;
+}
+
+let switchesKept = new Map<string, { key: string; readAt: number; own: OwnSwitches }>();
+
+/** The room's switches the project registered at `root` gives in its project.json; read again only when that file changes, none where it cannot be read. */
+export function projectSwitches(root: string): OwnSwitches {
   const home = projectHomeOf(root);
-  if (!home) return null;
+  if (!home) return {};
+  const file = homeFile(home, "settings");
+  let stat: ReturnType<typeof statSync>;
   try {
-    return timelineOf(readSettings(home));
+    stat = statSync(file, { throwIfNoEntry: false });
   } catch {
-    return null;
+    return {};
   }
+  if (!stat) return {};
+  const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  const kept = switchesKept.get(file);
+  // a file written within the clock's step of its read may have changed again under the same time
+  if (kept?.key === key && kept.readAt - Number(stat.mtimeMs) > SETTLED_MS) return kept.own;
+  const readAt = Date.now();
+  let own: OwnSwitches = {};
+  try {
+    own = switchesOf(readSettings(home));
+  } catch {
+    // a file that cannot be read gives no switch; the project's next seat start says what to fix
+  }
+  if (!kept && switchesKept.size >= PROJECTS_MOST) switchesKept = new Map();
+  switchesKept.set(file, { key, readAt, own });
+  return own;
 }
 
 /** The real path of a folder, as its file system spells it, or its absolute path where it does not exist. */

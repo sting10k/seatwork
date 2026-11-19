@@ -17,10 +17,10 @@ export interface SafetyPolicy {
   mode?: "on" | "off";
 }
 
-/** What the district needs of the room: a folder for its store and hooks, and the role and spec of a seat (`seat`). */
+/** What the district needs of the room: a folder for its store and hooks, the mode in force for a seat (`modeOf`: its project's own where it gives one, else the room's; the room's for null), and the role and spec of a seat (`seat`). */
 interface SafetyDeps {
   dir: string;
-  policy(): SafetyPolicy;
+  modeOf(agentId: string | null): "on" | "off";
   seat(agentId: string): SeatKind | null;
   log(message: string): void;
 }
@@ -45,8 +45,9 @@ export class Safety {
 
   constructor(private readonly deps: SafetyDeps) {}
 
-  get on(): boolean {
-    return this.deps.policy().mode !== "off";
+  /** Whether the district keeps a seat's record and carries the room's lines on its hook's answers: the mode in force for it. */
+  onFor(agentId: string | null): boolean {
+    return this.deps.modeOf(agentId) !== "off";
   }
 
   /** The district's store, opened on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
@@ -69,16 +70,15 @@ export class Safety {
     return { [GATE_ENV.url]: url, [GATE_ENV.seat]: agentId };
   }
 
-  /** One hook's question, answered in its CLI's shape; `note` is asked for what rides on the answer only where the answer carries it, and `noted` says it did; a call refused because reading its places failed is logged. */
+  /** One hook's question, answered in its CLI's shape, its refusals whatever the mode; `note` is asked for what rides on the answer only where the answer carries it and the mode in force for the seat is on, and `noted` says it did; a call refused because reading its places failed is logged. */
   answer(
     cli: Cli,
     body: Record<string, unknown>,
     agentId: string | null,
     note?: () => string | undefined,
   ): { type: string; text: string; noted: boolean } {
-    if (!this.on) return { type: "text/plain", text: "", noted: false };
     const role = agentId ? this.deps.seat(agentId)?.role : undefined;
-    const answered = answerHook(cli, body, unaware(role), note);
+    const answered = answerHook(cli, body, unaware(role), this.onFor(agentId) ? note : undefined);
     if (answered.fault)
       this.deps.log(
         `safety: a ${cli} call of ${agentId ?? "a seat"} was refused, its places not read: ${answered.fault}`,
@@ -93,7 +93,7 @@ export class Safety {
       store?.seen(agentId);
       const seat = this.deps.seat(agentId);
       const start = store?.startOf(agentId);
-      if (!this.on || !store || !start || !seat || !handsIn(seat) || store.headsOf(agentId)?.turn) return;
+      if (!this.onFor(agentId) || !store || !start || !seat || !handsIn(seat) || store.headsOf(agentId)?.turn) return;
       const read = gitOut(start.cwd, ["rev-parse", "HEAD"], 1 << 16)
         .then((head) => {
           if (head.out) this.store().noteTurnHead(agentId, head.out);
@@ -110,7 +110,7 @@ export class Safety {
 
   /** A turn of a seat that hands work in ended, `completed` or not: whether HEAD moved since the work since its last completed turn began, the head it moved to kept as the seat's own; false where the room saw no opening or keeps no record. */
   async turnEnded(agentId: string, completed: boolean): Promise<boolean> {
-    if (!this.on) return false;
+    if (!this.onFor(agentId)) return false;
     await this.opening.get(agentId);
     const store = this.store();
     const start = store.startOf(agentId);
@@ -149,6 +149,8 @@ export class Safety {
 
   /** A copy of the commit a turn of a writer's own last moved HEAD to, for an acceptance run apart; a writer none of whose turns did has none to copy. */
   async copy(writer: string): Promise<string> {
+    if (!this.onFor(writer))
+      return `No copy of ${writer}'s work: safety is off where it works, so the room keeps no record of the commits its turns made. Check its work in its tree.`;
     const start = this.store().startOf(writer);
     const head = this.store().headsOf(writer)?.moved;
     if (!start || !head || head === start.start_head)
@@ -163,7 +165,7 @@ export class Safety {
 
   /** Keeps `accepter`'s ACCEPT of a writer, its task `task` (its rotation chain's key), at the head a turn of the writer's own last moved HEAD to (none where no turn of it did) with its start as base, which a DONE closes; none while a newer hand-in waits for the accepter `unread`. */
   accepted(a: { accepter: string; writer: string; task: string; unread: boolean }): void {
-    if (!this.on || a.unread) return;
+    if (!this.onFor(a.writer) || a.unread) return;
     const store = this.store();
     const head = store.headsOf(a.writer)?.moved ?? null;
     const base = store.startOf(a.writer)?.start_head;
@@ -196,7 +198,7 @@ export class Safety {
 
   /** What a Lead's DONE closes, for its run card: the head its tree stands at (null when git gives none), and the base of the oldest ACCEPT it gave since its last DONE and each writer those ACCEPTs took, with the folder it started in; those ACCEPTs are closed with it. Null when it gave none or the record is off. */
   async closedWork(seat: string, cwd: string): Promise<Closed | null> {
-    if (!this.on) return null;
+    if (!this.onFor(seat)) return null;
     const store = this.store();
     const taken = store.openTaken(seat, ACCEPTS_READ);
     if (taken.length === 0) return null;

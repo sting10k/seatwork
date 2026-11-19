@@ -595,7 +595,7 @@ async function gather(
   const reviewer = reviews(kind);
   const completed = end.outcome.kind === "completed";
   const moved = handsIn(kind) && (await room.safety.turnEnded(id, completed).catch(() => false));
-  const changed = handsIn(kind) && room.safety.on && completed && (moved || editedIn(room, end));
+  const changed = handsIn(kind) && room.safety.onFor(id) && completed && (moved || editedIn(room, end));
   return {
     end,
     role,

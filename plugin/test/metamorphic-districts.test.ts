@@ -21,6 +21,7 @@ function recorded(texts: string[]) {
   const knowledge = new Knowledge({
     roomDir: join(home, "room"),
     policy: () => ({ mode: "on", keepDays: 60 }),
+    own: () => undefined,
     projectOf: () => project,
     projects: () => [project],
     projectsNamed: () => [project],

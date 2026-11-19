@@ -2,10 +2,11 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { RecoveryPolicy } from "./orchestration/recovery";
 import type { KnowledgePolicy } from "./knowledge/index";
+import type { OwnSwitches } from "./orchestration/registry";
 
-/** Whether the room's decisions are on: its knowledge district on and the district's `decisions` key on. */
-export const decisionsOn = (policy: Pick<RuntimePolicy, "knowledge">): boolean =>
-  policy.knowledge?.mode === "on" && policy.knowledge.decisions === "on";
+/** Whether decisions are on where a project gives `own` of the knowledge district's keys (none: the room's): the district on and its `decisions` key on, each the project's value where it gives one. */
+export const decisionsOn = (policy: Pick<RuntimePolicy, "knowledge">, own?: OwnSwitches["knowledge"]): boolean =>
+  (own?.mode ?? policy.knowledge?.mode) === "on" && (own?.decisions ?? policy.knowledge?.decisions) === "on";
 import type { TimelinePolicy } from "./timeline/index";
 import type { BudgetPolicy } from "./operations/budget";
 import type { McpPolicy } from "./orchestration/role-mcp";

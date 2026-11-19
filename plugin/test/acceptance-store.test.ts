@@ -20,7 +20,7 @@ function gated() {
   const logs: string[] = [];
   const safety = new Safety({
     dir: join(ROOM_HOME, "gate-keep"),
-    policy: () => ({ mode: "on" }),
+    modeOf: () => "on",
     seat: () => null,
     log: (line) => logs.push(line),
   });
@@ -201,7 +201,7 @@ test("a safety store that holds the hand-in record of before opens on this plugi
     INSERT INTO repo_bases (common_dir, head, seen_at) VALUES ('/r/.git', 'a0', '${at}');
   `);
   older.close();
-  const safety = new Safety({ dir, policy: () => ({ mode: "on" }), seat: () => null, log: () => {} });
+  const safety = new Safety({ dir, modeOf: () => "on", seat: () => null, log: () => {} });
   const store = safety.store();
   try {
     assert.deepEqual({ ...store.headsOf("peer") }, { turn: null, moved: "abc" });

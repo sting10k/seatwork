@@ -115,6 +115,8 @@ interface DecisionDeps {
   projectsNamed(word: string): string[];
   rootOf(cwd: string): string | null;
   decided(project: string | null): void;
+  /** Refuses a call about the scope of `project` (the room's for null) while decisions are off there. */
+  open(project: string | null): void;
   now(): Date;
 }
 
@@ -167,6 +169,7 @@ export class DecisionBook {
     const book = this.deps.book();
     const kind = KINDS.get(String(args.kind ?? ""));
     const key = this.scopeFor(agent, args, kind);
+    this.deps.open(projectOfScope(key));
     const topic = kind ?? topicOf(args.topic);
     if (!topic) throw new KnowledgeRefused("give the rule a `topic`: a few English words");
     if (kind === null && KIND_OF_TOPIC.has(topic))

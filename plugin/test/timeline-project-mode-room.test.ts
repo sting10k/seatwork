@@ -1,5 +1,6 @@
-import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
+import { PLUGIN_DIR, PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
@@ -308,5 +309,25 @@ test("in a room whose policy has no timeline key, a project on by its own settin
   await assert.rejects(
     own.supervisor.call("seatwork_timeline", { do: "read" }),
     /the timeline is off in this room's policy/,
+  );
+});
+
+test("in a room whose knowledge district is off, a Supervisor's turn its Owner opens still carries the timeline's lines it has not seen at its first call", async () => {
+  const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "paseo", "policy.json"), "utf8"));
+  editPolicy((policy) => {
+    policy.timeline = { ...shipped.timeline, mode: "on", batchSeconds: 0, digestMinutes: 3 };
+    policy.knowledge.mode = "off";
+  });
+  await restart();
+  const bare = await team("bare", PROJECT);
+  const before = standing(home);
+  await planTurn(bare.lead, "k1");
+  await narrated(home, before);
+  await minutes(4);
+  const peer = await seat("peer-bare", "claude-peer", bare.lead.agent.id, "[Peer] bare", PROJECT);
+  await toldQuietly(peer, bare.lead, home, "The bare Lead went on with its work.");
+  assert.ok(
+    (await ownerOpens(bare.supervisor, PROJECT)).includes("The bare Lead went on with its work."),
+    "a turn opened for another reason carried no digest while the knowledge district is off",
   );
 });

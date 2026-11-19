@@ -2,12 +2,11 @@ import { inRoom, narrates, owns, shownAs, unaware } from "../../shared/workflow"
 import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
-import { describeProjects, registerProject, unregisterProject } from "../orchestration/onboard";
+import { describeProjects, registerProject, unregisterProject, type OwnWords } from "../orchestration/onboard";
 import { retryNote } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { describeSeats, type SeatRow } from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
-import type { TimelineMode } from "../orchestration/registry";
 import { leftOut, TOOL_NAMES } from "./tool-table";
 import { refusal } from "../refusal";
 import { WorkError } from "../work/store";
@@ -196,6 +195,15 @@ function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>)
 /** A call of one of the room's tools by the seat `me`, answered as text; a refusal throws, with what the seat can act on. */
 export type ToolCall = (name: string, args: Record<string, unknown>, me: string) => Promise<string>;
 
+/** A project's own safety word, refused as `on` while the room's is off: the room's hook is laid for every seat of a role or agent on the machine, or for none. */
+function ownSafety(room: RoomContext, word: unknown): OwnWords["safety"] {
+  if (word === "on" && room.policy.safety.mode === "off")
+    throw new Error(
+      "safety: on is refused while the room's safety is off: the room lays its hook for the whole machine or not at all. Turn safety.mode on in the room's policy.json and press Apply on the Seatwork screen, then give this project nothing (the room's) or off",
+    );
+  return word as OwnWords["safety"];
+}
+
 /** The room's tools, each run for the seat that called it, which must be one the room registered. */
 export function roomTools(room: RoomContext): ToolCall {
   const { engine } = room;
@@ -351,19 +359,25 @@ export function roomTools(room: RoomContext): ToolCall {
 
   const projects = () => room.host.projects();
   add("seatwork_projects", () => describeProjects(projects));
-  add("seatwork_register_project", (args) =>
-    registerProject(
+  add("seatwork_register_project", async (args, me) => {
+    const answer = await registerProject(
       projects,
       {
         path: String(args.path ?? ""),
         name: args.name ? String(args.name) : undefined,
         law: args.law ? String(args.law) : undefined,
         models: args.models ?? undefined,
-        timeline: args.timeline as TimelineMode | "room" | undefined,
+        timeline: args.timeline as OwnWords["timeline"],
+        safety: ownSafety(room, args.safety),
+        knowledge: args.knowledge as OwnWords["knowledge"],
+        decisions: args.decisions as OwnWords["decisions"],
       },
       room.addSeats,
-    ),
-  );
+    );
+    // a project's decisions turned on or off reach its open seats as a recorded decision does
+    if (args.decisions !== undefined || args.knowledge !== undefined) room.knowledge.follow.decided(me);
+    return answer;
+  });
   add("seatwork_unregister_project", (args) =>
     unregisterProject(
       String(args.project ?? ""),

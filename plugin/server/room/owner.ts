@@ -50,13 +50,14 @@ function decisionView(room: RoomContext, decision: Decision) {
   };
 }
 
-/** The decisions of a folder's project and of the room, for the app's panel; none while the room's decisions are off. */
+/** The decisions of a folder's project and of the room, for the app's panel; none while decisions are off there, with the project's settings file where its own value turns them off. */
 export function folderDecisions(room: RoomContext, folder: string, ended: boolean) {
   const found = room.knowledge.decisionsAt(folder, ended);
   const view = (decision: Decision) => decisionView(room, decision);
   return {
     project: found.project ? basename(found.project) : null,
-    off: !room.knowledge.decisionsOn,
+    off: !room.knowledge.decisionsOnAt(found.project),
+    offBy: room.knowledge.decisionsOffBy(found.project),
     inForce: found.inForce.map(view),
     earlier: found.ended,
     closed: found.endedList.map(view),

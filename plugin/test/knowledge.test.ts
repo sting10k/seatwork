@@ -43,6 +43,7 @@ function district(
     threadsOf?: (agent: string) => string[];
     roleOf?: (agent: string) => string | undefined;
     decides?: (agent: string) => readonly ("room" | "project")[];
+    own?: (root: string) => { mode?: "on" | "off"; decisions?: "on" | "off" } | undefined;
   } = {},
 ) {
   const home = join(ROOM_HOME, `knowledge-${(homes += 1)}`);
@@ -53,6 +54,7 @@ function district(
   const knowledge = new Knowledge({
     roomDir: join(home, "room"),
     policy: () => options.policy ?? POLICY,
+    own: options.own ?? (() => undefined),
     projectOf: (agent) => (agent.startsWith("hq") ? null : project),
     projects: () => [project],
     projectsNamed: (word) => (word === project || word === "project" ? [project] : []),
@@ -766,6 +768,21 @@ const rowsOf = (knowledge: Knowledge, root: string | null, sql: string) =>
     .prepare(sql)
     .all()
     .map((row) => ({ ...row }));
+
+test("what a store holds still goes after keepDays where the district is off, the room's switch or a project's own, as whatever is kept has an end date", () => {
+  for (const off of ["room", "project"] as const) {
+    let now = new Date("2026-11-01T00:00:00Z");
+    const policy: KnowledgePolicy = { ...POLICY };
+    let own: "off" | undefined;
+    const { knowledge } = district({ policy, now: () => now, own: () => (own ? { mode: own } : undefined) });
+    knowledge.turnEnded(turn("peer-k", [{ kind: "say", text: "kept a while" }]));
+    if (off === "room") policy.mode = "off";
+    else own = "off";
+    now = new Date("2027-06-01T00:00:00Z");
+    assert.ok(knowledge.expire() > 0, `nothing went with the ${off}'s switch off`);
+    knowledge.close();
+  }
+});
 
 test("a store from when a decision waited for its turn's end and could carry an end date keeps in force what was, and nothing that waited or had an end date", async () => {
   const { knowledge, project } = district();

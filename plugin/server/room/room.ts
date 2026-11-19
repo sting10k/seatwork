@@ -26,6 +26,7 @@ import {
   loadRegistry,
   projectHomeOf,
   projectRootOf,
+  projectSwitches,
   projectsNamed,
   realOrSelf,
   registeredRoots,
@@ -176,6 +177,7 @@ function startKnowledge(
   return new Knowledge({
     roomDir: KNOWLEDGE_DIR,
     policy: () => policy.knowledge,
+    own: (root) => projectSwitches(root).knowledge,
     projectOf: (id) => engine.projectOf(id),
     projects: registeredRoots,
     projectsNamed,
@@ -209,11 +211,14 @@ function startKnowledge(
 function startSafety(engine: MailEngine, policy: RuntimePolicy, log: (message: string) => void): Safety {
   const safety: Safety = new Safety({
     dir: SAFETY_DIR,
-    policy: () => policy.safety,
+    modeOf: (id) => {
+      const root = id ? engine.projectOf(id) : null;
+      return (root && projectSwitches(root).safety?.mode) || (policy.safety.mode ?? "on");
+    },
     seat: (id) => engine.seat(id) ?? null,
     log,
   });
-  if (safety.on) safety.install();
+  if (policy.safety.mode !== "off") safety.install();
   return safety;
 }
 
@@ -733,7 +738,8 @@ function startOperations(
       },
       roomMark: (id) => {
         const seat = room().engine.seat(id);
-        return (seat && roomMark(seat, policy)) ?? null;
+        const root = room().engine.projectOf(id);
+        return (seat && roomMark(seat, policy, root ? projectSwitches(root).knowledge : undefined)) ?? null;
       },
       version,
       seams,
@@ -950,7 +956,11 @@ export function startRoom(input: {
       return now && { mark: now.mark, ...laid, text: () => now.text };
     },
     decisions: (seat) => {
-      if (!knowledge.decisionsOn || toldOf(seat.role).length === 0) return undefined;
+      if (toldOf(seat.role).length === 0) return undefined;
+      const root = seat.project ?? null;
+      // a project whose own settings turn decisions off holds none in force; the room's switch leaves its seats to its start
+      if (!knowledge.decisionsOnAt(root))
+        return knowledge.decisionsOffBy(root) ? { block: null, mark: decisionsMark(null) } : undefined;
       const block = inForce(seat);
       return block === undefined ? undefined : { block, mark: decisionsMark(block) };
     },

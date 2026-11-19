@@ -377,7 +377,7 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     sent: mail.id,
     to: sentTo,
     thread: mail.thread,
-    state: where.judging ? recordedOn(eng, from, where.judging) : stateOf(eng, mail, [draft.to].flat(), where, now),
+    state: where.judging ? recordedOn(eng, from, where.judging) : stateOf(eng, mail, [draft.to].flat(), where, now ? (seat) => room.safety.onFor(seat) : undefined),
     ...(notes.length ? { note: notes.join("; ") } : {}),
     ...(read.length ? { replies_read: digest(read.map((one) => eng.shown(one, from))) } : {}),
   });
@@ -581,8 +581,14 @@ function startsNoTurn(eng: MailEngine, from: string, draft: NewMail, signal: str
   return !ask || (!DECIDES.has(ask.signal) && ask.needs !== "decision");
 }
 
-/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), else for its turn's end. */
-function stateOf(eng: MailEngine, mail: Mail, to: readonly string[], where: Recipients, now = false): string {
+/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`, given whether a reader's hook carries the room's lines) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), else for its turn's end. */
+function stateOf(
+  eng: MailEngine,
+  mail: Mail,
+  to: readonly string[],
+  where: Recipients,
+  now?: (seat: string) => boolean,
+): string {
   const deliveries = eng.storeOf(to[0], false)?.deliveries(mail.id) ?? [];
   const named = (seat: string) => eng.label(seat, mail.sender);
   const said = to.map((seat) => {
@@ -591,7 +597,7 @@ function stateOf(eng: MailEngine, mail: Mail, to: readonly string[], where: Reci
       return "delivered: the recipient was at rest, and this mail started its turn";
     if (now && one.state === "queued" && eng.takesNow(seat) && IN_A_TURN.includes(where.states.get(seat) ?? "")) {
       const reader = parseSeat(eng.seat(seat)?.provider);
-      const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)));
+      const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)), now(seat));
       return when
         ? `the recipient is in a turn: it reads this ${when}, or when that turn ends if it makes none`
         : "the recipient is in a turn: it reads this when that turn ends";

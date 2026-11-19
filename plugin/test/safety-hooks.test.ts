@@ -177,7 +177,7 @@ test("on Windows with Git the room lays Claude's hook as Git's sh.exe on the roo
 
 test("the room's start lays Claude's hook for this machine, and the hook it laid hands the room the call", async () => {
   const dir = join(DIR, "installed");
-  new Safety({ dir, policy: () => ({ mode: "on" }), seat: () => null, log: () => {} }).install();
+  new Safety({ dir, modeOf: () => "on", seat: () => null, log: () => {} }).install();
   const hook = JSON.parse(readFileSync(join(dir, "claude", "hooks", "hooks.json"), "utf8")).hooks.PreToolUse[0]
     .hooks[0];
   if (WINDOWS) assert.deepEqual([hook.command, hook.args.length], [sh(), 2], "Git's sh.exe on the laid script");
