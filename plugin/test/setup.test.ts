@@ -789,7 +789,8 @@ test("no seat of any role, on any harness, is left a Paseo tool that changes, st
   ];
   for (const id of seats) {
     const tools = written[id].paseoTools;
-    const on = tools?.enabled === false ? [] : PASEO_TOOL_NAMES.filter((name) => !tools?.disabledTools?.includes(name));
+    const on: string[] =
+      tools?.enabled === false ? [] : PASEO_TOOL_NAMES.filter((name) => !tools?.disabledTools?.includes(name));
     assert.deepEqual(
       gone.filter((name) => on.includes(name)),
       [],
