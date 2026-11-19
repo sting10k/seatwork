@@ -18,7 +18,7 @@ const OLD = join(OLD_DIR, "safety.db");
 const NEW = databaseIn(ACCEPTANCE_DIR);
 const TABLES = ["seats", "handins", "accepts", "schema_history"];
 
-const { restart, seat } = pluginRoom(["claude-lead", "claude-peer"]);
+const { restart, seat, stop } = pluginRoom(["claude-lead", "claude-peer"]);
 
 /** Every row of the record's tables in the store at `file`, as text. */
 function record(file: string): string {
@@ -102,6 +102,8 @@ test("a room with no store under the old name starts its record empty, under its
 });
 
 test("a store under the old name that cannot be copied keeps the record shut, said with both files as an error an install's log check counts, and is left as it was", async () => {
+  // the room is stopped first, as at an install: while it runs it holds its store open, and Windows removes no open file
+  await stop();
   rmSync(ACCEPTANCE_DIR, { recursive: true, force: true });
   mkdirSync(OLD_DIR, { recursive: true });
   writeFileSync(OLD, "not a database, as a damaged file is not\n".repeat(200));
@@ -121,6 +123,7 @@ test("a store under the old name that cannot be copied keeps the record shut, sa
 });
 
 test("a store under the old name is carried whole at the room's first start on the new one: every row of its record and the history of its layout, those in its write-ahead log too, the old file and its folder byte for byte as they were, and no error of it said", async () => {
+  await stop();
   rmSync(ACCEPTANCE_DIR, { recursive: true, force: true });
   const kept = earlierStore();
   const before = oldFolder();
