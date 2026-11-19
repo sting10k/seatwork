@@ -49,7 +49,6 @@ interface ProviderEntry {
   env?: Record<string, string>;
   options?: {
     systemPromptMeta?: string;
-    sessionMeta?: Record<string, unknown>;
     failOnStopReasons?: readonly string[];
     extraArgs?: Record<string, string | null>;
     permission?: Record<string, unknown>;
@@ -305,17 +304,6 @@ function paseoToolsOf(role: string, tools: Tools): PaseoTools {
     : { enabled: false };
 }
 
-/** A profile's fixed _meta fields, each value "{questionTools}" in them the profile's question tools. */
-function filledMeta(meta: Record<string, unknown>, questionTools: readonly string[]): Record<string, unknown> {
-  const fill = (value: unknown): unknown =>
-    value === "{questionTools}"
-      ? [...questionTools]
-      : value && typeof value === "object" && !Array.isArray(value)
-        ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one)]))
-        : value;
-  return fill(meta) as Record<string, unknown>;
-}
-
 /** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10; or why none starts: this Paseo lacks a seam the profile names, this machine's policy names no program, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 export function acpLaunch(
   agent: string,
@@ -332,7 +320,6 @@ export function acpLaunch(
   if (refused || !command) return { refused: refused! };
   const options = {
     ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
-    ...(profile.sessionMeta ? { sessionMeta: filledMeta(profile.sessionMeta, profile.questionTools) } : {}),
     ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
   };
   return {
