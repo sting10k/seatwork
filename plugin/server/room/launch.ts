@@ -330,7 +330,7 @@ export async function launch(
   const project = projectAt(request.cwd, seat.role, seat.provider);
   // a seat started past it would lose the project's model table and instruction files unseen
   if (project?.broken)
-    throw new Error(`seatwork: ${seat.provider} refused: ${project.broken}; fix it and create the seat again`);
+    throw new Error(`seatwork: ${seat.provider} refused: ${project.broken}; open the seat again once it is fixed`);
   const { models, own } = tableOf(project);
   const spec = request.spec;
   if (spec && !knownSpecs().includes(spec))
@@ -341,7 +341,7 @@ export async function launch(
   if (!fit.ok) {
     const table = own ? `project ${project!.name} lists` : "the room's table lists";
     throw new Error(
-      `seatwork: ${seat.provider}/${request.model ?? "(default model)"} refused: ${table} for ${seat.role} only ${fit.listed.join(", ")} (${own ?? "the Seatwork screen sets it"}). Create the seat again on one of these.`,
+      `seatwork: ${seat.provider}/${request.model ?? "(default model)"} refused: ${table} for ${seat.role} only ${fit.listed.join(", ")} (${own ?? "the Seatwork screen sets it"}). Open the seat again on one of these.`,
     );
   }
   if (fit.model)
@@ -353,7 +353,7 @@ export async function launch(
     ensureRuntime(seat, policy);
   } catch (error) {
     throw new Error(
-      `seatwork: ${seat.provider} refused: its runtime could not be built (${error instanceof Error ? error.message : String(error)}). Fix that and create the seat again.`,
+      `seatwork: ${seat.provider} refused: its runtime could not be built (${error instanceof Error ? error.message : String(error)}). Open the seat again once that is fixed.`,
     );
   }
   const systemPrompt = seatPrompt(seat, request.cwd, project, models, spec, request.systemPrompt, policy, log);

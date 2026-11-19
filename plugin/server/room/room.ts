@@ -531,7 +531,7 @@ function checkPlaced(provider: string, placed: ReturnType<MailEngine["placement"
   if (!("refused" in placed)) return;
   throw new Error(
     placed.unread
-      ? `seatwork: ${provider} refused: ${placed.refused}. Create it again once it can be read.`
+      ? `seatwork: ${provider} refused: ${placed.refused}. Open it again once it can be read.`
       : `seatwork: ${provider} refused: its folder is outside your project: ${placed.refused}. Create it in your project's folder, or in a git worktree of your project, and continue.`,
   );
 }
