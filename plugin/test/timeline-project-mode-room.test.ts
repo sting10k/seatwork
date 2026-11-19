@@ -132,6 +132,24 @@ function keepsOld(at: string): boolean {
   }
 }
 
+/** A Peer's report starts its Lead's turn, whose report goes up quiet, and the narrator of the project whose home is `at` tells `line` of it: a line its Supervisor has not seen. */
+async function toldQuietly(peer: TestSeat, lead: TestSeat, at: string, line: string): Promise<void> {
+  const before = standing(at);
+  await turnEnds(peer, "The parser streams.");
+  await turnEnds(lead, "The Peer streams the parser; I review it next.");
+  await narrated(at, before, line);
+}
+
+/** A turn of the Supervisor its Owner opens: what its first shell call is told. */
+let opened = 0;
+async function ownerOpens(supervisor: TestSeat, root: string): Promise<string> {
+  const turnId = `${supervisor.agent.id}-owner-${(opened += 1)}`;
+  await call("agent.turn.before", { agent: supervisor.agent, turnId, turn: turnOf(turnId) }, context);
+  const told = await supervisor.hook("Bash", { command: "git status" }, root, "claude");
+  await turnEnds(supervisor, "Where things stand.");
+  return told;
+}
+
 /** A Supervisor and its Lead in the project at `root`. */
 async function team(name: string, root: string): Promise<{ supervisor: TestSeat; lead: TestSeat }> {
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, `[Supervisor] ${name}`, root);
@@ -155,6 +173,12 @@ test("a project on by its own settings in a room in shadow: its Supervisor gets 
   await narrated(OWN_HOME, ownNarrator);
   await minutes(4);
   assert.ok(timelineMail(own.supervisor).length > 0, "no digest reached the Supervisor of a project that is on");
+  const ownPeer = await seat("peer-own", "claude-peer", own.lead.agent.id, "[Peer] own", OWN);
+  await toldQuietly(ownPeer, own.lead, OWN_HOME, "The own Lead went on with its work.");
+  assert.ok(
+    (await ownerOpens(own.supervisor, OWN)).includes("The own Lead went on with its work."),
+    "a turn opened for another reason did not carry the lines of a project that is on",
+  );
 
   const besideNarrator = standing(home);
   const shadowed = recorded(home);
@@ -162,13 +186,13 @@ test("a project on by its own settings in a room in shadow: its Supervisor gets 
   assert.equal(reports(beside.supervisor).length, 1, "the first report in shadow did not start the Supervisor's turn");
   await turnEnds(beside.supervisor, "Read the plan.");
   await narrated(home, besideNarrator);
-  // a turn a report from below started goes up quiet, so the line told of it is one the Supervisor has not seen
   const peer = await seat("peer-beside", "claude-peer", beside.lead.agent.id, "[Peer] beside", PROJECT);
-  const again = standing(home);
-  await turnEnds(peer, "The parser streams.");
-  await turnEnds(beside.lead, "The Peer streams the parser; I review it next.");
+  await toldQuietly(peer, beside.lead, home, "The Lead went on with its work.");
   assert.equal(reports(beside.supervisor).length, 1, "a report a mail started opened the Supervisor's turn");
-  await narrated(home, again, "The Lead went on with its work.");
+  assert.ok(
+    !(await ownerOpens(beside.supervisor, PROJECT)).includes("The Lead went on with its work."),
+    "a turn of a project in shadow carried a digest",
+  );
   await minutes(4);
   assert.deepEqual(timelineMail(beside.supervisor), [], "a project in the room's shadow sent a digest");
   assert.ok(recorded(home) > shadowed, "the room's shadow recorded nothing it would have sent");
