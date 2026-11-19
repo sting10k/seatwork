@@ -20,6 +20,7 @@ import { readInbox, refused, sendMail } from "./mail-tools";
 import { seatShown, shownName } from "./owner";
 import { clip } from "../excerpt";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
+import { openSeat } from "./open";
 import { OwnerAskRefused } from "./status";
 
 /** The room's tools, each answering for the seat that called it. */
@@ -290,6 +291,8 @@ export function roomTools(room: RoomContext): ToolCall {
   });
 
   add("seatwork_owner", (args, me) => ownerTool(room, me, args));
+
+  add("seatwork_open", (args, me) => openSeat(room, me, args));
 
   add("seatwork_seats", async (_args, me) => {
     const spend = room.operations.projectDay(me);

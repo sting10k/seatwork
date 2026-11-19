@@ -70,6 +70,8 @@ const REFUSALS: Record<string, "gone" | "full" | "long"> = {
 };
 
 /** How long each kind of call to the app may take, in seconds. */
+const HOOK_REFUSED = new RegExp(`^Plugin ${callLimits.pluginId} agent\\.create\\.before failed: ([\\s\\S]+)$`);
+
 type HostLimits = Pick<typeof callLimits, "readSeconds" | "historySeconds" | "writeSeconds" | "startSeconds">;
 
 /** A call the app did not answer in its time. */
@@ -251,11 +253,12 @@ export class PaseoHost implements Host {
     );
   }
 
-  async openWorkspace(directory: string, title: string): Promise<string> {
+  async openWorkspace(directory: string, title?: string): Promise<string> {
     const paseo = this.paseo;
     const workspace = await within(this.limits.writeSeconds, `the workspace on ${directory}`, () =>
       paseo.workspaces.open({ cwd: directory }),
     );
+    if (title === undefined) return workspace.id;
     // a name only helps the person find it: a workspace without one still serves
     await within(this.limits.writeSeconds, `the name of the workspace on ${directory}`, () =>
       workspace.setTitle(title),
@@ -377,7 +380,7 @@ export class PaseoHost implements Host {
     return agent && !agent.archivedAt ? liveSeat(agent) : null;
   }
 
-  /** A start cut off is asked once more under its key: the app hands back the seat it was starting, never a second. */
+  /** A start cut off is asked once more under its key: the app hands back the seat it was starting, never a second; a create hook's refusal is its own sentence, without the app's words around it. */
   async create(seat: NewSeat): Promise<string> {
     const options = {
       idempotencyKey: seat.key,
@@ -399,10 +402,15 @@ export class PaseoHost implements Host {
         const { cwd: _folder, ...inWorkspace } = options;
         return this.paseo.workspaces.ref(seat.workspaceId).agents.create(inWorkspace);
       });
-    const created = await start().catch((error: unknown) => {
-      if (error instanceof Late) return start();
-      throw error;
-    });
+    const created = await start()
+      .catch((error: unknown) => {
+        if (error instanceof Late) return start();
+        throw error;
+      })
+      .catch((error: unknown) => {
+        const said = error instanceof Error ? HOOK_REFUSED.exec(error.message) : null;
+        throw said ? new Error(said[1]) : error;
+      });
     return created.id;
   }
 

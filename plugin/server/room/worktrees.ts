@@ -88,6 +88,24 @@ export async function placeInWorktree(
   return { name, worktree: made.directory, branch, workspaceId: made.workspaceId, next: PLACED_NEXT };
 }
 
+/** The worktree `name` names among those the caller's task made that stand with their workspace, to open a seat in; else the names of all such, which a refusal lists. */
+export function ownWorktree(
+  store: WorkStore,
+  task: string,
+  name: string,
+): { folder: string; workspaceId: string } | { own: string[] } {
+  const usable = (tree: { made_by: string | null; workspace: string | null; folder: string }) =>
+    tree.made_by === task && tree.workspace !== null && stands(tree.folder);
+  const held = store.worktreeOf(name);
+  if (held?.name === name && usable(held)) return { folder: held.folder, workspaceId: held.workspace! };
+  return {
+    own: store
+      .listWorktrees(LISTED_MOST)
+      .worktrees.filter(usable)
+      .map((tree) => tree.name),
+  };
+}
+
 /** The project's worktrees by name with the seat that started in each, at most `limit`. */
 export function listWorktrees(store: WorkStore, args: Record<string, unknown>): unknown {
   const limit = Math.min(Number(args.limit) >= 1 ? Math.floor(Number(args.limit)) : LISTED, LISTED_MOST);

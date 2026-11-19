@@ -1,0 +1,117 @@
+import { randomUUID } from "node:crypto";
+import mailConfig from "../../shared/mail.json";
+import { inRoom, named, routeOpen, traits } from "../../shared/workflow";
+import { tiersOf } from "../orchestration/models";
+import { loadRegistry, projectsNamed } from "../orchestration/registry";
+import { taskOf, type RoomContext } from "./context";
+import { tableAt } from "./launch";
+import { ownWorktree } from "./worktrees";
+
+/** The room's tool that opens a seat under its caller: the caller chooses the role, spec, row, worktree and words; the room fills the model, thinking, label, parent and workspace, and its create hook holds the seat to every other rule. */
+
+/** A word of a call, trimmed; "" where it gave none. */
+const word = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** The refusal of a call the tool cannot resolve, before anything is opened or made. */
+const refused = (why: string) => new Error(`seatwork_open refused: ${why}`);
+
+/** The row of the table a seat of `role` takes: its providers and thinking, and the tier it is when the role has tiers. */
+function rowOf(
+  models: ReturnType<typeof tableAt>["models"],
+  role: string,
+  asked: string,
+): { providers: string[]; thinking: string; tier: string | null } {
+  if (traits(role).models === "tiers") {
+    const tiers = tiersOf(models, role)?.tiers ?? {};
+    const names = Object.keys(tiers);
+    if (!names.length) throw refused(`the table has no row for ${role}`);
+    const tier = tiers[asked];
+    if (!tier) throw refused(`give \`tier\`, one of ${names.join(", ")}`);
+    return { providers: tier.providers, thinking: tier.thinking, tier: asked };
+  }
+  if (asked) throw refused(`a ${role} has one row in the table and no tier: leave \`tier\` out`);
+  const seat = models.seats[role];
+  if (!seat) throw refused(`the table has no row for ${role}`);
+  return { providers: [seat.provider, ...(seat.alternatives ?? [])], thinking: seat.thinking, tier: null };
+}
+
+/** Where the seat opens: a worktree the caller made, by its name; else the caller's own workspace where its role briefs the seats under it, which share its tree; else the workspace on the project's root, found or made, never renamed. */
+async function placeOf(
+  room: RoomContext,
+  me: string,
+  root: string,
+  name: string,
+): Promise<{ cwd: string; workspaceId: string | null; where: string }> {
+  const caller = room.engine.seat(me)!;
+  if (name) {
+    const tree = ownWorktree(room.works.of(root).store, taskOf(room, me), name);
+    if ("own" in tree)
+      throw refused(
+        `you made no open worktree named ${name}; yours: ${tree.own.join(", ") || "none"} (seatwork_worktree makes one)`,
+      );
+    return { cwd: tree.folder, workspaceId: tree.workspaceId, where: `worktree ${name}, ${tree.folder}` };
+  }
+  if (traits(caller.role).briefs) {
+    const live = await room.host.seat(me);
+    const cwd = live?.cwd || caller.cwd || root;
+    return { cwd, workspaceId: live?.workspaceId ?? null, where: `your tree, ${cwd}` };
+  }
+  return { cwd: root, workspaceId: null, where: `the workspace on the project's root, ${root}` };
+}
+
+/** Opens a seat under `me`; its one-line answer, or a refusal: the tool's own for what it cannot resolve, before anything is opened or made, else the create hook's sentence. */
+export async function openSeat(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
+  const caller = room.engine.seat(me)!;
+  const role = word(args.role);
+  const title = word(args.title);
+  const brief = typeof args.brief === "string" ? args.brief : "";
+  if (!title) throw refused("give `title`, the words after the role's tag");
+  if (!brief.trim()) throw refused("give `brief`, the seat's first prompt");
+  if (brief.length > mailConfig.bodyChars)
+    throw refused(
+      `the brief is ${brief.length} characters; ${mailConfig.bodyChars} at most: put the rest in a file and name it in the brief`,
+    );
+  const project = word(args.project);
+  let root: string;
+  if (inRoom(caller.role)) {
+    const roots = project ? projectsNamed(project) : [];
+    if (roots.length !== 1) {
+      const names = loadRegistry()?.projects.map((one) => one.name) ?? [];
+      throw refused(
+        `${project ? `${project} names ${roots.length ? "several projects" : "no registered project"}` : "give `project`"}; registered: ${names.join(", ") || "none"}`,
+      );
+    }
+    root = roots[0]!;
+  } else {
+    const own = room.engine.projectOf(me) ?? caller.cwd;
+    if (!own) throw refused("the room knows no folder you work in");
+    root = own;
+    if (project && !projectsNamed(project).includes(root))
+      throw refused(`you open seats in your own project, ${root}: leave \`project\` out`);
+  }
+  const { models } = tableAt(root, role);
+  const row = rowOf(models, role, word(args.tier));
+  const provider = word(args.provider) || row.providers[0];
+  if (!row.providers.includes(provider)) throw refused(`\`provider\` is one of ${row.providers.join(", ")}`);
+  const place = await placeOf(room, me, root, word(args.worktree));
+  const slash = provider.indexOf("/");
+  const spec = word(args.spec);
+  const workspaceId = place.workspaceId ?? (await room.host.openWorkspace(place.cwd));
+  const tagged = `[${traits(role).label || role}] ${title}`;
+  const id = await room.host.create({
+    key: randomUUID(),
+    provider: provider.slice(0, slash),
+    model: provider.slice(slash + 1),
+    thinking: row.thinking,
+    cwd: place.cwd,
+    workspaceId,
+    parent: me,
+    title: tagged,
+    ...(spec ? { spec } : {}),
+    prompt: brief,
+  });
+  const tier = row.tier ? ` (tier ${row.tier})` : "";
+  const name = named(role) ? " The room names it: seatwork_seats and its mail show the name." : "";
+  const report = routeOpen(role, caller.role) ? " Its report comes to you when it finishes." : "";
+  return `Opened ${role} ${id}, "${tagged}", on ${provider}${tier}, in ${place.where}.${name}${report}`;
+}

@@ -1,5 +1,5 @@
 {
-  "$comment": "The room's tools, written once, which Paseo gives each seat at its opening as agent tools. Placeholders: {{signals}} (signals.json: the words the caller's routes allow, a list where it stands alone, as an enum), {{signal_routes}} (those words, route by route), {{quiet_signals}} (the words that start no turn), {{accept}} and each other word a seat may give, by its name in lower case, {{owner_question_chars}} (the Owner's list). callers: \"any\" seat, \"spawners\" (roles the workflow lets create seats), \"project spawners\" (spawners not at home in the room, whose seats each work in a project: for tools of a project's own store), \"room\" (roles the workflow puts at home in the room), \"watchers\" (roles that watch a project's timeline, and the room's roles, which only read it), \"personal\" (roles only a person reads: no role creates them with a route up open) or \"narrators\" (roles that narrate, which call no other tool: what a narrator reads is others' words); a seat is given only the tools its role may call, and one told nothing of the room (an unaware role) only those it answers through. A field a call may leave out takes null too, read as left out, as models send null for none. decisions: what a tool adds while the room's decisions are on (the policy's knowledge.decisions), part by part in order: a sentence after its description, actions after its `do`, and fields over its own; a `recorders` part only for a role with a `decides` scope (workflow.json), as the room refuses a decision from any other.",
+  "$comment": "The room's tools, written once, which Paseo gives each seat at its opening as agent tools. Placeholders: {{signals}} (signals.json: the words the caller's routes allow, a list where it stands alone, as an enum), {{signal_routes}} (those words, route by route), {{quiet_signals}} (the words that start no turn), {{accept}} and each other word a seat may give, by its name in lower case, {{owner_question_chars}} (the Owner's list), {{spawn_roles}} (the roles the caller's role may create) and {{specs}} (the room's specs), each an enum. callers: \"any\" seat, \"spawners\" (roles the workflow lets create seats), \"project spawners\" (spawners not at home in the room, whose seats each work in a project: for tools of a project's own store), \"room\" (roles the workflow puts at home in the room), \"watchers\" (roles that watch a project's timeline, and the room's roles, which only read it), \"personal\" (roles only a person reads: no role creates them with a route up open) or \"narrators\" (roles that narrate, which call no other tool: what a narrator reads is others' words); a seat is given only the tools its role may call, and one told nothing of the room (an unaware role) only those it answers through. A field a call may leave out takes null too, read as left out, as models send null for none. decisions: what a tool adds while the room's decisions are on (the policy's knowledge.decisions), part by part in order: a sentence after its description, actions after its `do`, and fields over its own; a `recorders` part only for a role with a `decides` scope (workflow.json), as the room refuses a decision from any other.",
   "tools": {
     "seatwork_mail": {
       "callers": "any",
@@ -393,6 +393,43 @@
           "id": { "type": "integer", "description": "settle: the number `ask` gave the question." }
         },
         "required": ["do"]
+      }
+    },
+    "seatwork_open": {
+      "callers": "spawners",
+      "description": "Open a seat under you. You choose its role, spec, row of the table and words; the room starts it on that row's model and thinking, with you as its owner, in your shared tree or the worktree you name, and gives it `brief` as its first prompt. Close it with `archive_agent` and the id the answer gives.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "role": { "type": "string", "enum": "{{spawn_roles}}", "description": "The seat's role." },
+          "spec": {
+            "type": "string",
+            "enum": "{{specs}}",
+            "description": "For a seat of a spec: the kind of work, whose page joins its prompt."
+          },
+          "tier": {
+            "type": "string",
+            "description": "For a role whose table has tiers: the tier whose use fits the work."
+          },
+          "provider": {
+            "type": "string",
+            "description": "One of the row's providers, as the table writes it; left out, the row's first."
+          },
+          "worktree": {
+            "type": "string",
+            "description": "The name of a worktree you made with seatwork_worktree, for a seat that must not share your tree; left out, the shared tree."
+          },
+          "project": {
+            "type": "string",
+            "description": "Where you work in no project: the project the seat works in, by the name seatwork_projects shows."
+          },
+          "title": {
+            "type": "string",
+            "description": "A few words for its task after the role's tag, which the room writes, as `Review the parser change`."
+          },
+          "brief": { "type": "string", "description": "Its first prompt, given as written." }
+        },
+        "required": ["role", "title", "brief"]
       }
     },
     "seatwork_seats": {

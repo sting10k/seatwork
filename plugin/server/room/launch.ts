@@ -101,6 +101,12 @@ function tableOf(project: Project | null): { models: Models; own: string | null 
   return { models, own };
 }
 
+/** The table in force for a seat of `role` in `cwd`, and the project it is in by name, null in open mode; throws as that seat's start would where its folder is in no registered project. */
+export function tableAt(cwd: string, role: string): { models: Models; project: string | null } {
+  const project = projectAt(cwd, role, role);
+  return { models: tableOf(project).models, project: project?.name ?? null };
+}
+
 /** What the table in force at a folder makes of a seat on this model. */
 export function fitAt(cwd: string, role: string, provider: string, model: string | undefined): SeatFit {
   return fitSeat(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);

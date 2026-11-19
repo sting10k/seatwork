@@ -1,7 +1,19 @@
 import table from "../../shared/tools.json";
 import work from "../../shared/work.json";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
-import { above, inRoom, narrates, owns, readByPerson, ROLES, routeOpen, traits, unaware } from "../../shared/workflow";
+import {
+  above,
+  childrenOf,
+  inRoom,
+  narrates,
+  owns,
+  readByPerson,
+  ROLES,
+  routeOpen,
+  traits,
+  unaware,
+} from "../../shared/workflow";
+import { knownSpecs } from "../orchestration/seats";
 import { offered, QUIET, SEAT_SIGNALS, SIGNAL_VARS, type Direction } from "../signals";
 import { OWNER_QUESTION_CHARS } from "./status";
 
@@ -169,6 +181,8 @@ export function toolsOf(role: string, decisions: boolean): RoomTool[] {
     ...signalsOf(role),
     quiet_signals: SEAT_SIGNALS.filter((word) => QUIET.has(word)).join(" and "),
     owner_question_chars: String(OWNER_QUESTION_CHARS),
+    spawn_roles: childrenOf(role),
+    specs: knownSpecs(),
     followup_kinds: Object.keys(work.kinds),
     followup_kinds_said: Object.entries(work.kinds)
       .map(([kind, meaning]) => `${kind}: ${meaning}`)

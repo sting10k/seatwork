@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { ROLES, ROOM_ROLE } from "../shared/workflow";
 import { AgentTools } from "../server/paseo/agent-tools";
 import { toolsOf } from "../server/room/tool-table";
+import { installRoom } from "./support/room";
 
 /** What a seat is given of the room's tools: each text filled in, each schema one a harness takes. */
+
+// tools are given to the seats of a room set up, whose specs a tool lists
+before(() => installRoom([]));
 
 /** The enums anywhere in a schema, by their path in it. */
 function enums(schema: unknown, path = ""): [string, unknown][] {
