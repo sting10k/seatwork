@@ -408,6 +408,10 @@ test("a Lead chosen on an ACP agent whose program is not named, or whose home is
   const unnamed = (await state()).checks.find((one) => one.id === "acp-agy");
   assert.equal(unnamed?.ok, false, "the screen said nothing of the seat chosen");
   assert.ok(unnamed?.detail.includes("set acp.agents.agy.command"), unnamed?.detail);
+  assert.ok(
+    !unnamed?.detail.includes("Paseo's own"),
+    "Paseo's own provider is said to be kept off with no program named",
+  );
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
   const { notes } = await init(agy);
   const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
@@ -1514,6 +1518,77 @@ test("a room set up on this version leaves the owner's own agents their Paseo to
 
   await call("rpc setup.remove", {}, context);
   daemon.config.providers.claude = { enabled: true };
+});
+
+/** Names an ACP agent's program in the room's policy, an empty one naming none. */
+const agyProgram = (command: string) =>
+  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command }));
+/** Paseo's own Antigravity provider as the daemon holds it. */
+const agyProvider = () => daemon.config.providers.antigravity as { enabled?: boolean } | undefined;
+/** What the screen's check of Antigravity says, or null where it has none. */
+const agyCheck = async () => (await state()).checks.find((one) => one.id === "acp-agy")?.detail ?? null;
+
+test("while this machine's policy names an ACP agent's program, every setup keeps Paseo's own provider of that program off, whatever was set by hand since, and the screen says so; a policy that names none leaves it as it is, and gives it back once it stops naming it; on Windows paths the same", async () => {
+  const mine = { additionalModels: [{ id: "my-model", label: "Mine" }] };
+  daemon.config.providers.antigravity = structuredClone(mine);
+  await init();
+  assert.deepEqual(daemon.config.providers.antigravity, mine, "a policy that names no program changed it");
+  assert.equal(await agyCheck(), null);
+
+  for (const command of ["/opt/agy/bin/agy", "C:\\Users\\me\\AppData\\Local\\Programs\\agy\\agy.exe"]) {
+    agyProgram(command);
+    await init();
+    assert.deepEqual(daemon.config.providers.antigravity, { ...mine, enabled: false }, command);
+    assert.match(
+      (await agyCheck()) ?? "",
+      /Paseo's own Antigravity provider \(antigravity\) runs the same program, so the room keeps it off; Remove gives it back\./,
+    );
+    // the owner turns it on by hand: an update, which leaves what the owner changed by hand elsewhere, turns it off again
+    agyProvider()!.enabled = true;
+    await updated();
+    await state();
+    assert.equal(agyProvider()?.enabled, false, command);
+    await init();
+    assert.deepEqual(
+      daemon.patches.filter(
+        (patch: Record<string, any>) =>
+          patch.removeProviders?.includes("antigravity") ||
+          ![undefined, false].includes(patch.providers?.antigravity?.enabled),
+      ),
+      [],
+      "a setup that keeps it off turned it on in between",
+    );
+  }
+
+  agyProgram("");
+  await init();
+  assert.deepEqual(daemon.config.providers.antigravity, mine);
+  // named again, and turned on by hand before Remove: it stays as the owner has it
+  agyProgram("/opt/agy/bin/agy");
+  await init();
+  agyProvider()!.enabled = true;
+
+  await call("rpc setup.remove", {}, context);
+
+  assert.deepEqual(daemon.config.providers.antigravity, { ...mine, enabled: true });
+  delete daemon.config.providers.antigravity;
+});
+
+test("Remove gives Paseo's own provider the room kept off back as it stood before the room first turned it off: an entry the room added goes, the owner's switch is set again, the rest of the owner's entry stays", async () => {
+  const mine = { additionalModels: [{ id: "my-model", label: "Mine" }] };
+  for (const was of [undefined, { enabled: true }, { enabled: false }, mine]) {
+    if (was) daemon.config.providers.antigravity = structuredClone(was);
+    else delete daemon.config.providers.antigravity;
+    await init();
+    agyProgram("/opt/agy/bin/agy");
+    await init();
+    assert.equal(agyProvider()?.enabled, false);
+
+    await call("rpc setup.remove", {}, context);
+
+    assert.deepEqual(daemon.config.providers.antigravity, was);
+  }
+  delete daemon.config.providers.antigravity;
 });
 
 test("removing the plugin takes the room out of Paseo by itself, and puts its home, what was set aside and an earlier version's backups of Paseo's config in the Trash", async () => {

@@ -146,11 +146,15 @@ export async function setupChecks(
       : signIn === "in"
         ? signedInWords(agent, acp!)
         : signInUnknownWords(agent, acp!);
+    const own = named.includes(agent) ? acpAgent(agent)!.paseoProvider : undefined;
+    const kept = own
+      ? ` Paseo's own ${acpAgent(agent)!.label} provider (${own}) runs the same program, so the room keeps it off; Remove gives it back.`
+      : "";
     checks.push({
       id: `acp-${agent}`,
       label: acpAgent(agent)!.label,
       ok: refused || way ? false : signIn === "in" ? true : null,
-      detail: way ? `${way} ${words}` : words,
+      detail: `${way ? `${way} ${words}` : words}${kept}`,
       ...(refused && signInLinkPending(agent, acp!) && { applies: true }),
     });
   }

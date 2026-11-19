@@ -218,7 +218,10 @@ archived.
 ## What it changes on your machine
 
 - Paseo's config: the room's providers and profiles, and the switch that
-  gives agents Paseo's tools.
+  gives agents Paseo's tools. Where this machine's policy names an ACP
+  agent's program, Paseo's own provider of that program (Antigravity's) is
+  turned off at every setup, as it would run the program on its own; Remove
+  gives it back as it was.
 - Switches for every agent on the machine, not only the room's: Paseo's
   browser tools and terminal agent hooks off, as Paseo ships them, and
   dictation and voice mode off (from the daemon's next restart). Paseo's

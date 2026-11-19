@@ -14,6 +14,7 @@ import { HELD, parseJson, renameRetrying, renameWaiting, writeJson } from "../..
 
 const SWITCHES_FILE = "daemon-before.json";
 const SET_FILE = "daemon-set.json";
+const PROVIDERS_FILE = "paseo-providers-before.json";
 const LIST_PAGES = 50;
 const DELETES_AT_ONCE = 4;
 const SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
@@ -28,6 +29,12 @@ interface Before {
   dictation: boolean | null;
   voiceMode: boolean | null;
   ownTools: Record<string, { listed: boolean; paseoTools: Record<string, unknown> | null }>;
+}
+
+/** One of Paseo's own providers as it stood before the room first turned it off: whether the daemon had an entry for it, and the entry's switch, null where it named none. */
+interface ProviderBefore {
+  listed: boolean;
+  enabled: boolean | null;
 }
 
 /** What taking the room out did: the providers it removed, where the room home went with every project's home, and what it could not do. */
@@ -67,6 +74,21 @@ export async function keepSwitches(paseo: PaseoApi): Promise<void> {
   writeJson(file, before, 0o600);
 }
 
+/** Keeps each of these providers of Paseo's own as it stands, once, before the room first turns it off. */
+export async function keepProviders(paseo: PaseoApi, ids: readonly string[]): Promise<void> {
+  const kept = readRoomFile<Record<string, ProviderBefore>>(PROVIDERS_FILE) ?? {};
+  const fresh = ids.filter((id) => !Object.hasOwn(kept, id));
+  if (!fresh.length) return;
+  const { config } = await paseo.config.get();
+  const providers = (config.providers ?? {}) as Record<string, any>;
+  for (const id of fresh) {
+    const enabled = providers[id]?.enabled;
+    kept[id] = { listed: id in providers, enabled: typeof enabled === "boolean" ? enabled : null };
+  }
+  mkdirSync(ROOM_HOME, { recursive: true, mode: 0o700 });
+  writeJson(join(ROOM_HOME, PROVIDERS_FILE), kept, 0o600);
+}
+
 /** What the room noted it set in the daemon at its last setup, or null where it noted nothing. */
 export const lastSet = () => readRoomFile<RoomSet>(SET_FILE);
 
@@ -75,12 +97,19 @@ export function noteSet(set: RoomSet): void {
   writeJson(join(ROOM_HOME, SET_FILE), set, 0o600);
 }
 
-/** Gives back what the room set last and sets no more where Paseo still holds the room's value, as it stood before the room first set it: `next` is what the room sets now, null at a removal, which gives back Paseo's tools for agents too. A line for the Owner when dictation or voice mode waits for the daemon's next start. */
-export async function giveBack(paseo: PaseoApi, last: RoomSet | null, next: RoomSet | null): Promise<string[]> {
+/** Gives back what the room set last and sets no more where Paseo still holds the room's value, as it stood before the room first set it: `next` is what the room sets now, null at a removal, which gives back Paseo's tools for agents too, and `keptOff` Paseo's own providers it keeps off now. A line for the Owner when dictation or voice mode waits for the daemon's next start. */
+export async function giveBack(
+  paseo: PaseoApi,
+  last: RoomSet | null,
+  next: RoomSet | null,
+  keptOff: readonly string[],
+): Promise<string[]> {
   const before = readRoomFile<Before>(SWITCHES_FILE);
   if (!before) return [];
   const { config } = await paseo.config.get();
   const now = config as Record<string, any>;
+  const wasOn = readRoomFile<Record<string, ProviderBefore>>(PROVIDERS_FILE) ?? {};
+  const providers = providersBack(wasOn, (now.providers ?? {}) as Record<string, any>, keptOff);
   const patch: Record<string, unknown> = {};
   /** Whether a switch the daemon named before still holds what the room set and held something else then. */
   const ours = (was: boolean | null, is: unknown, set: unknown) =>
@@ -101,8 +130,10 @@ export async function giveBack(paseo: PaseoApi, last: RoomSet | null, next: Room
     Object.entries(last?.ownTools ?? {}).filter(([cli]) => !next || !(cli in next.ownTools)),
   );
   const tools = ownToolsBack(before.ownTools ?? {}, (now.providers ?? {}) as Record<string, any>, dropped);
-  if (tools.remove.length) await paseo.config.patch({ removeProviders: tools.remove } as never);
-  if (Object.keys(tools.back).length) patch.providers = tools.back;
+  const remove = [...tools.remove, ...providers.remove];
+  if (remove.length) await paseo.config.patch({ removeProviders: remove } as never);
+  const back = { ...tools.back, ...providers.back };
+  if (Object.keys(back).length) patch.providers = back;
   if (Object.keys(patch).length > 0) await paseo.config.patch(patch as never);
   return patch.features ? ["Dictation and voice mode are as they were from the daemon's next restart."] : [];
 }
@@ -120,6 +151,29 @@ function ownToolsBack(
     if (!(cli in set) || !holdsTools(now?.paseoTools, set[cli])) continue;
     if (!before.listed && Object.keys(now).length === 1) remove.push(cli);
     else back[cli] = { paseoTools: { enabled: true, disabledTools: [], ...before.paseoTools } };
+  }
+  return { remove, back };
+}
+
+/** How Paseo's own providers the room turned off and keeps off no more are given back where they are still off: an entry the room added goes, the owner's keeps what else it holds, and a switch the owner had set is set again. */
+function providersBack(
+  was: Record<string, ProviderBefore>,
+  providers: Record<string, any>,
+  keptOff: readonly string[],
+): { remove: string[]; back: Record<string, Record<string, unknown>> } {
+  const remove: string[] = [];
+  const back: Record<string, Record<string, unknown>> = {};
+  for (const [id, before] of Object.entries(was)) {
+    const now = providers[id];
+    if (keptOff.includes(id) || now?.enabled !== false) continue;
+    if (before.enabled !== null) {
+      if (before.enabled) back[id] = { enabled: true };
+      continue;
+    }
+    // Paseo merges a patched provider into the one it has: the room's switch goes with the entry
+    const { enabled: _, ...rest } = now as Record<string, unknown>;
+    remove.push(id);
+    if (Object.keys(rest).length) back[id] = rest;
   }
   return { remove, back };
 }
@@ -248,7 +302,7 @@ async function leave(paseo: PaseoApi, records: boolean): Promise<Left & { finish
     throw error;
   }
   const { removed } = await removeWithSdk(paseo);
-  const notes = await giveBack(paseo, lastSet(), null);
+  const notes = await giveBack(paseo, lastSet(), null, []);
   for (const seat of archived)
     if (seat.cwd && seat.session) moveSession(seat.cwd, seat.session, join(ROOM_HOME, "claude-sessions"));
   if (records) {
