@@ -943,6 +943,7 @@ test("a repeating wake-up is asked with a period of at least the shortest and a 
   for (const times of [0, 1.5, "two"]) assert.equal(await code({ every_minutes: least, times }), "INVALID_ARGUMENT");
   assert.equal(await code({ every_minutes: least }), "INVALID_ARGUMENT");
   assert.equal(await code({ times: 2 }), "INVALID_ARGUMENT");
+  assert.equal(await code({ times: 2, in_minutes: 30 }), "INVALID_ARGUMENT", "`times` is never dropped from a call");
   assert.equal(await code({ every_minutes: least, times: 2, in_minutes: 30 }), "INVALID_ARGUMENT");
   assert.equal(await code({ every_minutes: least, times: 2, at: r.at(60) }), "INVALID_ARGUMENT");
   const fits = Math.floor(SPAN / 60);
@@ -1038,6 +1039,39 @@ test("unwake ends a repeating wake-up before or after a WAKE of it, withdrawing 
   assert.equal((await r.call(id.lead, { action: "unwake", id: unread.wake })).code, "UNKNOWN_WAKE");
   assert.deepEqual((await r.call(id.lead, { action: "wakes" })).wakes, []);
   r.engine.close();
+});
+
+test("unwake by a seat that neither set a wake-up nor is woken by it withdraws none of its WAKEs waiting unread", async () => {
+  const id = names("lead", "other");
+  const r = rig([
+    [id.lead, "lead", null],
+    [id.other, "lead", null],
+  ]);
+  const repeat = await r.call(id.lead, { action: "wake", every_minutes: 5, times: 3, note: "repeat" });
+  const once = await r.call(id.lead, { action: "wake", in_minutes: 5, note: "once" });
+  r.state.set(id.lead, "running");
+  await r.pass(5);
+  for (const wake of [repeat.wake, once.wake])
+    assert.equal((await r.call(id.other, { action: "unwake", id: wake })).code, "UNKNOWN_WAKE");
+  r.state.set(id.lead, "idle");
+  await r.pass(1);
+  const woke = got(r, id.lead).flatMap((text) => [...text.matchAll(/subject="WAKE: (\w+)/g)].map((m) => m[1]));
+  assert.deepEqual(woke.sort(), ["once", "repeat"]);
+  r.engine.close();
+});
+
+test("a store rebuilt from its copy has a repeating wake-up at the due time it moved to when it passed one over", async () => {
+  const id = names("lead");
+  const first = rig([[id.lead, "lead", null]]);
+  await first.call(id.lead, { action: "wake", every_minutes: 5, times: 3, note: "look" });
+  first.state.set(id.lead, "running");
+  await first.pass(5);
+  await first.pass(5);
+  loseDatabase(first);
+  const next = rig([[id.lead, "lead", null]], first);
+  const [listed] = (await next.call(id.lead, { action: "wakes" })).wakes;
+  assert.deepEqual([listed.at, listed.left], [next.at(5), 2]);
+  next.engine.close();
 });
 
 test("a repeating wake-up is dropped with its seat, and follows a seat to its successor, its count with it", async () => {
