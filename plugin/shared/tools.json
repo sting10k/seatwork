@@ -3,7 +3,7 @@
   "tools": {
     "seatwork_mail": {
       "callers": "any",
-      "description": "Mail seats of your room, or set a timed wake-up. A mail is delivered between the recipient's turns and starts its next one, except {{quiet_signals}}; with `now`, to one seat below you, a recipient in a turn reads it at its next tool call and works on; a {{stop}}, to a seat below you, ends its running turn and every turn under it at once, and each reads your text next. `wake` has the room mail a WAKE at a set time, which starts a turn though nobody writes.",
+      "description": "Mail seats of your room, or set a timed wake-up. A mail is delivered between the recipient's turns and starts its next one, except {{quiet_signals}}; with `now`, to one seat below you, a recipient in a turn reads it at its next tool call and works on; a {{stop}}, to a seat below you, ends its running turn and every turn under it at once, and each reads your text next. `wake` has the room mail a WAKE at a set time, which starts a turn though nobody writes; with `every_minutes` and `times`, one every period, to look again while work runs.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -74,6 +74,14 @@
           "in_minutes": {
             "type": "number",
             "description": "wake: minutes from now, instead of `at`."
+          },
+          "every_minutes": {
+            "type": "number",
+            "description": "wake, yourself only, instead of `at` or `in_minutes`: a WAKE every this many minutes, the first one period from now, so one wake-up serves while work runs."
+          },
+          "times": {
+            "type": "integer",
+            "description": "wake, with `every_minutes`: how many WAKEs at most; each says which it is, the last that it is the last."
           },
           "note": {
             "type": "string",
