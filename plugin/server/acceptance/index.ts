@@ -5,6 +5,7 @@ import { buildCopy, releaseCopies } from "./copy";
 import { ACCEPTS_READ, KEEP_DAYS, OPEN_MOST, UNJUDGED_MOST } from "./bounds";
 import { stamp } from "../gc";
 import { CONTROLS_DIR } from "../paths";
+import { carryEarlierStore } from "./carry";
 import { AcceptanceStore, databaseIn } from "./store";
 import { handsIn, type SeatKind } from "../../shared/workflow";
 
@@ -38,19 +39,32 @@ export interface Closed {
 export class Acceptance {
   private storeHandle: AcceptanceStore | null = null;
   private closed = false;
+  private shut: string | null = null;
   private readonly succeeded = new Set<string>();
   private readonly opening = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: AcceptanceDeps) {}
 
-  /** Whether the district keeps a seat's record: the mode in force for it. */
+  /** Whether the district keeps a seat's record: the mode in force for it, while its store is open to it. */
   onFor(agentId: string | null): boolean {
-    return this.deps.modeOf(agentId) !== "off";
+    return this.shut === null && this.deps.modeOf(agentId) !== "off";
+  }
+
+  /** Carries the store kept at `earlier` under the district's earlier name, where there is none of its own yet; one that cannot be carried keeps the district shut, as if off, and is said, rather than started on an empty store that would lose its open hand-ins. */
+  carry(earlier: string): void {
+    const own = databaseIn(this.deps.dir);
+    try {
+      if (carryEarlierStore(earlier, own)) this.deps.log(`acceptance: the record kept at ${earlier} was carried to ${own}; ${earlier} is left as it was`);
+    } catch (error) {
+      this.shut = `the record kept at ${earlier} was not carried to ${own} (${errorText(error)})`;
+      this.deps.log(`acceptance: ${this.shut}: the room keeps no record of work handed in until it is; ${earlier} is left as it was`);
+    }
   }
 
   /** The district's store, opened on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
   store(): AcceptanceStore {
     if (this.closed) throw new Error("acceptance: the district is closed: the room stopped");
+    if (this.shut) throw new Error(`acceptance: the district is shut: ${this.shut}`);
     if (!this.storeHandle) this.storeHandle = new AcceptanceStore(this.deps.dir, BUSY_MS);
     return this.storeHandle;
   }
@@ -94,6 +108,7 @@ export class Acceptance {
 
   /** A new seat: where it starts, noted at once, and the commit it starts on, filled in when git gives it; a seat git gave none for is said in the log, as an ACCEPT of it is kept with no base. */
   async started(agentId: string, cwd: string): Promise<void> {
+    if (this.shut) return;
     this.store().noteStart(agentId, cwd, null);
     const head = await gitOut(cwd, ["rev-parse", "HEAD"], 1 << 20);
     if (!head.answered)
@@ -111,6 +126,7 @@ export class Acceptance {
 
   /** A successor takes its predecessor's start and last head, so an ACCEPT of it takes the work it took over, and its open ACCEPTs, so its DONE closes them; the predecessor's copies stay for it. */
   inherit(from: string, to: string): void {
+    if (this.shut) return;
     this.store().inherit(from, to);
     if (this.succeeded.size >= SUCCEEDED_KEPT) this.succeeded.delete(this.succeeded.values().next().value!);
     this.succeeded.add(from);
@@ -118,6 +134,7 @@ export class Acceptance {
 
   /** A copy of the commit a turn of a writer's own last moved HEAD to, for an acceptance run apart; a writer none of whose turns did has none to copy. */
   async copy(writer: string): Promise<string> {
+    if (this.shut) return `No copy of ${writer}'s work: ${this.shut}. Check its work in its tree.`;
     if (!this.onFor(writer))
       return `No copy of ${writer}'s work: acceptance is off where it works, so the room keeps no record of the commits its turns made. Check its work in its tree.`;
     const start = this.store().startOf(writer);
@@ -220,7 +237,7 @@ export class Acceptance {
 
   /** The store when the room has one; a look or a sweep never makes an empty one. */
   private existing(): AcceptanceStore | null {
-    if (this.closed) return null;
+    if (this.closed || this.shut) return null;
     return this.storeHandle ?? (existsSync(databaseIn(this.deps.dir)) ? this.store() : null);
   }
 }

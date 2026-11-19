@@ -22,7 +22,7 @@ export interface AcceptRow {
   head: string | null;
 }
 
-export const databaseIn = (dir: string): string => join(dir, "safety.db");
+export const databaseIn = (dir: string): string => join(dir, "acceptance.db");
 
 function madeDatabaseIn(dir: string): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
