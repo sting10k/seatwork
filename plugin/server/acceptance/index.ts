@@ -54,10 +54,13 @@ export class Acceptance {
   carry(earlier: string): void {
     const own = databaseIn(this.deps.dir);
     try {
-      if (carryEarlierStore(earlier, own)) this.deps.log(`acceptance: the record kept at ${earlier} was carried to ${own}; ${earlier} is left as it was`);
+      if (carryEarlierStore(earlier, own))
+        this.deps.log(`acceptance: the record kept at ${earlier} was carried to ${own}; ${earlier} is left as it was`);
     } catch (error) {
       this.shut = `the record kept at ${earlier} was not carried to ${own} (${errorText(error)})`;
-      this.deps.log(`acceptance: ${this.shut}: the room keeps no record of work handed in until it is; ${earlier} is left as it was`);
+      this.deps.log(
+        `acceptance: ${this.shut}: the room keeps no record of work handed in until it is; ${earlier} is left as it was`,
+      );
     }
   }
 

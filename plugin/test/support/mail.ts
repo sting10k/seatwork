@@ -97,7 +97,12 @@ export function mailRoom(engine: MailEngine, over: Record<string, unknown> = {})
     works: { existing: () => null },
     taskKeys: { of: (seat: string) => seat },
     running: new RunningTurns(),
-    acceptance: { judged: () => {}, accepted: async () => {}, unreadUp: () => ({ lines: [], from: [] }), rode: () => {} },
+    acceptance: {
+      judged: () => {},
+      accepted: async () => {},
+      unreadUp: () => ({ lines: [], from: [] }),
+      rode: () => {},
+    },
     operations: { cards: { replayed: () => {}, waived: () => {}, verdict: () => {} } },
     ...over,
   } as unknown as RoomContext;

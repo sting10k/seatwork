@@ -3,7 +3,19 @@
 import settings from "../../shared/operations.json";
 
 const DISTRICT = /^([a-z]+)(?::| )/;
-const KNOWN = new Set(["mail", "budget", "work", "knowledge", "gc", "spawn", "hook", "acceptance", "turn", "sqlite", "room"]);
+const KNOWN = new Set([
+  "mail",
+  "budget",
+  "work",
+  "knowledge",
+  "gc",
+  "spawn",
+  "hook",
+  "acceptance",
+  "turn",
+  "sqlite",
+  "room",
+]);
 const TROUBLE =
   /\b(fail(?:ed|s|ure)?|not (?:kept|read|marked|expired|forgotten|told|logged|asked|settle)|could not|cannot|did not|damaged|refused|out of range|is down|slow|not checkpointed)\b/i;
 const QUOTED = /(?<!\w)(?:"([^"\n]*)"|'([^'\n]*)'|`([^`\n]*)`)(?!\w)/g;

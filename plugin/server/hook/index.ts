@@ -51,7 +51,9 @@ export class RoomHook {
     const role = agentId ? this.deps.seat(agentId)?.role : undefined;
     const answered = answerHook(cli, body, unaware(role), note);
     if (answered.fault)
-      this.deps.log(`hook: a ${cli} call of ${agentId ?? "a seat"} was refused, its places not read: ${answered.fault}`);
+      this.deps.log(
+        `hook: a ${cli} call of ${agentId ?? "a seat"} was refused, its places not read: ${answered.fault}`,
+      );
     return answered;
   }
 }
