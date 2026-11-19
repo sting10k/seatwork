@@ -1579,7 +1579,7 @@ export class MailEngine implements Directory {
     }
   }
 
-  /** Sends a store's due wake-ups as WAKE mails, oldest first and at most `turnsPerPass`, so a crowd set for one minute starts no crowd of turns; a gone seat's are dropped; a repeating one passes over, uncounted, a due time while a WAKE of it waits unread, waits next for its first due time after now, so a pass late or a room down sends one WAKE, and after its last is gone; the store's copy is written once. */
+  /** Sends a store's due wake-ups as WAKE mails, oldest first and at most `turnsPerPass`, so a crowd set for one minute starts no crowd of turns; a gone seat's are dropped; a repeating one passes over, uncounted, a due time while a WAKE of it waits unread, waits next for its first due time after now, read once its WAKE is stamped so that WAKE is never taken for the next, so a pass late or a room down sends one WAKE, and after its last is gone; the store's copy is written once. */
   private async fireDue(store: MailStore): Promise<void> {
     const states = new Map<string, Status>();
     let started = 0;
@@ -1640,9 +1640,9 @@ export class MailEngine implements Directory {
             plain: true,
           }));
         }
-        if (
-          repeat && !last ? store.repeatWakeUp(wake.id, next, mail) : store.closeWakeUp(wake.id, "fired", false, mail)
-        )
+        const after = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";
+        const goesOn = repeat && !last && Date.parse(after) <= horizon;
+        if (goesOn ? store.repeatWakeUp(wake.id, after, mail) : store.closeWakeUp(wake.id, "fired", false, mail))
           closed += 1;
       });
     } finally {

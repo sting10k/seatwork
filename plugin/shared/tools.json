@@ -76,7 +76,7 @@
             "description": "wake: minutes from now, instead of `at`."
           },
           "every_minutes": {
-            "type": "number",
+            "type": "integer",
             "description": "wake, yourself only, instead of `at` or `in_minutes`: a WAKE every this many minutes, the first one period from now, so one wake-up serves while work runs."
           },
           "times": {

@@ -33,7 +33,7 @@ interface Rig {
   sent: Map<string, string[]>;
   state: Map<string, string | null>;
   reads: { n: number };
-  clock: { ms: number };
+  clock: { ms: number; step?: number };
   dir: string;
   at(minutes: number): string;
   pass(minutes: number): Promise<void>;
@@ -43,7 +43,10 @@ interface Rig {
 const names = <T extends string>(...roles: T[]) => namesOf("wake", ...roles);
 
 /** A project of its own with a mail store of its own, a clock the test moves, and seats that keep what they are sent: one `running` is in a turn, a null one gone, a `lost` one the app does not answer for. */
-function rig(seats: [string, string, string | null][], shared?: { dir: string; clock: { ms: number } }): Rig {
+function rig(
+  seats: [string, string, string | null][],
+  shared?: { dir: string; clock: { ms: number; step?: number } },
+): Rig {
   const dir = shared?.dir ?? mkdtempSync(join(PROJECT, "wake-"));
   const clock = shared?.clock ?? { ms: START };
   const sent = new Map<string, string[]>();
@@ -67,7 +70,8 @@ function rig(seats: [string, string, string | null][], shared?: { dir: string; c
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
     homeOf: (root: string) => root,
     rootOf: () => dir,
-    now: () => new Date(clock.ms),
+    // a clock with a step moves at each read, as real time passes between two reads of one pass
+    now: () => new Date((clock.ms += clock.step ?? 0)),
   });
   for (const [id, role, parent] of seats) engine.rememberSeat(seatRecord(id, role, parent, { cwd: dir, project: dir }));
   engine.runs = (id) => state.get(id) === "running";
@@ -939,17 +943,21 @@ test("a repeating wake-up is asked with a period of at least the shortest and a 
   const ask = (more: Record<string, unknown>) => r.call(id.lead, { action: "wake", note: "look", ...more });
   const code = async (more: Record<string, unknown>) => (await ask(more)).code;
   assert.equal(await code({ every_minutes: least - 1, times: 2 }), "INVALID_ARGUMENT");
-  assert.match((await ask({ every_minutes: SPAN + 1, times: 1 })).message, new RegExp(`at most ${SPAN},`));
+  assert.match((await ask({ every_minutes: SPAN + 1, times: 1 })).message, new RegExp(`to ${SPAN},`));
+  for (const every_minutes of [least + 0.5, "5.5"])
+    assert.equal(await code({ every_minutes, times: 2 }), "INVALID_ARGUMENT", "a period is a whole number of minutes");
   for (const times of [0, 1.5, "two"]) assert.equal(await code({ every_minutes: least, times }), "INVALID_ARGUMENT");
   assert.equal(await code({ every_minutes: least }), "INVALID_ARGUMENT");
   assert.equal(await code({ times: 2 }), "INVALID_ARGUMENT");
-  assert.equal(await code({ times: 2, in_minutes: 30 }), "INVALID_ARGUMENT", "`times` is never dropped from a call");
+  const timesOnce = await ask({ times: 2, in_minutes: 30 });
+  assert.equal(timesOnce.code, "INVALID_ARGUMENT", "`times` is never dropped from a call");
+  assert.match(timesOnce.message, /^`times` set/, "the refusal names what the caller gave");
   assert.equal(await code({ every_minutes: least, times: 2, in_minutes: 30 }), "INVALID_ARGUMENT");
   assert.equal(await code({ every_minutes: least, times: 2, at: r.at(60) }), "INVALID_ARGUMENT");
   const fits = Math.floor(SPAN / 60);
   const over = await ask({ every_minutes: 60, times: fits + 1 });
   assert.equal(over.code, "INVALID_ARGUMENT");
-  assert.match(over.message, new RegExp(`\`times\` is ${fits} at most`));
+  assert.deepEqual(over.fix, { times: fits });
   const other = await ask({ to: id.peer, every_minutes: least, times: 2 });
   assert.equal(other.code, "INVALID_ARGUMENT");
   assert.match(other.message, /one's own/);
@@ -1158,4 +1166,80 @@ test("the copy beside the database holds every wake-up waiting, however many, an
   assert.equal(back.length, many);
   assert.equal(back.filter((wake) => wake.repeat).length, many / 2);
   next.engine.close();
+});
+
+test("a one-minute repeating wake-up on a clock that moves inside a pass sends each WAKE once, numbered once, whatever the pass's offset from its due times", async () => {
+  // a second passes at each read of the clock, so a due time falls between two reads of one pass at one of these offsets; one seat throughout keeps the reads before them the same
+  const step = 1000;
+  const id = names("lead");
+  for (let offset = 0; offset < MINUTE; offset += step) {
+    const r = rig([[id.lead, "lead", null]]);
+    const set = await r.call(id.lead, { action: "wake", every_minutes: 1, times: 3, note: "race" });
+    r.clock.step = step;
+    for (let pass = 0; pass < 8; pass += 1) {
+      r.clock.ms = Date.parse(set.at) + pass * MINUTE + offset;
+      await r.engine.sweep();
+    }
+    const counts = got(r, id.lead).map((text) => lineOf(text).match(/\d of 3/)?.[0]);
+    assert.deepEqual(counts, ["1 of 3", "2 of 3", "3 of 3"], `offset ${offset} ms`);
+    assert.deepEqual((await r.call(id.lead, { action: "wakes" })).wakes, [], `offset ${offset} ms: over at its times`);
+    r.engine.close();
+  }
+});
+
+test("a repeating wake-up whose pass stopped between its WAKE and the row's update sends no second WAKE and counts that one", async () => {
+  const id = names("lead");
+  const r = rig([[id.lead, "lead", null]]);
+  await r.call(id.lead, { action: "wake", every_minutes: 5, times: 3, note: "once each" });
+  const store = r.engine.storeOf(id.lead)!;
+  const update = store.repeatWakeUp.bind(store);
+  let failures = 1;
+  store.repeatWakeUp = (...args) => {
+    if (failures-- > 0) throw new Error("the store is busy");
+    return update(...args);
+  };
+  await r.pass(5);
+  await r.pass(1);
+  assert.deepEqual(
+    got(r, id.lead).map((text) => lineOf(text).match(/\d of 3/)?.[0]),
+    ["1 of 3"],
+    "the WAKE the stopped pass sent stands, and is not sent again",
+  );
+  await r.pass(4);
+  await r.pass(5);
+  assert.deepEqual(
+    got(r, id.lead).map((text) => lineOf(text).match(/\d of 3/)?.[0]),
+    ["1 of 3", "2 of 3", "3 of 3"],
+  );
+  r.engine.close();
+});
+
+test("no WAKE of a repeating wake-up comes past its days, however the clock moves inside the pass that sends one before them", async () => {
+  // a second passes at each read of the clock; the pass starts a second earlier each time, until its whole span is before the days' end; one seat throughout keeps the reads of a pass the same
+  const step = 1000;
+  const every = SPAN / 2;
+  const id = names("lead");
+  for (let offset = -step, before = false; !before; offset -= step) {
+    assert.ok(offset > -15 * MINUTE, "a pass ends before its days at some offset");
+    const r = rig([[id.lead, "lead", null]]);
+    const set = await r.call(id.lead, { action: "wake", every_minutes: every, times: 2, note: "late" });
+    const horizon = Date.parse(set.at) + every * MINUTE;
+    r.clock.step = step;
+    r.clock.ms = horizon + offset;
+    await r.engine.sweep();
+    const kept = (await r.call(id.lead, { action: "wakes" })).wakes.map((wake: { at: string }) => Date.parse(wake.at));
+    assert.ok(
+      kept.every((at: number) => at <= horizon),
+      `offset ${offset} ms: no due time kept past its days`,
+    );
+    before = kept.includes(horizon);
+    r.clock.ms = horizon + 30_000;
+    await r.engine.sweep();
+    const sent = got(r, id.lead).length;
+    assert.deepEqual((await r.call(id.lead, { action: "wakes" })).wakes, [], `offset ${offset} ms: over at its days`);
+    r.clock.ms = horizon + every * MINUTE + 1;
+    await r.engine.sweep();
+    assert.equal(got(r, id.lead).length, sent, `offset ${offset} ms: none after its days`);
+    r.engine.close();
+  }
 });

@@ -76,16 +76,18 @@ export function repeatOf(ask: WakeAsk): Repeat | undefined {
   if (!repeats(ask)) return undefined;
   const { minMinutes: least, maxDays } = config.wake;
   const span = maxDays * 1440;
-  if (given(ask.at) || given(ask.inMinutes))
+  if (given(ask.at) || given(ask.inMinutes)) {
+    const gave = [given(ask.everyMinutes) ? "`every_minutes`" : "", given(ask.times) ? "`times`" : ""].filter(Boolean);
     throw new MailError(
       "INVALID_ARGUMENT",
-      "a repeating wake-up is due every `every_minutes` from now: give no `at` or `in_minutes` with it",
+      `${gave.join(" and ")} set a wake-up that repeats, due every \`every_minutes\` from now: give no \`at\` or \`in_minutes\` with ${gave.length > 1 ? "them" : "it"}`,
     );
-  const every = Math.round(Number(ask.everyMinutes));
-  if (!Number.isFinite(every) || every < least || every > span)
+  }
+  const every = Number(ask.everyMinutes);
+  if (!Number.isInteger(every) || every < least || every > span)
     throw new MailError(
       "INVALID_ARGUMENT",
-      `\`every_minutes\` is at least ${least} and at most ${span}, the ${maxDays} days a wake-up lasts`,
+      `\`every_minutes\` is a whole number from ${least} to ${span}, the ${maxDays} days a wake-up lasts`,
     );
   const times = Number(ask.times);
   if (!Number.isInteger(times) || times < 1)
