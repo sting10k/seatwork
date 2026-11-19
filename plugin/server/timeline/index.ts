@@ -72,7 +72,7 @@ export interface TimelineMail {
   whole(body: string): boolean;
 }
 
-/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `projectsNamed` those a word names; `running` whether a seat is in a turn. */
+/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `ownMode` the mode a project's own settings give its timeline (null for none), `projectsNamed` those a word names; `running` whether a seat is in a turn. */
 export interface TimelineDeps {
   policy(): TimelinePolicy | undefined;
   log(line: string): void;
@@ -83,7 +83,7 @@ export interface TimelineDeps {
   projectName(root: string): string;
   projects(): string[];
   registered(): string[];
-  ownOff(root: string): boolean;
+  ownMode(root: string): TimelinePolicy["mode"] | null;
   projectsNamed(word: string): string[];
   seat(id: string): SeatInfo | null;
   seatsOf(root: string): SeatInfo[];
@@ -212,9 +212,14 @@ export class Timeline {
     }
   }
 
-  /** The mode in force at a project: off where its own settings turn its timeline off, else the room's. */
+  /** The mode a project's own settings give its timeline, which replaces the room's there; null for none, and where the room has no timeline key or narrator role to run one on. */
+  private ownMode(root: string | null): TimelinePolicy["mode"] | null {
+    return NARRATOR && root && this.deps.policy() ? this.deps.ownMode(root) : null;
+  }
+
+  /** The mode in force at a project: its own where its settings give one, else the room's. */
   modeAt(root: string | null): TimelinePolicy["mode"] {
-    return this.mode !== "off" && root && this.deps.ownOff(root) ? "off" : this.mode;
+    return this.ownMode(root) ?? this.mode;
   }
 
   /** Whether a Lead's report of progress in the project at `root` goes up quiet: the timeline keeps it, and wakes the watching seat for what matters. */
@@ -257,10 +262,10 @@ export class Timeline {
     return this.deps.seatsOf(root).findLast((seat) => seat.open && traits(seat.role).watches === true)?.seat ?? null;
   }
 
-  /** A project's timeline, opened on first use; null for a project with no home in the room home, and for one whose own settings turn its timeline off, which is let go once. */
+  /** A project's timeline, opened on first use; null for a project with no home in the room home, and for one whose mode is off, which is let go once. */
   project(root: string): Project | null {
     if (this.closed) return null;
-    if (this.deps.ownOff(root)) {
+    if (this.modeAt(root) === "off") {
       this.letGo(root);
       return null;
     }
@@ -288,13 +293,12 @@ export class Timeline {
     return project;
   }
 
-  /** A project whose own settings turned its timeline off: closed as one that left the registry, its narrator seats archived, once while it stays off. */
+  /** A project whose mode is off: closed as one that left the registry, its narrator seats archived, once while it stays off. */
   private letGo(root: string): void {
     if (this.letGone.has(root)) return;
     this.letGone.add(root);
     void this.retire(root).then(
-      (seats) =>
-        seats.length && this.deps.log(`timeline: ${root} turns its own timeline off; let go ${seats.join(", ")}`),
+      (seats) => seats.length && this.deps.log(`timeline: the timeline of ${root} is off; let go ${seats.join(", ")}`),
       (error) => this.deps.log(`timeline: the narrators of ${root} were not let go: ${error}`),
     );
   }
@@ -358,7 +362,6 @@ export class Timeline {
 
   /** A Lead came to rest, whatever its turns' outcomes, or goes on past the turns the room holds toward its finish: what its report up told is known to whom it went, once it reached them when it went quiet, its course is closed when that report closed its work, and its episode, each turn's steps under that turn with the mail it sent in it, and the mail it got since its last episode, but reports from below given before, by when it came against when each turn began, goes to the narrator; turns whose records hold no item and that sent no mail go nowhere, and the mail they got waits for the next. */
   leadTurnEnded(turn: LeadTurn): void {
-    if (this.mode === "off") return;
     const info = this.deps.seat(turn.seat);
     const root = info?.project;
     if (!info || !root || !traits(info.role).briefs) return;
@@ -505,7 +508,7 @@ export class Timeline {
   async narrate(seat: string, args: Record<string, unknown>): Promise<string> {
     // the prompt may be one the last run sent, waiting in a project nothing of this run opened yet
     const home = this.deps.seat(seat)?.project;
-    if (home && this.mode !== "off") this.project(home);
+    if (home) this.project(home);
     const project = [...this.projects.values()].find((one) => one.scribe.awaiting(seat));
     const job = project?.scribe.awaiting(seat);
     if (!project || !job) throw new TimelineRefused("no episodes wait for your answer: end your turn");
@@ -784,7 +787,7 @@ export class Timeline {
     prompts: readonly string[],
   ): Promise<boolean> {
     const home = this.deps.seat(seat)?.project;
-    if (home && this.mode !== "off") this.project(home);
+    if (home) this.project(home);
     for (const project of this.projects.values())
       if (await project.scribe.ended(seat, failure, contextTokens, prompts)) return true;
     return false;
@@ -796,7 +799,6 @@ export class Timeline {
     woke: readonly { id: number; signal: string; subject: string }[],
     askedOwner: boolean,
   ): void {
-    if (this.mode === "off") return;
     const root = this.deps.seat(seat)?.project;
     const project = root ? this.project(root) : null;
     if (!root || !project) return;
@@ -822,7 +824,6 @@ export class Timeline {
 
   /** The minute's pass over every project: the facts of new mail, asks owed past their time, the reports from below not yet narrated, the narrator's lateness and the wakes. */
   async tick(): Promise<void> {
-    if (this.mode === "off") return;
     for (const root of this.deps.projects()) {
       const project = this.attempt(`the timeline of ${root} was not opened`, () => this.project(root));
       if (!project) continue;
@@ -930,7 +931,7 @@ export class Timeline {
 
   /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due; each of only as many lines as its reader is handed whole, the rest left for the next. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
   async evaluate(root: string): Promise<void> {
-    if (this.mode === "off" || this.closed) return;
+    if (this.closed) return;
     const project = this.project(root);
     const watcher = this.watcherOf(root);
     if (!project || !watcher) return;
@@ -983,7 +984,7 @@ export class Timeline {
     if (due) store.moveCursor(CURSOR.wokeLines, due.last);
     if (shown) store.moveCursor(CURSOR.digest(watcher), shown.last);
     let mailId: number | null = null;
-    if (this.mode === "on") {
+    if (this.modeAt(root) === "on") {
       const mail = due ? wakeMail(due.lines, reasons, shown, woke) : digestMail(shown!);
       mailId = await this.deps.mail.post(watcher, mail.subject, mail.body).catch((error) => {
         this.deps.log(`timeline: the ${due ? "wake" : "digest"} of ${watcher} was not sent: ${error}`);
@@ -1086,17 +1087,18 @@ export class Timeline {
 
   /** A turn of a seat began: a watching seat's first call in it may carry the digest of what waits. */
   turnStarted(seat: string): void {
-    if (this.mode !== "on" || !traits(this.deps.seat(seat)?.role).watches) return;
+    const info = this.deps.seat(seat);
+    if (!traits(info?.role).watches || this.modeAt(info?.project ?? null) !== "on") return;
     if (this.opening.size >= FLUSHED_KEPT * 10) this.opening.clear();
     this.opening.add(seat);
   }
 
   /** The digest a watching seat is owed where a turn of it opens for another reason (`opening`: in the text that opens it, its mail; else at its first call in a turn that began since), while the timeline is on: the lines a digest would hold, whatever their count, the newest left for the next past RIDING_CHARS so a hook's answer carries it whole; with the call that marks them shown, as a mailed digest's are, and moves the place past them. A mailed digest moved the place before it went, so its lines ride on nothing. */
   ridingAt(seat: string, opening: boolean): { line: string; told(): void } | null {
-    if (this.mode !== "on" || this.closed) return null;
+    if (this.closed) return null;
     if (!opening && !this.opening.has(seat)) return null;
     const root = this.deps.seat(seat)?.project;
-    const project = root && this.watcherOf(root) === seat ? this.project(root) : null;
+    const project = root && this.watcherOf(root) === seat && this.modeAt(root) === "on" ? this.project(root) : null;
     const digest = project
       ? this.attempt(`the digest of ${seat} was not read`, () => this.digestOf(project, seat, null, true))
       : null;
@@ -1132,7 +1134,7 @@ export class Timeline {
 
   /** Withdraws unread each recent wake still waiting for `seat` whose lines it has all read or knows. */
   private withdrawKnown(project: Project, seat: string, why: string): void {
-    if (this.mode !== "on") return;
+    if (this.modeAt(project.root) !== "on") return;
     const { store } = project;
     const seen = store.cursor(CURSOR.read(seat));
     for (const wake of store.sentWakes(seat, WAKES_WITHDRAWN)) {
@@ -1146,7 +1148,6 @@ export class Timeline {
 
   /** One call of the timeline tool by `me`; a watching seat reads and keeps its own project's, the room's seat reads any. */
   act(me: string, args: Record<string, unknown>): unknown {
-    if (this.mode === "off") throw new TimelineRefused("the timeline is off in this room's policy (timeline.mode)");
     return timelineTool(this, me, args);
   }
 
@@ -1168,7 +1169,7 @@ export class Timeline {
   forget(seat: string): void {
     // its project is opened first, so a prompt the last run sent it is there to be given up
     const root = this.deps.seat(seat)?.project;
-    const project = root && this.mode !== "off" ? this.project(root) : null;
+    const project = root ? this.project(root) : null;
     for (const one of this.projects.values()) one.scribe.gone(seat);
     this.opening.delete(seat);
     this.markGone(seat);
@@ -1215,17 +1216,17 @@ export class Timeline {
     since: string,
     most: number,
   ): ReturnType<TimelineStore["wakesAbout"]> {
-    if (this.mode === "off") return [];
     return this.project(root)?.store.wakesAbout(leads, since, most) ?? [];
   }
 
-  /** Drops what is past `keepDays` in every project's timeline, a registered one with no seat open included, and the paces that lapsed; the GC calls it. */
+  /** Drops what is past `keepDays` in every project's timeline whose mode, the room's or its own, is not off, a registered one with no seat open included, and the paces that lapsed; the GC calls it. */
   expire(): number {
-    if (this.mode === "off") return 0;
+    if (!this.deps.policy()) return 0;
     const before = new Date(this.now().getTime() - this.policy.keepDays * 86_400_000);
     let gone = 0;
     for (const root of new Set([...this.deps.projects(), ...this.deps.registered()]))
-      gone += this.attempt(`the timeline of ${root} was not expired`, () => this.expireAt(root, before)) ?? 0;
+      if (this.mode !== "off" || this.modeAt(root) !== "off")
+        gone += this.attempt(`the timeline of ${root} was not expired`, () => this.expireAt(root, before)) ?? 0;
     return gone;
   }
 

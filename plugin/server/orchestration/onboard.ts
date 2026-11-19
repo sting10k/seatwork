@@ -10,8 +10,10 @@ import {
   readSettings,
   realOrSelf,
   roomProjectDir,
+  timelineOf,
   writeRegistryFile,
   type ProjectEntry,
+  type TimelineMode,
 } from "./registry";
 import { rolesWhere } from "../../shared/workflow";
 import { isInside, samePath } from "../files";
@@ -147,7 +149,7 @@ export async function writeProjectModels(
   return { own: readSettings(home).models !== undefined, seats: added };
 }
 
-/** "default" or "custom", and the seats of one model the table in a project's home names, and its timeline where its own settings turn it off; `default` for a project with no home. */
+/** "default" or "custom", and the seats of one model the table in a project's home names, and the timeline's mode where its own settings give one; `default` for a project with no home. */
 function modelsLine(home: string | null): string {
   try {
     const marker = home ? readSettings(home) : {};
@@ -156,8 +158,9 @@ function modelsLine(home: string | null): string {
       const seat = models.seats[role];
       return seat ? [`${role}: ${seat.provider} thinking ${seat.thinking}`] : [];
     });
-    const off = marker.timeline === "off" ? ["timeline: off"] : [];
-    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...off].join(" | ");
+    const own = timelineOf(marker);
+    const timeline = own ? [`timeline: ${own}`] : [];
+    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...timeline].join(" | ");
   } catch (error) {
     return `models: INVALID (${error instanceof Error ? error.message : String(error)})`;
   }
@@ -192,10 +195,10 @@ function claimOf(entries: readonly ProjectEntry[], name: string, path: string): 
   return { known };
 }
 
-/** Registers a project the app knows (its home's project.json, law, own table and timeline switch, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
+/** Registers a project the app knows (its home's project.json, law, own table and timeline mode, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
 export async function registerProject(
   list: ProjectList,
-  args: { path: string; name?: string; law?: string; models?: unknown; timeline?: "off" | "room" },
+  args: { path: string; name?: string; law?: string; models?: unknown; timeline?: TimelineMode | "room" },
   setUpSeats: (providers: string[]) => Promise<void>,
 ): Promise<string> {
   const wanted = realOrSelf(args.path.trim());
@@ -215,7 +218,7 @@ export async function registerProject(
   if (args.timeline !== undefined) {
     const content = readSettings(home);
     delete content.timeline;
-    writeSettings(home, args.timeline === "off" ? { ...content, timeline: "off" } : content);
+    writeSettings(home, args.timeline === "room" ? content : { ...content, timeline: { mode: args.timeline } });
   }
   if (!existsSync(homeFile(home, "settings"))) writeSettings(home, {});
   const law = args.law?.trim();
