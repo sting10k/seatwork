@@ -9,6 +9,7 @@ import { refusal, type NextCall } from "../refusal";
 import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordination/engine";
 import { digest } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
+import { repeats } from "../coordination/wakeup";
 import { StoreError } from "../sqlite";
 import type { LiveSeat } from "../host";
 import {
@@ -205,12 +206,13 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
   if (action === "wakes") {
     const waiting = eng.wakeUpsOf(me, WAKEUPS_SHOWN + 1);
     return JSON.stringify({
-      wakes: waiting.slice(0, WAKEUPS_SHOWN).map(({ id, seat, by, due, note }) => ({
+      wakes: waiting.slice(0, WAKEUPS_SHOWN).map(({ id, seat, by, due, note, repeat }) => ({
         id,
         seat: seenAs(eng, me, seat),
         by: seenAs(eng, me, by),
         at: due,
         note,
+        ...(repeat ? { every_minutes: repeat.every, left: repeat.times - repeat.fired } : {}),
       })),
       ...(waiting.length > WAKEUPS_SHOWN ? { more: true } : {}),
     });
@@ -231,7 +233,7 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
     if (!wake)
       throw new MailError(
         "UNKNOWN_WAKE",
-        `no wake-up #${id} of yours is waiting; \`wakes\` lists them, and one that fired or was canceled is gone`,
+        `no wake-up #${id} of yours is waiting; \`wakes\` lists them, and one that fired its last or was canceled is gone`,
         undefined,
         WAKES,
       );
@@ -242,35 +244,37 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
       ...(wake.withdrawn ? { note: `it had fired: its WAKE #${wake.withdrawn} was withdrawn unread` } : {}),
     });
   }
+  const ask = {
+    at: args.at,
+    inMinutes: args.in_minutes,
+    everyMinutes: args.every_minutes,
+    times: args.times,
+    note: args.note,
+  };
+  if (repeats(ask) && seat !== me)
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      "a repeating wake-up is one's own: it wakes only the seat that sets it; leave out `to`",
+    );
   if (seat !== me) {
     const check = eng.canWrite(me, seat);
     if (!check.ok) throw new MailError("ROUTE_REFUSED", check.reason, await seats.whom());
     if ((await eng.recipientStatus(seat)) === "gone")
       throw new MailError("RECIPIENT_GONE", `${seat} is archived or gone; no wake-up was set`, await seats.whom());
   }
-  const added = eng.setWakeUp(me, seat, { at: args.at, inMinutes: args.in_minutes, note: args.note });
-  if ("full" in added) {
-    const { perSeat, perSetter } = mailConfig.wake;
-    const fix = "`wakes` lists them, `unwake` cancels one";
-    throw new MailError(
-      "WAKE_LIMIT",
-      added.full === "own"
-        ? `you already have ${perSeat} wake-ups waiting for yourself: ${fix}`
-        : added.full === "setter"
-          ? `you already have ${perSetter} wake-ups waiting for ${seat}: ${fix}`
-          : `other seats already have ${perSeat} wake-ups waiting for ${seat}; wait for one to fire, or ask a seat to cancel one`,
-      undefined,
-      added.full === "others" ? undefined : WAKES,
-    );
-  }
+  const added = eng.setWakeUp(me, seat, ask);
+  const { repeat } = added.wake;
   return JSON.stringify({
     wake: added.wake.id,
     seat: seenAs(eng, me, seat),
     at: added.wake.due,
+    ...(repeat ? { every_minutes: repeat.every, times: repeat.times } : {}),
     ...(added.repeat ? { replayed: true } : {}),
     note: added.repeat
       ? "this wake-up was already waiting, so none was added"
-      : "the seat is mailed a WAKE at that time, which starts its turn; the pass runs each minute, so it can be up to a minute late",
+      : repeat
+        ? `you are mailed a WAKE every ${repeat.every} minutes, the first at that time, ${repeat.times} times at most; each starts your turn, or waits for its end as mail does; a time while one waits unread is passed over; it ends after the last, at \`unwake\`, or ${mailConfig.wake.maxDays} days after it was set; the pass runs each minute, so each can be up to a minute late`
+        : "the seat is mailed a WAKE at that time, which starts its turn; the pass runs each minute, so it can be up to a minute late",
   });
 }
 

@@ -36,7 +36,7 @@ The timeline is the room's account of each Lead's turns: what it gave whom, resu
 - A line wakes you at once only for what the room saw and no mail, read or digest told you: the work going other than a Lead said, or where it said nothing. A retelling never does, nor a change of course: you meet it in a digest. `pace` a Lead `close` for some `hours` to be woken by such a line at once, or `quiet` to let them gather longer.
 - `flag` a line `wrong` or `missing` only when you opened its source anyway; you do not audit the timeline.
 - When your Owner asks what happened (overnight, since a time), `read` with `since` and `seat`, open the sources your answer rests on, and answer in their language: each decision; each change of course, from what to what and why; whether it was asked, what you advised and whether it was taken; anything that cannot be undone.
-- When `seatwork_timeline` says it is off, in shadow or degraded, it wakes no one, and in shadow you read it only to answer your Owner. Wake yourself to look again (`seatwork_mail` `action: wake`), set the next wake each turn while work runs, and read what happened, not what was said:
+- When `seatwork_timeline` says it is off, in shadow or degraded, it wakes no one, and in shadow you read it only to answer your Owner. Wake yourself to look again while work runs (`seatwork_mail` `action: wake` with `every_minutes` and `times`), and read what happened, not what was said:
   - `seatwork_seats`;
   - the project's commits, and `seatwork_followups` `list`;
   - the mail of seats under you (`seatwork_inbox`);

@@ -1,13 +1,15 @@
 import config from "../../shared/mail.json";
 import { MailError } from "./address";
-import type { WakeUp } from "./store";
+import type { Repeat, WakeUp } from "./store";
 
 /** Timed wake-ups: a request read against the settings, and the WAKE mail a wake-up becomes when it falls due. */
 
-/** What a seat asked for: a time, as an ISO time with its zone or as minutes from now, and a note. */
+/** What a seat asked for: a time, as an ISO time with its zone or as minutes from now, or a period and how many times, and a note. */
 export interface WakeAsk {
   at?: unknown;
   inMinutes?: unknown;
+  everyMinutes?: unknown;
+  times?: unknown;
   note?: unknown;
 }
 
@@ -64,6 +66,55 @@ export function dueOf(ask: WakeAsk, now: Date): string {
       window,
     );
   return new Date(due).toISOString();
+}
+
+/** Whether a request asks for a wake-up that repeats. */
+export const repeats = (ask: WakeAsk): boolean => given(ask.everyMinutes) || given(ask.times);
+
+/** The repeat a request asks for, none fired yet: a period of at least the shortest, and a whole number of times whose last falls within the days a wake-up lasts; undefined for a wake-up set once. */
+export function repeatOf(ask: WakeAsk): Repeat | undefined {
+  if (!repeats(ask)) return undefined;
+  const { minMinutes: least, maxDays } = config.wake;
+  const span = maxDays * 1440;
+  if (given(ask.at) || given(ask.inMinutes)) {
+    const gave = [given(ask.everyMinutes) ? "`every_minutes`" : "", given(ask.times) ? "`times`" : ""].filter(Boolean);
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      `${gave.join(" and ")} set a wake-up that repeats, due every \`every_minutes\` from now: give no \`at\` or \`in_minutes\` with ${gave.length > 1 ? "them" : "it"}`,
+    );
+  }
+  const every = Number(ask.everyMinutes);
+  if (!Number.isInteger(every) || every < least || every > span)
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      `\`every_minutes\` is a whole number from ${least} to ${span}, the ${maxDays} days a wake-up lasts`,
+    );
+  const times = Number(ask.times);
+  if (!Number.isInteger(times) || times < 1)
+    throw new MailError("INVALID_ARGUMENT", "`times` is a whole number, 1 or more");
+  const fits = Math.floor(span / every);
+  if (times > fits)
+    throw new MailError(
+      "INVALID_ARGUMENT",
+      `a wake-up lasts ${maxDays} days from when it is set: every ${every} minutes, \`times\` is ${fits} at most`,
+      { times: fits },
+    );
+  return { every, times, fired: 0 };
+}
+
+/** A repeating wake-up's first due time after `now`, given one at or before it: its due times are whole periods apart, so a late pass does not move them. */
+export function nextDue(due: string, every: number, now: Date): string {
+  const period = every * MINUTE_MS;
+  const from = Date.parse(due);
+  return new Date(from + period * (Math.floor((now.getTime() - from) / period) + 1)).toISOString();
+}
+
+/** The line a repeating wake-up's WAKE ends with: which of how many it is and how to stop it, or that it is the last, by its times or by the days a wake-up lasts. */
+export function repeatLine(id: number, repeat: Repeat, last: "times" | "days" | null): string {
+  const which = `Wake-up #${id} repeats: this is ${repeat.fired + 1} of ${repeat.times}`;
+  if (last === "times") return `${which}, the last.`;
+  if (last === "days") return `${which}, the last: its ${config.wake.maxDays} days end before the next.`;
+  return `${which}; \`unwake\` #${id} stops it.`;
 }
 
 /** The note of a request: given, and within its cap. */

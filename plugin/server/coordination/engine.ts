@@ -33,7 +33,7 @@ import {
   type WakeAdded,
   type WakeUp,
 } from "./store";
-import { dueOf, noteOf, wakeBody, wakeSubject, type WakeAsk } from "./wakeup";
+import { dueOf, nextDue, noteOf, repeatLine, repeatOf, wakeBody, wakeSubject, type WakeAsk } from "./wakeup";
 
 /** The room's mail: kept per project, checked against the routes, handed to a seat at rest. */
 
@@ -1518,15 +1518,16 @@ export class MailEngine implements Directory {
     });
   }
 
-  /** Sets a wake-up of `seat` for `by` after reading its time and note; the one waiting that this repeats, or the share that is full, when there is one. */
+  /** Sets a wake-up of `seat` for `by` after reading its time, or its period and times, and its note; or the one waiting that this repeats. A repeating one first falls due its period from now. */
   setWakeUp(by: string, seat: string, ask: WakeAsk): WakeAdded {
     const now = this.now();
-    const due = dueOf(ask, now);
+    const repeat = repeatOf(ask);
+    const due = repeat ? new Date(now.getTime() + repeat.every * 60_000).toISOString() : dueOf(ask, now);
     const note = noteOf(ask.note);
-    const { perSeat, perSetter, sameWithinMinutes } = config.wake;
+
     return this.storeOf(seat)!.addWakeUp(
-      { seat, by, at: now.toISOString(), due, note },
-      { own: perSeat, others: perSeat, setter: perSetter, sameWithinMs: sameWithinMinutes * 60_000 },
+      { seat, by, at: now.toISOString(), due, note, ...(repeat ? { repeat } : {}) },
+      config.wake.sameWithinMinutes * 60_000,
     );
   }
 
@@ -1538,16 +1539,14 @@ export class MailEngine implements Directory {
       .slice(0, limit);
   }
 
-  /** Cancels wake-up `id` for the seat it wakes or the seat that set it; `seat` names the one it wakes where two projects hold the same id. One that fired while its WAKE still waits unread is canceled as well, that mail withdrawn unread (`withdrawn`). Null where `me` has none. */
+  /** Cancels wake-up `id` for the seat it wakes or the seat that set it; `seat` names the one it wakes where two projects hold the same id. A WAKE of it still waiting unread is withdrawn (`withdrawn`), whether the wake-up fired its last or still repeats. Null where `me` has none. */
   cancelWakeUp(me: string, id: number, seat?: string): (Omit<WakeUp, "note"> & { withdrawn?: number }) | null {
     const mine = (wake: Omit<WakeUp, "note">) => (wake.seat === me || wake.by === me) && (!seat || wake.seat === seat);
     const found = this.across("looking for a wake-up", (store) => {
       const wake = store.wakeUp(id);
-      if (wake) return mine(wake) ? [{ store, wake, mail: null }] : [];
-      return store
-        .firedWaiting(ROOM_SENDER.agentId, { id })
-        .filter(mine)
-        .map((fired) => ({ store, wake: fired, mail: fired.mail }));
+      const fired = store.firedWaiting(ROOM_SENDER.agentId, { id }).filter(mine);
+      if (wake) return mine(wake) ? [{ store, wake, mail: fired.at(-1)?.mail ?? null }] : [];
+      return fired.map((one) => ({ store, wake: one, mail: one.mail }));
     }).flat();
     if (found.length > 1)
       throw new MailError(
@@ -1559,10 +1558,9 @@ export class MailEngine implements Directory {
       );
     if (found.length !== 1) return null;
     const [{ store, wake, mail }] = found;
-    if (mail === null) return store.closeWakeUp(id, "canceled") ? wake : null;
-    return this.withdraw(wake.seat, mail, `its wake-up #${id} was canceled`, CANCELED)
-      ? { ...wake, withdrawn: mail }
-      : null;
+    const closed = store.closeWakeUp(id, "canceled");
+    const withdrawn = mail !== null && this.withdraw(wake.seat, mail, `its wake-up #${id} was canceled`, CANCELED);
+    return closed || withdrawn ? { ...wake, ...(withdrawn ? { withdrawn: mail } : {}) } : null;
   }
 
   /** The wake-ups that fired for `seat` while its WAKE waits for it unread. */
@@ -1581,7 +1579,7 @@ export class MailEngine implements Directory {
     }
   }
 
-  /** Sends a store's due wake-ups as WAKE mails, oldest first and at most `turnsPerPass`, so a crowd set for one minute starts no crowd of turns; a gone seat's are dropped; the store's copy is written once. */
+  /** Sends a store's due wake-ups as WAKE mails, oldest first and at most `turnsPerPass`, so a crowd set for one minute starts no crowd of turns; a gone seat's are dropped; a repeating one passes over, uncounted, a due time while a WAKE of it waits unread, waits next for its first due time after now, read once its WAKE is stamped so that WAKE is never taken for the next, so a pass late or a room down sends one WAKE, and after its last is gone; the store's copy is written once. */
   private async fireDue(store: MailStore): Promise<void> {
     const states = new Map<string, Status>();
     let started = 0;
@@ -1599,10 +1597,29 @@ export class MailEngine implements Directory {
           this.log(`mail: wake-up #${wake.id} of ${wake.seat} is dropped: that seat is archived or gone`);
           return;
         }
+        const { repeat } = wake;
+        const horizon = Date.parse(wake.at) + config.wake.maxDays * 86_400_000;
+        const next = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";
+        if (repeat && store.firedWaiting(ROOM_SENDER.agentId, { id: wake.id }).length > 0) {
+          const moved =
+            Date.parse(next) > horizon
+              ? store.closeWakeUp(wake.id, "ended", false)
+              : store.repeatWakeUp(wake.id, next, null);
+          if (moved) closed += 1;
+          return;
+        }
         const key = `wake-${wake.id}`;
-        // a pass that stopped before the wake-up was closed finds its mail by this key and sends no second
-        const since = new Date(this.now().getTime() - this.limits.keyHours * 3_600_000).toISOString();
+        // a pass that stopped before the wake-up was closed finds its mail by this key and sends no second; a repeating one's earlier WAKEs went before its due
+        const kept = new Date(this.now().getTime() - this.limits.keyHours * 3_600_000).toISOString();
+        const since = repeat && wake.due > kept ? wake.due : kept;
         let mail = this.storeOf(wake.seat)!.byKey("room", key, since)?.message.id;
+        const last = !repeat
+          ? null
+          : repeat.fired + 1 >= repeat.times
+            ? "times"
+            : Date.parse(next) > horizon
+              ? "days"
+              : null;
         if (mail === undefined) {
           if (started >= config.wake.turnsPerPass) return;
           started += 1;
@@ -1615,13 +1632,18 @@ export class MailEngine implements Directory {
             // a seat told nothing of the room reads the note as its Owner's own words
             body: unaware(this.seats.get(wake.seat)?.role)
               ? wake.note
-              : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
+              : repeat
+                ? `${wake.note}\n\n${repeatLine(wake.id, repeat, last)}`
+                : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
             needs: "nothing",
             key,
             plain: true,
           }));
         }
-        if (store.closeWakeUp(wake.id, "fired", false, mail)) closed += 1;
+        const after = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";
+        const goesOn = repeat && !last && Date.parse(after) <= horizon;
+        if (goesOn ? store.repeatWakeUp(wake.id, after, mail) : store.closeWakeUp(wake.id, "fired", false, mail))
+          closed += 1;
       });
     } finally {
       if (closed > 0) store.copyWakeUps();
