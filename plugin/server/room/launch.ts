@@ -46,7 +46,7 @@ export interface Launched {
   opencode?: { permission: Record<string, unknown> };
 }
 
-/** A registered project as a seat's start sees it; `here` is the root the seat works in: the project's own, or the folder of the git worktree it was opened in; `home` its home in the room home, null where its name cannot be a folder's; `broken` what to fix where its home cannot be read, null where it can. */
+/** A registered project as a seat's start sees it; `here` is the root the seat works in: the project's own, or the folder of the git worktree it was opened in; `home` its home in the room home, null where its name cannot be a folder's; `broken` what to fix where its home cannot be read or its settings give a value the room does not read, null where all is read. */
 interface Project {
   name: string;
   root: string;

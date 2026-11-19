@@ -27,7 +27,7 @@ export interface Registry {
   projects: ProjectEntry[];
 }
 
-/** What a project keeps in its home: `home` is null where its name cannot be a folder's or another project's is the same; `settings` is empty and `broken` says what to fix where its project.json cannot be read, null where it can. */
+/** What a project keeps in its home: `home` is null where its name cannot be a folder's or another project's is the same; `settings` is empty and `broken` says what to fix where its project.json cannot be read, `broken` also where its `timeline` is other than off, null where all is read. */
 interface ProjectFiles {
   home: string | null;
   settings: Record<string, unknown>;
@@ -111,8 +111,21 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
     }
   };
   const settings = read("settings", () => readSettings(home), {});
+  if (settings.timeline !== undefined && settings.timeline !== "off")
+    broken ??= `\`timeline\` in ${homeFile(home, "settings")} is ${JSON.stringify(settings.timeline).slice(0, 40)}, and only "off" is read there: set it to "off" or take it out`;
   const law = read("law", () => lawText(home), null);
   return { home, settings, broken, law };
+}
+
+/** Whether the project registered at `root` turns its own timeline off in its project.json; false where that file cannot be read. */
+export function timelineOff(root: string): boolean {
+  const home = projectHomeOf(root);
+  if (!home) return false;
+  try {
+    return readSettings(home).timeline === "off";
+  } catch {
+    return false;
+  }
 }
 
 /** The real path of a folder, as its file system spells it, or its absolute path where it does not exist. */

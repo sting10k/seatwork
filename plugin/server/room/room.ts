@@ -737,7 +737,7 @@ function startOperations(
       },
       version,
       seams,
-      timeline: () => room().timeline.mode,
+      timeline: (project) => room().timeline.modeAt(project),
       wakes: (project, leads, since, most) => room().timeline.wakesAbout(project, leads, since, most),
     },
     busyTimeoutMs: policy.room.work.busyTimeoutMs,

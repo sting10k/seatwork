@@ -184,7 +184,7 @@ async function kindOf(
   room.finishes.left(end.seat.id, !atRest);
   if (atRest && !receiptOnly(room, end.seat.id, turn)) return "rests";
   // a report of a turn no mail started (its brief, a person's words) carries the plan; any other asks nothing of the seat above, nor any while the timeline tells it
-  if (traits(role).progress === true && (wake.length > 0 || room.timeline.silencesStatus())) return "progress";
+  if (traits(role).progress === true && (wake.length > 0 || room.timeline.silencesStatus(room.engine.projectOf(end.seat.id)))) return "progress";
   return "said";
 }
 

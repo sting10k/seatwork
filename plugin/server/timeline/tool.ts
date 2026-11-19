@@ -1,6 +1,8 @@
+import { join } from "node:path";
 import table from "../../shared/timeline.json";
 import { inRoom, traits } from "../../shared/workflow";
 import { seatsNamed } from "../coordination/address";
+import { PROJECT_FILES } from "../paths";
 import type { NextCall } from "../refusal";
 import type { Timeline } from "./index";
 import { byTime, type Line } from "./store";
@@ -76,6 +78,10 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
 
   const root = watcher ? caller?.project : projectArg(timeline, args.project);
   if (!root) throw new TimelineRefused("you sit in no project of the room, so no timeline is yours");
+  if (deps.ownOff(root))
+    throw new TimelineRefused(
+      `the timeline of ${deps.projectName(root)} is off in its own settings (\`timeline\` in ${join(deps.homeOf(root)!, PROJECT_FILES.settings)})`,
+    );
   const project = view.project(root);
   if (!project) throw new TimelineRefused(`the project at ${root} has no home in the room, so no timeline`);
   const { store } = project;

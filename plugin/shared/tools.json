@@ -149,7 +149,7 @@
     },
     "seatwork_register_project": {
       "callers": "room",
-      "description": "Register a project Paseo already has, with its law and model table. Call again with `law` or `models` to replace them. Its purpose is a project decision, not a file.",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or `timeline` to replace them. Its purpose is a project decision, not a file.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -168,6 +168,11 @@
           "models": {
             "type": "object",
             "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge, lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
+          },
+          "timeline": {
+            "type": "string",
+            "enum": ["off", "room"],
+            "description": "off: no timeline and no narrator for this project, whatever the room's; room: the room's again."
           }
         },
         "required": ["path"]

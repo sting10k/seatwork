@@ -131,6 +131,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     projectName: () => "demo",
     projects: () => [ROOT],
     registered: () => [ROOT],
+    ownOff: () => false,
     projectsNamed: () => [ROOT],
     seat: (id) => seats.get(id) ?? null,
     seatsOf: () => [...seats.values()],
