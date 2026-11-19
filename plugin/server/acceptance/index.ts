@@ -50,17 +50,16 @@ export class Acceptance {
     return this.shut === null && this.deps.modeOf(agentId) !== "off";
   }
 
-  /** Carries the store kept at `earlier` under the district's earlier name, where there is none of its own yet; one that cannot be carried keeps the district shut, as if off, and is said, rather than started on an empty store that would lose its open hand-ins. */
-  carry(earlier: string): void {
+  /** Carries the store kept at `earlier` under the district's earlier name, where there is none of its own yet; one that cannot be carried keeps the district shut, as if off, rather than started on an empty store that would lose its open hand-ins: what to say of it, which names both files; null where nothing failed. */
+  carry(earlier: string): string | null {
     const own = databaseIn(this.deps.dir);
     try {
       if (carryEarlierStore(earlier, own))
         this.deps.log(`acceptance: the record kept at ${earlier} was carried to ${own}; ${earlier} is left as it was`);
+      return null;
     } catch (error) {
       this.shut = `the record kept at ${earlier} was not carried to ${own} (${errorText(error)})`;
-      this.deps.log(
-        `acceptance: ${this.shut}: the room keeps no record of work handed in until it is; ${earlier} is left as it was`,
-      );
+      return `${this.shut}: the room keeps no record of work handed in until it is; ${earlier} is left as it was`;
     }
   }
 

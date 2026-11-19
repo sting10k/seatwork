@@ -220,7 +220,9 @@ function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (messag
     seat: (id) => engine.seat(id) ?? null,
     log,
   });
-  acceptance.carry(EARLIER_STORE);
+  // an error of the room's start, as a seat's home not laid is: an install reads it in the daemon's log
+  const failed = acceptance.carry(EARLIER_STORE);
+  if (failed) console.error(`seatwork: acceptance: ${failed}`);
   return acceptance;
 }
 

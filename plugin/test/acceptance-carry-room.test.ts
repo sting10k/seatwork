@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { AcceptanceStore, databaseIn } from "../server/acceptance/store";
 import { ACCEPTANCE_DIR } from "../server/paths";
@@ -41,11 +42,15 @@ function oldFolder(): Record<string, string> {
   );
 }
 
-/** The plugin started again, with what the room logs while it starts. */
-async function restartLogged(): Promise<string[]> {
-  const said: string[] = [];
+const install = createRequire(__filename)("../../scripts/hotpatch/plan.cjs");
+const VERSION = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8")).version;
+
+/** The plugin started again, with what the room writes while it starts, each line on its stream. */
+async function restartLogged(): Promise<{ stream: "stdout" | "stderr"; text: string }[]> {
+  const said: { stream: "stdout" | "stderr"; text: string }[] = [];
   const quiet = { log: console.log, error: console.error };
-  console.log = console.error = (...line: unknown[]) => said.push(line.join(" "));
+  console.log = (...line: unknown[]) => said.push({ stream: "stdout", text: line.join(" ") });
+  console.error = (...line: unknown[]) => said.push({ stream: "stderr", text: line.join(" ") });
   try {
     await restart();
   } finally {
@@ -53,6 +58,13 @@ async function restartLogged(): Promise<string[]> {
   }
   return said;
 }
+
+/** The seatwork errors an install's log check (the hot patch's and the switch's) counts in what the room wrote, as the daemon's log holds each line. */
+const errorsSeen = (said: { stream: string; text: string }[]): string[] =>
+  install.readLog(
+    said.map(({ stream, text }) => JSON.stringify({ pluginId: "seatwork", stream, level: 30, message: text })),
+    { from: null, to: VERSION },
+  ).errors;
 
 /** A store of an earlier release's room, under the old name, as a room stopped before its log was folded in leaves it: two seats, a hand-in and an ACCEPT, some of it in its write-ahead log alone; its record, as text. */
 function earlierStore(): string {
@@ -89,7 +101,7 @@ test("a room with no store under the old name starts its record empty, under its
   assert.ok(!existsSync(OLD_DIR));
 });
 
-test("a store under the old name that cannot be copied keeps the record shut, said with both files, and is left as it was", async () => {
+test("a store under the old name that cannot be copied keeps the record shut, said with both files as an error an install's log check counts, and is left as it was", async () => {
   rmSync(ACCEPTANCE_DIR, { recursive: true, force: true });
   mkdirSync(OLD_DIR, { recursive: true });
   writeFileSync(OLD, "not a database, as a damaged file is not\n".repeat(200));
@@ -103,18 +115,22 @@ test("a store under the old name that cannot be copied keeps the record shut, sa
   assert.ok(copy.includes(OLD), copy);
   assert.deepEqual(oldFolder(), before);
   assert.ok(
-    said.some((line) => line.includes(OLD) && line.includes(NEW)),
-    "no line names both files",
+    errorsSeen(said).some((line) => line.includes(OLD) && line.includes(NEW)),
+    "no error an install counts names both files",
   );
 });
 
-test("a store under the old name is carried whole at the room's first start on the new one: every row of its record and the history of its layout, those in its write-ahead log too, the old file and its folder byte for byte as they were", async () => {
+test("a store under the old name is carried whole at the room's first start on the new one: every row of its record and the history of its layout, those in its write-ahead log too, the old file and its folder byte for byte as they were, and no error of it said", async () => {
   rmSync(ACCEPTANCE_DIR, { recursive: true, force: true });
   const kept = earlierStore();
   const before = oldFolder();
   assert.ok(Object.keys(before).includes("safety.db-wal"));
-  await restart();
+  const said = await restartLogged();
   assert.equal(record(NEW), kept);
+  assert.deepEqual(
+    errorsSeen(said).filter((line) => line.includes(OLD) || line.includes(NEW)),
+    [],
+  );
   assert.deepEqual(oldFolder(), before);
 });
 
@@ -123,5 +139,5 @@ test("a second start copies nothing: the store under the new name is used, and t
   writeFileSync(OLD, "not a database any more\n");
   const said = await restartLogged();
   assert.equal(record(NEW), kept);
-  assert.ok(!said.some((line) => line.includes(OLD)), "the old store was read again");
+  assert.ok(!said.some(({ text }) => text.includes(OLD)), "the old store was read again");
 });
