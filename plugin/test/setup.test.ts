@@ -756,7 +756,7 @@ test("a seat, and the owner's own agents where the room's policy keeps them to t
   for (const cli of ["claude", "codex", "pi", "opencode"]) assert.deepEqual(leftOn(cli).sort(), used, cli);
 });
 
-test("no seat of any role, on any harness, is left a Paseo tool that changes, stops or schedules an agent or lists every agent's asks", async () => {
+test("no seat of any role, on any harness, is left a Paseo tool that creates, changes, stops or schedules an agent, makes or lists workspaces, or lists every agent's asks", async () => {
   const patches: unknown[] = [];
   const paseo = {
     config: {
@@ -778,6 +778,9 @@ test("no seat of any role, on any harness, is left a Paseo tool that changes, st
     "supervisor",
   ]);
   const gone = [
+    "create_agent",
+    "create_workspace",
+    "list_workspaces",
     "update_agent",
     "set_agent_mode",
     "create_heartbeat",
@@ -799,7 +802,7 @@ test("no seat of any role, on any harness, is left a Paseo tool that changes, st
   }
 });
 
-test("a Lead, on any harness, is left no Paseo tool that reads another agent, whose title, provider or asks would name the seats above it; it still runs and answers for its Peers", async () => {
+test("a Lead, on any harness, is left no Paseo tool that reads another agent, whose title, provider or asks would name the seats above it; it still archives and answers for its Peers", async () => {
   const patches: unknown[] = [];
   const paseo = {
     config: {
@@ -822,8 +825,7 @@ test("a Lead, on any harness, is left no Paseo tool that reads another agent, wh
       [],
       id,
     );
-    for (const kept of ["create_agent", "archive_agent", "respond_to_permission"])
-      assert.ok(on.includes(kept), `${id} lost ${kept}`);
+    for (const kept of ["archive_agent", "respond_to_permission"]) assert.ok(on.includes(kept), `${id} lost ${kept}`);
   }
 });
 

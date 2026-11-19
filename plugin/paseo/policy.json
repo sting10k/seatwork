@@ -3,28 +3,9 @@
   "paseoTools": {
     "$comment": "allow: the Paseo tools each role's seats get; setup turns off every other tool Paseo offers (shared/paseo-tools.json). A Lead gets no tool that reads other agents: their titles, providers and asks name the seats above its Owner, whom it knows only as its owner; the PERMISSION mail carries the ask it answers.",
     "allow": {
-      "hq": [
-        "create_agent",
-        "get_agent_status",
-        "get_agent_activity",
-        "list_agents",
-        "archive_agent",
-        "list_providers",
-        "list_models",
-        "create_workspace",
-        "list_workspaces"
-      ],
-      "supervisor": [
-        "create_agent",
-        "create_workspace",
-        "list_workspaces",
-        "get_agent_status",
-        "get_agent_activity",
-        "list_agents",
-        "archive_agent",
-        "respond_to_permission"
-      ],
-      "lead": ["create_agent", "archive_agent", "respond_to_permission"],
+      "hq": ["get_agent_status", "get_agent_activity", "list_agents", "archive_agent", "list_providers", "list_models"],
+      "supervisor": ["get_agent_status", "get_agent_activity", "list_agents", "archive_agent", "respond_to_permission"],
+      "lead": ["archive_agent", "respond_to_permission"],
       "peer": [],
       "scribe": []
     }
