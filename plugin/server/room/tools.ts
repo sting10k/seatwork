@@ -1,8 +1,11 @@
+import { isAbsolute } from "node:path";
 import { inRoom, narrates, owns, shownAs, unaware } from "../../shared/workflow";
 import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
 import { describeProjects, registerProject, unregisterProject, type OwnWords } from "../orchestration/onboard";
+import { realOrSelf } from "../orchestration/registry";
+import { samePath } from "../files";
 import { retryNote } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { describeSeats, type SeatRow } from "../orchestration/seats-view";
@@ -42,6 +45,15 @@ function seatOf(
   const named = namedSeat(room, word, mine, mineAre);
   if ("seat" in named) return named.seat;
   throw new Error(refusal({ code: SEAT_REFUSED[named.wrong], message: `${tool}: ${named.said}`, retryable: false }));
+}
+
+/** A folder Paseo has no project for becomes one once a workspace is opened on it, which the app names itself. */
+async function openedInApp(room: RoomContext, path: string): Promise<void> {
+  const folder = path.trim();
+  if (!isAbsolute(folder)) return;
+  const real = realOrSelf(folder);
+  if ((await room.host.projects()).some((project) => samePath(realOrSelf(project.path), real))) return;
+  await room.host.openWorkspace(folder);
 }
 
 /** How the room's mail stands: unwell stores, answers to asks, refusals by code. */
@@ -354,6 +366,7 @@ export function roomTools(room: RoomContext): ToolCall {
   const projects = () => room.host.projects();
   add("seatwork_projects", () => describeProjects(projects));
   add("seatwork_register_project", async (args, me) => {
+    await openedInApp(room, String(args.path ?? ""));
     const answer = await registerProject(
       projects,
       {

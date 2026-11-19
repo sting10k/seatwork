@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { SPEC_LABEL } from "../shared/workflow";
 import { roomProjectDir } from "../server/orchestration/registry";
@@ -273,4 +273,23 @@ test("a seat the tool opened is the room's as Paseo's create would have made it:
     lead.inbox.some((text) => text.includes("The store is written; npm test passes.")),
     lead.inbox.join("\n---\n"),
   );
+});
+
+test("HQ registers a folder Paseo has no project for yet: the room opens a workspace on it, which Paseo names, and registers it; a folder Paseo has is not opened again", async () => {
+  const folder = realpathSync(parserRepo("open-new"));
+  startsSeats();
+  const { opened, named } = workspaces();
+  // as the app has it: a folder with a workspace is a project
+  client.projects = {
+    ...client.projects,
+    list: async () => ({
+      projects: opened.map((path) => ({ projectId: path, projectDisplayName: basename(path), projectRootPath: path })),
+    }),
+  };
+  const hq = await seat("hq-open-new", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const answer = await hq.call("seatwork_register_project", { path: folder, law: "- Commits: one per task" });
+  assert.ok(answer.startsWith("registered: open-new at "), answer);
+  // a folder Paseo has is not opened again
+  await hq.call("seatwork_register_project", { path: folder });
+  assert.deepEqual([opened, named], [[folder], []]);
 });
