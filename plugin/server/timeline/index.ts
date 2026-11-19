@@ -504,11 +504,15 @@ export class Timeline {
     return promptOf(job.episodes, { flags, bounds: LIMITS });
   }
 
-  /** The narrator `seat` calls its tool with its answer to the prompt in flight: held to the prompt's episodes and kept whole, or refused with what to fix and nothing kept. */
-  async narrate(seat: string, args: Record<string, unknown>): Promise<string> {
-    // the prompt may be one the last run sent, waiting in a project nothing of this run opened yet
+  /** Opens the project of a narrator `seat`, where a prompt the last run sent it may wait though nothing of this run opened it yet. */
+  private openOf(seat: string): void {
     const home = this.deps.seat(seat)?.project;
     if (home) this.project(home);
+  }
+
+  /** The narrator `seat` calls its tool with its answer to the prompt in flight: held to the prompt's episodes and kept whole, or refused with what to fix and nothing kept. */
+  async narrate(seat: string, args: Record<string, unknown>): Promise<string> {
+    this.openOf(seat);
     const project = [...this.projects.values()].find((one) => one.scribe.awaiting(seat));
     const job = project?.scribe.awaiting(seat);
     if (!project || !job) throw new TimelineRefused("no episodes wait for your answer: end your turn");
@@ -786,8 +790,7 @@ export class Timeline {
     contextTokens: number | null,
     prompts: readonly string[],
   ): Promise<boolean> {
-    const home = this.deps.seat(seat)?.project;
-    if (home) this.project(home);
+    this.openOf(seat);
     for (const project of this.projects.values())
       if (await project.scribe.ended(seat, failure, contextTokens, prompts)) return true;
     return false;
@@ -1134,7 +1137,6 @@ export class Timeline {
 
   /** Withdraws unread each recent wake still waiting for `seat` whose lines it has all read or knows. */
   private withdrawKnown(project: Project, seat: string, why: string): void {
-    if (this.modeAt(project.root) !== "on") return;
     const { store } = project;
     const seen = store.cursor(CURSOR.read(seat));
     for (const wake of store.sentWakes(seat, WAKES_WITHDRAWN)) {

@@ -60,14 +60,16 @@ const standing = (at: string) => {
   return { narrator, seen: narrator?.inbox.length ?? 0 };
 };
 
+/** The narrator of the project whose home is `at` that was given a turn since `before`: a new one, or the one standing with more handed to it. */
+const given = (at: string, before: ReturnType<typeof standing>): TestSeat | undefined => {
+  const narrator = narratorsIn(at).at(-1);
+  return narrator && (narrator !== before.narrator || narrator.inbox.length > before.seen) ? narrator : undefined;
+};
+
 /** The narrator of the project whose home is `at` is given the Lead's turn, a new one in the prompt it starts with, and reads its course, or tells `line` of it. */
 async function narrated(at: string, before: ReturnType<typeof standing>, line?: string): Promise<void> {
-  const told = () => {
-    const narrator = narratorsIn(at).at(-1);
-    return narrator && (narrator !== before.narrator || narrator.inbox.length > before.seen) ? narrator : undefined;
-  };
-  await settle(() => told() !== undefined);
-  const narrator = told();
+  await settle(() => given(at, before) !== undefined);
+  const narrator = given(at, before);
   assert.ok(narrator, `no narrator was given the turn in ${at}`);
   await narrator.call("seatwork_narrate", {
     lines: line ? [{ text: line, sources: [1] }] : [],
@@ -150,6 +152,18 @@ async function ownerOpens(supervisor: TestSeat, root: string): Promise<string> {
   return told;
 }
 
+/** A turn of the Lead its brief did not open in which it asks its Supervisor a question, which opens the Supervisor's turn: the texts it was handed. */
+async function mailsUp(lead: TestSeat, supervisor: TestSeat, turnId: string): Promise<string> {
+  const had = supervisor.inbox.length;
+  mock.timers.tick(1000);
+  await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
+  await lead.mail({ to: "owner", subject: "the parser", body: "Which file format comes first?" });
+  await turnEnds(lead, "Asked which format comes first.");
+  await settle(() => supervisor.inbox.length > had, 1000);
+  assert.ok(supervisor.inbox.length > had, "the question did not reach the Supervisor");
+  return supervisor.inbox.slice(had).join("\n");
+}
+
 /** A Supervisor and its Lead in the project at `root`. */
 async function team(name: string, root: string): Promise<{ supervisor: TestSeat; lead: TestSeat }> {
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, `[Supervisor] ${name}`, root);
@@ -179,6 +193,14 @@ test("a project on by its own settings in a room in shadow: its Supervisor gets 
     (await ownerOpens(own.supervisor, OWN)).includes("The own Lead went on with its work."),
     "a turn opened for another reason did not carry the lines of a project that is on",
   );
+  await toldQuietly(ownPeer, own.lead, OWN_HOME, "The own Lead kept on with its work.");
+  const ownAsked = standing(OWN_HOME);
+  assert.ok(
+    (await mailsUp(own.lead, own.supervisor, "o2")).includes("The own Lead kept on with its work."),
+    "a mail that opened the Supervisor's turn did not carry the lines of a project that is on",
+  );
+  await turnEnds(own.supervisor, "Answered.");
+  await narrated(OWN_HOME, ownAsked, "The own Lead asked which format comes first.");
 
   const besideNarrator = standing(home);
   const shadowed = recorded(home);
@@ -196,26 +218,36 @@ test("a project on by its own settings in a room in shadow: its Supervisor gets 
   await minutes(4);
   assert.deepEqual(timelineMail(beside.supervisor), [], "a project in the room's shadow sent a digest");
   assert.ok(recorded(home) > shadowed, "the room's shadow recorded nothing it would have sent");
+  await toldQuietly(peer, beside.lead, home, "The Lead kept on with its work.");
+  const besideAsked = standing(home);
+  assert.ok(
+    !(await mailsUp(beside.lead, beside.supervisor, "b2")).includes("The Lead kept on with its work."),
+    "a mail that opened the turn of a project in shadow carried a digest",
+  );
+  await turnEnds(beside.supervisor, "Answered.");
+  await narrated(home, besideAsked, "The Lead asked which format comes first.");
 
   const cards = readCards();
   assert.equal(cards.find((card) => card.lead === own.lead.agent.id)?.timeline, "on");
   assert.equal(cards.find((card) => card.lead === beside.lead.agent.id)?.timeline, "shadow");
 });
 
-test("a project on by its own settings in a room that is off: a narrator starts for it, its Supervisor gets the digest and reads its timeline, and its Lead's first report goes up quiet, while the project beside it has no timeline", async () => {
+test("a project on by its own settings in a room that is off: its narrator answers the turn it was given before the room restarted, its Supervisor gets the digest and reads its timeline, and its Lead's report of a turn no mail started goes up quiet, while the project beside it has no timeline", async () => {
+  // the narrator is given a turn, then the room restarts on its policy's mode off before it answers
+  const own = await team("own-off", OWN);
+  let ownNarrator = standing(OWN_HOME);
+  await planTurn(own.lead, "oo1");
+  await settle(() => given(OWN_HOME, ownNarrator) !== undefined);
+  assert.ok(given(OWN_HOME, ownNarrator), "no narrator was given the turn before the restart");
   editPolicy((policy) => (policy.timeline.mode = "off"));
   await restart();
-  const own = await team("own-off", OWN);
+  await narrated(OWN_HOME, ownNarrator);
   const beside = await team("beside-off", PROJECT);
 
-  const ownNarrator = standing(OWN_HOME);
-  await planTurn(own.lead, "oo1");
-  assert.deepEqual(
-    reports(own.supervisor),
-    [],
-    "the first report started the Supervisor's turn where a digest tells it",
-  );
-  await narrated(OWN_HOME, ownNarrator);
+  ownNarrator = standing(OWN_HOME);
+  await planTurn(own.lead, "oo2");
+  assert.deepEqual(reports(own.supervisor), [], "a report of a turn no mail started opened the Supervisor's turn");
+  await narrated(OWN_HOME, ownNarrator, "The Lead went on with its work.");
   await minutes(4);
   assert.ok(timelineMail(own.supervisor).length > 0, "no digest reached the Supervisor of a project that is on");
   assert.equal(
@@ -257,4 +289,24 @@ test("in a room that is off, the clean-up drops what is past its keep from the t
   await minutes(1);
   await settle(() => archived);
   assert.ok(archived, "the narrator of a project that took the room's off mode again was not let go");
+});
+
+test("in a room whose policy has no timeline key, a project on by its own settings has no timeline: no narrator starts, its Lead's first report starts its Supervisor's turn, and its timeline is refused in the room's words", async () => {
+  editPolicy((policy) => delete policy.timeline);
+  await restart();
+  assert.match(await ownProject("on"), /\| timeline: on\./);
+  const own = await team("own-keyless", OWN);
+  const narrators = narratorsIn(OWN_HOME).length;
+  await planTurn(own.lead, "ok1");
+  assert.equal(
+    reports(own.supervisor).length,
+    1,
+    "the first report with no timeline did not start the Supervisor's turn",
+  );
+  await minutes(2);
+  assert.equal(narratorsIn(OWN_HOME).length, narrators, "a narrator started with no timeline key in the room's policy");
+  await assert.rejects(
+    own.supervisor.call("seatwork_timeline", { do: "read" }),
+    /the timeline is off in this room's policy/,
+  );
 });
