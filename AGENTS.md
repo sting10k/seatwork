@@ -74,7 +74,7 @@ One line, at the head of a file, class or function. Fields, constants and variab
 
 - Run them only through `npm test`. `test/isolate.cjs` sets throwaway homes before any module loads, because `server/paths.ts` reads the environment on import.
 - After touching test support, prove the real homes untouched: touch a marker, run the suite, and `find ~/.config/seatwork ~/.paseo/config.json -newer <marker>` prints nothing.
-- A new test protects a named regression and is seen red before its fix. A test a newer one supersedes is deleted.
+- A new test protects a named claim and is seen red with that claim broken: a fix's test against the code before the fix; a new behaviour's test by breaking, alone, each condition the change rests on. A test a newer one supersedes is deleted.
 - A test is judged by the owner's two rules, kept in `plugin/test/rules/`: the test proof debt audit (`test-proof-debt-audit.md`, with its catalog `test-proof-debt-catalog.md`) and `test-discipline.md`. In short:
   - no production API, option, state or branch whose only consumer is a test;
   - no test of a removed name;
