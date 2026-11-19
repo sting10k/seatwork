@@ -8,14 +8,11 @@
         "get_agent_status",
         "get_agent_activity",
         "list_agents",
-        "cancel_agent",
         "archive_agent",
         "list_providers",
         "list_models",
         "create_workspace",
-        "list_workspaces",
-        "list_schedules",
-        "inspect_schedule"
+        "list_workspaces"
       ],
       "supervisor": [
         "create_agent",
@@ -24,18 +21,10 @@
         "get_agent_status",
         "get_agent_activity",
         "list_agents",
-        "cancel_agent",
         "archive_agent",
-        "update_agent",
-        "set_agent_mode",
-        "create_heartbeat",
-        "delete_heartbeat",
-        "list_schedules",
-        "inspect_schedule",
-        "list_pending_permissions",
         "respond_to_permission"
       ],
-      "lead": ["create_agent", "cancel_agent", "archive_agent", "respond_to_permission"],
+      "lead": ["create_agent", "archive_agent", "respond_to_permission"],
       "peer": [],
       "scribe": []
     }
