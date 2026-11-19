@@ -166,7 +166,7 @@ test("a Claude seat is created with the policy's launch flags, its project's set
   assert.ok(JSON.parse(readFileSync(join(plugins, "room-guard", "hooks", "hooks.json"), "utf8")).hooks.PreToolUse);
 });
 
-test("every agent starts in its harness's mode from the room's table, whatever mode its creator asked for: room seats and the owner's own agents alike", async () => {
+test("every seat starts in its harness's mode from the room's table, whatever mode its creator asked for; an agent of the owner's own starts in the mode its creator picked", async () => {
   const modeOf = async (provider: string, modeId?: string) =>
     (
       (await call(
@@ -183,7 +183,7 @@ test("every agent starts in its harness's mode from the room's table, whatever m
       await modeOf("codex", "auto-review"),
       await modeOf("opencode"),
     ],
-    ["bypassPermissions", "full-access", "build", "bypassPermissions", "full-access", "build"],
+    ["bypassPermissions", "full-access", "build", "plan", "auto-review", undefined],
   );
   assert.equal(await modeOf("pi"), undefined, "a harness with no modes is given none");
   assert.equal(

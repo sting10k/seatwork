@@ -279,6 +279,16 @@ afterEach(() => {
   assert.deepEqual(missing, [], "Paseo was given a seat's provider before the seat's home was laid");
 });
 
+/** The daemon keys of the policy 2.12.2 shipped, by which the room sets every part it can: the owner's own agents kept to the roles' Paseo tools and started in the seats' mode, browser tools and terminal hooks on. */
+const DAEMON_2122 = {
+  browserTools: true,
+  enableTerminalAgentHooks: true,
+  voice: false,
+  ownAgentTools: "roles",
+  ownAgentMode: "room",
+};
+/** The room's policy set to set every part of the daemon it can, as the owner may choose. */
+const setsAll = () => editPolicy((policy) => Object.assign(policy.daemon, DAEMON_2122));
 const OWN_CLIS = ["claude", "codex", "pi", "opencode"];
 /** The Paseo tools an earlier version gave the owner's agents: today's list without its last tool, as one Paseo added since. */
 function olderOwnTools(): { enabled: boolean; disabledTools: string[] } {
@@ -330,15 +340,12 @@ test("Init sets the room up and starts it without a reload; Apply restarts it on
   assert.deepEqual(daemon.workspaces, [realpathSync(join(ROOM_HOME, "hq-seatwork"))]);
   const policy = () => JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8"));
   assert.deepEqual([policy().owner.chime, policy().mail.port], [false, 0]);
-  // the daemon as the room's policy has it: browser tools and terminal hooks on, and the owner's own agents keep
-  // the Paseo tools the room's roles use and no other
-  assert.deepEqual([daemon.config.browserTools.enabled, daemon.config.enableTerminalAgentHooks], [true, true]);
-  const own = daemon.config.providers.claude as { enabled: boolean; paseoTools: { disabledTools: string[] } };
-  assert.equal(own.enabled, true, "the owner's own entry keeps what it had");
-  assert.ok(own.paseoTools.disabledTools.includes("send_agent_prompt"));
-  assert.ok(!own.paseoTools.disabledTools.includes("create_agent"));
-  for (const harness of ["codex", "pi", "opencode"])
-    assert.deepEqual(daemon.config.providers[harness], { paseoTools: own.paseoTools }, harness);
+  // the daemon as the room's policy has it: browser tools and terminal hooks off, the owner's own agents as the owner has them
+  assert.deepEqual([daemon.config.browserTools.enabled, daemon.config.enableTerminalAgentHooks], [false, false]);
+  assert.deepEqual(
+    OWN_CLIS.map((cli) => daemon.config.providers[cli]),
+    [{ enabled: true }, undefined, undefined, undefined],
+  );
   assert.deepEqual(daemon.config.features, { dictation: { enabled: false }, voiceMode: { enabled: false } });
   // the room runs: a seat created now gets its role, and a Peer none of the room's tools
   const seat = await createPeer();
@@ -771,6 +778,8 @@ test("a project's own models are written into its home from the screen and taken
 
 test("an update of the plugin finishes itself: the next seat starts on this version's files, on the choices the room had, sets the room's values where Paseo still holds what the room set before and leaves what the owner changed by hand since, which Apply sets; a start on its own version's files changes nothing", async () => {
   const choices = JSON.parse(readFileSync(setupFile, "utf8"));
+  setsAll();
+  await init({ models: choices.models, chime: choices.chime });
   const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
   // the room set other values before: its policy then let the owner's agents keep one more tool, and browser tools off
   const kept = (daemon.config.providers.claude as { paseoTools: { disabledTools: string[] } }).paseoTools.disabledTools;
@@ -1012,6 +1021,7 @@ test("an agent created while an update brings the room up waits for it: a seat's
     join(ROOM_HOME, "registry-log.jsonl"),
     `${JSON.stringify({ agentId: "peer-at-update", parentAgentId: null, provider: "claude-peer", role: "peer", title: null, cwd: PROJECT })}\n`,
   );
+  setsAll();
   await updated();
   const own = (parent: string | null) =>
     call("agent.create.before", agentCreate({ provider: "claude", cwd: PROJECT, title: "a helper" }, parent), context);
@@ -1210,6 +1220,8 @@ test("what the room set and sets no more it gives back at that setup, and Remove
   // the owner's own entry names its keys in another order, which Paseo keeps as it merges the room's in
   daemon.config.providers.claude = { enabled: true, paseoTools: { disabledTools: [], enabled: true } };
   await init();
+  setsAll();
+  await init();
   const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
   // a home an earlier version set up, which noted nothing of what it set, that version's list of tools, and hooks the owner turned off by hand since
   rmSync(join(ROOM_HOME, "daemon-set.json"), { force: true });
@@ -1266,6 +1278,8 @@ test("what the room set and sets no more it gives back at that setup, and Remove
 
 test("what the owner changed by hand to what the room sets now stays theirs at Remove after an update: the room notes it never set it", async () => {
   await init();
+  setsAll();
+  await init();
   // the room's policy kept terminal hooks off and let the owner's agents keep one more tool, and Apply set that
   const kept = (daemon.config.providers.claude as { paseoTools: { disabledTools: string[] } }).paseoTools.disabledTools;
   const today = { enabled: true, disabledTools: [...kept] };
@@ -1314,6 +1328,8 @@ test("a screen open as the room is removed is told once that all it shows change
 
 test("Paseo tools an agent of the owner's holds as the room set them, listed in another order or twice, are the room's: an update sets this version's and Remove gives them back", async () => {
   await init();
+  setsAll();
+  await init();
   const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
   // an earlier version let the owner's agents keep one more tool
   const extra = (today as { disabledTools: string[] }).disabledTools.at(-1)!;
@@ -1335,6 +1351,8 @@ test("Paseo tools an agent of the owner's holds as the room set them, listed in 
 
 test("an update Paseo took only part of, as a daemon that stopped between its patches, is finished by the next try: the room's notes match what Paseo holds, and Remove gives all of it back", async () => {
   for (const refused of [1, 2]) {
+    await init();
+    setsAll();
     await init();
     const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
     const extra = (today as { disabledTools: string[] }).disabledTools.at(-1)!;
@@ -1376,6 +1394,8 @@ test("an update Paseo took only part of, as a daemon that stopped between its pa
 
 test("an update names as changed by hand only what the room still sets: a part its policy no longer sets is the owner's whatever it holds", async () => {
   await init();
+  setsAll();
+  await init();
   daemon.config.providers.codex = { paseoTools: { enabled: false } };
   daemon.config.features.dictation.enabled = true;
   editPolicy((policy) => Object.assign(policy.daemon, { ownAgentTools: "owner", voice: true }));
@@ -1398,6 +1418,102 @@ test("an update names as changed by hand only what the room still sets: a part i
   delete daemon.config.providers.codex;
   daemon.config.providers.claude = { enabled: true };
   daemon.config.features.dictation.enabled = true;
+});
+
+/** Writes daemon keys into the room home's policy and the shipped one beside it, as a version that shipped them left them. */
+function shippedAs(keys: object): void {
+  for (const name of ["policy.json", "policy.shipped.json"]) {
+    const file = join(ROOM_HOME, name);
+    const policy = JSON.parse(readFileSync(file, "utf8"));
+    Object.assign(policy.daemon, keys);
+    writeFileSync(file, JSON.stringify(policy));
+  }
+}
+/** The mode an agent of the owner's own Claude starts in when its creator picks plan mode, after the room's hook. */
+const ownAgentMode = async () =>
+  (
+    (await call(
+      "agent.create.before",
+      agentCreate({ provider: "claude", cwd: PROJECT, title: "mine", modeId: "plan" }),
+      context,
+    )) as { config: { modeId?: string } }
+  ).config.modeId;
+
+test("a room 2.12.2 set up, its daemon keys left as shipped, started on this version: the owner's own agents get back their Paseo tools as the room first found them and the mode their creator gives, and browser tools and terminal hooks go off; what the owner changed by hand since stays theirs", async () => {
+  daemon.open = [];
+  // the owner's config before the room: Claude agents listed, the other three not, Paseo's two switches as Paseo ships them
+  for (const cli of OWN_CLIS) delete daemon.config.providers[cli];
+  daemon.config.providers.claude = { enabled: true };
+  Object.assign(daemon.config, { browserTools: { enabled: false }, enableTerminalAgentHooks: false });
+  await init();
+  setsAll();
+  await init();
+  shippedAs(DAEMON_2122);
+  // since then the owner gave Pi agents a model of their own, and Codex agents no Paseo tool, by hand
+  const piModel = { id: "my-model", label: "Mine" };
+  (daemon.config.providers.pi as Record<string, unknown>).additionalModels = [piModel];
+  daemon.config.providers.codex = { paseoTools: { enabled: false } };
+
+  await updated();
+  await state();
+
+  const all = { enabled: true, disabledTools: [] };
+  assert.deepEqual(Object.fromEntries(OWN_CLIS.map((cli) => [cli, daemon.config.providers[cli]])), {
+    claude: { enabled: true, paseoTools: all },
+    codex: { paseoTools: { enabled: false } },
+    pi: { paseoTools: all, additionalModels: [piModel] },
+    opencode: undefined,
+  });
+  assert.deepEqual([daemon.config.browserTools.enabled, daemon.config.enableTerminalAgentHooks], [false, false]);
+  assert.equal(await ownAgentMode(), "plan", "the room changed the mode its creator gave");
+
+  await call("rpc setup.remove", {}, context);
+  delete daemon.config.providers.codex;
+  delete daemon.config.providers.pi;
+  daemon.config.providers.claude = { enabled: true };
+  daemon.config.browserTools.enabled = true;
+});
+
+test("a room whose owner changed one of these daemon keys keeps it through an update; the keys left alone take this version's", async () => {
+  daemon.config.enableTerminalAgentHooks = false;
+  await init();
+  shippedAs(DAEMON_2122);
+  // the owner keeps terminal hooks on in this room's policy, every other key as shipped
+  const file = join(ROOM_HOME, "policy.shipped.json");
+  const shippedThen = JSON.parse(readFileSync(file, "utf8"));
+  shippedThen.daemon.enableTerminalAgentHooks = false;
+  writeFileSync(file, JSON.stringify(shippedThen));
+
+  await updated();
+  await state();
+
+  const daemonKeys = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8")).daemon;
+  assert.deepEqual(
+    [daemonKeys.enableTerminalAgentHooks, daemonKeys.browserTools, daemonKeys.ownAgentTools],
+    [true, false, "owner"],
+  );
+  assert.deepEqual([daemon.config.enableTerminalAgentHooks, daemon.config.browserTools.enabled], [true, false]);
+
+  await call("rpc setup.remove", {}, context);
+  daemon.config.enableTerminalAgentHooks = false;
+});
+
+test("a room set up on this version leaves the owner's own agents their Paseo tools and their creator's mode, and notes nothing of them to give back", async () => {
+  for (const cli of OWN_CLIS) delete daemon.config.providers[cli];
+  daemon.config.providers.claude = { enabled: true };
+  const before = structuredClone(daemon.config.providers);
+
+  await init();
+
+  assert.deepEqual(
+    Object.fromEntries(OWN_CLIS.map((cli) => [cli, daemon.config.providers[cli]])),
+    Object.fromEntries(OWN_CLIS.map((cli) => [cli, before[cli]])),
+  );
+  assert.deepEqual(JSON.parse(readFileSync(join(ROOM_HOME, "daemon-set.json"), "utf8")).ownTools, {});
+  assert.equal(await ownAgentMode(), "plan", "the room changed the mode its creator gave");
+
+  await call("rpc setup.remove", {}, context);
+  daemon.config.providers.claude = { enabled: true };
 });
 
 test("removing the plugin takes the room out of Paseo by itself, and puts its home, what was set aside and an earlier version's backups of Paseo's config in the Trash", async () => {
