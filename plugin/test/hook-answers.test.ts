@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { RouteServer } from "../server/http-routes";
 import { gitShell } from "../server/programs";
-import { Safety } from "../server/safety/index";
+import { Safety } from "../server/acceptance/index";
 import {
   answerHook,
   claudePlugin,
@@ -18,7 +18,7 @@ import {
   openCodePlugin,
   piExtension,
   SKILLS_ENV,
-} from "../server/safety/hooks";
+} from "../server/hook/hooks";
 import { addSkill, removeSkill } from "../server/orchestration/local-skills";
 import { claudeSkillsList, ensureRuntime } from "../server/orchestration/runtimes";
 import { loadPolicy } from "../server/policy";

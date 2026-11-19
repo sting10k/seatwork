@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Safety } from "../server/safety/index";
-import { SafetyStore } from "../server/safety/store";
+import { Safety } from "../server/acceptance/index";
+import { SafetyStore } from "../server/acceptance/store";
 import { Sqlite } from "../server/sqlite";
 import { SQL_DIR } from "../server/paths";
-import table from "../shared/safety/acceptance.json";
+import table from "../shared/acceptance.json";
 import { git, repoWith } from "./support/git";
 import { plansOf } from "./support/plans";
 
@@ -172,9 +172,9 @@ class OlderSafety extends Sqlite {
   constructor(dir: string, version: number) {
     const scripts = join(dir, "sql");
     mkdirSync(scripts, { recursive: true });
-    for (const name of readdirSync(join(SQL_DIR, "safety")))
+    for (const name of readdirSync(join(SQL_DIR, "acceptance")))
       if (Number(/^V(\d+)__/.exec(name)?.[1]) <= version)
-        copyFileSync(join(SQL_DIR, "safety", name), join(scripts, name));
+        copyFileSync(join(SQL_DIR, "acceptance", name), join(scripts, name));
     super(join(dir, "safety.db"), { busyTimeoutMs: 1000, scripts, name: "an older safety store" });
   }
   write(sql: string): void {

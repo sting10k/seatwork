@@ -42,7 +42,7 @@ import {
   gateScript,
   openCodePlugin,
   piExtension,
-} from "../safety/hooks";
+} from "../hook/hooks";
 import { acpAgent, type AcpAgent } from "../../shared/harness";
 import { acpHome, signInLink } from "./acp-files";
 

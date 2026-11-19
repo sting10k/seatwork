@@ -9,7 +9,7 @@ import { KnowledgeStore } from "../server/knowledge/store";
 import { OperationsStore } from "../server/operations/store";
 import { Rounds } from "../server/orchestration/rounds";
 import { TaskKeys } from "../server/orchestration/task-keys";
-import { SafetyStore } from "../server/safety/store";
+import { SafetyStore } from "../server/acceptance/store";
 import { WorkStore } from "../server/work/store";
 import { TimelineStore } from "../server/timeline/store";
 

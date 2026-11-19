@@ -36,7 +36,7 @@ From 2.0.0 the plugin runs only on the owner's fork of Paseo, where the plugin A
 
 | Path | Holds |
 |---|---|
-| `plugin/server/` | The districts: `coordination` (mail), `work` (follow-ups and worktrees), `safety`, `knowledge`, `operations`, `orchestration`, `timeline`. `paseo/` is the only code that talks to Paseo. |
+| `plugin/server/` | The districts: `coordination` (mail), `work` (follow-ups and worktrees), `hook` (the room's hook on seats), `acceptance` (the record of work handed in), `knowledge`, `operations`, `orchestration`, `timeline`. `paseo/` is the only code that talks to Paseo. |
 | `plugin/shared/` | Tables the code imports: `workflow.json` (roles, routes, spawn), `tools.json`, `signals.json`, `settings.json`, `harnesses.json` and `acp-agents.json` (what the room does by agent CLI)… |
 | `plugin/paseo/` | A machine's policy, seats and profiles, written into `~/.config/seatwork` at setup |
 | `plugin/room/` | What seats read: `harness/`, `roles/`, `specs/`, `skills/`, `models.json`, and `sql/` migrations. Copied whole to `~/.config/seatwork/room/` |

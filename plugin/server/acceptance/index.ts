@@ -2,11 +2,11 @@ import { runGit } from "../git";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buildCopy, releaseCopies } from "./copy";
-import { ACCEPTS_READ, KEEP_DAYS, OPEN_MOST, UNJUDGED_MOST } from "./acceptance";
+import { ACCEPTS_READ, KEEP_DAYS, OPEN_MOST, UNJUDGED_MOST } from "./bounds";
 import { stamp } from "../gc";
 import { CONTROLS_DIR } from "../paths";
 import { gitShell } from "../programs";
-import { answerHook, claudePlugin, GATE_ENV, type Cli } from "./hooks";
+import { answerHook, claudePlugin, GATE_ENV, type Cli } from "../hook/hooks";
 import { databaseIn, SafetyStore } from "./store";
 import { handsIn, unaware, type SeatKind } from "../../shared/workflow";
 

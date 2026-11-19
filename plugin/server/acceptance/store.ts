@@ -40,7 +40,7 @@ export class SafetyStore extends Sqlite {
   ) {
     super(madeDatabaseIn(dir), {
       busyTimeoutMs,
-      scripts: join(SQL_DIR, "safety"),
+      scripts: join(SQL_DIR, "acceptance"),
       name: "the safety store",
       now,
     });

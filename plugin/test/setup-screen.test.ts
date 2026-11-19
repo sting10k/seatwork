@@ -27,7 +27,7 @@ import { agentCreate, FORK_SEAMS, fakeServer } from "./support/server";
 import contribute from "../index.server";
 import settings from "../shared/settings.json";
 import { PASEO_HOME } from "../server/paths";
-import { SafetyStore } from "../server/safety/store";
+import { SafetyStore } from "../server/acceptance/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";

@@ -6,7 +6,7 @@ import { pluginRoom } from "./support/plugin";
 import type { TestSeat } from "./support/seats";
 import { MailStore } from "../server/coordination/store";
 import { Rounds } from "../server/orchestration/rounds";
-import { SafetyStore } from "../server/safety/store";
+import { SafetyStore } from "../server/acceptance/store";
 import { PROJECT_FILES, SAFETY_DIR } from "../server/paths";
 
 /** The room's own clean-up keeps finished mail on the mail's days, while what it holds of seats and tasks keeps the logs' days. */

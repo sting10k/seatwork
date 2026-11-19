@@ -32,7 +32,7 @@ import {
   claudePlugin,
   codexHookHash,
   codexWindowsCommand,
-} from "../server/safety/hooks";
+} from "../server/hook/hooks";
 import { parseSeat } from "../server/orchestration/seats";
 import { laidGroups, selects } from "./support/harness-hooks";
 import { keyText, parseToml, type TomlTable } from "../server/toml";

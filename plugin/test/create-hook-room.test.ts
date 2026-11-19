@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { SEAT_TMP_DIR } from "../server/paths";
-import { GATE_ENV, SKILLS_ENV } from "../server/safety/hooks";
+import { GATE_ENV, SKILLS_ENV } from "../server/hook/hooks";
 import fork from "../shared/seams.json";
 import { SPAWN, SPEC_LABEL } from "../shared/workflow";
 import { knownSpecs } from "../server/orchestration/seats";

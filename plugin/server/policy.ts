@@ -11,7 +11,7 @@ import type { TimelinePolicy } from "./timeline/index";
 import type { BudgetPolicy } from "./operations/budget";
 import type { McpPolicy } from "./orchestration/role-mcp";
 import type { InstructionFiles } from "./orchestration/instructions";
-import type { SafetyPolicy } from "./safety/index";
+import type { SafetyPolicy } from "./acceptance/index";
 import type { WorkPolicy } from "./work/store";
 import { ROOM_HOME } from "./paths";
 import { parseJson } from "./persisted";
