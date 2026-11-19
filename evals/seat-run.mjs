@@ -131,7 +131,7 @@ function roomNow(script, created, seats) {
     ],
     followups: work("SELECT * FROM followups ORDER BY created_at, id"),
     accepts: rows(
-      join(homes.roomHome, "safety", "safety.db"),
+      join(homes.roomHome, "acceptance", "acceptance.db"),
       "SELECT accepter, writer, head FROM accepts ORDER BY id",
     ),
     sent,
