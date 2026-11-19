@@ -242,9 +242,7 @@ export async function registerProject(
   const wanted = realOrSelf(args.path.trim());
   const project = (await appProjects(list)).find((p) => samePath(p.path, wanted) || p.name === args.path.trim());
   if (!project)
-    throw new Error(
-      `${args.path} is not a project in Paseo (or is the room's own): a workspace on its folder adds it to Paseo as a project`,
-    );
+    throw new Error(`${args.path} names no project in Paseo (or is the room's own): give its folder's absolute path`);
   const name = slug(args.name?.trim() || project.name);
   if (!name) throw new Error("give a name made of letters, digits or dashes");
   const home = projectHome(name);

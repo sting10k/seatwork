@@ -218,17 +218,22 @@ archived.
 ## What it changes on your machine
 
 - Paseo's config: the room's providers and profiles, and the switch that
-  gives agents Paseo's tools.
+  gives agents Paseo's tools. Where this machine's policy names an ACP
+  agent's program, Paseo's own provider of that program (Antigravity's) is
+  turned off at every setup, as it would run the program on its own; Remove
+  gives it back as it was.
 - Switches for every agent on the machine, not only the room's: Paseo's
-  browser tools and terminal agent hooks on, dictation and voice mode off
-  (from the daemon's next restart). Paseo's orchestration skills stay as you
-  set them in Paseo; no seat is offered them, and the Seatwork screen says
-  when they are on.
-  Your own Claude, Codex, Pi and OpenCode agents keep the Paseo tools the
-  room's roles use, creating and managing agents among them, and no other.
-  Every agent, the room's and your own, starts without permission prompts:
-  Claude in bypass, Codex in full access, OpenCode in build; you can switch
-  an agent's mode after it starts. Init and Apply set these switches again;
+  browser tools and terminal agent hooks off, as Paseo ships them, and
+  dictation and voice mode off (from the daemon's next restart). Paseo's
+  orchestration skills stay as you set them in Paseo; no seat is offered
+  them, and the Seatwork screen says when they are on.
+  Your own Claude, Codex, Pi and OpenCode agents keep the Paseo tools you
+  gave them and start in the mode you pick; the room's `policy.json` can
+  keep them to the Paseo tools the room's roles use (`daemon.ownAgentTools`
+  `roles`) and start them in the seats' mode (`daemon.ownAgentMode` `room`).
+  Every seat starts without permission prompts: Claude in bypass, Codex in
+  full access, OpenCode in build; you can switch a seat's mode after it
+  starts. Init and Apply set these switches again;
   a plugin update sets each one that still holds the value the room set last,
   and leaves one you changed in Paseo since (Apply sets it). A switch the
   room's `policy.json` no longer sets is given back at that setup; Remove

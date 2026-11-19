@@ -42,12 +42,13 @@ export interface StartRequest {
   background?: boolean;
 }
 
-/** A start the app took: its key, the room's request, the workspace it was made in (null for none), the folder its seat works in, the seat once it stands or the error it failed with (both null while it is under way), and the app's word that it was created, once given. */
+/** A start the app took: its key, the room's request, the workspace it was made in (null for none), the folder its seat works in, the agent config the create hook answered (null until it answers), the seat once it stands or the error it failed with (both null while it is under way), and the app's word that it was created, once given. */
 export interface SeatStart {
   key: string;
   request: StartRequest;
   workspaceId: string | null;
   cwd: string;
+  config: Record<string, unknown> | null;
   seat: TestSeat | null;
   error: Error | null;
   created: Promise<void>;
@@ -158,12 +159,16 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     title: string,
     cwd: string,
     spec?: string | Record<string, string>,
+    started?: { config: Record<string, unknown>; workspaceId: string | null; hooked(config: object): void },
   ): Promise<TestSeat> {
     const labels = typeof spec === "string" ? { [SPEC_LABEL]: spec } : (spec ?? {});
-    const made = (await call("agent.create.before", agentCreate({ provider, cwd, title }, parent, id, labels))) as {
-      env: Record<string, string>;
-      config: { systemPrompt: string };
-    };
+    const asked = agentCreate({ provider, ...started?.config, cwd, title }, parent, id, labels);
+    // the fork's plugin runtime words a create hook's throw for whoever asked the create
+    const made = (await call("agent.create.before", asked).catch((error: Error) => {
+      if (!started) throw error;
+      throw new Error(`Plugin ${room.pluginId} agent.create.before failed: ${error.message}`);
+    })) as { env: Record<string, string>; config: { systemPrompt: string } };
+    started?.hooked(made.config);
     const opening = {
       agentId: id,
       workspaceId: null,
@@ -189,6 +194,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         status: busy(id) ? "running" : died.has(id) ? "error" : "idle",
         provider,
         cwd,
+        workspaceId: started?.workspaceId ?? null,
         ...looks.get(id),
       }),
       deliver: async (text: string, options: { when?: string; messageId?: string }) => {
@@ -514,14 +520,31 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       return keyed.start(key, { asked, workspaceId }, Object.hasOwn(agents, request.agentId), async () => {
         const cwd = workspaceId === null ? String(request.cwd) : folders.get(workspaceId);
         if (!cwd) throw new Error(`Workspace ${workspaceId} has no available directory`);
-        const one: SeatStart = { key, request, workspaceId, cwd, seat: null, error: null, created: Promise.resolve() };
+        const one: SeatStart = {
+          key,
+          request,
+          workspaceId,
+          cwd,
+          config: null,
+          seat: null,
+          error: null,
+          created: Promise.resolve(),
+        };
         starts.push(one);
         try {
           await before(request);
-          const provider = request.config.provider.split("/")[0];
-          const made = await openedSeat(request.agentId, provider, request.parent ?? null, request.title, cwd, {
-            ...request.labels,
-          });
+          // the app's client hands the hook the provider and its model apart, as it parses them
+          const [provider, model] = request.config.provider.split("/");
+          const config = { ...request.config, provider, ...(model ? { model } : {}) };
+          const made = await openedSeat(
+            request.agentId,
+            provider,
+            request.parent ?? null,
+            request.title,
+            cwd,
+            { ...request.labels },
+            { config, workspaceId, hooked: (answered) => void (one.config = answered as Record<string, unknown>) },
+          );
           one.created = heard ? heard(request).then(() => created(made)) : created(made);
           if (!heard) await one.created;
           one.seat = made;

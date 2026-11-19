@@ -53,7 +53,6 @@ export interface AcpAgent extends Capabilities {
   seams: readonly string[];
   models?: readonly string[];
   mode?: string;
-  asksPermission?: boolean;
   failures: {
     codes: Readonly<Record<string, FailureKind>>;
     sentences: readonly { text: string; kind: FailureKind }[];
@@ -68,6 +67,7 @@ export interface AcpAgent extends Capabilities {
   keepOutOfCommits: readonly string[];
   logs?: string;
   sessions?: readonly string[];
+  paseoProvider?: string;
 }
 
 const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string; hook?: boolean }>>;

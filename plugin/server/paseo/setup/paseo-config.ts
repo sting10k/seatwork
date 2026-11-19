@@ -3,6 +3,7 @@ import type { PaseoApi } from "../api";
 import { isRoomProvider } from "../../orchestration/seats";
 import type { RoomPlan } from "./plan";
 import { isObject } from "../../../shared/json";
+import { ACP_AGENTS } from "../../../shared/harness";
 
 /** Whether a profile is the room's own, by the id prefixes the room has written. */
 const isOwnProfile = (id: string) => id.startsWith("agent_profile_seatwork_");
@@ -47,6 +48,15 @@ const PART_NAMES: Record<string, string> = {
 const partName = (part: string) =>
   PART_NAMES[part] ?? `the Paseo tools of ${part.replace(/^ownTools\./, "")} agents of the owner's`;
 
+/** Paseo's own providers that run the program of an ACP agent this policy names, which the room keeps off. */
+export function paseoProvidersOff(policy: Json): string[] {
+  const named = (policy.acp?.agents ?? {}) as Record<string, { command?: unknown }>;
+  return Object.entries(ACP_AGENTS).flatMap(([agent, profile]) => {
+    const command = named[agent]?.command;
+    return profile.paseoProvider && typeof command === "string" && command.trim() ? [profile.paseoProvider] : [];
+  });
+}
+
 /** What the room's plan sets in the daemon by its policy. */
 export function roomSetOf(plan: RoomPlan): RoomSet {
   const daemon = (plan.policy.daemon ?? {}) as Json;
@@ -73,7 +83,7 @@ function changedByHand(config: Json, last: RoomSet | null, room: RoomSet): Set<s
   ]);
 }
 
-/** Writes the plan's seats and profiles into a running daemon through the SDK, the user's own staying; with `daemonPolicy`, also the daemon-wide switches and the Paseo tools of the owner's own agents, `set` being what the room holds set after it. At an update `last` is what the room set before: a part of it Paseo no longer holds the owner changed by hand, and it stays theirs, named in `byHand`, with `set` keeping the room's earlier value for it. `voice` is whether a voice switch changed, which waits for the daemon's next start. */
+/** Writes the plan's seats and profiles into a running daemon through the SDK, the user's own staying; with `daemonPolicy`, also the daemon-wide switches, the Paseo tools of the owner's own agents and Paseo's own providers the room keeps off, whatever was set by hand, `set` being what the room holds set after it. At an update `last` is what the room set before: a part of it Paseo no longer holds the owner changed by hand, and it stays theirs, named in `byHand`, with `set` keeping the room's earlier value for it. `voice` is whether a voice switch changed, which waits for the daemon's next start. */
 export async function applyWithSdk(
   paseo: PaseoApi,
   plan: RoomPlan,
@@ -126,9 +136,10 @@ export async function applyWithSdk(
       .filter(([cli]) => !hand.has(`ownTools.${cli}`))
       .map(([cli, paseoTools]) => [cli, { paseoTools }]),
   );
+  const off = Object.fromEntries(paseoProvidersOff(plan.policy).map((id) => [id, { enabled: false }]));
   await paseo.config.patch({
     ...seats,
-    providers: { ...ownTools, ...plan.providers } as never,
+    providers: { ...ownTools, ...off, ...plan.providers } as never,
     ...(hand.has("browserTools") ? {} : { browserTools: { enabled: room.browserTools } }),
     ...(hand.has("terminalHooks") ? {} : { enableTerminalAgentHooks: room.terminalHooks }),
     ...(Object.keys(features).length ? { features } : {}),

@@ -37,7 +37,6 @@ export type Call =
   | "timeline"
   | "projects"
   | "workspace"
-  | "schedules"
   | "reload"
   | "delete";
 
@@ -51,14 +50,6 @@ export interface Arrival {
 
 /** What `deliver` is asked. */
 type Delivery = Parameters<Handle["deliver"]>[1];
-
-/** A schedule in the app's store; `stuck` is one whose delete the app fails. */
-export interface StandInSchedule {
-  id: string;
-  agentId: string | null;
-  status: string;
-  stuck?: boolean;
-}
 
 /** A start as the app took it: the options as given, the folder and workspace it started in. */
 export interface Start {
@@ -150,7 +141,6 @@ export class StandInApp {
   private readonly dispatched = new Map<string, string[]>();
   private readonly starts: Start[] = [];
   private readonly keyed = new StartsByKey<string>();
-  private readonly scheduleList = new Map<string, StandInSchedule>();
   private projectList: { name: string; path: string }[] = [];
   /** The workspaces opened or made, by id: the folder and the name given; a made worktree's project and branch, whether it was archived, and whether it is a background one, which the app's lists hide unless asked. */
   readonly workspaces = new Map<
@@ -246,17 +236,6 @@ export class StandInApp {
   projects(list: { name: string; path: string }[]): this {
     this.projectList = list;
     return this;
-  }
-
-  /** Puts schedules in the app's store. */
-  schedules(list: StandInSchedule[]): this {
-    for (const one of list) this.scheduleList.set(one.id, one);
-    return this;
-  }
-
-  /** The schedules still in the app's store. */
-  scheduled(ids: readonly string[]): string[] {
-    return ids.filter((id) => this.scheduleList.has(id));
   }
 
   /** What reached each agent's turns, in order. */
@@ -554,28 +533,10 @@ export class StandInApp {
           return { removedWorkspaceIds: [] };
         }),
     };
-    const schedules: Part<Api["schedules"]> = {
-      list: () =>
-        this.answer("schedules", () =>
-          [...this.scheduleList.values()].map((one) =>
-            answerOf<Awaited<ReturnType<Api["schedules"]["list"]>>[number]>({
-              id: one.id,
-              status: one.status as never,
-              target: (one.agentId ? { type: "agent", agentId: one.agentId } : { type: "new-agent" }) as never,
-            }),
-          ),
-        ),
-      delete: (id) =>
-        this.answer("schedules", () => {
-          if (this.scheduleList.get(id)?.stuck) throw new Error("Connection lost");
-          this.scheduleList.delete(id);
-        }),
-    };
     return answerOf<PaseoApi>({
       agents: agents as Agents,
       workspaces: workspaces as Api["workspaces"],
       projects: projects as Api["projects"],
-      schedules: schedules as Api["schedules"],
     });
   }
 

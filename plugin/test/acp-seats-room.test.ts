@@ -264,16 +264,6 @@ test(
   },
 );
 
-test("the seat that creates one on an ACP agent reads, where its table names that seat's mode, that it asks no permission where its profile says so, and nothing of the kind for one whose profile does not", async () => {
-  signInAgy();
-  signInKite();
-  const supervisor = await created("claude-supervisor", "supervisor-reads-modes");
-  assert.match(supervisor.config.systemPrompt, /`agy-lead\/agy-model` \(`default`, which asks no permission\)/);
-  assert.match(supervisor.config.systemPrompt, /`kite-lead\/kite-model` \(`kite-auto`\)/);
-  const lead = await created("claude-lead", "lead-reads-modes");
-  assert.match(lead.config.systemPrompt, /`agy-peer\/agy-model` \(`default`, which asks no permission\)/);
-});
-
 test("the room's guard on Antigravity answers outright: a question tool refused with a reason, any other call allowed, a call that names the home its seats share refused, the session's own folder there left to it; no answer carries a mail for now", async () => {
   signInAgy();
   const supervisor = await seat("supervisor-agy-hook", "claude-supervisor", null, "[Supervisor] project");

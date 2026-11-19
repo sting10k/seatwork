@@ -73,7 +73,7 @@ test("a project whose project.json cannot be read starts no seat, whose start sa
   const policy = listing([]);
   await assert.rejects(
     start("claude-peer", policy, root, []),
-    /projects[\\/]broken-settings[\\/]project\.json could not be read \(.+\); fix it/,
+    /projects[\\/]broken-settings[\\/]project\.json could not be read \(.+\);/,
   );
   writeFileSync(join(ROOM_HOME, "projects", "broken-settings", "project.json"), "null");
   await assert.rejects(
@@ -91,7 +91,7 @@ test("a project whose registered name cannot name a folder starts no seat, whose
   try {
     await assert.rejects(
       start("claude-peer", listing([]), root, []),
-      /its name in .*projects\.json, "\.\.\/escaping", cannot name a folder .*; fix it and create the seat again/,
+      /its name in .*projects\.json, "\.\.\/escaping", cannot name a folder .*; /,
     );
     assert.equal(existsSync(join(ROOM_HOME, "escaping")), false);
   } finally {
@@ -123,7 +123,7 @@ test("two projects registered under one name, case aside, start no seat: each st
       for (const root of roots)
         await assert.rejects(
           start("claude-peer", listing([]), root, []),
-          /its name in .*projects\.json, "[Tt]win", is also, case aside, the name of the project at .*twin-.*: rename one; fix it and create the seat again/,
+          /its name in .*projects\.json, "[Tt]win", is also, case aside, the name of the project at .*twin-.*: rename one; /,
         );
     },
   );
@@ -147,7 +147,7 @@ test("a project whose law is larger than a seat's prompt takes starts no seat, w
   const home = registerProject(root, "long-law", { "law.md": "x".repeat(HOME_TEXT_BYTES + 1) });
   await assert.rejects(
     start("claude-peer", listing([]), root, []),
-    new RegExp(`long-law[\\\\/]law\\.md could not be read \\(it is larger than ${HOME_TEXT_BYTES} bytes\\); fix it`),
+    new RegExp(`long-law[\\\\/]law\\.md could not be read \\(it is larger than ${HOME_TEXT_BYTES} bytes\\);`),
   );
   writeFileSync(join(home, "law.md"), "x".repeat(HOME_TEXT_BYTES));
   await start("claude-peer", listing([]), root, []);

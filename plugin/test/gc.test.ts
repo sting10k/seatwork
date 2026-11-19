@@ -80,7 +80,6 @@ test("GC archives a seat that is at rest, never one that waits on someone or wen
   const policy = {
     everyMinutes: 10,
     idleHoursBeforeArchive: { peer: 48 },
-    deleteOrphanHeartbeats: false,
     tellParent: false,
     runtimes: {},
   };
@@ -219,7 +218,7 @@ test("GC clears what agent CLIs left in a seat's home once no seat of it is open
   const seat = { id: "a1", status: "running", updatedAt: new Date().toISOString(), provider: "codex-peer" };
   const paseo = { agents: { list: async () => ({ entries: [{ agent: seat }] }) } };
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
-  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: table };
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: table };
   await pass(paseo, engine, policy);
   assert.deepEqual([existsSync(scratch("codex/lens")), existsSync(scratch("codex/peer"))], [false, true]);
 });
@@ -278,7 +277,7 @@ test("GC deletes the handoffs of a project's home and of the room, and the revie
     cwd: project,
     project,
   });
-  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
   await pass(paseo, engine, policy);
   for (const handoffs of folders)
     assert.deepEqual(readdirSync(handoffs).sort(), [".gitignore", "2026-10-14-10-00_bbbbbbbb.md"], handoffs);
@@ -317,7 +316,7 @@ test("a registered project with no seat open is swept as one with seats: its old
     homeOf: (root: string) => (root === project ? home : null),
     projectsAt: (word: string) => (word === "all" ? [project] : []),
   });
-  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
   await pass(paseo, engine, policy);
   assert.deepEqual(readdirSync(handoffs), []);
   assert.equal(engine.prune(new Date(Date.now() + 86_400_000).toISOString()), 1);
@@ -330,7 +329,7 @@ test("one step of a GC pass that fails is logged and the others still run", asyn
   const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
   writeFileSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), "old");
   utimesSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), old, old);
-  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
   const rooted = {
     homeOf: (root: string) => root,
     rootOf: (cwd: string) => (cwd.startsWith(project) ? project : null),
@@ -532,7 +531,7 @@ test("GC lets the room forget a seat the app has not listed for the keep, but no
     body: "Go on.",
     needs: "nothing",
   });
-  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
   const known = () => engine.allSeats().map((one) => one.agentId);
   const all = known();
 
@@ -594,7 +593,6 @@ test("an archived seat whose parent could not be told does not keep the other id
   const log: string[] = [];
   const policy = {
     idleHoursBeforeArchive: { peer: 48 },
-    deleteOrphanHeartbeats: false,
     tellParent: true,
     runtimes: {},
   };
@@ -654,7 +652,6 @@ test("the room's notice of a seat it archived idle starts no turn of the seat ab
   });
   await pass(paseo, engine, {
     idleHoursBeforeArchive: { peer: 48 },
-    deleteOrphanHeartbeats: false,
     tellParent: true,
     runtimes: {},
   });
@@ -667,7 +664,7 @@ test("the room's notice of a seat it archived idle starts no turn of the seat ab
 test("a GC step of the room's own that holds the event loop past its bound is said as a fault of the gc district, which wakes the room's operator, while a quick step says nothing", async () => {
   const paseo = { agents: { list: async () => ({ entries: [] }) } };
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
-  const policy = { idleHoursBeforeArchive: {}, deleteOrphanHeartbeats: false, tellParent: false, runtimes: {} };
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
   const hold = (ms: number) => () => {
     const until = Date.now() + ms;
     while (Date.now() < until);

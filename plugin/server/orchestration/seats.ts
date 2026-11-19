@@ -4,7 +4,7 @@ import { ROOM_DIR, ROOM_HOME, SEATS_FILE } from "../paths";
 import { loadModels, promptVars, render, type Models } from "./models";
 import { SIGNAL_VARS } from "../signals";
 import type { RoomParams } from "../policy";
-import { inRoom, isRole, RETIRED, SPEC_LABEL, unaware } from "../../shared/workflow";
+import { inRoom, isRole, RETIRED, unaware } from "../../shared/workflow";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import { parseJson, readText } from "../persisted";
 import { acpAgent } from "../../shared/harness";
@@ -125,7 +125,6 @@ export function rolePrompt(role: string, context: PromptContext): string {
     ...promptVars(context.models ?? loadModels(), context.params),
     ...SIGNAL_VARS,
     ...KNOWLEDGE_VARS,
-    spec_label: SPEC_LABEL,
     specs: knownSpecs()
       .map((spec) => `\`${spec}\``)
       .join(", "),

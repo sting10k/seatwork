@@ -529,44 +529,6 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
   ],
-  dropWakers: [
-    {
-      says: "the timers of a gone seat go, and the finished ones of a live seat; a timer aimed elsewhere stays",
-      async run({ host, app }) {
-        const ids = ["users-finished", "live-finished", "live-running", "gone-running", "new-agent"];
-        app.schedules([
-          { id: "users-finished", agentId: "users-own", status: "completed" },
-          { id: "live-finished", agentId: "seat-live", status: "completed" },
-          { id: "live-running", agentId: "seat-live", status: "active" },
-          { id: "gone-running", agentId: "seat-gone", status: "active" },
-          { id: "new-agent", agentId: null, status: "active" },
-        ]);
-        const states: Record<string, "gone" | "live"> = { "seat-live": "live", "seat-gone": "gone" };
-        const { deleted, failed } = await host.dropWakers((agentId) => states[agentId] ?? null);
-        assert.deepEqual(app.scheduled(ids), ["users-finished", "live-running", "new-agent"]);
-        assert.equal(deleted.length, 2);
-        assert.deepEqual(failed, []);
-      },
-    },
-    {
-      says: "a timer that cannot be deleted is named, and those after it still go",
-      async run({ host, app }) {
-        app.schedules(
-          ["a-stuck", "b-done", "c-done"].map((id) => ({
-            id,
-            agentId: "seat-gone",
-            status: "active",
-            stuck: id === "a-stuck",
-          })),
-        );
-        const { deleted, failed } = await host.dropWakers(() => "gone");
-        assert.deepEqual(app.scheduled(["a-stuck", "b-done", "c-done"]), ["a-stuck"]);
-        assert.equal(deleted.length, 2);
-        assert.equal(failed.length, 1);
-        assert.match(failed[0], /heartbeat a-stuck .*Connection lost/);
-      },
-    },
-  ],
   address: [
     {
       says: "the app's listen address as the app settles it: PASEO_LISTEN, then its config, then PORT on 127.0.0.1",

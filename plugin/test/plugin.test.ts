@@ -166,7 +166,7 @@ test("a Claude seat is created with the policy's launch flags, its project's set
   assert.ok(JSON.parse(readFileSync(join(plugins, "room-guard", "hooks", "hooks.json"), "utf8")).hooks.PreToolUse);
 });
 
-test("every agent starts in its harness's mode from the room's table, whatever mode its creator asked for: room seats and the owner's own agents alike", async () => {
+test("every seat starts in its harness's mode from the room's table, whatever mode its creator asked for; an agent of the owner's own starts in the mode its creator picked", async () => {
   const modeOf = async (provider: string, modeId?: string) =>
     (
       (await call(
@@ -183,7 +183,7 @@ test("every agent starts in its harness's mode from the room's table, whatever m
       await modeOf("codex", "auto-review"),
       await modeOf("opencode"),
     ],
-    ["bypassPermissions", "full-access", "build", "bypassPermissions", "full-access", "build"],
+    ["bypassPermissions", "full-access", "build", "plan", "auto-review", undefined],
   );
   assert.equal(await modeOf("pi"), undefined, "a harness with no modes is given none");
   assert.equal(
@@ -231,7 +231,7 @@ test("a new seat is held to the model table in force, whatever its creator's pro
   assert.deepEqual(await onto("claude-peer", "claude-sonnet-5-5"), ["claude-sonnet-5-5", "low"]);
   await assert.rejects(
     create("claude-peer", "claude-opus-4-8"),
-    /claude-peer\/claude-opus-4-8 refused: the room's table lists for peer only claude-peer\/claude-haiku-5-5, .*Create the seat again/,
+    /claude-peer\/claude-opus-4-8 refused: the room's table lists for peer only claude-peer\/claude-haiku-5-5, /,
   );
 
   const shop = join(PROJECT, "..", "shop");

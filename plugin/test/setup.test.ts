@@ -712,7 +712,7 @@ test("a running daemon is patched so that no seat keeps a key its new entry drop
   assert.deepEqual(removed, ["pi-lens"]);
 });
 
-test("a seat and the owner's own agents are left exactly the Paseo tools the room allows, of every tool Paseo offers", async () => {
+test("a seat, and the owner's own agents where the room's policy keeps them to the roles' tools, are left exactly the Paseo tools the room allows, of every tool Paseo offers", async () => {
   const patches: unknown[] = [];
   const paseo = {
     config: {
@@ -720,6 +720,11 @@ test("a seat and the owner's own agents are left exactly the Paseo tools the roo
       patch: async (patch: unknown) => void patches.push(patch),
     },
   };
+  await setUpRoom(source, {}, paseoAccepts);
+  const file = join(ROOM_HOME, "policy.json");
+  const roles = JSON.parse(readFileSync(file, "utf8"));
+  roles.daemon.ownAgentTools = "roles";
+  writeFileSync(file, JSON.stringify(roles));
   await setUpRoom(source, { seats: ["pi-supervisor", "opencode-lead"] }, (planned) =>
     applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
   );
@@ -751,7 +756,7 @@ test("a seat and the owner's own agents are left exactly the Paseo tools the roo
   for (const cli of ["claude", "codex", "pi", "opencode"]) assert.deepEqual(leftOn(cli).sort(), used, cli);
 });
 
-test("a Lead, on any harness, is left no Paseo tool that reads another agent, whose title, provider or asks would name the seats above it; it still runs and answers for its Peers", async () => {
+test("a Lead, on any harness, is left no Paseo tool that reads another agent, whose title, provider or asks would name the seats above it; it still archives and answers for its Peers", async () => {
   const patches: unknown[] = [];
   const paseo = {
     config: {
@@ -768,14 +773,13 @@ test("a Lead, on any harness, is left no Paseo tool that reads another agent, wh
   assert.equal(leads.length, 4, leads.join(", "));
   for (const id of leads) {
     const on: string[] = PASEO_TOOL_NAMES.filter((name) => !written[id].paseoTools?.disabledTools?.includes(name));
-    const reads = ["get_agent_status", "get_agent_activity", "list_agents", "list_pending_permissions"];
+    const reads = ["get_agent_status", "get_agent_activity", "list_agents"];
     assert.deepEqual(
       reads.filter((name) => on.includes(name)),
       [],
       id,
     );
-    for (const kept of ["create_agent", "cancel_agent", "archive_agent", "respond_to_permission"])
-      assert.ok(on.includes(kept), `${id} lost ${kept}`);
+    for (const kept of ["archive_agent", "respond_to_permission"]) assert.ok(on.includes(kept), `${id} lost ${kept}`);
   }
 });
 
@@ -798,7 +802,7 @@ test("every Claude seat, one added to a running room too, is written to commit a
   const claudeSeats = Object.keys(written()).filter((id) => parseSeat(id)?.harness === "claude");
   assert.ok(claudeSeats.length > 0);
   for (const id of claudeSeats) assert.deepEqual(attribution(id), none, id);
-  assert.equal(written().claude.options, undefined, "the owner's own Claude");
+  assert.equal(written().claude?.options, undefined, "the owner's own Claude");
 
   await applyWithSdk(paseo as never, await addSeats(source, ["claude-scribe"]), { daemonPolicy: false });
   assert.deepEqual(attribution("claude-scribe"), none);

@@ -3,39 +3,9 @@
   "paseoTools": {
     "$comment": "allow: the Paseo tools each role's seats get; setup turns off every other tool Paseo offers (shared/paseo-tools.json). A Lead gets no tool that reads other agents: their titles, providers and asks name the seats above its Owner, whom it knows only as its owner; the PERMISSION mail carries the ask it answers.",
     "allow": {
-      "hq": [
-        "create_agent",
-        "get_agent_status",
-        "get_agent_activity",
-        "list_agents",
-        "cancel_agent",
-        "archive_agent",
-        "list_providers",
-        "list_models",
-        "create_workspace",
-        "list_workspaces",
-        "list_schedules",
-        "inspect_schedule"
-      ],
-      "supervisor": [
-        "create_agent",
-        "create_workspace",
-        "list_workspaces",
-        "get_agent_status",
-        "get_agent_activity",
-        "list_agents",
-        "cancel_agent",
-        "archive_agent",
-        "update_agent",
-        "set_agent_mode",
-        "create_heartbeat",
-        "delete_heartbeat",
-        "list_schedules",
-        "inspect_schedule",
-        "list_pending_permissions",
-        "respond_to_permission"
-      ],
-      "lead": ["create_agent", "cancel_agent", "archive_agent", "respond_to_permission"],
+      "hq": ["get_agent_status", "get_agent_activity", "list_agents", "archive_agent", "list_providers", "list_models"],
+      "supervisor": ["get_agent_status", "get_agent_activity", "list_agents", "archive_agent", "respond_to_permission"],
+      "lead": ["archive_agent", "respond_to_permission"],
       "peer": [],
       "scribe": []
     }
@@ -216,12 +186,12 @@
     }
   },
   "daemon": {
-    "$comment": "Daemon-wide switches set at setup and given back at Remove while the room's value still stands; they reach every agent on the host, not only seats. Paseo's orchestration skills stay the owner's choice in Paseo's settings: no seat is offered them, and the Seatwork screen says when they are on. browserTools and enableTerminalAgentHooks: Paseo's browser tools and terminal agent hooks. voice false: dictation and voice mode off, from the daemon's next restart. ownAgentTools roles: an agent of the owner's own claude, codex, pi or opencode keeps the Paseo tools the room's roles use and no other; any other value leaves them as the owner has them. ownAgentMode room: such an agent starts in the mode the room's seats run in (room/models.json modes), as a seat does whatever mode its creator asked; any other value leaves the mode its creator picked.",
-    "browserTools": true,
-    "enableTerminalAgentHooks": true,
+    "$comment": "Daemon-wide switches set at setup and given back at Remove while the room's value still stands; they reach every agent on the host, not only seats, so the room ships them as Paseo does or off, as no seat needs them. Paseo's orchestration skills stay the owner's choice in Paseo's settings: no seat is offered them, and the Seatwork screen says when they are on. browserTools and enableTerminalAgentHooks: Paseo's browser tools, which no role is given, and terminal agent hooks, which have Paseo write into the agent CLIs' own configuration files. voice false: dictation and voice mode off, from the daemon's next restart. ownAgentTools: owner leaves an agent of the owner's own claude, codex, pi or opencode the Paseo tools its owner gave it, as a seat's provider carries its own; roles keeps it to the Paseo tools the room's roles use. ownAgentMode: creator leaves such an agent the mode its creator picked; room starts it in the mode the room's seats run in (room/models.json modes), as a seat does whatever mode its creator asked.",
+    "browserTools": false,
+    "enableTerminalAgentHooks": false,
     "voice": false,
-    "ownAgentTools": "roles",
-    "ownAgentMode": "room"
+    "ownAgentTools": "owner",
+    "ownAgentMode": "creator"
   },
   "mail": {
     "$comment": "The room's mail tools (seatwork_mail, seatwork_inbox) and delivery rules. A project's mail is kept in its home, <room home>/projects/<name>/mail/: mail.db, a file per mail, a file per thread; mail of a seat in no project is kept in the room home. Seats never use send_agent_prompt; the plugin delivers each mail and interrupts only for a STOP order. A CANDIDATE, REVIEW or DONE to a parent waits for the sender's turn end and is its one report. A mail with no signal starts its reader's turn. Starting no turn, read with the next mail: a NOTED or an ACCEPT, unless it answers a decision its reader asked for, never shown if its reader is archived first; a copy (cc); a mail to the team; a DONE mailed again after mail that asked nothing; a Lead's final message in plain words while work under it or a wake-up will start it again, after its first or any while the timeline is on; the bounce of a mail that asked nothing; the room's notice of a seat it archived idle. gatherReviews: the read-only seats one Owner turn launches (search, scout and review Peers) are one round: their REVIEWs wait for the last one, or room.params.reviewStallMinutes, and reach the Owner in one turn. quietChars: how much of a mail that starts no turn is shown; seatwork_inbox shows the rest. A seat told nothing of the room has no inbox and is handed each mail whole. dedupeSeconds: the same text from the same sender within this long is one mail. keepDays: how long GC keeps finished mail with its delivery states, on its own clock and no other record's, so a review of the room weeks after a change can still read them; without it, as long as logs are kept. expireUnreadDays (optional): mail that asked nothing and started no turn, still unread after this long, is withdrawn as expired; an ask never is.",
@@ -237,7 +207,7 @@
     "chime": true
   },
   "gc": {
-    "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor or Lead, as whether one's context is worth keeping is the call of the seat above; a heartbeat of a seat archived or gone, or one the app finished, is deleted; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",
+    "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor or Lead, as whether one's context is worth keeping is the call of the seat above; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",
     "everyMinutes": 10,
     "idleHoursBeforeArchive": {
       "hq": 0,
@@ -246,7 +216,6 @@
       "peer": 48,
       "scribe": 48
     },
-    "deleteOrphanHeartbeats": true,
     "tellParent": true,
     "$comment_runtimes": "What an agent CLI leaves in a seat's home (runtimes/<harness>/<role>) and GC clears, only while none of its seats is open: a running CLI loses nothing and an open seat can still be resumed. rebuilt: entries the CLI makes again (temporary folders, log database), deleted whole. sessions: folders of session records; a file goes once unwritten for keepLogDays (shared/settings.json), with the transcript of its archived seat. Untouched: a Claude seat has no home of its own, and OpenCode keeps sessions in the user's own storage.",
     "runtimes": {
