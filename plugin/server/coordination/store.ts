@@ -69,7 +69,7 @@ export interface PostedLine {
   subject: string;
 }
 
-/** A wake-up not yet due: `by` asked at `at` for `seat` to be woken at `due`, a UTC ISO time, with `note`. */
+/** A wake-up not yet due: `by` asked at `at` for `seat` to be woken at `due`, a UTC ISO time, with `note`; `repeat` for a seat's own that repeats. */
 export interface WakeUp {
   id: number;
   seat: string;
@@ -77,21 +77,21 @@ export interface WakeUp {
   at: string;
   due: string;
   note: string;
+  repeat?: Repeat;
 }
 
-/** The most wake-ups waiting for a seat: `own` set by itself, `others` by all other seats together, `setter` by one other seat; a wake-up of the same setter, seat and note within `sameWithinMs` of a waiting one repeats it. */
-interface WakeShares {
-  own: number;
-  others: number;
-  setter: number;
-  sameWithinMs: number;
+/** A wake-up that repeats: a WAKE due every `every` minutes from when it was set, `times` at most, `fired` of them sent. */
+export interface Repeat {
+  every: number;
+  times: number;
+  fired: number;
 }
 
 /** A wake-up that fired and whose WAKE mail, `mail`, still waits unread: `seat` the seat that mail waits for now, `by` the seat that set it, that one where it set it for itself. */
-export type FiredWake = Omit<WakeUp, "note"> & { mail: number };
+export type FiredWake = Omit<WakeUp, "note" | "repeat"> & { mail: number };
 
-/** The answer to a request for a wake-up: the one now waiting, and whether it was waiting already; or the share that is full. */
-export type WakeAdded = { wake: WakeUp; repeat: boolean } | { full: "own" | "others" | "setter" };
+/** The answer to a request for a wake-up: the one now waiting, and whether it was waiting already. */
+export type WakeAdded = { wake: WakeUp; repeat: boolean };
 
 export interface Hit {
   id: number;
@@ -116,7 +116,7 @@ const MESSAGE = `m.id, m.at, m.thread, m.reply_to, m.sender, m.sender_role, m.si
   m.file, m.files, m.needs, m.why, m.answered_at, m.answered_by`;
 const DELIVERY = `d.seat, d.kind, d.priority, d.state, d.quiet, d.down, d.urgent, d.round, d.held_until,
   d.delivered_at, d.how`;
-const WAKEUP = "id, seat, by, at, due, note";
+const WAKEUP = "id, seat, by, at, due, note, every, times, fired";
 const WAKE_COPY = "wakeups.json";
 const RECLAIM_PAGES = 4000;
 const LINEAGE_MOST = 16;
@@ -169,7 +169,17 @@ const toWakeUp = (row: Row): WakeUp => ({
   at: String(row.at),
   due: String(row.due),
   note: String(row.note),
+  ...(row.every === null || row.every === undefined
+    ? {}
+    : { repeat: { every: Number(row.every), times: Number(row.times), fired: Number(row.fired) } }),
 });
+
+/** The repeat of a wake-up as its copy holds it; undefined, a wake-up set once, for anything else. */
+function repeatOf(value: unknown): Repeat | undefined {
+  const { every, times, fired } = (value ?? {}) as Record<string, unknown>;
+  const count = (n: unknown, least: number): n is number => Number.isSafeInteger(n) && (n as number) >= least;
+  return count(every, 1) && count(times, 0) && count(fired, 0) && fired < times ? { every, times, fired } : undefined;
+}
 
 /** A search safe to hand to FTS5: the first `searchWords` words, each quoted, the last open to a longer word; a query's cost grows with the square of its words. */
 function ftsQuery(text: string): string {
@@ -813,43 +823,41 @@ export class MailStore extends Sqlite {
     return out;
   }
 
-  /** Keeps a wake-up, or answers with the one waiting that it repeats, or with the share that is full. */
-  addWakeUp(input: Omit<WakeUp, "id">, shares: WakeShares): WakeAdded {
+  /** Keeps a wake-up, or answers with the one waiting that it repeats: of the same setter, seat, note and period, its time within `sameWithinMs`. */
+  addWakeUp(input: Omit<WakeUp, "id">, sameWithinMs: number): WakeAdded {
     const added = this.transaction("write", (): WakeAdded => {
       const due = Date.parse(input.due);
       const same = this.row(
-        `SELECT ${WAKEUP} FROM wakeups WHERE seat = ?1 AND due BETWEEN ?2 AND ?3 AND by = ?4 AND note = ?5 ORDER BY due, id LIMIT 1`,
+        `SELECT ${WAKEUP} FROM wakeups WHERE seat = ?1 AND due BETWEEN ?2 AND ?3 AND by = ?4 AND note = ?5 AND every IS ?6
+         ORDER BY due, id LIMIT 1`,
         input.seat,
-        new Date(due - shares.sameWithinMs).toISOString(),
-        new Date(due + shares.sameWithinMs).toISOString(),
+        new Date(due - sameWithinMs).toISOString(),
+        new Date(due + sameWithinMs).toISOString(),
         input.by,
         input.note,
+        input.repeat?.every ?? null,
       );
       if (same) return { wake: toWakeUp(same), repeat: true };
-      const counts = this.row<{ own: number; others: number; setter: number }>(
-        `SELECT count(CASE WHEN by = seat THEN 1 END) AS own, count(CASE WHEN by <> seat THEN 1 END) AS others,
-                count(CASE WHEN by = ?2 AND by <> seat THEN 1 END) AS setter FROM wakeups WHERE seat = ?1`,
-        input.seat,
-        input.by,
-      );
-      if (input.by === input.seat) {
-        if (Number(counts?.own ?? 0) >= shares.own) return { full: "own" };
-      } else {
-        if (Number(counts?.setter ?? 0) >= shares.setter) return { full: "setter" };
-        if (Number(counts?.others ?? 0) >= shares.others) return { full: "others" };
-      }
       const { lastInsertRowid: id } = this.run(
-        "INSERT INTO wakeups (seat, by, at, due, note) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO wakeups (seat, by, at, due, note, every, times, fired) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         input.seat,
         input.by,
         input.at,
         input.due,
         input.note,
+        input.repeat?.every ?? null,
+        input.repeat?.times ?? null,
+        input.repeat?.fired ?? 0,
       );
-      this.event("wakeup-set", null, input.seat, { id, by: input.by, due: input.due });
+      this.event("wakeup-set", null, input.seat, {
+        id,
+        by: input.by,
+        due: input.due,
+        ...(input.repeat ? { every: input.repeat.every, times: input.repeat.times } : {}),
+      });
       return { wake: { id, ...input }, repeat: false };
     });
-    if ("wake" in added && !added.repeat) this.copyWakeUps();
+    if (!added.repeat) this.copyWakeUps();
     return added;
   }
 
@@ -874,8 +882,13 @@ export class MailStore extends Sqlite {
     return this.rows(`SELECT ${WAKEUP} FROM wakeups WHERE due <= ? ORDER BY due, id LIMIT ?`, now, limit).map(toWakeUp);
   }
 
-  /** A wake-up is over: it fired as the mail `mail`, was dropped with its seat, or was canceled; false when it was over already. A pass that closes several copies them once itself. */
-  closeWakeUp(id: number, outcome: "fired" | "dropped" | "canceled", copy = true, mail: number | null = null): boolean {
+  /** A wake-up is over: it fired as the mail `mail`, was dropped with its seat, was canceled, or a repeating one's next due time is past its horizon (`ended`); false when it was over already. A pass that closes several copies them once itself. */
+  closeWakeUp(
+    id: number,
+    outcome: "fired" | "dropped" | "canceled" | "ended",
+    copy = true,
+    mail: number | null = null,
+  ): boolean {
     const closed = this.transaction("write", () => {
       const wake = this.wakeUp(id);
       if (!wake) return false;
@@ -885,6 +898,17 @@ export class MailStore extends Sqlite {
     });
     if (closed && copy) this.copyWakeUps();
     return closed;
+  }
+
+  /** A repeating wake-up waits again until `due`: it sent one WAKE, the mail `mail`, or with none passed over a due time while one of it waited unread; false when it was over already. */
+  repeatWakeUp(id: number, due: string, mail: number | null): boolean {
+    return this.transaction("write", () => {
+      const wake = this.wakeUp(id);
+      if (!wake?.repeat) return false;
+      this.run("UPDATE wakeups SET fired = fired + ?, due = ? WHERE id = ?", mail === null ? 0 : 1, due, id);
+      if (mail !== null) this.event("wakeup-fired", mail, wake.seat, { id, by: wake.by, at: wake.at, due: wake.due });
+      return true;
+    });
   }
 
   /** The wake-ups `sender` fired whose WAKE still waits unread: the one of id `id`, or each waiting for `seat`, oldest first. */
@@ -943,16 +967,21 @@ export class MailStore extends Sqlite {
     );
     if (last === 0) return 0;
     return this.transaction("write", () => {
-      for (const wake of wakes)
+      for (const wake of wakes) {
+        const repeat = repeatOf(wake.repeat);
         this.run(
-          "INSERT OR IGNORE INTO wakeups (id, seat, by, at, due, note) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT OR IGNORE INTO wakeups (id, seat, by, at, due, note, every, times, fired) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
           wake.id,
           wake.seat,
           wake.by,
           wake.at,
           wake.due,
           wake.note,
+          repeat?.every ?? null,
+          repeat?.times ?? null,
+          repeat?.fired ?? 0,
         );
+      }
       this.run(
         "INSERT INTO sqlite_sequence (name, seq) SELECT 'wakeups', ?1 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'wakeups')",
         last,
