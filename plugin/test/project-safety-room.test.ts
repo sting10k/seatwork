@@ -45,20 +45,23 @@ const settle = async (until: () => boolean) => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 };
 
-/** The mails the room keeps as hand-ins of `writer`. */
-function handIns(writer: string): unknown[] {
+/** The rows the safety store gives for `sql`; none before the store is made. */
+function rows(sql: string, ...params: string[]): Record<string, unknown>[] {
   const file = join(ROOM_HOME, "safety", "safety.db");
   if (!existsSync(file)) return [];
   const store = new DatabaseSync(file, { readOnly: true });
   try {
     return store
-      .prepare("SELECT report FROM handins WHERE writer = ?")
-      .all(writer)
-      .map((row) => row.report);
+      .prepare(sql)
+      .all(...params)
+      .map((row) => ({ ...row }));
   } finally {
     store.close();
   }
 }
+
+/** The mails the room keeps as hand-ins of `writer`. */
+const handIns = (writer: string): unknown[] => rows("SELECT report FROM handins WHERE writer = ?", writer);
 
 test("a mail for now to a Lead in its turn rides no hook in a project whose own settings turn safety off, its sender told it is read at the turn's end; in the project beside it the next tool call carries it", async () => {
   for (const [name, folder, carried] of [
@@ -95,7 +98,8 @@ test("the hook still refuses a question tool for a seat of a project whose own s
   assert.equal(asked.hookSpecificOutput.permissionDecision, "deny");
 });
 
-test("a Peer's committed turn in a project whose own settings turn safety off hands nothing in and leaves nothing to copy, while one in the project beside it hands its work in", async () => {
+test("a Peer's committed turn in a project whose own settings turn safety off keeps no record of its work, so it hands nothing in, its copy is refused and its Lead's ACCEPT is kept nowhere, while one in the project beside it is kept", async () => {
+  const writers = new Map<string, [string, boolean]>();
   for (const [name, folder, kept] of [
     ["quiet", quiet, false],
     ["loud", loud, true],
@@ -109,10 +113,46 @@ test("a Peer's committed turn in a project whose own settings turn safety off ha
     if (kept) await turnHeadNoted(peer.agent.id);
     appendFileSync(join(tree, "src", "parse.js"), "const n9 = 9;\n");
     git(tree, "commit", "-qam", "one more constant");
-    await endTurn(peer, [{ type: "assistant_message", text: "Done." }], "p1");
+    const edit = { type: "edit", filePath: join(tree, "src", "parse.js") };
+    await endTurn(
+      peer,
+      [
+        { type: "tool_call", callId: "p1-edit", name: "Edit", status: "completed", error: null, detail: edit },
+        { type: "assistant_message", text: "Done." },
+      ],
+      "p1",
+    );
     assert.equal(handIns(peer.agent.id).length, kept ? 1 : 0, name);
+    writers.set(name, [peer.agent.id, kept]);
     const copy = await lead.call("seatwork_safety", { seat: peer.agent.id });
-    assert.equal(/A copy of/.test(copy), kept, `${name}: ${copy}`);
+    assert.match(copy, kept ? /A copy of/ : /safety is off where it works/, name);
+    await lead.mail({ to: peer.agent.id, signal: "ACCEPT", subject: "one more constant", body: "Read and run." });
+    assert.equal(rows("SELECT id FROM accepts WHERE writer = ?", peer.agent.id).length, kept ? 1 : 0, name);
+  }
+  // a head read at a turn's start lands after the turn's end: by the time the second project's run is over, the first's has
+  for (const [name, [writer, kept]] of writers) {
+    const heads = rows("SELECT turn_head, moved_head FROM seats WHERE agent_id = ?", writer)[0] ?? {};
+    assert.equal(Boolean(heads.turn_head || heads.moved_head), kept, `${name}: the heads of its turn are kept`);
+  }
+});
+
+test("a Peer's turn that began while its project kept a record and ended after the project's own settings turned safety off hands nothing in and keeps no head it moved to", async () => {
+  const tree = `${loud}-flip`;
+  git(loud, "worktree", "add", "-q", "-b", "hand-flip", tree);
+  const lead = await seat("lead-flip", "claude-lead", null, "[Lead] flip", loud);
+  const peer = await seat("peer-flip", "claude-peer", lead.agent.id, "[Peer] flip", tree);
+  await startsNoted(peer.agent.id);
+  await call("agent.turn.before", { agent: peer.agent, turnId: "f1", turn: turnOf("f1") }, context);
+  await turnHeadNoted(peer.agent.id);
+  writeFileSync(SETTINGS("loud"), JSON.stringify({ safety: { mode: "off" } }));
+  try {
+    appendFileSync(join(tree, "src", "parse.js"), "const n10 = 10;\n");
+    git(tree, "commit", "-qam", "one more constant");
+    await endTurn(peer, [{ type: "assistant_message", text: "Done." }], "f1");
+    assert.equal(handIns(peer.agent.id).length, 0);
+    assert.equal(rows("SELECT moved_head FROM seats WHERE agent_id = ?", peer.agent.id)[0]?.moved_head, null);
+  } finally {
+    writeFileSync(SETTINGS("loud"), "{}");
   }
 });
 

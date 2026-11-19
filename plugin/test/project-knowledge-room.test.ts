@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import bounds from "../shared/knowledge.json";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { decisionsOn, editPolicy, pluginRoom } from "./support/plugin";
@@ -33,6 +33,15 @@ async function turn(who: TestSeat, turnId: string, text: string): Promise<void> 
 const offered = async (who: TestSeat): Promise<string[]> =>
   (await who.shown()).find((tool) => tool.name === "seatwork_knowledge")?.inputSchema.properties.do.enum ?? [];
 
+/** How many hits a search's answer gives; none for an answer that is not one. */
+const hits = (answer: string): number => {
+  try {
+    return JSON.parse(answer).hits?.length ?? 0;
+  } catch {
+    return 0;
+  }
+};
+
 /** Asks the knowledge tool until `until` holds of its answer or a few tries pass; the last answer. */
 async function searched(who: TestSeat, q: string, until: (answer: string) => boolean): Promise<string> {
   let answer = "";
@@ -45,18 +54,24 @@ async function searched(who: TestSeat, q: string, until: (answer: string) => boo
 
 const rule = (statement: string) => ({ do: "decide", kind: bounds.decide.ruleKind, topic: "merge proof", statement });
 
-test("a project whose own settings turn knowledge off refuses its Lead's search in its own words, while the project beside it finds what its Lead said", async () => {
+test("a project whose own settings turn knowledge off keeps none of its Lead's turns and refuses its search in its own words, while the project beside it finds what its Lead said", async () => {
   const quiet = own("quiet", { mode: "off" });
   const loud = projectFolder("loud");
   const quietLead = await seat("lead-quiet", "claude-lead", null, "[Lead] quiet", quiet);
   const loudLead = await seat("lead-loud", "claude-lead", null, "[Lead] loud", loud);
   await turn(quietLead, "q1", "The tokenizer streams its input now.");
   await turn(loudLead, "l1", "The tokenizer streams its input now.");
-  assert.match(await searched(loudLead, "tokenizer streams", (answer) => answer.includes("tokenizer")), /tokenizer/);
+  assert.ok(hits(await searched(loudLead, "tokenizer streams", (answer) => hits(answer) > 0)) > 0);
   await assert.rejects(
     quietLead.call("seatwork_knowledge", { do: "search", q: "tokenizer streams" }),
     (error: Error) =>
       error.message.includes("the knowledge district is off") && error.message.includes(SETTINGS("quiet")),
+  );
+  writeFileSync(SETTINGS("quiet"), "{}");
+  assert.equal(
+    hits(await quietLead.call("seatwork_knowledge", { do: "search", q: "tokenizer streams" })),
+    0,
+    "given the room's again, it holds nothing of the turn made while it was off",
   );
 });
 
@@ -86,6 +101,28 @@ test("a project whose own settings turn decisions on in a room that has them off
     tabs.map((tab) => tab.off),
     [false, true],
   );
+});
+
+test("a project HQ gives back the room's decisions, off: an open Supervisor's old decide is refused in the room's words, and once the room starts again it runs on the prompt a new Supervisor starts on", async () => {
+  const folder = own("returned", { decisions: "on" });
+  client.projects.list = async () => ({ projects: [{ projectDisplayName: "returned", projectRootPath: folder }] });
+  const hq = await seat("hq-back", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const supervisor = await seat("sup-returned", "claude-supervisor", hq.agent.id, "[Supervisor] returned", folder);
+  assert.match(supervisor.prompt, /`decide`/);
+  assert.doesNotMatch(
+    await hq.call("seatwork_register_project", { path: folder, name: "returned", decisions: "room" }),
+    /decisions:/,
+  );
+  await assert.rejects(
+    supervisor.call("seatwork_knowledge", rule("Every change gets one review.")),
+    /decisions are off in this room/,
+  );
+  await restart();
+  mock.timers.tick(60_000);
+  for (let waited = 0; waited < 10; waited += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.doesNotMatch(supervisor.prompt, RECORDING);
+  const fresh = await seat("sup-returned-new", "claude-supervisor", hq.agent.id, "[Supervisor] returned", folder);
+  assert.equal(supervisor.prompt, fresh.prompt);
 });
 
 test("a project HQ turns decisions off for in a room that has them on: an open seat's old tools are refused in the project's words and its next turn is told none stand, HQ's own record of its purpose is refused, and the Decisions tab names its file", async () => {

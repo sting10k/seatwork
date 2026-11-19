@@ -1,9 +1,10 @@
-import { installRoom, PROJECT, ROOM_HOME } from "./support/room";
+import { installRoom, PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import contribute from "../index.server";
+import { projectSwitches } from "../server/orchestration/registry";
 import bounds from "../shared/knowledge.json";
 import settings from "../shared/settings.json";
 import { roomSeats, turnOf, type TestSeat } from "./support/seats";
@@ -268,4 +269,16 @@ test("a reviewing seat of a project is told the folder of its project's home its
   const lead = await seat("lead-reviews", "claude-lead", null, "[Lead] reviews", acme);
   const reviewer = await seat("peer-reviews", "claude-peer", lead.agent.id, "[Peer:review] abc123", acme, "review");
   assert.ok(reviewer.prompt.includes(`\`${join(home("acme"), "reviews")}\``), reviewer.prompt);
+});
+
+test("a project's own switches written again within the clock's step, at the same size and time, are read as last written", () => {
+  const folder = join(PROJECT, "..", "stamped");
+  registerProject(folder, "stamped", { "project.json": JSON.stringify({ safety: { mode: "off" } }) });
+  const file = join(home("stamped"), "project.json");
+  const at = new Date();
+  utimesSync(file, at, at);
+  assert.equal(projectSwitches(folder).safety?.mode, "off");
+  writeFileSync(file, `${JSON.stringify({ safety: { mode: "on" } })} `);
+  utimesSync(file, at, at);
+  assert.equal(projectSwitches(folder).safety?.mode, "on");
 });
