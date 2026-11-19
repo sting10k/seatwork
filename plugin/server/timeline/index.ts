@@ -83,6 +83,7 @@ export interface TimelineDeps {
   projectName(root: string): string;
   projects(): string[];
   registered(): string[];
+  ownOff(root: string): boolean;
   projectsNamed(word: string): string[];
   seat(id: string): SeatInfo | null;
   seatsOf(root: string): SeatInfo[];
@@ -175,6 +176,7 @@ export class Timeline {
   private readonly projects = new Map<string, Project>();
   private readonly opening = new Set<string>();
   private readonly gone = new Set<string>();
+  private readonly letGone = new Set<string>();
   private closed = false;
 
   constructor(private readonly deps: TimelineDeps) {}
@@ -210,9 +212,14 @@ export class Timeline {
     }
   }
 
-  /** Whether a Lead's report of progress goes up quiet: the timeline keeps it, and wakes the watching seat for what matters. */
-  silencesStatus(): boolean {
-    return this.mode === "on";
+  /** The mode in force at a project: off where its own settings turn its timeline off, else the room's. */
+  modeAt(root: string | null): TimelinePolicy["mode"] {
+    return this.mode !== "off" && root && this.deps.ownOff(root) ? "off" : this.mode;
+  }
+
+  /** Whether a Lead's report of progress in the project at `root` goes up quiet: the timeline keeps it, and wakes the watching seat for what matters. */
+  silencesStatus(root: string | null): boolean {
+    return this.modeAt(root) === "on";
   }
 
   /** A seat by id as a narration names it: the owner and the room by those words, a seat the room does not know by its id. */
@@ -250,9 +257,14 @@ export class Timeline {
     return this.deps.seatsOf(root).findLast((seat) => seat.open && traits(seat.role).watches === true)?.seat ?? null;
   }
 
-  /** A project's timeline, opened on first use; null for a project with no home in the room home. */
+  /** A project's timeline, opened on first use; null for a project with no home in the room home, and for one whose own settings turn its timeline off, which is let go once. */
   project(root: string): Project | null {
     if (this.closed) return null;
+    if (this.deps.ownOff(root)) {
+      this.letGo(root);
+      return null;
+    }
+    this.letGone.delete(root);
     const known = this.projects.get(root);
     if (known) return known;
     const home = this.deps.homeOf(root);
@@ -274,6 +286,17 @@ export class Timeline {
     );
     if (kept) project.scribe.restore(kept);
     return project;
+  }
+
+  /** A project whose own settings turned its timeline off: closed as one that left the registry, its narrator seats archived, once while it stays off. */
+  private letGo(root: string): void {
+    if (this.letGone.has(root)) return;
+    this.letGone.add(root);
+    void this.retire(root).then(
+      (seats) =>
+        seats.length && this.deps.log(`timeline: ${root} turns its own timeline off; let go ${seats.join(", ")}`),
+      (error) => this.deps.log(`timeline: the narrators of ${root} were not let go: ${error}`),
+    );
   }
 
   /** The narrator's work as the last run left it: the newest prompt sent is the one in flight, and every other turn not told waits in the queue, oldest first. */

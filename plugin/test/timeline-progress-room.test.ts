@@ -1,5 +1,6 @@
-import { PROJECT, registerProject } from "./support/room";
+import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
@@ -8,11 +9,12 @@ import { roomProjectDir } from "../server/orchestration/registry";
 import { TimelineStore } from "../server/timeline/store";
 import { deliveryId } from "../server/paseo/timeline";
 import { deliveredRow } from "./support/stand-in-app";
+import { readCards } from "./support/cards";
 
 /** A Lead's turn that ends as progress, through the room's own turn end, its narrator and its minute's pass. */
 
 let home = "";
-const { agents, call, context, endTurn, restart, seat, startsSeats, turnEnds } = pluginRoom(
+const { agents, call, client, context, endTurn, restart, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 0 }),
@@ -347,4 +349,120 @@ test("a course a Lead sets after its DONE on work the Supervisor gave just befor
   await endsAsProgress(lead, "I build the CSV export on the streaming writer.");
   await narrated("the CSV export on the streaming writer");
   assert.equal(await wokenIn5(next, at), false, "the successor was woken by work its predecessor gave");
+});
+
+/** A project beside demo that HQ registers, its own settings turning its timeline off unless `timeline` says otherwise. */
+const QUIET = join(PROJECT, "..", "quiet");
+const QUIET_HOME = join(ROOM_HOME, "projects", "quiet");
+const quietSettings = () => JSON.parse(readFileSync(join(QUIET_HOME, "project.json"), "utf8"));
+
+/** HQ registers the quiet project with `timeline`, as it gives a project its own model table; its answer. */
+let registrations = 0;
+async function quietProject(timeline: string): Promise<string> {
+  client.projects.list = async () => ({ projects: [{ projectDisplayName: "quiet", projectRootPath: QUIET }] });
+  const hq = await seat(`hq-quiet-${(registrations += 1)}`, "claude-hq", null, "[HQ] room", roomProjectDir());
+  return hq.call("seatwork_register_project", { path: QUIET, name: "quiet", timeline });
+}
+
+/** The narrators the app started in the quiet project's timeline folder since `since`. */
+const quietNarrators = (since: number): SeatStart[] =>
+  starts!
+    .slice(since)
+    .filter((one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(QUIET_HOME));
+
+/** The room's minute passes `minutes` times. */
+async function minutes(count: number): Promise<void> {
+  for (let minute = 0; minute < count; minute += 1) {
+    mock.timers.tick(60_000);
+    await settle(() => false, 100);
+  }
+}
+
+test("a project whose own settings turn its timeline off: its Lead's first report starts its Supervisor's turn and a later one a mail started goes up quiet, its turns start no narrator and keep no line; the project beside it is narrated as before", async () => {
+  await quietProject("off");
+  narratorStarts();
+  const since = starts!.length;
+  const supervisor = await seat("sup-quiet", "claude-supervisor", null, "[Supervisor] quiet", QUIET);
+  const lead = await seat("lead-quiet", "claude-lead", supervisor.agent.id, "[Lead] quiet", QUIET);
+  const peer = await seat("peer-quiet", "claude-peer", lead.agent.id, "[Peer] quiet", QUIET);
+  mock.timers.tick(1000);
+  await progressTurn(lead, "q1", "Plan: stream the parser.");
+  assert.equal(supervisor.inbox.length, 1, "the first report carries the plan where no narrator tells it");
+  await turnEnds(peer, "The parser streams.");
+  await turnEnds(lead, "The Peer streams the parser; I review it next.");
+  assert.equal(supervisor.inbox.length, 1, "a report a mail started opened the Supervisor's turn");
+
+  const beside = await leadOn("beside-quiet", "a streaming parser");
+  mock.timers.tick(1000);
+  const demoNarrators = () =>
+    starts!.filter(
+      (one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(home) && one.seat,
+    );
+  const told = () => demoNarrators().reduce((sum, one) => sum + one.seat!.inbox.length, 0);
+  const before = told();
+  await progressTurn(beside.lead, "b1", "Plan: stream the parser.");
+  await settle(() => told() > before);
+  const narrator = demoNarrators().find((one) => one.seat!.inbox.length > 0 && told() > before)?.seat;
+  assert.ok(told() > before && narrator, "the project beside it was not narrated");
+  await narrator.call("seatwork_narrate", {
+    lines: [],
+    courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
+  });
+  await turnEnds(narrator, "Narrated.");
+
+  await minutes(2);
+  assert.deepEqual(quietNarrators(since), [], "a narrator started for the quiet project");
+  const store = new TimelineStore(join(QUIET_HOME, "knowledge"), 1000);
+  try {
+    assert.equal(store.lastId(), 0, "a line was kept for the quiet project");
+    assert.deepEqual(store.waiting(10), [], "a turn waits for a narrator");
+  } finally {
+    store.close();
+  }
+  const cards = readCards();
+  assert.equal(cards.find((card) => card.lead === lead.agent.id)?.timeline, "off");
+  assert.equal(cards.find((card) => card.lead === beside.lead.agent.id)?.timeline, "on");
+});
+
+test("the Supervisor of a project whose own settings turn its timeline off is refused its timeline in that project's words, not the room's", async () => {
+  await quietProject("off");
+  const supervisor = await seat("sup-quiet-read", "claude-supervisor", null, "[Supervisor] quiet", QUIET);
+  await assert.rejects(
+    supervisor.call("seatwork_timeline", { do: "read" }),
+    /the timeline of quiet is off in its own settings \(`timeline` in [^)]*project\.json\)/,
+  );
+});
+
+test("HQ turns a project's timeline off and back on as it sets its model table, a value the tool does not take refused with nothing written, and a narrator standing when it goes off is let go at the room's next minute", async () => {
+  assert.match(await quietProject("room"), /registered: quiet/);
+  assert.equal(quietSettings().timeline, undefined, "room takes the project's own key out");
+  await assert.rejects(quietProject("Off"));
+  assert.equal(quietSettings().timeline, undefined);
+
+  narratorStarts();
+  const since = starts!.length;
+  const supervisor = await seat("sup-quiet-on", "claude-supervisor", null, "[Supervisor] quiet", QUIET);
+  const lead = await seat("lead-quiet-on", "claude-lead", supervisor.agent.id, "[Lead] quiet", QUIET);
+  mock.timers.tick(1000);
+  await progressTurn(lead, "qo1", "Plan: stream the parser.");
+  await settle(() => quietNarrators(since).some((one) => one.seat));
+  const narrator = quietNarrators(since).find((one) => one.seat)?.seat;
+  assert.ok(narrator, "the quiet project's timeline, back on, started no narrator");
+  let archived = false;
+  Object.assign(agents[narrator.agent.id], { archive: async () => void (archived = true) });
+
+  assert.match(await quietProject("off"), /\| timeline: off\./);
+  assert.equal(quietSettings().timeline, "off");
+  await minutes(1);
+  await settle(() => archived);
+  assert.ok(archived, "the narrator standing in the project was not let go");
+});
+
+test("a project whose settings give `timeline` a value the room does not read starts no seat until it is fixed, as with a model table it cannot read", async () => {
+  const root = join(PROJECT, "..", "unread");
+  registerProject(root, "unread", { "project.json": JSON.stringify({ timeline: "Off" }) });
+  await assert.rejects(
+    seat("sup-unread", "claude-supervisor", null, "[Supervisor] unread", root),
+    /`timeline` in [^ ]*project\.json is "Off", and only "off" is read there/,
+  );
 });

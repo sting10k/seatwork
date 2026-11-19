@@ -16,6 +16,7 @@ export interface Card {
   head: string | null;
   rotations: number;
   seams: string;
+  timeline: string;
   person_after_at: string | null;
   writers: number | null;
   base: string | null;
@@ -30,7 +31,7 @@ export function readCards(home = ROOM_HOME): Card[] {
   try {
     const cards = db
       .prepare(
-        `SELECT id, lead, first, seq, opened_by, owner, closed_by, head, rotations, seams, person_after_at, writers, base, worktree
+        `SELECT id, lead, first, seq, opened_by, owner, closed_by, head, rotations, seams, timeline, person_after_at, writers, base, worktree
            FROM run_cards ORDER BY id`,
       )
       .all() as unknown as Omit<Card, "seats" | "counts">[];

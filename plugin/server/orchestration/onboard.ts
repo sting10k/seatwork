@@ -147,7 +147,7 @@ export async function writeProjectModels(
   return { own: readSettings(home).models !== undefined, seats: added };
 }
 
-/** "default" or "custom", and the seats of one model the table in a project's home names; `default` for a project with no home. */
+/** "default" or "custom", and the seats of one model the table in a project's home names, and its timeline where its own settings turn it off; `default` for a project with no home. */
 function modelsLine(home: string | null): string {
   try {
     const marker = home ? readSettings(home) : {};
@@ -156,7 +156,8 @@ function modelsLine(home: string | null): string {
       const seat = models.seats[role];
       return seat ? [`${role}: ${seat.provider} thinking ${seat.thinking}`] : [];
     });
-    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats].join(" | ");
+    const off = marker.timeline === "off" ? ["timeline: off"] : [];
+    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...off].join(" | ");
   } catch (error) {
     return `models: INVALID (${error instanceof Error ? error.message : String(error)})`;
   }
@@ -191,10 +192,10 @@ function claimOf(entries: readonly ProjectEntry[], name: string, path: string): 
   return { known };
 }
 
-/** Registers a project the app knows (its home's project.json, law and own table, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
+/** Registers a project the app knows (its home's project.json, law, own table and timeline switch, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
 export async function registerProject(
   list: ProjectList,
-  args: { path: string; name?: string; law?: string; models?: unknown },
+  args: { path: string; name?: string; law?: string; models?: unknown; timeline?: "off" | "room" },
   setUpSeats: (providers: string[]) => Promise<void>,
 ): Promise<string> {
   const wanted = realOrSelf(args.path.trim());
@@ -211,6 +212,11 @@ export async function registerProject(
 
   const { added, beyond } =
     args.models !== undefined ? await writeModels(home, args.models, setUpSeats) : { added: [], beyond: false };
+  if (args.timeline !== undefined) {
+    const content = readSettings(home);
+    delete content.timeline;
+    writeSettings(home, args.timeline === "off" ? { ...content, timeline: "off" } : content);
+  }
   if (!existsSync(homeFile(home, "settings"))) writeSettings(home, {});
   const law = args.law?.trim();
   if (law) writeFileSync(homeFile(home, "law"), `${law}\n`);

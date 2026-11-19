@@ -358,6 +358,7 @@ export function roomTools(room: RoomContext): ToolCall {
         name: args.name ? String(args.name) : undefined,
         law: args.law ? String(args.law) : undefined,
         models: args.models ?? undefined,
+        timeline: args.timeline as "off" | "room" | undefined,
       },
       room.addSeats,
     ),

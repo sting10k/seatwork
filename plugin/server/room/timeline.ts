@@ -8,7 +8,7 @@ import type { Host } from "../host";
 import type { Knowledge } from "../knowledge/index";
 import type { Operations } from "../operations/index";
 import type { Safety } from "../safety/index";
-import { loadRegistry, projectHomeOf, projectsNamed, registeredRoots } from "../orchestration/registry";
+import { loadRegistry, projectHomeOf, projectsNamed, registeredRoots, timelineOff } from "../orchestration/registry";
 import { toollessRefusal } from "../orchestration/runtimes";
 import { parseSeat } from "../orchestration/seats";
 import { PROJECT_FILES } from "../paths";
@@ -175,6 +175,7 @@ export function startTimeline(room: TimelineRoom): Timeline {
     },
     projects: () => engine.projects(),
     registered: registeredRoots,
+    ownOff: timelineOff,
     projectsNamed,
     seat(id) {
       const record = engine.seat(id);

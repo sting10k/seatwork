@@ -38,13 +38,13 @@ export interface CardDone {
   writers: readonly { seat: string; cwd: string | null }[];
 }
 
-/** What the cards need of the room: the store, a seat by id, the room's mark of a seat's prompt, the plugin version, the seam ids the daemon advertises, the timeline's mode and the first wakes it caused about some Leads since a time, the log and the clock. */
+/** What the cards need of the room: the store, a seat by id, the room's mark of a seat's prompt, the plugin version, the seam ids the daemon advertises, the timeline's mode at a project and the first wakes it caused about some Leads since a time, the log and the clock. */
 export interface CardDeps {
   seat(id: string): CardSeatInfo | null;
   roomMark(id: string): string | null;
   version: string;
   seams: readonly string[];
-  timeline(): string;
+  timeline(project: string): string;
   wakes(project: string, leads: readonly string[], since: string, most: number): CardWake[];
   log(line: string): void;
   now(): Date;
@@ -145,7 +145,7 @@ export class RunCards {
       project,
       plugin: this.deps.version,
       seams: JSON.stringify([...this.deps.seams].sort()),
-      timeline: this.deps.timeline(),
+      timeline: this.deps.timeline(project),
     });
     this.join(card, lead);
     return card;
