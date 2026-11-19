@@ -1,4 +1,4 @@
-import { installRoom, PLUGIN_DIR, USER_CODEX, USER_HOME, USER_PI } from "./support/room";
+import { installRoom, PLUGIN_DIR, ROOM_HOME, USER_CODEX, USER_HOME, USER_PI } from "./support/room";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -26,13 +26,7 @@ import {
   trustSeatFolder,
 } from "../server/orchestration/runtimes";
 import { gitShell } from "../server/programs";
-import {
-  acpGateScript,
-  acpHookCommand,
-  claudePlugin,
-  codexHookHash,
-  codexWindowsCommand,
-} from "../server/hook/hooks";
+import { acpGateScript, acpHookCommand, claudePlugin, codexHookHash, codexWindowsCommand } from "../server/hook/hooks";
 import { parseSeat } from "../server/orchestration/seats";
 import { laidGroups, selects } from "./support/harness-hooks";
 import { keyText, parseToml, type TomlTable } from "../server/toml";
@@ -280,6 +274,25 @@ test("a seat's home holds the room's hook while it is on: Codex's hooks.json wit
   const off = homes("off");
   assert.ok(!existsSync(off.codexHooks) && !existsSync(off.pi) && !existsSync(off.opencode) && !existsSync(off.claude));
   assert.doesNotMatch(off.codexConfig, /hooks\.state/);
+});
+
+test("a Claude role's hook plugin, linked by an earlier release to the hook's folder under the district's earlier name, is linked to the hook's own folder, and the earlier folder is left as it was", () => {
+  const earlier = join(ROOM_HOME, "safety", "claude");
+  for (const dir of [earlier, join(HOOK_DIR, "claude")])
+    for (const [path, text] of Object.entries(claudePlugin())) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+  const link = join(claudeRoleDir("lead"), "room-guard");
+  rmSync(link, { force: true });
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(earlier, link, "junction");
+  const files = () => readdirSync(earlier, { recursive: true }).map(String).sort();
+  const before = files();
+  ensureRuntime({ harness: "claude", role: "lead" }, { ...policyWith(), hook: { mode: "on" } } as RuntimePolicy);
+  assert.equal(realpathSync(link), realpathSync(join(HOOK_DIR, "claude")));
+  assert.deepEqual(files(), before);
+  assert.ok(before.length > 0);
 });
 
 test("a Codex seat's home forbids the commands its role is denied on Claude, as Codex rules beside the user's own, which are linked and never written", () => {

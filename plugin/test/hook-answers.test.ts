@@ -195,6 +195,18 @@ test("the room's start lays Claude's hook for this machine, and the hook it laid
   }
 });
 
+test("with the policy's hook off, a hook an open seat still runs from an earlier setup is answered with nothing, so its call runs, a question tool's too", () => {
+  const answer = (mode: "on" | "off") =>
+    new RoomHook({
+      dir: join(DIR, "unlaid"),
+      policy: () => ({ mode }),
+      seat: () => ({ role: "lead" }),
+      log: () => {},
+    }).answer("claude", { tool_name: "request_user_input", tool_input: {} }, "lead-1", () => "a mail for now").text;
+  assert.match(answer("on"), /"permissionDecision":\s*"deny"/);
+  assert.equal(answer("off"), "");
+});
+
 test("a call the room does not answer runs: no address, a room that is down, a refused request, or no answer in time", async () => {
   const unwired = await runHook("claude", { tool_name: "Bash" }, {});
   assert.deepEqual([unwired.status, unwired.stdout], [0, ""]);
