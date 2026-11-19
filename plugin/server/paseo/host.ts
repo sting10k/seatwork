@@ -69,9 +69,9 @@ const REFUSALS: Record<string, "gone" | "full" | "long"> = {
   text_too_long: "long",
 };
 
-/** How long each kind of call to the app may take, in seconds. */
 const HOOK_REFUSED = new RegExp(`^Plugin ${callLimits.pluginId} agent\\.create\\.before failed: ([\\s\\S]+)$`);
 
+/** How long each kind of call to the app may take, in seconds. */
 type HostLimits = Pick<typeof callLimits, "readSeconds" | "historySeconds" | "writeSeconds" | "startSeconds">;
 
 /** A call the app did not answer in its time. */
