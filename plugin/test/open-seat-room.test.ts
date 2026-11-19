@@ -166,10 +166,21 @@ test("each call the tool cannot resolve is refused with the valid values, before
   const other = project("open-elsewhere");
   const starts = startsSeats();
   const { opened } = workspaces();
+  // two folders of one name, registered under two names: the folder's name alone names both
+  const twins = ["open-twin-a", "open-twin-b"].map((name) => {
+    const folder = realpathSync(parserRepo(join(name, "twin")));
+    registerProject(folder, name);
+    return folder;
+  });
   const supervisor = await seat("sup-open-refused", "claude-supervisor", null, "[Supervisor] refused", root);
   const lead = await seat("lead-open-refused", "claude-lead", supervisor.agent.id, "[Lead] refused", root);
+  const hq = await seat("hq-open-refused", "claude-hq", null, "[HQ] refused", roomProjectDir());
   const peer = { role: "peer", title: "Do it", brief: "Do it." };
+  const run = { role: "supervisor", title: "Run it", brief: "Run it." };
   for (const [caller, args, valid] of [
+    [lead, { ...peer, tier: "deep", brief: " \n\t " }, ["brief"]],
+    [hq, run, ["give `project`", "open-refused", "open-twin-a"]],
+    [hq, { ...run, project: "twin" }, ["several", "open-twin-a", "open-twin-b"]],
     [lead, peer, ["light", "standard", "deep", "outside", "outside-deep"]],
     [lead, { ...peer, tier: "huge" }, ["light", "standard", "deep", "outside", "outside-deep"]],
     [lead, { ...peer, tier: "deep", provider: "codex-peer/gpt-6.1-sol" }, ["claude-peer/claude-opus-5-5"]],
@@ -191,7 +202,29 @@ test("each call the tool cannot resolve is refused with the valid values, before
     for (const word of valid) assert.ok(refusal.includes(word), `${word}: ${refusal}`);
   }
   assert.deepEqual([starts.length, opened.length], [0, 0]);
-  assert.ok(other);
+  assert.ok(other && twins.length === 2);
+});
+
+test("each role that opens seats is offered, as the roles to open, exactly those its spawn rule names, and a role outside them is refused", async () => {
+  const spawn = JSON.parse(readFileSync(join(__dirname, "..", "shared", "workflow.json"), "utf8")).spawn as Record<
+    string,
+    string[]
+  >;
+  const root = project("open-roles");
+  const starts = startsSeats();
+  const opening = Object.entries(spawn).filter(([, roles]) => roles.length > 0);
+  assert.ok(opening.length > 1, "more than one role opens seats");
+  for (const [role, roles] of opening) {
+    const where = role === "hq" ? roomProjectDir() : root;
+    const caller = await seat(`${role}-open-roles`, `claude-${role}`, null, `[${role}] roles`, where);
+    const open = (await caller.shown()).find((tool) => tool.name === "seatwork_open");
+    // one role is written as a constant, several as a list
+    const offered = open?.inputSchema.properties.role ?? {};
+    assert.deepEqual([...(offered.enum ?? [offered.const])].sort(), [...roles].sort(), role);
+    const outside = Object.keys(spawn).find((other) => !roles.includes(other))!;
+    await assert.rejects(caller.call("seatwork_open", { role: outside, title: "Open", brief: "Open." }), role);
+  }
+  assert.equal(starts.length, 0);
 });
 
 test("a create the room's hook refuses is the tool's answer in the hook's own sentence: a project the budget holds, an ACP agent's home not signed in", async () => {
