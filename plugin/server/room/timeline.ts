@@ -8,7 +8,13 @@ import type { Host } from "../host";
 import type { Knowledge } from "../knowledge/index";
 import type { Operations } from "../operations/index";
 import type { Safety } from "../safety/index";
-import { loadRegistry, projectHomeOf, projectsNamed, projectSwitches, registeredRoots } from "../orchestration/registry";
+import {
+  loadRegistry,
+  projectHomeOf,
+  projectsNamed,
+  projectSwitches,
+  registeredRoots,
+} from "../orchestration/registry";
 import { toollessRefusal } from "../orchestration/runtimes";
 import { parseSeat } from "../orchestration/seats";
 import { PROJECT_FILES } from "../paths";

@@ -16,9 +16,12 @@ const own = (name: string, knowledge: Record<string, string>): string => {
   registerProject(folder, name, { "project.json": JSON.stringify({ knowledge }) });
   return folder;
 };
-const { call, client, context, endTurn, restart, seat } = pluginRoom(["claude-hq", "claude-supervisor", "claude-lead"], {
-  timers: "minute",
-});
+const { call, client, context, endTurn, restart, seat } = pluginRoom(
+  ["claude-hq", "claude-supervisor", "claude-lead"],
+  {
+    timers: "minute",
+  },
+);
 
 /** The words that would tell a seat to record a decision or show it one in force. */
 const RECORDING = /`decide`|Decisions in force/;

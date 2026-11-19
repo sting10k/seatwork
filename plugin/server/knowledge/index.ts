@@ -310,7 +310,8 @@ export class Knowledge {
 
   /** Refuses a call at `root` while the district, or with `decisions` its decisions, is off there, saying where it is off: the project's own settings, or the room's policy. */
   private refuseOff(root: string | null, decisions: boolean): void {
-    const own = (home: string) => `${basename(home)}'s own settings (\`knowledge\` in ${join(home, PROJECT_FILES.settings)})`;
+    const own = (home: string) =>
+      `${basename(home)}'s own settings (\`knowledge\` in ${join(home, PROJECT_FILES.settings)})`;
     if (!this.onAt(root)) {
       const home = this.offBy(root, "mode");
       throw new KnowledgeRefused(`the knowledge district is off in ${home ? own(home) : "this room's policy"}`);

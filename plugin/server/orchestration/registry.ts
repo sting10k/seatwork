@@ -146,7 +146,9 @@ function readable(key: string, value: unknown): boolean {
 
 /** The room's switches a project's settings give, those of a shape the room reads. */
 export function switchesOf(settings: Record<string, unknown>): OwnSwitches {
-  return Object.fromEntries(Object.keys(OWN).flatMap((key) => (readable(key, settings[key]) ? [[key, settings[key]]] : [])));
+  return Object.fromEntries(
+    Object.keys(OWN).flatMap((key) => (readable(key, settings[key]) ? [[key, settings[key]]] : [])),
+  );
 }
 
 /** What to fix where a project's settings give one of the room's switches in a shape the room does not read; null where none. */

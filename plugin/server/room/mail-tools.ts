@@ -377,7 +377,9 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     sent: mail.id,
     to: sentTo,
     thread: mail.thread,
-    state: where.judging ? recordedOn(eng, from, where.judging) : stateOf(eng, mail, [draft.to].flat(), where, now ? (seat) => room.safety.onFor(seat) : undefined),
+    state: where.judging
+      ? recordedOn(eng, from, where.judging)
+      : stateOf(eng, mail, [draft.to].flat(), where, now ? (seat) => room.safety.onFor(seat) : undefined),
     ...(notes.length ? { note: notes.join("; ") } : {}),
     ...(read.length ? { replies_read: digest(read.map((one) => eng.shown(one, from))) } : {}),
   });
