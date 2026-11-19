@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { SPEC_LABEL } from "../shared/workflow";
 import { roomProjectDir } from "../server/orchestration/registry";
+import { loginStoreOn } from "./support/acp";
 import { git } from "./support/git";
 import { pluginRoom } from "./support/plugin";
 import { PASEO_HOME } from "../server/paths";
@@ -227,7 +228,9 @@ test("each role that opens seats is offered, as the roles to open, exactly those
   assert.equal(starts.length, 0);
 });
 
-test("a create the room's hook refuses is the tool's answer in the hook's own sentence: a project the budget holds, an ACP agent's home not signed in", async () => {
+test("a create the room's hook refuses is the tool's answer in the hook's own sentence: a project the budget holds, an ACP agent's home not signed in", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
   const capped = project("open-capped");
   const starts = startsSeats();
   workspaces();
