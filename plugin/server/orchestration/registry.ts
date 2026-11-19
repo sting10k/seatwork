@@ -27,7 +27,7 @@ export interface Registry {
   projects: ProjectEntry[];
 }
 
-/** What a project keeps in its home: `home` is null where its name cannot be a folder's or another project's is the same; `settings` is empty and `broken` says what to fix where its project.json cannot be read, `broken` also where its `timeline` is other than off, null where all is read. */
+/** What a project keeps in its home: `home` is null where its name cannot be a folder's or another project's is the same; `settings` is empty and `broken` says what to fix where its project.json cannot be read, `broken` also where its `timeline` is not the room's shape, null where all is read. */
 interface ProjectFiles {
   home: string | null;
   settings: Record<string, unknown>;
@@ -111,20 +111,31 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
     }
   };
   const settings = read("settings", () => readSettings(home), {});
-  if (settings.timeline !== undefined && settings.timeline !== "off")
-    broken ??= `\`timeline\` in ${homeFile(home, "settings")} is ${JSON.stringify(settings.timeline).slice(0, 40)}, and only "off" is read there: set it to "off" or take it out`;
+  if (settings.timeline !== undefined && timelineOf(settings) === null)
+    broken ??= `\`timeline\` in ${homeFile(home, "settings")} is ${JSON.stringify(settings.timeline).slice(0, 60)}, and only { "mode": ${TIMELINE_MODES.map((mode) => `"${mode}"`).join(" | ")} } is read there: set it so or take it out`;
   const law = read("law", () => lawText(home), null);
   return { home, settings, broken, law };
 }
 
-/** Whether the project registered at `root` turns its own timeline off in its project.json; false where that file cannot be read. */
-export function timelineOff(root: string): boolean {
+/** The timeline's modes, as the room's policy and a project's own settings give them. */
+export const TIMELINE_MODES = ["off", "shadow", "on"] as const;
+export type TimelineMode = (typeof TIMELINE_MODES)[number];
+
+/** The mode a project's settings give its own timeline, the shape of the room's with `mode` alone; null where they give none or one not of that shape. */
+export function timelineOf(settings: Record<string, unknown>): TimelineMode | null {
+  const own = settings.timeline;
+  if (!isObject(own) || Object.keys(own).length !== 1) return null;
+  return TIMELINE_MODES.find((mode) => mode === own.mode) ?? null;
+}
+
+/** The mode the project registered at `root` gives its own timeline in its project.json; null where it gives none or that file cannot be read. */
+export function ownTimeline(root: string): TimelineMode | null {
   const home = projectHomeOf(root);
-  if (!home) return false;
+  if (!home) return null;
   try {
-    return readSettings(home).timeline === "off";
+    return timelineOf(readSettings(home));
   } catch {
-    return false;
+    return null;
   }
 }
 

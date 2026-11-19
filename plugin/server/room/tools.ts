@@ -7,6 +7,7 @@ import { retryNote } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { describeSeats, type SeatRow } from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
+import type { TimelineMode } from "../orchestration/registry";
 import { leftOut, TOOL_NAMES } from "./tool-table";
 import { refusal } from "../refusal";
 import { WorkError } from "../work/store";
@@ -358,7 +359,7 @@ export function roomTools(room: RoomContext): ToolCall {
         name: args.name ? String(args.name) : undefined,
         law: args.law ? String(args.law) : undefined,
         models: args.models ?? undefined,
-        timeline: args.timeline as "off" | "room" | undefined,
+        timeline: args.timeline as TimelineMode | "room" | undefined,
       },
       room.addSeats,
     ),

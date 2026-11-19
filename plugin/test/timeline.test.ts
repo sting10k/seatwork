@@ -86,7 +86,7 @@ function room(
     projectName: () => "shop",
     projects: () => [...new Set([...seats.values()].flatMap((seat) => seat.project ?? []))],
     registered: () => [ROOT],
-    ownOff: () => false,
+    ownMode: () => null,
     projectsNamed: () => [ROOT],
     seat: (id) => seats.get(id) ?? null,
     seatsOf: (root) => [...seats.values()].filter((seat) => seat.project === root),

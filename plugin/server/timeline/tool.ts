@@ -78,9 +78,12 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
 
   const root = watcher ? caller?.project : projectArg(timeline, args.project);
   if (!root) throw new TimelineRefused("you sit in no project of the room, so no timeline is yours");
-  if (deps.ownOff(root))
+  const mode = timeline.modeAt(root);
+  if (mode === "off")
     throw new TimelineRefused(
-      `the timeline of ${deps.projectName(root)} is off in its own settings (\`timeline\` in ${join(deps.homeOf(root)!, PROJECT_FILES.settings)})`,
+      deps.ownMode(root) === "off"
+        ? `the timeline of ${deps.projectName(root)} is off in its own settings (\`timeline\` in ${join(deps.homeOf(root)!, PROJECT_FILES.settings)})`
+        : "the timeline is off in this room's policy (timeline.mode)",
     );
   const project = view.project(root);
   if (!project) throw new TimelineRefused(`the project at ${root} has no home in the room, so no timeline`);
@@ -140,7 +143,7 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
       const paced = paces();
       return {
         project: deps.projectName(root),
-        mode: timeline.mode,
+        mode,
         lines: byTime(page).map(shown),
         ...(paced.length ? { paces: paced } : {}),
         ...(more
@@ -219,7 +222,7 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
       const days = Math.min(STATS_DAYS_MOST, Math.max(1, Number(args.days) || STATS_DAYS));
       const since = new Date(view.now().getTime() - days * 86_400_000).toISOString();
       return {
-        mode: timeline.mode,
+        mode,
         days,
         ...store.stats(since),
         paces: paces(),

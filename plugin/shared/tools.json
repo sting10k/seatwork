@@ -171,8 +171,8 @@
           },
           "timeline": {
             "type": "string",
-            "enum": ["off", "room"],
-            "description": "off: no timeline and no narrator for this project, whatever the room's; room: the room's again."
+            "enum": ["off", "shadow", "on", "room"],
+            "description": "This project's own timeline mode, in place of the room's (the policy's timeline.mode); room: the room's again."
           }
         },
         "required": ["path"]
