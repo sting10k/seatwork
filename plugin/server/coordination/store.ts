@@ -191,8 +191,10 @@ function databaseIn(dir: string): string {
   return join(keptOutOfGit(dir), "mail.db");
 }
 
-/** A project's mail store: `folder` holds its database, its mail files and its journal. */
+/** A project's mail store: `folder` holds its database, its mail files and its journal; `soonest` is the due time of its soonest wake-up, null for none, read at its opening and after each change of its wake-ups. */
 export class MailStore extends Sqlite {
+  private soonest: string | null;
+
   constructor(
     readonly folder: string,
     busyTimeoutMs: number,
@@ -205,6 +207,17 @@ export class MailStore extends Sqlite {
       now,
       reclaims: true,
     });
+    this.soonest = this.soonestDue();
+  }
+
+  /** The due time of the soonest wake-up waiting, by its index; null for none. */
+  private soonestDue(): string | null {
+    return this.row<{ due: string | null }>("SELECT min(due) AS due FROM wakeups")?.due ?? null;
+  }
+
+  /** Whether a wake-up here is due at `now`, read from memory, so a look with none due reads nothing. */
+  dueBy(now: string): boolean {
+    return this.soonest !== null && this.soonest <= now;
   }
 
   private stamp(): string {
@@ -857,7 +870,10 @@ export class MailStore extends Sqlite {
       });
       return { wake: { id, ...input }, repeat: false };
     });
-    if (!added.repeat) this.copyWakeUps();
+    if (!added.repeat) {
+      this.soonest = this.soonestDue();
+      this.copyWakeUps();
+    }
     return added;
   }
 
@@ -896,19 +912,22 @@ export class MailStore extends Sqlite {
       this.event(`wakeup-${outcome}`, mail, wake.seat, { id, by: wake.by, at: wake.at, due: wake.due });
       return true;
     });
+    if (closed) this.soonest = this.soonestDue();
     if (closed && copy) this.copyWakeUps();
     return closed;
   }
 
   /** A repeating wake-up waits again until `due`: it sent one WAKE, the mail `mail`, or with none passed over a due time while one of it waited unread; false when it was over already. */
   repeatWakeUp(id: number, due: string, mail: number | null): boolean {
-    return this.transaction("write", () => {
+    const moved = this.transaction("write", () => {
       const wake = this.wakeUp(id);
       if (!wake?.repeat) return false;
       this.run("UPDATE wakeups SET fired = fired + ?, due = ? WHERE id = ?", mail === null ? 0 : 1, due, id);
       if (mail !== null) this.event("wakeup-fired", mail, wake.seat, { id, by: wake.by, at: wake.at, due: wake.due });
       return true;
     });
+    if (moved) this.soonest = this.soonestDue();
+    return moved;
   }
 
   /** The wake-ups `sender` fired whose WAKE still waits unread: the one of id `id`, or each waiting for `seat`, oldest first. */
@@ -966,7 +985,7 @@ export class MailStore extends Sqlite {
       ...wakes.map((wake) => wake.id),
     );
     if (last === 0) return 0;
-    return this.transaction("write", () => {
+    const restored = this.transaction("write", () => {
       for (const wake of wakes) {
         const repeat = repeatOf(wake.repeat);
         this.run(
@@ -990,6 +1009,8 @@ export class MailStore extends Sqlite {
       this.event("wakeups-restored", null, null, { wakeups: wakes.length });
       return wakes.length;
     });
+    this.soonest = this.soonestDue();
+    return restored;
   }
 
   /** The asks `asker` sent `asked` that nobody answered, oldest first or `newest` first, in a thread when one is given, but none whose signal is one of `except`. */

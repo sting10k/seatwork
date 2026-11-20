@@ -389,7 +389,7 @@ async function findRunning(room: RoomContext): Promise<void> {
   }
 }
 
-/** The room's timers: the minute's sweep and the collector, and the reloads of changed prompts, looked at once a start, at its first minute. */
+/** The room's timers: the look for due wake-ups each second, the minute's sweep and the collector, and the reloads of changed prompts, looked at once a start, at its first minute. */
 function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): { stop(): void; keeping: Keeping } {
   const { engine, policy, log } = room;
   // a rotation left half-done by a stop of the plugin is said once, not repeated
@@ -463,11 +463,14 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
         );
     }
   };
+  const wake = () => void engine.wakeDue().catch((error) => log(`the look for due wake-ups failed: ${String(error)}`));
+  const second = setInterval(() => timed("room", "the look for due wake-ups", log, wake), 1_000);
   const sweep = setInterval(() => timed("room", "the minute's pass", log, minute), 60_000);
   const collect = setInterval(() => void gc.run(), Math.max(1, policy.gc.everyMinutes) * 60_000);
   return {
     keeping: operator,
     stop() {
+      clearInterval(second);
       clearInterval(sweep);
       clearInterval(collect);
     },

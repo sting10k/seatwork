@@ -117,16 +117,14 @@ export function repeatLine(id: number, repeat: Repeat, last: "times" | "days" | 
   return `${which}; \`unwake\` #${id} stops it.`;
 }
 
-/** The note of a request: given, and within its cap. */
+/** The note of a request as it is kept, trimmed; empty for none. */
+export const noteText = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** The note of a request, which must be given; its length is held where the call is read, as a mail's body is. */
 export function noteOf(value: unknown): string {
-  const note = typeof value === "string" ? value.trim() : "";
+  const note = noteText(value);
   if (!note)
     throw new MailError("INVALID_ARGUMENT", "give a `note`: what you do when the wake-up comes, in a sentence");
-  if (note.length > config.wake.noteChars)
-    throw new MailError(
-      "INVALID_ARGUMENT",
-      `the note is ${note.length} characters; ${config.wake.noteChars} at most: keep the detail in a file and name it in the note`,
-    );
   return note;
 }
 

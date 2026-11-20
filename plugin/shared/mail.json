@@ -9,13 +9,12 @@
   "settled": ["delivered", "read", "bounced", "replaced", "withdrawn"],
   "owner": ["owner", "parent", "human"],
   "team": ["team"],
-  "$comment_wake": "Timed wake-ups. minMinutes: the soonest one may be set, and the shortest period of one that repeats, as a pass runs each minute. maxDays: the farthest ahead, and how long one that repeats lasts from when it is set. sameWithinMinutes: a wake-up of the same setter, seat, note and period whose time is this close to one waiting is a repeat of it. noteChars: the longest note. perPass: how many that fell due one pass of one store reads. turnsPerPass: how many of those it sends, each a turn started; the rest go in the next pass.",
+  "$comment_wake": "Timed wake-ups, looked for each second; a note is held as a mail's body is. minMinutes: the soonest one may be set, and the shortest period of one that repeats. maxDays: the farthest ahead, and how long one that repeats lasts from when it is set. sameWithinMinutes: a wake-up of the same setter, seat, note and period whose time is this close to one waiting is a repeat of it. perLook: how many that fell due one look reads from one store. turnsPerMinute: how many turns one store's wake-ups start in any sixty seconds, so a crowd set for one time starts no crowd of turns; the rest go as that allows, oldest first.",
   "wake": {
     "minMinutes": 1,
     "maxDays": 7,
     "sameWithinMinutes": 2,
-    "noteChars": 300,
-    "perPass": 50,
-    "turnsPerPass": 6
+    "perLook": 50,
+    "turnsPerMinute": 6
   }
 }
