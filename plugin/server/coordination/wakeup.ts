@@ -1,5 +1,6 @@
 import config from "../../shared/mail.json";
 import { MailError } from "./address";
+import { WAKE } from "../signals";
 import type { Repeat, WakeUp } from "./store";
 
 /** Timed wake-ups: a request read against the settings, and the WAKE mail a wake-up becomes when it falls due. */
@@ -129,7 +130,8 @@ export function noteOf(value: unknown): string {
 }
 
 /** The subject of a WAKE mail: the first line of its note, cut short. */
-export const wakeSubject = (note: string): string => `WAKE: ${note.split("\n")[0].trim().slice(0, SUBJECT_NOTE_CHARS)}`;
+export const wakeSubject = (note: string): string =>
+  `${WAKE}: ${note.split("\n")[0].trim().slice(0, SUBJECT_NOTE_CHARS)}`;
 
 /** The body of a WAKE mail: its note, and who set it when another seat did. */
 export const wakeBody = (wake: WakeUp, by: string): string =>

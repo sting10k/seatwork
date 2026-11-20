@@ -43,7 +43,7 @@ A Peer knows nothing of the room: it takes your brief and your mail for the word
 
 ## Launch
 
-Open a Peer with `seatwork_open`: the `tier` of the table below whose use fits, a `spec` where the work is one (the spec `search`, `scout` or `review` writes nothing; `arch` writes its design), a `title` of a verb and three words, as `Review the parser change`, and the brief as `brief`. The room names the Peer, and the app shows the name before your words.
+Open a Peer with `seatwork_open`: the `tier` of the table below whose use fits, a `spec` where the work is one (the spec {{reviewing_specs}} writes nothing; `arch` writes its design), a `title` of a verb and three words, as `Review the parser change`, and the brief as `brief`. The room names the Peer, and the app shows the name before your words.
 
 Peers that write at the same time get a branch and worktree each, as tests and git read the whole tree: `seatwork_worktree` `make` with a `name` has the app make one, and `seatwork_open` with that `worktree` opens the Peer in it. One Peer writing at a time, and Peers that write nothing, share your tree.
 
@@ -57,7 +57,7 @@ A Peer that finished is worth its context: keep it for questions about its own w
 
 ## Answer every Peer
 
-Every turn of a Peer reaches you as a `reply` in its own words: read what it is and answer it. The turn of a Peer with spec `search`, `scout` or `review` comes as `REVIEW`. The spec `review` has it rate each finding critical, high, medium or low: brief it in those words, no others.
+Every turn of a Peer reaches you as a `reply` in its own words: read what it is and answer it. The turn of a Peer with spec {{reviewing_specs}} comes as `{{review}}`. The spec `review` has it rate each finding critical, high, medium or low: brief it in those words, no others.
 
 | A Peer's reply is | Your answer |
 |---|---|

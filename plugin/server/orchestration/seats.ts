@@ -2,9 +2,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOM_DIR, ROOM_HOME, SEATS_FILE } from "../paths";
 import { loadModels, promptVars, render, type Models } from "./models";
-import { SIGNAL_VARS } from "../signals";
+import { SIGNAL_VARS } from "../../shared/signal-words";
 import type { RoomParams } from "../policy";
-import { inRoom, isRole, RETIRED, unaware } from "../../shared/workflow";
+import { inRoom, isRole, RETIRED, REVIEWING_SPECS, unaware } from "../../shared/workflow";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import { parseJson, readText } from "../persisted";
 import { acpAgent } from "../../shared/harness";
@@ -106,6 +106,10 @@ interface PromptContext {
   reviews?: string;
 }
 
+/** Words as a sentence lists them: the last after "or". */
+const oneOf = (words: readonly string[]): string =>
+  words.length > 1 ? `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}` : words.join("");
+
 /** The mark of a prompt line read only while the room's decisions are on. */
 const WITH_DECISIONS = "with_decisions";
 
@@ -128,6 +132,7 @@ export function rolePrompt(role: string, context: PromptContext): string {
     specs: knownSpecs()
       .map((spec) => `\`${spec}\``)
       .join(", "),
+    reviewing_specs: oneOf(REVIEWING_SPECS.map((spec) => `\`${spec}\``)),
     ...(context.reviews ? { reviews_folder: context.reviews } : {}),
     [WITH_DECISIONS]: "",
   };

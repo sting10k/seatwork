@@ -1,4 +1,5 @@
 import table from "./workflow.json";
+import { SIGNAL_VARS } from "./signal-words";
 
 /** The orchestration in force, from shared/workflow.json: code asks a role's traits, never its name; the room's role is the first at home in the room. */
 
@@ -113,8 +114,11 @@ export const maySpawn = (parent: string, child: string): boolean => (SPAWN[paren
 /** The label a create request names a seat's spec by. */
 export const SPEC_LABEL = table.specLabel;
 
+/** The specs that make their seat a reviewer, which writes nothing. */
+export const REVIEWING_SPECS: readonly string[] = table.reviewers.specs;
+
 /** Whether a spec makes its seat a reviewer, which writes nothing. */
-const reviewSpec = (spec: string | undefined): boolean => spec !== undefined && table.reviewers.specs.includes(spec);
+const reviewSpec = (spec: string | undefined): boolean => spec !== undefined && REVIEWING_SPECS.includes(spec);
 
 /** A seat that reads and reports: by its role or the spec it was created with. */
 export function reviews(seat: SeatKind): boolean {
@@ -130,8 +134,9 @@ export function handsIn(seat: SeatKind): boolean {
 const fill = (text: string, vars: Record<string, string | number>) =>
   text.replace(/\{\{(\w+)\}\}/g, (whole, name: string) => (Object.hasOwn(vars, name) ? String(vars[name]) : whole));
 
-/** One of the room's lines about a task's rounds, filled. */
-export const note = (name: Note, vars: Record<string, string | number>): string => fill(table.notes[name], vars);
+/** One of the room's lines about a task's rounds, filled, its room words too. */
+export const note = (name: Note, vars: Record<string, string | number>): string =>
+  fill(table.notes[name], { ...SIGNAL_VARS, ...vars });
 
 /** The line under a role's table of models in prompts, for one model or several. */
 export function tableNote(role: string, models: number): string {

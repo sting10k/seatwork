@@ -21,6 +21,7 @@ interface SignalRow {
   quiet?: boolean;
   review?: boolean;
   answeredWith?: string;
+  timed?: boolean;
 }
 
 /** Where a mail goes from its sender: down to a seat under it, up to its Owner, or across. */
@@ -54,6 +55,8 @@ export const ACCEPTING: readonly string[] = named((row) => row.verdict === "acce
 export const RETURNING: readonly string[] = named((row) => row.verdict === "returned");
 /** The signals that, asking nothing, change nothing their reader does next. */
 export const QUIET: ReadonlySet<string> = new Set(named((row) => row.quiet));
+/** The verdict that takes a seat's work. */
+export const ACCEPT: string = only((row) => row.verdict === "accepted", OFFERED);
 /** The stop order, a seat's and the room's. */
 export const STOP: string = only((row) => row.stops, OFFERED);
 /** The report up that says the seat's work is finished. */
@@ -62,11 +65,8 @@ export const DONE: string = only((row) => row.closesWork && row.goes === "up", O
 export const CANDIDATE: string = only((row) => row.candidate, ROOM);
 /** The room's word for the turn of a seat that reviews. */
 export const REVIEW: string = only((row) => row.review, ROOM);
-
-/** Each word a seat may give, as a prompt or a tool's text names it: `{{decision_needed}}` for DECISION_NEEDED. */
-export const SIGNAL_VARS: Readonly<Record<string, string>> = Object.fromEntries(
-  SEAT_SIGNALS.map((word) => [word.toLowerCase().replace(/\W+/g, "_"), word]),
-);
+/** The room's notice a wake-up is mailed as. */
+export const WAKE: string = only((row) => row.timed, NOTICES);
 
 /** Whether a word goes only to a seat its sender created itself. */
 export const ownOnly = (word: string): boolean => row(word)?.own === true;

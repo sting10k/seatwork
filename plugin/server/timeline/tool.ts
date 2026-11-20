@@ -23,10 +23,8 @@ export class TimelineRefused extends Error {
 
 const READS = new Set(["read", "course", "stats"]);
 const WRITES = new Set(["pace", "flag"]);
-const PACES = ["close", "quiet", "normal"];
+export const PACES = ["close", "quiet", "normal"];
 const COURSES_MOST = 40;
-const STATS_DAYS = 7;
-const STATS_DAYS_MOST = 90;
 const SEVERAL_SHOWN = 4;
 const READINGS: readonly string[] = table.readings;
 
@@ -219,7 +217,7 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
       return { flag: id, shown: `the narrator is shown the newest ${policy.flagsShown} flags with each prompt` };
     }
     case "stats": {
-      const days = Math.min(STATS_DAYS_MOST, Math.max(1, Number(args.days) || STATS_DAYS));
+      const days = Math.min(table.statsDaysMost, Math.max(1, Number(args.days) || table.statsDays));
       const since = new Date(view.now().getTime() - days * 86_400_000).toISOString();
       return {
         mode,

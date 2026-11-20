@@ -119,8 +119,10 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
 /** The timeline's modes, as the room's policy and a project's own settings give them. */
 export const TIMELINE_MODES = ["off", "shadow", "on"] as const;
 export type TimelineMode = (typeof TIMELINE_MODES)[number];
-const ON_OFF = ["on", "off"] as const;
+export const ON_OFF = ["on", "off"] as const;
 export type OnOff = (typeof ON_OFF)[number];
+/** The word that gives a project's switch back to the room's value. */
+export const ROOM_VALUE = "room";
 
 /** The keys of the room's policy a project may give in its project.json, in the policy's shape: each a part of the room's section, with the words each key takes. */
 const OWN: Record<string, Record<string, readonly string[]>> = {

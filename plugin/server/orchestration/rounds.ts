@@ -91,6 +91,6 @@ export function ownerNote(standing: Standing): string | null {
   const lines: string[] = [];
   if (standing.candidate && standing.rejected === 1) lines.push(note("secondCandidate", {}));
   if (standing.candidate && standing.rejected >= 2)
-    lines.push(note("lastCandidate", { candidate: standing.rejected + 1, rejected: standing.rejected }));
+    lines.push(note("lastCandidate", { number: standing.rejected + 1, rejected: standing.rejected }));
   return lines.length > 0 ? lines.map((line) => `[room] ${line}`).join("\n") : null;
 }

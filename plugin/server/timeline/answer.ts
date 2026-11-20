@@ -44,7 +44,7 @@ export interface AnswerLimits {
   courseChars: number;
 }
 
-const OUTCOMES: readonly Outcome[] = ["taken", "set aside", "open"];
+export const OUTCOMES: readonly Outcome[] = ["taken", "set aside", "open"];
 const PROBLEMS_MOST = 20;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

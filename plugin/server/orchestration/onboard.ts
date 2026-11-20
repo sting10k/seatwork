@@ -10,6 +10,7 @@ import {
   readSettings,
   realOrSelf,
   roomProjectDir,
+  ROOM_VALUE,
   switchesOf,
   writeRegistryFile,
   type OnOff,
@@ -204,10 +205,10 @@ function claimOf(entries: readonly ProjectEntry[], name: string, path: string): 
 
 /** The words HQ gives for a project's own switches: each a value of the room's key, or `room` for the room's again. */
 export interface OwnWords {
-  timeline?: TimelineMode | "room";
-  acceptance?: OnOff | "room";
-  knowledge?: OnOff | "room";
-  decisions?: OnOff | "room";
+  timeline?: TimelineMode | typeof ROOM_VALUE;
+  acceptance?: OnOff | typeof ROOM_VALUE;
+  knowledge?: OnOff | typeof ROOM_VALUE;
+  decisions?: OnOff | typeof ROOM_VALUE;
 }
 
 /** Where each word goes in a project's settings: the section and key of the room's policy it replaces. */
@@ -225,7 +226,7 @@ function withOwn(settings: Record<string, unknown>, words: OwnWords): Record<str
     const given = words[word];
     if (given === undefined) continue;
     const own = { ...(isObject(laid[section]) ? laid[section] : {}) };
-    if (given === "room") delete own[key];
+    if (given === ROOM_VALUE) delete own[key];
     else own[key] = given;
     if (Object.keys(own).length) laid[section] = own;
     else delete laid[section];

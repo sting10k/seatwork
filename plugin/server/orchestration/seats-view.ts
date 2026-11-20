@@ -1,3 +1,5 @@
+import { ACCEPT } from "../signals";
+
 /** The seats under an orchestrating seat, as one text it reads in a single call. */
 
 export interface SeatRow {
@@ -75,7 +77,8 @@ export function describeSeats(rows: readonly SeatRow[], now: number, spend: Proj
     if (row.contextTokens !== null) parts.push(`context ${Math.round(row.contextTokens / 1000)}K tokens`);
     if (row.costUsd !== null) parts.push(`$${row.costUsd.toFixed(2)}`);
     if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
-    if (row.rejected > 0) parts.push(`${row.rejected} rejection${row.rejected === 1 ? "" : "s"} since its last ACCEPT`);
+    if (row.rejected > 0)
+      parts.push(`${row.rejected} rejection${row.rejected === 1 ? "" : "s"} since its last ${ACCEPT}`);
     if (row.heldMail > 0) {
       const waited = minutesSince(row.heldSince ?? null, now);
       parts.push(

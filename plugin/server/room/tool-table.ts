@@ -1,5 +1,8 @@
 import table from "../../shared/tools.json";
 import work from "../../shared/work.json";
+import mailConfig from "../../shared/mail.json";
+import operations from "../../shared/operations.json";
+import timeline from "../../shared/timeline.json";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import {
   above,
@@ -14,8 +17,15 @@ import {
   unaware,
 } from "../../shared/workflow";
 import { knownSpecs } from "../orchestration/seats";
-import { offered, QUIET, SEAT_SIGNALS, SIGNAL_VARS, type Direction } from "../signals";
+import { offered, QUIET, SEAT_SIGNALS, type Direction } from "../signals";
+import { SIGNAL_VARS } from "../../shared/signal-words";
 import { OWNER_QUESTION_CHARS } from "./status";
+import { VIEWS } from "../coordination/reader";
+import { ENTRY_KINDS } from "../knowledge/record";
+import { NOTE_KINDS } from "../operations/index";
+import { ON_OFF, ROOM_VALUE, TIMELINE_MODES } from "../orchestration/registry";
+import { OUTCOMES } from "../timeline/answer";
+import { PACES } from "../timeline/tool";
 
 /** The room's own tools, written once in shared/tools.json: a seat is given those its role may call, each as its role is shown it. */
 
@@ -187,6 +197,18 @@ export function toolsOf(role: string, decisions: boolean): RoomTool[] {
     followup_kinds_said: Object.entries(work.kinds)
       .map(([kind, meaning]) => `${kind}: ${meaning}`)
       .join("; "),
+    inbox_views: VIEWS,
+    inbox_limit: String(mailConfig.inbox.limit),
+    inbox_limit_most: String(mailConfig.inbox.limitMost),
+    entry_kinds: ENTRY_KINDS,
+    trace_note_kinds: NOTE_KINDS,
+    snooze_most_hours: String(operations.snoozeMostHours),
+    project_timeline: [...TIMELINE_MODES, ROOM_VALUE],
+    project_on_off: [...ON_OFF, ROOM_VALUE],
+    paces: PACES,
+    stats_days: String(timeline.statsDays),
+    stats_days_most: String(timeline.statsDaysMost),
+    objection_outcomes: OUTCOMES,
   };
   const records = (traits(role).decides ?? []).length > 0;
   return toolNamesOf(role).map((name) => roomTool(name, vars, decisions, records));

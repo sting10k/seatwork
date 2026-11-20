@@ -66,7 +66,7 @@ interface Tunable {
 const TUNABLES = settings.tunables as Record<string, Tunable>;
 const PATH_PART = /\[[^\]]*\]|[^.[\]]+/g;
 const ONE_PROJECT = /^([^[\]]*)\[([^\]]+)\]([^[\]]*)$/;
-const NOTE_KINDS: readonly TraceNoteKind[] = ["evidence", "eliminated", "hypothesis"];
+export const NOTE_KINDS: readonly TraceNoteKind[] = ["evidence", "eliminated", "hypothesis"];
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const SKILL_DAYS = 7;

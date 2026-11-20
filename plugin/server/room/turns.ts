@@ -95,7 +95,7 @@ const REPORTS: Record<
     priority: "fyi",
     needs: "nothing",
     quiet: true,
-    why: () => "nothing new: DONE again, after mail that asked nothing",
+    why: () => `nothing new: ${DONE} again, after mail that asked nothing`,
   },
   stands: {
     priority: "fyi",

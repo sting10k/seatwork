@@ -7,7 +7,7 @@ import { HandRefused, type Handed, type Landing } from "../host";
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
-import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
+import { NOT_BY_MAIL, QUIET, verdictOf, WAKE } from "../signals";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
 import { blockBody, digest, plainDigest, seatLabel } from "./envelope";
@@ -1672,7 +1672,7 @@ export class MailEngine implements Directory {
         from: ROOM_SENDER,
         to: wake.seat,
         priority: "action",
-        signal: "WAKE",
+        signal: WAKE,
         subject: wakeSubject(wake.note),
         // a seat told nothing of the room reads the note as its Owner's own words
         body: unaware(this.seats.get(wake.seat)?.role)

@@ -3,7 +3,7 @@
   "tools": {
     "seatwork_mail": {
       "callers": "any",
-      "description": "Mail seats of your room, or set a timed wake-up. A mail is delivered between the recipient's turns and starts its next one, except {{quiet_signals}}; with `now`, to one seat below you, a recipient in a turn reads it inside that turn, when the receipt says, and works on; a {{stop}}, to a seat below you, ends its running turn and every turn under it at once, and each reads your text next. `wake` has the room mail a WAKE at a set time, which starts a turn though nobody writes; with `every_minutes` and `times`, one every period, to look again while work runs.",
+      "description": "Mail seats of your room, or set a timed wake-up. A mail is delivered between the recipient's turns and starts its next one, except {{quiet_signals}}; with `now`, to one seat below you, a recipient in a turn reads it inside that turn, when the receipt says, and works on; a {{stop}}, to a seat below you, ends its running turn and every turn under it at once, and each reads your text next. `wake` has the room mail a {{wake}} at a set time, which starts a turn though nobody writes; with `every_minutes` and `times`, one every period, to look again while work runs.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -77,7 +77,7 @@
           },
           "every_minutes": {
             "type": "integer",
-            "description": "wake, yourself only, instead of `at` or `in_minutes`: a WAKE every this many minutes, the first one period from now, so one wake-up serves while work runs."
+            "description": "wake, yourself only, instead of `at` or `in_minutes`: a {{wake}} every this many minutes, the first one period from now, so one wake-up serves while work runs."
           },
           "times": {
             "type": "integer",
@@ -85,7 +85,7 @@
           },
           "note": {
             "type": "string",
-            "description": "wake: what you do when it comes; the body of the WAKE."
+            "description": "wake: what you do when it comes; the body of the {{wake}}."
           },
           "id": {
             "type": ["string", "integer"],
@@ -103,7 +103,7 @@
         "properties": {
           "view": {
             "type": "string",
-            "enum": ["new", "all", "sent", "owed", "thread", "search"],
+            "enum": "{{inbox_views}}",
             "description": "new is the default. all: what you received. sent: what you sent and how each delivery stands. owed: asks waiting for your answer, and yours waiting for one. search: with `q`."
           },
           "id": {
@@ -128,7 +128,7 @@
           },
           "limit": {
             "type": "integer",
-            "description": "20 by default, 200 at most."
+            "description": "{{inbox_limit}} by default, {{inbox_limit_most}} at most."
           },
           "bodies": {
             "type": "boolean",
@@ -177,10 +177,10 @@
             "type": "object",
             "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge, lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
           },
-          "timeline": { "type": "string", "enum": ["off", "shadow", "on", "room"] },
-          "acceptance": { "type": "string", "enum": ["on", "off", "room"] },
-          "knowledge": { "type": "string", "enum": ["on", "off", "room"] },
-          "decisions": { "type": "string", "enum": ["on", "off", "room"] }
+          "timeline": { "type": "string", "enum": "{{project_timeline}}" },
+          "acceptance": { "type": "string", "enum": "{{project_on_off}}" },
+          "knowledge": { "type": "string", "enum": "{{project_on_off}}" },
+          "decisions": { "type": "string", "enum": "{{project_on_off}}" }
         },
         "required": ["path"]
       }
@@ -237,7 +237,7 @@
           },
           "hours": {
             "type": "number",
-            "description": "snooze: how long, 72 at most."
+            "description": "snooze: how long, {{snooze_most_hours}} at most."
           },
           "incident": {
             "type": "integer",
@@ -249,7 +249,7 @@
           },
           "kind": {
             "type": "string",
-            "enum": ["evidence", "eliminated", "hypothesis"],
+            "enum": "{{trace_note_kinds}}",
             "description": "trace: what the note is."
           },
           "text": {
@@ -442,7 +442,7 @@
     },
     "seatwork_seats": {
       "callers": "spawners",
-      "description": "The open seats under you, one line each: role, title and id; its state and for how long; context held and cost; the signal its last turn ended with; the rejections of its task since its last ACCEPT; mail held for it and the answers it owes; then what your project spent today, in all and by role, beside its daily cap.",
+      "description": "The open seats under you, one line each: role, title and id; its state and for how long; context held and cost; the signal its last turn ended with; the rejections of its task since its last {{accept}}; mail held for it and the answers it owes; then what your project spent today, in all and by role, beside its daily cap.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -514,7 +514,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "enum": ["owner", "prompt", "say", "shell", "change", "read", "tool", "mail"]
+              "enum": "{{entry_kinds}}"
             },
             "description": "search: entry kinds."
           },
@@ -594,7 +594,7 @@
     },
     "seatwork_timeline": {
       "callers": "watchers",
-      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about Leads still open as a TIMELINE digest once enough gather, when a Lead states its plan for new work, or before your cache goes cold, and adds them to a turn of yours that opens for another reason; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. course: each Lead's course as the narrator read it (`closed`: when the report that closed its work went up, so new work sets a new one) and its changes. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
+      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about Leads still open as a {{timeline}} digest once enough gather, when a Lead states its plan for new work, or before your cache goes cold, and adds them to a turn of yours that opens for another reason; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. course: each Lead's course as the narrator read it (`closed`: when the report that closed its work went up, so new work sets a new one) and its changes. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -616,7 +616,7 @@
           },
           "pace": {
             "type": "string",
-            "enum": ["close", "quiet", "normal"],
+            "enum": "{{paces}}",
             "description": "pace: close, a line about the Lead that wakes you does so at once; quiet, later; normal ends its pace."
           },
           "hours": {
@@ -642,7 +642,7 @@
           },
           "days": {
             "type": "integer",
-            "description": "stats: how many days back (7 by default, 90 at most)."
+            "description": "stats: how many days back ({{stats_days}} by default, {{stats_days_most}} at most)."
           },
           "project": {
             "type": "string",
@@ -704,7 +704,7 @@
                 "what": { "type": "string", "description": "What it objects to, in one sentence." },
                 "outcome": {
                   "type": "string",
-                  "enum": ["taken", "set aside", "open"],
+                  "enum": "{{objection_outcomes}}",
                   "description": "What the Lead did with it in the episode; open when it has not answered it."
                 }
               },

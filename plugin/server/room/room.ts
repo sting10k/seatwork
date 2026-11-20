@@ -69,7 +69,7 @@ import { render, SKILLS_ENV, type Cli } from "../hook/hooks";
 import { WorkStores } from "../work/stores";
 import { errorText, fromRoom, namedSeat, taskOf, type RoomContext } from "./context";
 import { seatLabel } from "../coordination/envelope";
-import { answeredWith } from "../signals";
+import { answeredWith, STOP } from "../signals";
 import { RunningTurns } from "./running";
 import { Finishes } from "./finishes";
 import {
@@ -365,7 +365,7 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
       signal: "QUIET",
       about: id,
       subject: `QUIET: ${seatLabel(record)}: nothing new from it for ${Math.round(silent / 60_000)} min`,
-      body: `No tool call, message or thought has come from its turn for that long; the turn began ${Math.round((now - Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or STOP it.`,
+      body: `No tool call, message or thought has come from its turn for that long; the turn began ${Math.round((now - Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or ${STOP} it.`,
       needs: "nothing",
     });
   }

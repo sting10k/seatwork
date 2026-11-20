@@ -1,3 +1,4 @@
+import config from "../../shared/mail.json";
 import { MailError } from "./address";
 import type { MailEngine } from "./engine";
 import { clock, digest, envelope, line } from "./envelope";
@@ -20,9 +21,9 @@ interface InboxArgs {
   project?: unknown;
 }
 
-const VIEWS = ["new", "all", "sent", "owed", "thread", "search"] as const;
+export const VIEWS = ["new", "all", "sent", "owed", "thread", "search"] as const;
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-const LIMIT_MOST = 200;
+const LIMIT_MOST = config.inbox.limitMost;
 const limitOf = (value: unknown, fallback: number) =>
   Math.min(Math.max(1, Math.trunc(Number(value)) || fallback), LIMIT_MOST);
 const minutesSince = (at: string, now: number) => Math.max(0, Math.round((now - Date.parse(at)) / 60_000));
@@ -72,7 +73,7 @@ const hitLine = (hit: Hit, from: string) => `#${hit.id} ${clock(hit.at)} ${from}
 /** A seat's mailbox as the view it asks for: one mail by id, or what is new, all, sent, owed, a thread or a search. */
 export function inbox(engine: MailEngine, me: string, args: InboxArgs, now: number): string {
   const store = engine.storeOf(me, false);
-  const limit = limitOf(args.limit, 20);
+  const limit = limitOf(args.limit, config.inbox.limit);
   const id = Number(String(args.id ?? "").replace(/^#/, "")) || 0;
   if (id) {
     const message = store?.get(id);

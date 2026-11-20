@@ -9,6 +9,8 @@
   "settled": ["delivered", "read", "bounced", "replaced", "withdrawn"],
   "owner": ["owner", "parent", "human"],
   "team": ["team"],
+  "$comment_inbox": "seatwork_inbox: how many mails a view shows when the seat names no limit, and at most.",
+  "inbox": { "limit": 20, "limitMost": 200 },
   "$comment_wake": "Timed wake-ups, looked for each second; a note is held as a mail's body is. minMinutes: the soonest one may be set, and the shortest period of one that repeats. maxDays: the farthest ahead, and how long one that repeats lasts from when it is set. sameWithinMinutes: a wake-up of the same setter, seat, note and period whose time is this close to one waiting is a repeat of it. perLook: how many that fell due one look reads from one store. turnsPerMinute: how many turns one store's wake-ups start in any sixty seconds, so a crowd set for one time starts no crowd of turns; the rest go as that allows, oldest first.",
   "wake": {
     "minMinutes": 1,

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { basename, dirname, join } from "node:path";
 import { envFor, roleSkillNames, runtimeDir } from "../server/orchestration/runtimes";
 import { parseToml } from "../server/toml";
-import { toolNamesOf } from "../server/room/tool-table";
+import { toolNamesOf, toolsOf } from "../server/room/tool-table";
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import signals from "../shared/signals.json";
@@ -42,6 +42,16 @@ const prompts = () =>
 
 const given = toolNamesOf;
 
+// the text of each role's room tools, with the room's decisions off and on
+const toolTexts = () =>
+  [false, true].flatMap((decisions) =>
+    ROLES.map((role) => ({
+      role,
+      where: `${role}'s room tools, decisions ${decisions ? "on" : "off"}`,
+      text: JSON.stringify(toolsOf(role, decisions)),
+    })),
+  );
+
 test("every role's prompt on every agent CLI is filled in and names only the room's real tools", () => {
   const known = new Set(Object.keys(tools.tools));
   for (const { role, harness, text } of prompts()) {
@@ -53,19 +63,20 @@ test("every role's prompt on every agent CLI is filled in and names only the roo
   }
 });
 
-test("a role's prompt names only the Paseo tools its role is given", () => {
+test("a role's prompt and its room tools' texts name only the Paseo tools its role is given", () => {
   const { allow } = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8")).paseoTools as {
     allow: Record<string, string[]>;
   };
-  for (const { role, harness, text } of prompts())
+  const texts = [
+    ...prompts().map(({ role, harness, text }) => ({ role, where: `${role} on ${harness}`, text })),
+    ...toolTexts(),
+  ];
+  for (const { role, where, text } of texts)
     for (const name of PASEO_TOOLS.tools) {
       // a name without an underscore, such as speak, counts only in backticks, where it is a tool and not a word
       const named = name.includes("_") ? new RegExp(`\\b${name}\\b`) : new RegExp(`\`${name}\``);
       if (named.test(text))
-        assert.ok(
-          allow[role]?.includes(name),
-          `${role} on ${harness} is told of ${name}, a Paseo tool it is not given`,
-        );
+        assert.ok(allow[role]?.includes(name), `${where} name ${name}, a Paseo tool the ${role} is not given`);
     }
 });
 
@@ -100,7 +111,7 @@ const filesUnder = (folder: string, suffix: string): [string, string][] =>
     .filter((path) => path.endsWith(suffix))
     .map((path) => [join(folder, path), readFileSync(join(PLUGIN_DIR, folder, path), "utf8")]);
 
-test("lint: every notice or line name a prompt, skill or spec quotes is one shared/signals.json lists", () => {
+test("lint: every notice, line name or room word a prompt, skill, spec or room tool's text quotes is one shared/signals.json lists, or one its own table defines", () => {
   const listed = new Set([...signals.signals, ...signals.room, ...signals.notices].map((row) => row.name));
   const texts: [string, string][] = [
     ...ROLES.map((role): [string, string] => [
@@ -109,10 +120,96 @@ test("lint: every notice or line name a prompt, skill or spec quotes is one shar
     ]),
     ...filesUnder("room/skills", ".md"),
     ...filesUnder("room/specs", ".md"),
+    ...toolTexts().map(({ where, text }): [string, string] => [where, text]),
   ];
-  for (const [where, text] of texts)
+  for (const [where, text] of texts) {
+    // a word a text names in the first cell of its own table rows, as a skill's classes, is that text's own
+    const defined = new Set([...text.matchAll(/^\| `([A-Z][A-Z_]*)` \|/gm)].map(([, word]) => word));
     for (const [, name] of text.matchAll(/`([A-Z][A-Z_ -]*[A-Z])(?: #n)?:`/g))
       assert.ok(listed.has(name), `${where} quotes ${name}, which shared/signals.json does not list`);
+    for (const [, name] of text.matchAll(/`([A-Z][A-Z_ -]*[A-Z])`/g))
+      assert.ok(
+        listed.has(name) || defined.has(name),
+        `${where} quotes ${name}, which shared/signals.json does not list`,
+      );
+  }
+});
+
+test("an argument or action a prompt or skill quotes after a room tool's name is one that tool takes", () => {
+  // every name and enum word anywhere in each room tool's schema, as every role is shown it with the room's decisions on
+  const takes = new Map<string, { names: Set<string>; words: Map<string, Set<string>> }>();
+  type Field = { enum?: string[]; items?: Field; anyOf?: Field[]; oneOf?: Field[]; properties?: Record<string, Field> };
+  // the words a field takes, a list's items and each of its alternatives included
+  const wordsOf = (field: Field | undefined): string[] =>
+    field
+      ? [
+          ...(field.enum ?? []),
+          ...wordsOf(field.items),
+          ...[...(field.anyOf ?? []), ...(field.oneOf ?? [])].flatMap(wordsOf),
+        ]
+      : [];
+  const walk = (schema: Field | undefined, into: { names: Set<string>; words: Map<string, Set<string>> }) => {
+    if (!schema) return;
+    for (const [name, field] of Object.entries(schema.properties ?? {})) {
+      into.names.add(name);
+      into.words.set(name, new Set([...(into.words.get(name) ?? []), ...wordsOf(field)]));
+      walk(field, into);
+    }
+    for (const one of [schema.items, ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]) walk(one, into);
+  };
+  for (const role of ROLES)
+    for (const tool of toolsOf(role, true)) {
+      const into = takes.get(tool.name) ?? { names: new Set<string>(), words: new Map<string, Set<string>>() };
+      takes.set(tool.name, into);
+      walk(tool.inputSchema as Field, into);
+    }
+  const texts: [string, string][] = [
+    ...ROLES.map((role): [string, string] => [
+      role,
+      rolePrompt(role, { harness: "claude", params: params(), decisions: true }),
+    ]),
+    ...filesUnder("room/skills", ".md"),
+  ];
+  let read = 0;
+  for (const [where, text] of texts)
+    for (const line of text.split("\n"))
+      // what follows a tool's name, up to the next tool's, is read as that tool's
+      for (const part of line.split(/(?=`seatwork_[a-z_]+`)/)) {
+        const tool = /^`(seatwork_[a-z_]+)`/.exec(part);
+        const own = tool && takes.get(tool[1]);
+        if (!tool || !own) continue;
+        const every = new Set([...own.names, ...[...own.words.values()].flatMap((words) => [...words])]);
+        for (const [, quoted] of part.slice(tool[0].length).matchAll(/`([^`]+)`/g)) {
+          const pair = /^([a-z_]+): (.+)$/.exec(quoted);
+          if (pair) {
+            const word = pair[2].replace(/[[\]"]/g, "");
+            const words = own.words.get(pair[1]);
+            assert.ok(own.names.has(pair[1]), `${where} quotes ${quoted} for ${tool[1]}, which takes no ${pair[1]}`);
+            assert.ok(
+              !words?.size || words.has(word),
+              `${where} quotes ${quoted} for ${tool[1]}, whose ${pair[1]} takes no ${word}`,
+            );
+            read += 1;
+          } else if (/^[a-z_]+$/.test(quoted)) {
+            assert.ok(
+              every.has(quoted),
+              `${where} quotes ${quoted} for ${tool[1]}, which takes no such argument or word`,
+            );
+            read += 1;
+          }
+        }
+      }
+  assert.ok(read > 0, "the prompts and skills quote arguments of the room's tools");
+});
+
+test("a skill names as many of the room's laws as the room's page lists", () => {
+  const laws = readFileSync(join(PLUGIN_DIR, "room", "harness", "room.md"), "utf8").match(/^\d+\. \*\*/gm)?.length;
+  assert.ok(laws, "the room's page lists its laws");
+  const counts = filesUnder("room/skills", ".md").flatMap(([where, text]) =>
+    [...text.matchAll(/\b(\d+) laws\b/g)].map(([, count]) => [where, Number(count)] as const),
+  );
+  assert.ok(counts.length > 0, "a skill names the room's laws by their number");
+  for (const [where, count] of counts) assert.equal(count, laws, `${where} names ${count} laws`);
 });
 
 test("the specs the Lead may open all have a sheet, and a seat on a spec the room lacks is refused with the ones it has", async () => {

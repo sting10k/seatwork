@@ -23,6 +23,7 @@ import {
   SEAT_SIGNALS,
   STOP,
   verdictOf,
+  WAKE,
   type Direction,
 } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
@@ -265,7 +266,7 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
       canceled: wake.id,
       seat: seenAs(eng, me, wake.seat),
       was_due: wake.due,
-      ...(wake.withdrawn ? { note: `it had fired: its WAKE #${wake.withdrawn} was withdrawn unread` } : {}),
+      ...(wake.withdrawn ? { note: `it had fired: its ${WAKE} #${wake.withdrawn} was withdrawn unread` } : {}),
     });
   }
   const ask = {
@@ -298,8 +299,8 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
     note: added.repeat
       ? "this wake-up was already waiting, so none was added"
       : repeat
-        ? `you are mailed a WAKE every ${repeat.every} minutes, the first at that time, ${repeat.times} times at most; each starts your turn, or waits for its end as mail does; a time while one waits unread is passed over; it ends after the last, at \`unwake\`, or ${mailConfig.wake.maxDays} days after it was set`
-        : "the seat is mailed a WAKE at that time, which starts its turn",
+        ? `you are mailed a ${WAKE} every ${repeat.every} minutes, the first at that time, ${repeat.times} times at most; each starts your turn, or waits for its end as mail does; a time while one waits unread is passed over; it ends after the last, at \`unwake\`, or ${mailConfig.wake.maxDays} days after it was set`
+        : `the seat is mailed a ${WAKE} at that time, which starts its turn`,
   });
 }
 

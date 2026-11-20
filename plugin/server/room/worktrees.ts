@@ -8,6 +8,7 @@ import type { Dropped } from "../host";
 import { changeOf, landedAt } from "../landed";
 import { WorkError, type WorkStore } from "../work/store";
 import { ownedSeat, type RoomContext } from "./context";
+import { DONE } from "../signals";
 
 /** Whether a worktree stands: its folder still holds git's link, as one emptied while Windows kept its folder does not. */
 const stands = (tree: string): boolean => existsSync(join(tree, ".git"));
@@ -312,5 +313,5 @@ export function worktreesLine(store: WorkStore, task: string): string | null {
   if (!left.length && !unchecked) return null;
   const named = left.slice(0, LEFT_SHOWN).map((one) => `${one.folder} (${one.name})`);
   const more = left.length > LEFT_SHOWN ? ", and more" : unchecked ? ", and more not looked at yet" : "";
-  return `worktrees still there at DONE: ${named.join(", ") || "none of the first ones looked at"}${more}; each accepted one is merged, then let go with seatwork_worktree do: \"done\"`;
+  return `worktrees still there at ${DONE}: ${named.join(", ") || "none of the first ones looked at"}${more}; each accepted one is merged, then let go with seatwork_worktree do: \"done\"`;
 }

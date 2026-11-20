@@ -71,12 +71,12 @@
     "specs": ["search", "scout", "review"],
     "stall": "reviewStallMinutes"
   },
-  "$comment_notes": "The room's own lines. {{rejected}}: rejections since the task's last ACCEPT; {{candidate}}: this candidate's number; {{role}}: the sender's role.",
+  "$comment_notes": "The room's own lines. {{rejected}}: rejections since the task's last ACCEPT; {{number}}: this candidate's number; {{role}}: the sender's role; each word of shared/signals.json by its name in lower case, as {{accept}}.",
   "notes": {
-    "secondCandidate": "Second candidate of this task, after one rejection. If it fails too, the repair goes to a new Peer (its brief: the defects as failing tests, this candidate's sha, what was tried), and a defect of a kind the first review missed puts the design in question: `dual-seat` on it, or DECISION_NEEDED, before a writer continues.",
-    "lastCandidate": "Candidate {{candidate}} of this task: {{rejected}} rejections since its last ACCEPT. One more rejection is your Owner's call: DECISION_NEEDED with what each round found and what one more costs.",
+    "secondCandidate": "Second candidate of this task, after one rejection. If it fails too, the repair goes to a new Peer (its brief: the defects as failing tests, this candidate's sha, what was tried), and a defect of a kind the first review missed puts the design in question: `dual-seat` on it, or {{decision_needed}}, before a writer continues.",
+    "lastCandidate": "Candidate {{number}} of this task: {{rejected}} rejections since its last {{accept}}. One more rejection is your Owner's call: {{decision_needed}} with what each round found and what one more costs.",
     "upClosed": "nothing travels up from a {{role}}: the Owner reads your final message, and seatwork_owner ask puts what they must answer on their list",
-    "pastLastRound": "Rejection {{rejected}} of this task since its last ACCEPT: a round past the second is your Owner's call. Unless your Owner gave you this round, report DECISION_NEEDED with what each round found and what one more costs; the task holds meanwhile."
+    "pastLastRound": "Rejection {{rejected}} of this task since its last {{accept}}: a round past the second is your Owner's call. Unless your Owner gave you this round, report {{decision_needed}} with what each round found and what one more costs; the task holds meanwhile."
   },
   "$comment_routes": "Who may mail whom, \"<sender>><recipient>\": a check against mistakes, no security boundary. Off from a seat to its parent: nothing travels up that way, the parent looks.",
   "routes": {

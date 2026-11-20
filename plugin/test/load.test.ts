@@ -41,3 +41,11 @@ test("every file the plugin's code imports is one Paseo's compiler bundles: in c
   }
   assert.deepEqual(refused, []);
 });
+
+test("the plugin's version reads the same in package.json, package-lock.json and index.server.ts, as an installed room re-lays its files only when it differs", () => {
+  const read = (file: string) => readFileSync(join(PLUGIN, file), "utf8");
+  const version = JSON.parse(read("package.json")).version;
+  const lock = JSON.parse(read("package-lock.json"));
+  const served = /\bconst VERSION = "([^"]+)"/.exec(read("index.server.ts"))?.[1];
+  assert.deepEqual([lock.version, lock.packages[""].version, served], [version, version, version]);
+});

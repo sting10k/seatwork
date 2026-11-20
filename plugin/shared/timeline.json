@@ -15,5 +15,8 @@
   "answerMinutes": 15,
   "readMost": 80,
   "digestMost": 50,
-  "flagChars": 500
+  "flagChars": 500,
+  "$comment_stats": "statsDays, statsDaysMost: how many days back do=stats reads when the seat names none, and at most.",
+  "statsDays": 7,
+  "statsDaysMost": 90
 }
