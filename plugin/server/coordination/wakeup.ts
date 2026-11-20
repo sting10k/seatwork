@@ -102,7 +102,7 @@ export function repeatOf(ask: WakeAsk): Repeat | undefined {
   return { every, times, fired: 0 };
 }
 
-/** A repeating wake-up's first due time after `now`, given one at or before it: its due times are whole periods apart, so a late pass does not move them. */
+/** A repeating wake-up's first due time after `now`, given one at or before it: its due times are whole periods apart, so a late look does not move them. */
 export function nextDue(due: string, every: number, now: Date): string {
   const period = every * MINUTE_MS;
   const from = Date.parse(due);

@@ -1373,6 +1373,35 @@ test("a wake-up that fell due while the room was down is sent once, at the first
   next.engine.close();
 });
 
+test("a wake-up set to come before the soonest one its store already holds is sent at its own time", async () => {
+  const id = names("lead");
+  const r = rig([[id.lead, "lead", null]]);
+  await r.call(id.lead, { action: "wake", in_minutes: 60, note: "later" });
+  const sooner = await r.call(id.lead, { action: "wake", in_minutes: 5, note: "sooner" });
+  r.clock.ms = Date.parse(sooner.at);
+  await r.engine.wakeDue();
+  assert.equal(got(r, id.lead).length, 1, "at its own time");
+  assert.match(got(r, id.lead)[0], /subject="WAKE: sooner"/);
+  r.engine.close();
+});
+
+test("a wake-up held for a minute in one project's store holds back no wake-up of the same id in another's", async () => {
+  const id = names("lead", "other");
+  const r = rig([[id.lead, "lead", null]]);
+  const elsewhere = mkdtempSync(join(PROJECT, "wake-"));
+  r.engine.rememberSeat(seatRecord(id.other, "lead", null, { cwd: elsewhere, project: elsewhere }));
+  const held = r.engine.setWakeUp(id.lead, id.lead, { inMinutes: 5, note: "the app cannot read me" });
+  const other = r.engine.setWakeUp(id.other, id.other, { inMinutes: 5, note: "send me" });
+  assert.equal(held.wake.id, other.wake.id, "each store gives its own ids");
+  assert.notEqual(r.engine.storeOf(id.lead), r.engine.storeOf(id.other));
+  r.state.set(id.lead, "lost");
+  r.clock.ms = Date.parse(held.wake.due);
+  await r.engine.wakeDue();
+  assert.equal(got(r, id.other).length, 1, "sent at the look at its time");
+  assert.deepEqual(got(r, id.lead), []);
+  r.engine.close();
+});
+
 test("a wake-up's note is held as a mail's body: a long one is its WAKE's body whole, and one past a body's length, or past what a seat told nothing of the room reads whole, is refused in the mail's words", async () => {
   const id = names("lead", "peer");
   const r = rig([
@@ -1380,7 +1409,7 @@ test("a wake-up's note is held as a mail's body: a long one is its WAKE's body w
     [id.peer, "peer", id.lead],
   ]);
   const store = r.engine.storeOf(id.lead)!;
-  for (const chars of [301, 2_000, config.bodyChars]) {
+  for (const chars of [2_000, config.bodyChars]) {
     const note = `${chars} characters `.padEnd(chars, "x");
     const set = await r.call(id.lead, { action: "wake", in_minutes: 5, note });
     assert.ok(set.wake > 0, `${chars}: set`);

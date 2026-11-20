@@ -898,7 +898,7 @@ export class MailStore extends Sqlite {
     return this.rows(`SELECT ${WAKEUP} FROM wakeups WHERE due <= ? ORDER BY due, id LIMIT ?`, now, limit).map(toWakeUp);
   }
 
-  /** A wake-up is over: it fired as the mail `mail`, was dropped with its seat, was canceled, or a repeating one's next due time is past its horizon (`ended`); false when it was over already. A pass that closes several copies them once itself. */
+  /** A wake-up is over: it fired as the mail `mail`, was dropped with its seat, was canceled, or a repeating one's next due time is past its horizon (`ended`); false when it was over already. A look that closes several copies them once itself. */
   closeWakeUp(
     id: number,
     outcome: "fired" | "dropped" | "canceled" | "ended",
