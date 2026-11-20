@@ -83,7 +83,7 @@ Code or Codex, and a Codex seat needs Git for Windows on PATH.
 
 The room runs only on the fork,
 [github.com/nghiant0704/paseo](https://github.com/nghiant0704/paseo): its
-plugin API gives the room what upstream Paseo's does not yet, and the
+plugin API gives the room what upstream Paseo's does not, and the
 Seatwork screen names what an upstream daemon lacks. Only the daemon is
 forked; the official Paseo app is the client. A fork release is the tag
 `v<upstream>-sw.<n>`, the upstream release it is built on and its number

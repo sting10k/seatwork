@@ -40,7 +40,7 @@ From 2.0.0 the plugin runs only on the owner's fork of Paseo, where the plugin A
 | `plugin/paseo/` | A machine's policy, seats and profiles, written into `~/.config/seatwork` at setup |
 | `plugin/room/` | What seats read, among them `harness/`, `roles/`, `specs/`, `skills/`, `models.json`, and `sql/` migrations. Copied whole to `~/.config/seatwork/room/` |
 | `evals/` | Eval cases and runners: on `dev/main` only |
-| `scripts/release.cjs` | Makes a release on `main` |
+| `scripts/release.cjs` | Makes a release on `main`: like every script, on `dev/main` only |
 | `maintainer/` | The Maintainer's kit, start at `ROLE.md`: the owner's rules, playbooks, the fixed scenario and measure scripts, map and ledger: on `dev/main` only |
 | `scripts/hotpatch.cjs` | Puts a candidate on the running rooms (usage: its head comment; the machines: a private file shaped as `scripts/hotpatch/machines.example.json`) |
 | `scripts/switch.cjs` | Moves one machine's daemon to a fork tag's tree and its plugin to a release (usage: its head comment) |
