@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** A release on main from dev/main, or for a dry run the ref after --from: its tree without tests and evals, checked to compile, committed on top of main's history; main moves and is pushed only with --push, from dev/main alone; a run without it prints the commit and leaves every ref. Usage: node scripts/release.cjs [--push | --from <ref>] [--trailer "<line>"]... */
+/** A release on main from dev/main, or for a dry run the ref after --from: its tree without the folders DROP names, checked to compile, committed on top of main's history; main moves and is pushed only with --push, from dev/main alone; a run without it prints the commit and leaves every ref. Usage: node scripts/release.cjs [--push | --from <ref>] [--trailer "<line>"]... */
 
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
