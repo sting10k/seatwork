@@ -4,8 +4,8 @@
   "agents": {
     "agy": {
       "label": "Antigravity",
-      "$comment_args": "Antigravity CLI's own ACP server, in the home given by --gemini_dir (an absolute path; HOME is left alone, so a seat's shell keeps its owner's git and ssh settings); with permission requests off, the room's hook guards every call.",
-      "args": ["acp", "--dangerously-skip-permissions", "--gemini_dir", "{home}"],
+      "$comment_args": "Antigravity CLI's own ACP server, in the home given by --gemini_dir (an absolute path; HOME is left alone, so a seat's shell keeps its owner's git and ssh settings); with permission requests off, the room's hook guards every call; with the program's own telemetry off by its documented switch, its owner's choice.",
+      "args": ["acp", "--disable-telemetry", "--dangerously-skip-permissions", "--gemini_dir", "{home}"],
       "role": { "channel": "meta", "path": "antigravity.systemPrompt.append" },
       "seams": ["S10", "S11"],
       "$comment_models": "As agy models listed them for the account signed in on 2026-11-18; the list is the account's and the day's.",
