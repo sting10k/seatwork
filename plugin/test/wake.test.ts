@@ -1402,6 +1402,33 @@ test("a wake-up held for a minute in one project's store holds back no wake-up o
   r.engine.close();
 });
 
+test("a store whose due wake-ups cannot be read is looked at again a minute later, said once, and holds back no other store's wake-ups", async () => {
+  const id = names("lead", "other");
+  const r = rig([[id.lead, "lead", null]]);
+  const elsewhere = mkdtempSync(join(PROJECT, "wake-"));
+  r.engine.rememberSeat(seatRecord(id.other, "lead", null, { cwd: elsewhere, project: elsewhere }));
+  const waits = r.engine.setWakeUp(id.lead, id.lead, { inMinutes: 5, note: "wait for my store" });
+  r.clock.ms += 30_000;
+  const other = r.engine.setWakeUp(id.other, id.other, { inMinutes: 5, note: "send me" });
+  const store = r.engine.storeOf(id.lead)!;
+  const due = store.dueWakeUps.bind(store);
+  store.dueWakeUps = () => {
+    throw new Error("disk I/O error");
+  };
+  const failed = Date.parse(waits.wake.due);
+  for (r.clock.ms = failed; r.clock.ms < failed + MINUTE; r.clock.ms += 1000) {
+    await r.engine.wakeDue();
+    if (r.clock.ms === Date.parse(other.wake.due))
+      assert.equal(got(r, id.other).length, 1, "the other store's wake-up at the look at its time");
+  }
+  assert.equal(r.logs.filter((line) => line.includes("disk I/O error")).length, 1, "said once in the minute");
+  assert.deepEqual(got(r, id.lead), []);
+  store.dueWakeUps = due;
+  await r.engine.wakeDue();
+  assert.equal(got(r, id.lead).length, 1, "what waited is sent once the store reads again, a minute later");
+  r.engine.close();
+});
+
 test("a wake-up's note is held as a mail's body: a long one is its WAKE's body whole, and one past a body's length, or past what a seat told nothing of the room reads whole, is refused in the mail's words", async () => {
   const id = names("lead", "peer");
   const r = rig([

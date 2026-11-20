@@ -1570,7 +1570,7 @@ export class MailEngine implements Directory {
     return this.storeOf(seat, false)?.firedWaiting(ROOM_SENDER.agentId, { seat }) ?? [];
   }
 
-  /** Sends the wake-ups that fell due: the first look opens every store the room sweeps, each later one reads only the open stores whose soonest wake-up is due, so a look with none due reads no store and no file. */
+  /** Sends the wake-ups that fell due: the first look opens every store the room sweeps, each later one reads only the open stores whose soonest wake-up is due and that are not held, so a look with none due reads no store and no file. */
   async wakeDue(): Promise<void> {
     if (!this.looked) {
       this.looked = true;
@@ -1578,16 +1578,21 @@ export class MailEngine implements Directory {
     }
     const now = this.now();
     for (const [wake, until] of this.unsettled) if (until <= now.getTime()) this.unsettled.delete(wake);
-    const due = [...this.stores.values()].filter((store) => store.dueBy(now.toISOString()));
+    const due = [...this.stores.values()].filter(
+      (store) => store.dueBy(now.toISOString()) && !this.unsettled.has(store.folder),
+    );
     await this.each(due, "the wake-ups of one store", (store) => this.fireWakeUps(store));
   }
 
-  /** Sends the wake-ups of a store that fell due; one look of a store at a time. */
+  /** Sends the wake-ups of a store that fell due; one look of a store at a time, and a store whose look fails outside one wake-up's own work, such as its read of the due ones, is held and looked at again a minute later. */
   private async fireWakeUps(store: MailStore): Promise<void> {
     if (this.firing.has(store)) return;
     this.firing.add(store);
     try {
       await this.fireDue(store);
+    } catch (error) {
+      this.unsettled.set(store.folder, this.now().getTime() + 60_000);
+      throw error;
     } finally {
       this.firing.delete(store);
     }
