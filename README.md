@@ -87,18 +87,22 @@ plugin API gives the room what upstream Paseo's does not yet, and the
 Seatwork screen names what an upstream daemon lacks. Only the daemon is
 forked; the official Paseo app is the client. A fork release is the tag
 `v<upstream>-sw.<n>`, the upstream release it is built on and its number
-on top. This version of the plugin runs on `v0.16.0-sw.1` or a later
-release, and its screens on the Paseo app 0.16 or later: an older app
-does not load them.
+on top. This version of the plugin runs on a fork release whose seams
+the Seatwork screen finds complete: the newest tag, which
+`git tag -l 'v*-sw.*' --sort=-v:refname` in the fork's clone lists first.
+Its screens run on the Paseo app 0.16 or later: an older app does not load
+them.
 
 1. Clone the fork (here `~/projects/seatwork-paseo`; on Windows
    a folder such as `C:\Users\<you>\seatwork-paseo`) and give the release a worktree of
-   its own, checked out at its tag:
+   its own, checked out at its tag (`<tag>` below, the first one the
+   third line lists):
 
    ```
    git clone https://github.com/nghiant0704/paseo ~/projects/seatwork-paseo
    cd ~/projects/seatwork-paseo
-   git worktree add ../paseo-v0.16.0-sw.1 v0.16.0-sw.1
+   git tag -l 'v*-sw.*' --sort=-v:refname
+   git worktree add ../paseo-<tag> <tag>
    ```
 
 2. Build it there, installing only the daemon's packages (no app, desktop
@@ -261,16 +265,8 @@ agent runs: every agent runs under your account.
 
 ## Working on the room
 
-```text
-seatwork/
-├── plugin/              the Paseo plugin (id seatwork)
-│   ├── room/            what agents read: the room's law, role prompts, specs, skills, the model table
-│   ├── paseo/           what setup writes for a machine: policy.json, seats.json, profiles.json
-│   ├── shared/          what the plugin itself defines: workflow.json, tools.json, settings.json
-│   ├── server/          mail, work, safety, knowledge, operations, orchestration, timeline
-│   └── client/          the Seatwork and Room screens, the Decisions and Follow-ups tabs
-└── AGENTS.md            the rules for changing the plugin
-```
+The repository's layout, the checks before a commit and how a release is
+made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
 
 - The plugin builds against the fork: its `@getpaseo/plugin` and
   `@getpaseo/protocol` dev dependencies are `file:` links to the fork's
@@ -289,14 +285,10 @@ seatwork/
   build leaves the room down until a reload of one that does.
 - `main` holds releases only. The work, the tests and the evals are on the
   `dev/main` branch: `npm test` in `plugin/` there (Node 22.15 or later).
-  A release (`scripts/release.cjs`) is that tree without `plugin/test`,
-  `evals`, `scripts` and `maintainer`.
 - `maintainer/`, on `dev/main` only, holds the Maintainer's kit: the role
   of the agent that keeps the room working from outside it, its standing
   rules, playbooks, the fixed evaluation and the ledger of changes. Start
   at `maintainer/ROLE.md`.
-- Format: `npm run format` in `plugin/` (Prettier, 120 columns; code and
-  JSON, not Markdown).
 - Logs: `paseo plugin logs seatwork`.
 
 ## Sources
