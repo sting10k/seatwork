@@ -917,7 +917,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   assert.deepEqual(entry, {
     extends: "acp",
     label: "Antigravity Lead",
-    command: ["/opt/agy/agy", "acp", "--dangerously-skip-permissions", "--gemini_dir", home],
+    command: ["/opt/agy/agy", "acp", "--disable-telemetry", "--dangerously-skip-permissions", "--gemini_dir", home],
     paseoTools: providers["claude-lead"].paseoTools,
     options: {
       systemPromptMeta: "antigravity.systemPrompt.append",
