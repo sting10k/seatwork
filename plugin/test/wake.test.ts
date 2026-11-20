@@ -14,6 +14,7 @@ import { inbox } from "../server/coordination/reader";
 import { MailStore } from "../server/coordination/store";
 import type { RoomContext } from "../server/room/context";
 import { refused, sendMail } from "../server/room/mail-tools";
+import { storeStats } from "../server/sqlite";
 import config from "../shared/mail.json";
 import { delivered, mailRoom, namesOf, openList, seatRecord } from "./support/mail";
 
@@ -26,16 +27,18 @@ const MINUTE = 60_000;
 const START = Date.parse("2026-10-15T08:00:00Z");
 const ROOM = { agentId: "room", role: "system" };
 
-/** A room of stand-in seats: `state` sets a seat's status (null: the daemon no longer has it, "lost": it cannot be read), `pass` moves the clock and runs the minute pass, `call` is a tool call answered as JSON or as the refusal. */
+/** A room of stand-in seats: `state` sets a seat's status (null: the daemon no longer has it, "lost": it cannot be read), `reads` counts the app's reads of a seat, `logs` the room's log lines, `look` runs the room's look for due wake-ups and its minute's sweep, `pass` moves the clock and looks, `call` is a tool call answered as JSON or as the refusal. */
 interface Rig {
   engine: MailEngine;
   room: RoomContext;
   sent: Map<string, string[]>;
   state: Map<string, string | null>;
   reads: { n: number };
+  logs: string[];
   clock: { ms: number; step?: number };
   dir: string;
   at(minutes: number): string;
+  look(): Promise<void>;
   pass(minutes: number): Promise<void>;
   call(seat: string, args: Record<string, unknown>): Promise<any>;
 }
@@ -52,6 +55,7 @@ function rig(
   const sent = new Map<string, string[]>();
   const state = new Map<string, string | null>();
   const reads = { n: 0 };
+  const logs: string[] = [];
   const handle = (id: string) => ({
     refresh: async () => {
       reads.n += 1;
@@ -67,7 +71,7 @@ function rig(
     },
   });
   const paseo = { agents: { ref: (id: string) => handle(id) } };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, (line) => logs.push(line), {
     homeOf: (root: string) => root,
     rootOf: () => dir,
     // a clock with a step moves at each read, as real time passes between two reads of one pass
@@ -82,12 +86,17 @@ function rig(
     sent,
     state,
     reads,
+    logs,
     clock,
     dir,
     at: (minutes) => new Date(clock.ms + minutes * MINUTE).toISOString(),
+    async look() {
+      await engine.wakeDue();
+      await engine.sweep();
+    },
     async pass(minutes) {
       clock.ms += minutes * MINUTE;
-      await engine.sweep();
+      await this.look();
     },
     async call(seat, args) {
       try {
@@ -178,13 +187,13 @@ test("a wake-up set before a restart fires at the first pass after the room star
   first.clock.ms += 3 * 24 * 60 * MINUTE;
   const next = rig([[id.lead, "lead", null]], first);
   assert.equal((await next.call(id.lead, { action: "wakes" })).wakes.length, 1, "kept in the store");
-  await next.engine.sweep();
+  await next.look();
   assert.equal(got(next, id.lead).length, 1);
   assert.match(got(next, id.lead)[0], /subject="WAKE: check the deploy"/);
   next.engine.close();
 });
 
-test("a wake-up of a seat that is archived is dropped and delivered to nobody; one whose seat cannot be read waits for the next pass", async () => {
+test("a wake-up of a seat that is archived is dropped and delivered to nobody; one whose seat cannot be read waits, looked at again a minute later", async () => {
   const id = names("lead", "gone", "lost");
   const r = rig([
     [id.lead, "lead", null],
@@ -199,7 +208,7 @@ test("a wake-up of a seat that is archived is dropped and delivered to nobody; o
   assert.deepEqual(got(r, id.gone), []);
   assert.deepEqual(got(r, id.lost), []);
   assert.equal(r.engine.storeOf(id.gone)!.count(), 0, "no mail was made for the seat that is gone");
-  assert.equal((await r.call(id.lost, { action: "wakes" })).wakes.length, 1, "kept for the next pass");
+  assert.equal((await r.call(id.lost, { action: "wakes" })).wakes.length, 1, "kept for a later look");
   r.state.delete(id.lost);
   await r.pass(1);
   assert.equal(got(r, id.lost).length, 1);
@@ -317,10 +326,9 @@ test("a wake-up is refused unless its time is an ISO time with a zone or minutes
   assert.equal(await code({ at: "2026-10-15T08:00:30Z" }), "INVALID_ARGUMENT", "under a minute");
   assert.equal(await code({ in_minutes: config.wake.maxDays * 1440 + 1 }), "INVALID_ARGUMENT", "past the horizon");
   assert.equal(await code({ note: "", in_minutes: 5 }), "INVALID_ARGUMENT", "no note");
-  assert.equal(await code({ note: "x".repeat(config.wake.noteChars + 1), in_minutes: 5 }), "INVALID_ARGUMENT");
   const tooSoon = await r.call(id.lead, { action: "wake", in_minutes: 0, note: "n" });
   assert.deepEqual(Object.keys(tooSoon.fix).sort(), ["earliest", "latest", "now"], "the window is said");
-  // the shortest and the farthest time, and a note at its cap, are accepted
+  // the shortest and the farthest time are accepted
   assert.equal((await r.call(id.lead, { action: "wake", in_minutes: 1, note: "n" })).at, "2026-10-15T08:01:00.000Z");
   const zoned = await r.call(id.lead, { action: "wake", at: "2026-10-15T16:00:00+07:00", note: "n" });
   assert.equal(zoned.at, "2026-10-15T09:00:00.000Z", "the answer is in UTC");
@@ -329,7 +337,7 @@ test("a wake-up is refused unless its time is an ISO time with a zone or minutes
       await r.call(id.lead, {
         action: "wake",
         in_minutes: config.wake.maxDays * 1440,
-        note: "x".repeat(config.wake.noteChars),
+        note: "n",
       })
     ).wake > 0,
     true,
@@ -726,9 +734,9 @@ test("the inbox hands out a round whole once its first hold has run out, and not
   assert.equal(inbox(r.engine, id.lead, {}, r.clock.ms), "inbox empty", "read once");
 });
 
-test("a pass starts at most the set number of turns from one store, gone seats cost none, and two passes at once do not double it", async () => {
+test("one store's wake-ups start at most the set number of turns in a minute, gone seats cost none, and two looks at once do not double it", async () => {
   const id = names("lead");
-  const peers = Array.from({ length: config.wake.turnsPerPass * 2 + 1 }, (_, i) => `${id.lead}-p${i}`);
+  const peers = Array.from({ length: config.wake.turnsPerMinute * 2 + 1 }, (_, i) => `${id.lead}-p${i}`);
   const away = [`${id.lead}-a`, `${id.lead}-b`];
   const r = rig([
     [id.lead, "lead", null],
@@ -739,15 +747,15 @@ test("a pass starts at most the set number of turns from one store, gone seats c
   const woken = () => peers.filter((peer) => got(r, peer).length > 0).length;
 
   r.clock.ms += 6 * MINUTE;
-  await Promise.all([r.engine.sweep(), r.engine.sweep()]);
-  assert.equal(woken(), config.wake.turnsPerPass, "one pass, however many are due");
+  await Promise.all([r.engine.wakeDue(), r.engine.wakeDue()]);
+  assert.equal(woken(), config.wake.turnsPerMinute, "one minute, however many are due");
   assert.equal(
     r.engine.storeOf(id.lead)!.wakeUpsOf(away[0], 5).length,
     0,
     "the gone seats' wake-ups were dropped on the way",
   );
   await r.pass(1);
-  assert.equal(woken(), config.wake.turnsPerPass * 2, "the rest follow in the next passes");
+  assert.equal(woken(), config.wake.turnsPerMinute * 2, "the rest follow in the next minutes");
   await r.pass(1);
   assert.equal(woken(), peers.length);
   for (const peer of peers) assert.equal(got(r, peer).length, 1, "each woken once");
@@ -774,7 +782,7 @@ test("the statements of wake-ups use their indexes, and a pass over a large stor
   };
   const [few, many] = [filled(1000), filled(10_000)];
   const now = new Date(START + 60 * MINUTE).toISOString();
-  few.dueWakeUps(now, config.wake.perPass);
+  few.dueWakeUps(now, config.wake.perLook);
   few.wakeUpsOf("seat-7", 20);
   few.wakeUp(5);
   few.closeWakeUp(5, "canceled");
@@ -788,10 +796,10 @@ test("the statements of wake-ups use their indexes, and a pass over a large stor
     .filter(({ sql }) => sql.includes("wakeups") && !sql.endsWith("FROM wakeups ORDER BY id"))
     .filter(({ plan }) => /\bSCAN (wakeups|w)\b(?! USING)/.test(plan));
   assert.deepEqual(scans, []);
-  assert.equal(many.dueWakeUps(now, config.wake.perPass).length, config.wake.perPass);
+  assert.equal(many.dueWakeUps(now, config.wake.perLook).length, config.wake.perLook);
   const [small, large] = await fastestInTurns(
-    () => few.dueWakeUps(now, config.wake.perPass),
-    () => many.dueWakeUps(now, config.wake.perPass),
+    () => few.dueWakeUps(now, config.wake.perLook),
+    () => many.dueWakeUps(now, config.wake.perLook),
     9,
   );
   assert.ok(large < small * 4, `ten times the pending wake-ups took ${(large / small).toFixed(1)} times as long`);
@@ -799,7 +807,7 @@ test("the statements of wake-ups use their indexes, and a pass over a large stor
   many.close();
 });
 
-test("through the room: a seat sets a wake-up with the tool, and the room's own minute pass wakes it when the time comes", async (t) => {
+test("through the room: a seat sets a wake-up with the tool, and the room's own look wakes it when the time comes", async (t) => {
   installRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"]);
   t.mock.timers.enable({ apis: ["setInterval", "Date"], now: START });
   await withPlugin(async (paseo) => {
@@ -919,7 +927,7 @@ test("a repeating wake-up goes on after a restart from what the store holds, one
   first.engine.close();
   first.clock.ms += 55 * MINUTE;
   const next = rig([[id.lead, "lead", null]], first);
-  await next.engine.sweep();
+  await next.look();
   assert.equal(got(next, id.lead).length, 1, "one for the five due times missed");
   assert.match(lineOf(got(next, id.lead)[0]), /this is 2 of 5;/);
   await next.pass(4);
@@ -993,10 +1001,10 @@ test("however many wake-ups a seat holds, each is kept, the same call again is t
   r.engine.close();
 });
 
-test("repeating wake-ups due in one minute start at most the set number of turns a pass, the rest in the next, and a pass reads no more seats than it reads due and wakes", async () => {
+test("repeating wake-ups due in one minute start at most the set number of turns a minute, the rest in the minutes after, and a look reads no more seats than it reads due and wakes", async () => {
   const id = names("lead");
   const peers = Array.from(
-    { length: config.wake.perPass + config.wake.turnsPerPass + 5 },
+    { length: config.wake.perLook + config.wake.turnsPerMinute + 5 },
     (_, i) => `${id.lead}-r${i}`,
   );
   const r = rig([
@@ -1010,13 +1018,13 @@ test("repeating wake-ups due in one minute start at most the set number of turns
   for (let pass = 0; woken() < peers.length; pass += 1) {
     assert.ok(pass < peers.length, "every one comes");
     const reads = r.reads.n;
-    await (pass === 0 ? r.engine.sweep() : r.pass(1));
-    const most = config.wake.perPass + config.wake.turnsPerPass;
+    await (pass === 0 ? r.look() : r.pass(1));
+    const most = config.wake.perLook + config.wake.turnsPerMinute;
     assert.ok(
       r.reads.n - reads <= most,
       `pass ${pass} read ${r.reads.n - reads} seats: the due it reads and those it wakes`,
     );
-    assert.equal(woken() - before, Math.min(config.wake.turnsPerPass, peers.length - before), `pass ${pass}`);
+    assert.equal(woken() - before, Math.min(config.wake.turnsPerMinute, peers.length - before), `pass ${pass}`);
     before = woken();
   }
   for (const peer of peers) assert.equal(got(r, peer).length, 1, "each woken once");
@@ -1178,7 +1186,7 @@ test("a one-minute repeating wake-up on a clock that moves inside a pass sends e
     r.clock.step = step;
     for (let pass = 0; pass < 8; pass += 1) {
       r.clock.ms = Date.parse(set.at) + pass * MINUTE + offset;
-      await r.engine.sweep();
+      await r.look();
     }
     const counts = got(r, id.lead).map((text) => lineOf(text).match(/\d of 3/)?.[0]);
     assert.deepEqual(counts, ["1 of 3", "2 of 3", "3 of 3"], `offset ${offset} ms`);
@@ -1226,7 +1234,7 @@ test("no WAKE of a repeating wake-up comes past its days, however the clock move
     const horizon = Date.parse(set.at) + every * MINUTE;
     r.clock.step = step;
     r.clock.ms = horizon + offset;
-    await r.engine.sweep();
+    await r.look();
     const kept = (await r.call(id.lead, { action: "wakes" })).wakes.map((wake: { at: string }) => Date.parse(wake.at));
     assert.ok(
       kept.every((at: number) => at <= horizon),
@@ -1234,12 +1242,222 @@ test("no WAKE of a repeating wake-up comes past its days, however the clock move
     );
     before = kept.includes(horizon);
     r.clock.ms = horizon + 30_000;
-    await r.engine.sweep();
+    await r.look();
     const sent = got(r, id.lead).length;
     assert.deepEqual((await r.call(id.lead, { action: "wakes" })).wakes, [], `offset ${offset} ms: over at its days`);
     r.clock.ms = horizon + every * MINUTE + 1;
-    await r.engine.sweep();
+    await r.look();
     assert.equal(got(r, id.lead).length, sent, `offset ${offset} ms: none after its days`);
     r.engine.close();
   }
+});
+
+test("a look reads no store while no wake-up is due, and each change of a store's wake-ups keeps it so: each is sent at the look at its time", async () => {
+  const id = names("lead", "peer");
+  const r = rig([
+    [id.lead, "lead", null],
+    [id.peer, "peer", id.lead],
+  ]);
+  const calls = () => storeStats().reduce((n, store) => n + store.calls, 0);
+  /** Looks every ten seconds from a second after now until just before `until`, and no store is read. */
+  const idle = async (until: number, after: string) => {
+    const before = calls();
+    for (r.clock.ms += 1000; r.clock.ms < until; r.clock.ms += 10_000) await r.engine.wakeDue();
+    assert.equal(calls(), before, `a look read a store with none due, after a wake-up was ${after}`);
+  };
+  const wakes = (seat: string) => got(r, seat).length;
+  await r.engine.wakeDue();
+  const once = await r.call(id.peer, { action: "wake", in_minutes: 5, note: "once" });
+  const far = await r.call(id.lead, { action: "wake", in_minutes: 60, note: "far" });
+  await idle(Date.parse(once.at), "set");
+  r.clock.ms = Date.parse(once.at);
+  await r.engine.wakeDue();
+  assert.equal(wakes(id.peer), 1, "sent at the look at its time");
+  await idle(Date.parse(once.at) + 5 * MINUTE, "sent");
+  const every = await r.call(id.lead, { action: "wake", every_minutes: 10, times: 2, note: "again" });
+  await r.call(id.lead, { action: "unwake", id: far.wake });
+  await idle(Date.parse(every.at), "canceled");
+  r.clock.ms = Date.parse(every.at);
+  await r.engine.wakeDue();
+  assert.equal(wakes(id.lead), 1);
+  await idle(Date.parse(every.at) + 10 * MINUTE, "repeated");
+  r.clock.ms = Date.parse(every.at) + 10 * MINUTE;
+  await r.engine.wakeDue();
+  assert.equal(wakes(id.lead), 2, "the next of the repeat at the look at its time");
+  await idle(Date.parse(every.at) + 60 * MINUTE, "over");
+  r.engine.close();
+});
+
+test("fifty wake-ups set for one second start no more than the set number of turns in any sixty seconds, and all go out, oldest first, in the minutes after", async () => {
+  const id = names("lead");
+  const peers = Array.from({ length: 50 }, (_, i) => `${id.lead}-c${i}`);
+  const r = rig([
+    [id.lead, "lead", null],
+    ...peers.map((peer): [string, string, string | null] => [peer, "peer", id.lead]),
+  ]);
+  r.clock.ms += 30_000;
+  for (const peer of peers) await r.call(peer, { action: "wake", in_minutes: 5, note: "all at once" });
+  const sent: { peer: string; at: number }[] = [];
+  const due = r.clock.ms + 5 * MINUTE;
+  const reads = r.reads.n;
+  for (r.clock.ms = due; sent.length < peers.length; r.clock.ms += 1000) {
+    assert.ok(r.clock.ms < due + 15 * MINUTE, "every one goes");
+    await r.engine.wakeDue();
+    for (const peer of peers)
+      if (got(r, peer).length > 0 && !sent.some((one) => one.peer === peer)) sent.push({ peer, at: r.clock.ms });
+  }
+  for (const { at } of sent) {
+    const within = sent.filter((one) => one.at >= at && one.at < at + MINUTE).length;
+    assert.ok(within <= config.wake.turnsPerMinute, `${within} turns started in the sixty seconds from ${at - due} ms`);
+  }
+  assert.deepEqual(
+    sent.map((one) => one.peer),
+    peers,
+    "oldest first",
+  );
+  const minutes = Math.ceil(peers.length / config.wake.turnsPerMinute);
+  assert.ok(
+    r.reads.n - reads <= minutes * peers.length,
+    `${r.reads.n - reads} reads of a seat: a look reads none while its minute's turns are spent`,
+  );
+  for (const peer of peers) assert.equal(got(r, peer).length, 1, "each woken once");
+  r.engine.close();
+});
+
+test("a wake-up the look cannot settle, its seat unreadable or its work failing, is looked at again a minute later, not each second", async () => {
+  const id = names("lead", "lost", "busy");
+  const r = rig([
+    [id.lead, "lead", null],
+    [id.lost, "peer", id.lead],
+    [id.busy, "peer", id.lead],
+  ]);
+  const lost = await r.call(id.lost, { action: "wake", in_minutes: 5, note: "read me when the app answers" });
+  const busy = await r.call(id.busy, { action: "wake", in_minutes: 5, note: "send me when the store can" });
+  r.state.set(id.lost, "lost");
+  const store = r.engine.storeOf(id.busy)!;
+  const byKey = store.byKey.bind(store);
+  store.byKey = (sender, key, since) => {
+    if (key === `wake-${busy.wake}`) throw new Error("the store is busy");
+    return byKey(sender, key, since);
+  };
+  const failed = () => r.logs.filter((line) => line.includes("the store is busy")).length;
+  const due = Date.parse(lost.at);
+  const reads = r.reads.n;
+  for (r.clock.ms = due; r.clock.ms < due + MINUTE; r.clock.ms += 1000) await r.engine.wakeDue();
+  assert.equal(r.reads.n - reads, 2, "each seat read once in the minute");
+  assert.equal(failed(), 1, "the failure said once in the minute");
+  await r.engine.wakeDue();
+  assert.equal(r.reads.n - reads, 4, "both looked at again a minute later");
+  assert.equal(failed(), 2);
+  r.state.delete(id.lost);
+  store.byKey = byKey;
+  r.clock.ms += MINUTE;
+  await r.engine.wakeDue();
+  assert.equal(got(r, id.lost).length, 1);
+  assert.equal(got(r, id.busy).length, 1);
+  r.engine.close();
+});
+
+test("a wake-up that fell due while the room was down is sent once, at the first look of the room started again", async () => {
+  const id = names("lead");
+  const first = rig([[id.lead, "lead", null]]);
+  await first.call(id.lead, { action: "wake", in_minutes: 5, note: "while down" });
+  first.engine.close();
+  first.clock.ms += 6 * MINUTE;
+  const next = rig([[id.lead, "lead", null]], first);
+  await next.engine.wakeDue();
+  assert.equal(got(next, id.lead).length, 1, "at the first look");
+  next.clock.ms += 1000;
+  await next.engine.wakeDue();
+  assert.equal(got(next, id.lead).length, 1, "once");
+  next.engine.close();
+});
+
+test("a wake-up set to come before the soonest one its store already holds is sent at its own time", async () => {
+  const id = names("lead");
+  const r = rig([[id.lead, "lead", null]]);
+  await r.call(id.lead, { action: "wake", in_minutes: 60, note: "later" });
+  const sooner = await r.call(id.lead, { action: "wake", in_minutes: 5, note: "sooner" });
+  r.clock.ms = Date.parse(sooner.at);
+  await r.engine.wakeDue();
+  assert.equal(got(r, id.lead).length, 1, "at its own time");
+  assert.match(got(r, id.lead)[0], /subject="WAKE: sooner"/);
+  r.engine.close();
+});
+
+test("a wake-up held for a minute in one project's store holds back no wake-up of the same id in another's", async () => {
+  const id = names("lead", "other");
+  const r = rig([[id.lead, "lead", null]]);
+  const elsewhere = mkdtempSync(join(PROJECT, "wake-"));
+  r.engine.rememberSeat(seatRecord(id.other, "lead", null, { cwd: elsewhere, project: elsewhere }));
+  const held = r.engine.setWakeUp(id.lead, id.lead, { inMinutes: 5, note: "the app cannot read me" });
+  const other = r.engine.setWakeUp(id.other, id.other, { inMinutes: 5, note: "send me" });
+  assert.equal(held.wake.id, other.wake.id, "each store gives its own ids");
+  assert.notEqual(r.engine.storeOf(id.lead), r.engine.storeOf(id.other));
+  r.state.set(id.lead, "lost");
+  r.clock.ms = Date.parse(held.wake.due);
+  await r.engine.wakeDue();
+  assert.equal(got(r, id.other).length, 1, "sent at the look at its time");
+  assert.deepEqual(got(r, id.lead), []);
+  r.engine.close();
+});
+
+test("a store whose due wake-ups cannot be read is looked at again a minute later, said once, and holds back no other store's wake-ups", async () => {
+  const id = names("lead", "other");
+  const r = rig([[id.lead, "lead", null]]);
+  const elsewhere = mkdtempSync(join(PROJECT, "wake-"));
+  r.engine.rememberSeat(seatRecord(id.other, "lead", null, { cwd: elsewhere, project: elsewhere }));
+  const waits = r.engine.setWakeUp(id.lead, id.lead, { inMinutes: 5, note: "wait for my store" });
+  r.clock.ms += 30_000;
+  const other = r.engine.setWakeUp(id.other, id.other, { inMinutes: 5, note: "send me" });
+  const store = r.engine.storeOf(id.lead)!;
+  const due = store.dueWakeUps.bind(store);
+  store.dueWakeUps = () => {
+    throw new Error("disk I/O error");
+  };
+  const failed = Date.parse(waits.wake.due);
+  for (r.clock.ms = failed; r.clock.ms < failed + MINUTE; r.clock.ms += 1000) {
+    await r.engine.wakeDue();
+    if (r.clock.ms === Date.parse(other.wake.due))
+      assert.equal(got(r, id.other).length, 1, "the other store's wake-up at the look at its time");
+  }
+  assert.equal(r.logs.filter((line) => line.includes("disk I/O error")).length, 1, "said once in the minute");
+  assert.deepEqual(got(r, id.lead), []);
+  store.dueWakeUps = due;
+  await r.engine.wakeDue();
+  assert.equal(got(r, id.lead).length, 1, "what waited is sent once the store reads again, a minute later");
+  r.engine.close();
+});
+
+test("a wake-up's note is held as a mail's body: a long one is its WAKE's body whole, and one past a body's length, or past what a seat told nothing of the room reads whole, is refused in the mail's words", async () => {
+  const id = names("lead", "peer");
+  const r = rig([
+    [id.lead, "lead", null],
+    [id.peer, "peer", id.lead],
+  ]);
+  const store = r.engine.storeOf(id.lead)!;
+  for (const chars of [2_000, config.bodyChars]) {
+    const note = `${chars} characters `.padEnd(chars, "x");
+    const set = await r.call(id.lead, { action: "wake", in_minutes: 5, note });
+    assert.ok(set.wake > 0, `${chars}: set`);
+    await r.pass(5);
+    const body = store.byKey("room", `wake-${set.wake}`, new Date(0).toISOString())?.message.body;
+    assert.equal(body, note, `${chars}: the WAKE's body is the note whole`);
+  }
+  const asNote = (message: string) => message.replace("the body", "the note").replace("in files", "in the note");
+  const over = "x".repeat(config.bodyChars + 1);
+  const mail = await r.call(id.lead, { to: id.peer, subject: "long", body: over });
+  const note = await r.call(id.lead, { action: "wake", in_minutes: 5, note: over });
+  assert.equal(note.code, "INVALID_ARGUMENT");
+  assert.equal(note.message, asNote(mail.message), "past a body's length");
+  const whole = "y".repeat(config.deliveryChars + 1);
+  const toPeer = await r.call(id.lead, { to: id.peer, subject: "long", body: whole });
+  const forPeer = await r.call(id.lead, { action: "wake", to: id.peer, in_minutes: 5, note: whole });
+  assert.equal(forPeer.code, "INVALID_ARGUMENT");
+  assert.equal(forPeer.message, asNote(toPeer.message), "past what the Peer reads whole");
+  const fits = "z".repeat(config.deliveryChars);
+  assert.ok((await r.call(id.lead, { action: "wake", to: id.peer, in_minutes: 5, note: fits })).wake > 0);
+  await r.pass(5);
+  assert.ok(got(r, id.peer).at(-1)?.includes(fits), "the Peer is handed the note whole");
+  r.engine.close();
 });

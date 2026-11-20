@@ -175,6 +175,9 @@ export class MailEngine implements Directory {
   private readonly delivering = new Set<string>();
   private readonly again = new Set<string>();
   private readonly firing = new Set<MailStore>();
+  private looked = false;
+  private readonly wakeTurns = new Map<MailStore, number[]>();
+  private readonly unsettled = new Map<string, number>();
   private readonly woke = new Map<string, number[]>();
   private readonly waking = new Map<string, number[]>();
   private readonly released = new Map<string, number[]>();
@@ -1502,10 +1505,9 @@ export class MailEngine implements Directory {
     }
   }
 
-  /** Sends the wake-ups that fell due, delivers what is held, and posts the kept reports whose turn end never reached the room. */
+  /** Delivers what is held, and posts the kept reports whose turn end never reached the room. */
   async sweep(): Promise<void> {
     await this.each(this.known(), "the sweep of one store", async (store) => {
-      await this.each([store], "the wake-ups of one store", (one) => this.fireWakeUps(one));
       await this.each(store.waiting(this.now().toISOString()).keys(), "a delivery of the sweep", (seat) =>
         this.deliver(seat),
       );
@@ -1568,86 +1570,125 @@ export class MailEngine implements Directory {
     return this.storeOf(seat, false)?.firedWaiting(ROOM_SENDER.agentId, { seat }) ?? [];
   }
 
-  /** Sends the wake-ups of a store that fell due; one pass of a store at a time. */
+  /** Sends the wake-ups that fell due: the first look opens every store the room sweeps, each later one reads only the open stores whose soonest wake-up is due and that are not held, so a look with none due reads no store and no file. */
+  async wakeDue(): Promise<void> {
+    if (!this.looked) {
+      this.looked = true;
+      this.known();
+    }
+    const now = this.now();
+    for (const [wake, until] of this.unsettled) if (until <= now.getTime()) this.unsettled.delete(wake);
+    const due = [...this.stores.values()].filter(
+      (store) => store.dueBy(now.toISOString()) && !this.unsettled.has(store.folder),
+    );
+    await this.each(due, "the wake-ups of one store", (store) => this.fireWakeUps(store));
+  }
+
+  /** Sends the wake-ups of a store that fell due; one look of a store at a time, and a store whose look fails outside one wake-up's own work, such as its read of the due ones, is held and looked at again a minute later. */
   private async fireWakeUps(store: MailStore): Promise<void> {
     if (this.firing.has(store)) return;
     this.firing.add(store);
     try {
       await this.fireDue(store);
+    } catch (error) {
+      this.unsettled.set(store.folder, this.now().getTime() + 60_000);
+      throw error;
     } finally {
       this.firing.delete(store);
     }
   }
 
-  /** Sends a store's due wake-ups as WAKE mails, oldest first and at most `turnsPerPass`, so a crowd set for one minute starts no crowd of turns; a gone seat's are dropped; a repeating one passes over, uncounted, a due time while a WAKE of it waits unread, waits next for its first due time after now, read once its WAKE is stamped so that WAKE is never taken for the next, so a pass late or a room down sends one WAKE, and after its last is gone; the store's copy is written once. */
+  /** Sends a store's due wake-ups as WAKE mails, oldest first, the turns they start at most `turnsPerMinute` in any sixty seconds, so a crowd set for one time starts no crowd of turns; a gone seat's are dropped; one that cannot be settled now, its seat unreadable or its work failed, is looked at again a minute later; a repeating one passes over, uncounted, a due time while a WAKE of it waits unread, waits next for its first due time after now, read once its WAKE is stamped so that WAKE is never taken for the next, so a look late or a room down sends one WAKE, and after its last is gone; the store's copy is written once. */
   private async fireDue(store: MailStore): Promise<void> {
+    const at = this.now().getTime();
+    const turns = (this.wakeTurns.get(store) ?? []).filter((time) => time > at - 60_000);
+    this.wakeTurns.set(store, turns);
+    if (turns.length >= config.wake.turnsPerMinute) return;
     const states = new Map<string, Status>();
-    let started = 0;
     let closed = 0;
     try {
-      await this.each(store.dueWakeUps(this.now().toISOString(), config.wake.perPass), "a wake-up", async (wake) => {
-        if (!states.has(wake.seat))
-          states.set(wake.seat, this.seats.has(wake.seat) ? await this.host.state(wake.seat) : "gone");
-        const status = states.get(wake.seat);
-        // an app that cannot be read proves nothing about the seat: the wake-up waits for the next pass
-        if (status === "unknown") return;
-        if (status === "gone") {
-          this.archived(wake.seat);
-          if (store.closeWakeUp(wake.id, "dropped", false)) closed += 1;
-          this.log(`mail: wake-up #${wake.id} of ${wake.seat} is dropped: that seat is archived or gone`);
-          return;
+      await this.each(store.dueWakeUps(new Date(at).toISOString(), config.wake.perLook), "a wake-up", async (wake) => {
+        const which = `${store.folder}\n${wake.id}`;
+        if (this.unsettled.has(which)) return;
+        try {
+          if (!(await this.fireOne(store, wake, states, turns, () => (closed += 1))))
+            this.unsettled.set(which, at + 60_000);
+        } catch (error) {
+          this.unsettled.set(which, at + 60_000);
+          throw error;
         }
-        const { repeat } = wake;
-        const horizon = Date.parse(wake.at) + config.wake.maxDays * 86_400_000;
-        const next = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";
-        if (repeat && store.firedWaiting(ROOM_SENDER.agentId, { id: wake.id }).length > 0) {
-          const moved =
-            Date.parse(next) > horizon
-              ? store.closeWakeUp(wake.id, "ended", false)
-              : store.repeatWakeUp(wake.id, next, null);
-          if (moved) closed += 1;
-          return;
-        }
-        const key = `wake-${wake.id}`;
-        // a pass that stopped before the wake-up was closed finds its mail by this key and sends no second; a repeating one's earlier WAKEs went before its due
-        const kept = new Date(this.now().getTime() - this.limits.keyHours * 3_600_000).toISOString();
-        const since = repeat && wake.due > kept ? wake.due : kept;
-        let mail = this.storeOf(wake.seat)!.byKey("room", key, since)?.message.id;
-        const last = !repeat
-          ? null
-          : repeat.fired + 1 >= repeat.times
-            ? "times"
-            : Date.parse(next) > horizon
-              ? "days"
-              : null;
-        if (mail === undefined) {
-          if (started >= config.wake.turnsPerPass) return;
-          started += 1;
-          ({ id: mail } = await this.post({
-            from: ROOM_SENDER,
-            to: wake.seat,
-            priority: "action",
-            signal: "WAKE",
-            subject: wakeSubject(wake.note),
-            // a seat told nothing of the room reads the note as its Owner's own words
-            body: unaware(this.seats.get(wake.seat)?.role)
-              ? wake.note
-              : repeat
-                ? `${wake.note}\n\n${repeatLine(wake.id, repeat, last)}`
-                : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
-            needs: "nothing",
-            key,
-            plain: true,
-          }));
-        }
-        const after = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";
-        const goesOn = repeat && !last && Date.parse(after) <= horizon;
-        if (goesOn ? store.repeatWakeUp(wake.id, after, mail) : store.closeWakeUp(wake.id, "fired", false, mail))
-          closed += 1;
       });
     } finally {
       if (closed > 0) store.copyWakeUps();
     }
+  }
+
+  /** One due wake-up of `store`: dropped with its seat, passed over, or sent as its WAKE while `turns`, the times of the turns the store's wake-ups started in the last minute, leave room; `states` the seats' states read in this look. */
+  private async fireOne(
+    store: MailStore,
+    wake: WakeUp,
+    states: Map<string, Status>,
+    turns: number[],
+    closed: () => void,
+  ): Promise<boolean> {
+    if (!states.has(wake.seat))
+      states.set(wake.seat, this.seats.has(wake.seat) ? await this.host.state(wake.seat) : "gone");
+    const status = states.get(wake.seat);
+    // an app that cannot be read proves nothing about the seat: the wake-up waits
+    if (status === "unknown") return false;
+    if (status === "gone") {
+      this.archived(wake.seat);
+      if (store.closeWakeUp(wake.id, "dropped", false)) closed();
+      this.log(`mail: wake-up #${wake.id} of ${wake.seat} is dropped: that seat is archived or gone`);
+      return true;
+    }
+    const { repeat } = wake;
+    const horizon = Date.parse(wake.at) + config.wake.maxDays * 86_400_000;
+    const next = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";
+    if (repeat && store.firedWaiting(ROOM_SENDER.agentId, { id: wake.id }).length > 0) {
+      const moved =
+        Date.parse(next) > horizon
+          ? store.closeWakeUp(wake.id, "ended", false)
+          : store.repeatWakeUp(wake.id, next, null);
+      if (moved) closed();
+      return true;
+    }
+    const key = `wake-${wake.id}`;
+    // a look that stopped before the wake-up was closed finds its mail by this key and sends no second; a repeating one's earlier WAKEs went before its due
+    const kept = new Date(this.now().getTime() - this.limits.keyHours * 3_600_000).toISOString();
+    const since = repeat && wake.due > kept ? wake.due : kept;
+    let mail = this.storeOf(wake.seat)!.byKey("room", key, since)?.message.id;
+    const last = !repeat
+      ? null
+      : repeat.fired + 1 >= repeat.times
+        ? "times"
+        : Date.parse(next) > horizon
+          ? "days"
+          : null;
+    if (mail === undefined) {
+      if (turns.length >= config.wake.turnsPerMinute) return true;
+      turns.push(this.now().getTime());
+      ({ id: mail } = await this.post({
+        from: ROOM_SENDER,
+        to: wake.seat,
+        priority: "action",
+        signal: "WAKE",
+        subject: wakeSubject(wake.note),
+        // a seat told nothing of the room reads the note as its Owner's own words
+        body: unaware(this.seats.get(wake.seat)?.role)
+          ? wake.note
+          : repeat
+            ? `${wake.note}\n\n${repeatLine(wake.id, repeat, last)}`
+            : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
+        needs: "nothing",
+        key,
+        plain: true,
+      }));
+    }
+    const after = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";
+    const goesOn = repeat && !last && Date.parse(after) <= horizon;
+    if (goesOn ? store.repeatWakeUp(wake.id, after, mail) : store.closeWakeUp(wake.id, "fired", false, mail)) closed();
+    return true;
   }
 
   /** A mail tool refused a seat: counted by its code in the seat's project. */
