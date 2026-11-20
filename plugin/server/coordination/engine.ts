@@ -35,7 +35,7 @@ import {
 } from "./store";
 import { dueOf, nextDue, noteOf, repeatLine, repeatOf, wakeBody, wakeSubject, type WakeAsk } from "./wakeup";
 
-/** The room's mail: kept per project, checked against the routes, handed to a seat at rest. */
+/** The room's mail: kept per project, checked against the routes, handed to a seat at rest, or inside its turn for a stop or a mail marked for now. */
 
 export type { SeatRecord } from "./address";
 export type { Needs, Priority } from "./store";
@@ -435,7 +435,7 @@ export class MailEngine implements Directory {
       if (isIds(kept?.handIns)) this.tasks.set(seat, { handIns: kept.handIns });
   }
 
-  /** Which mails the seats' turns take, by id, as the file keeps them: those that started a running turn, those the app keeps for a seat's finish, those its finish let go to its next turn, those their senders marked for now that wait for the seat's next tool call, and those handed there inside its running turn. */
+  /** Which mails the seats' turns take, by id, as the file keeps them: those that started a running turn, those the app keeps for a seat's finish, those its finish let go to its next turn, those their senders marked for now that wait to be handed inside its running turn, and those handed there inside its running turn. */
   private wakeLists(): [string, Map<string, number[]>][] {
     return [
       ["woke", this.woke],

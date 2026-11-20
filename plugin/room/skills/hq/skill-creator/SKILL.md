@@ -42,4 +42,4 @@ Drop scripts, network calls and installs. Never download anything yourself.
 
 ## Install
 
-Add it with `seatwork_room` (`do: skill`, `action: add`) for one role, with the failures it answers (record addresses, log lines) and the structural fix you ruled out as the `reason`. You never edit the plugin. Tell your Owner what you added, for which role and why. Afterwards, read the same signal again; `NO_CHANGE` is not an improvement, and a skill that changed nothing goes (`action: remove`).
+Add it with `seatwork_room` (`do: skill`, `action: add`) for one role, with the failures it answers (record addresses, log lines) and the structural fix you ruled out as the `reason`. You never edit the plugin. Tell your Owner what you added, for which role and why. Afterwards, read the same signal again; no change is not an improvement, and a skill that changed nothing goes (`action: remove`).

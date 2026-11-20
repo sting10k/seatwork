@@ -1,11 +1,10 @@
 {
   "name": "seatwork",
   "private": true,
-  "version": "2.13.3",
+  "version": "2.13.4",
   "description": "Paseo plugin: a Supervisor → Lead → Peer room across Claude, Codex, Pi and OpenCode, set up from its own screen in Paseo.",
   "files": [
     "paseo-plugin.json",
-    "OVERVIEW.md",
     "index.server.ts",
     "index.client.tsx",
     "server/",

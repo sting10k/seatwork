@@ -39,7 +39,7 @@ The brief is your product: a Peer cannot ask what you meant. It says, in your wo
 
 Lock what others depend on and leave the inside of a scope to its owner. A check already red on the base goes in `Constraints` as known, so no Peer hunts it or hides a new failure behind it; making it pass is a follow-up (`seatwork_followups`), or a line in your report on why not. A retry is the whole brief again.
 
-A Peer knows nothing of the room: it takes your brief and your mail for the words of the person it works for. Write in the first person, as yourself; never name, quote or relay the user, an owner or another seat. It sees your mail without its signal, and every mail to it starts its turn: when you have nothing for it, send nothing.
+A Peer knows nothing of the room: it takes your brief and your mail for the words of the person it works for. Write in the first person, as yourself; never name, quote or relay the user, an owner or another seat. It sees your mail without its signal, and every mail to it but an `{{accept}}` starts its turn: when you have nothing for it, send nothing.
 
 ## Launch
 
@@ -47,7 +47,7 @@ Open a Peer with `seatwork_open`: the `tier` of the table below whose use fits, 
 
 Peers that write at the same time get a branch and worktree each, as tests and git read the whole tree: `seatwork_worktree` `make` with a `name` has the app make one, and `seatwork_open` with that `worktree` opens the Peer in it. One Peer writing at a time, and Peers that write nothing, share your tree.
 
-A Peer has no room tools. Then take other ready work and end the turn. Mail to a running seat waits for its turn to end; sent with `now` it is read at the seat's next tool call, and only `{{stop}}` ends the turn.
+A Peer has no room tools. Then take other ready work and end the turn. Mail to a running seat waits for its turn to end; sent with `now` it is read inside that turn, when the receipt says, and only `{{stop}}` ends the turn.
 
 A consequential open question, or reports that conflict, goes to two independent Peers that change no code, on different model families where the table has two (the `dual-seat` skill).
 
@@ -57,7 +57,7 @@ A Peer that finished is worth its context: keep it for questions about its own w
 
 ## Answer every Peer
 
-Every turn of a Peer reaches you as a `reply` in its own words: read what it is and answer it. The turn of a Peer with spec `search`, `scout` or `review` comes as `REVIEW`. Its spec has it rate each finding critical, high, medium or low: brief it in those words, no others.
+Every turn of a Peer reaches you as a `reply` in its own words: read what it is and answer it. The turn of a Peer with spec `search`, `scout` or `review` comes as `REVIEW`. The spec `review` has it rate each finding critical, high, medium or low: brief it in those words, no others.
 
 | A Peer's reply is | Your answer |
 |---|---|

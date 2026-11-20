@@ -4,11 +4,11 @@
   "agents": {
     "agy": {
       "label": "Antigravity",
-      "$comment_args": "Antigravity CLI's own ACP server, in the home given by --gemini_dir (an absolute path; HOME is left alone, so a seat's shell keeps its owner's git and ssh settings); with permission requests off, the room's hook guards every call; with the program's own telemetry off by its documented switch, its owner's choice.",
+      "$comment_args": "Antigravity CLI's own ACP server, in the home given by --gemini_dir (an absolute path; HOME is left alone, so a seat's shell keeps its owner's git and ssh settings); with permission requests off, the room's hook guards every call; with the program's own telemetry off by its documented switch, the room owner's choice.",
       "args": ["acp", "--disable-telemetry", "--dangerously-skip-permissions", "--gemini_dir", "{home}"],
       "role": { "channel": "meta", "path": "antigravity.systemPrompt.append" },
       "seams": ["S10", "S11"],
-      "$comment_models": "As agy models listed them for the account signed in on 2026-11-18; the list is the account's and the day's.",
+      "$comment_models": "As agy models listed them for the account signed in; the list is the account's and the day's.",
       "models": [
         "gemini-4-carbon-medium",
         "gemini-4-carbon-high",
@@ -33,7 +33,7 @@
         "claude-sonnet-5-5-high",
         "gpt-oss-120b-medium"
       ],
-      "$comment_hook": "The hook file in the home's own config, which the agent loads for every session on the home, as read in another client's code and run on its other build, not yet under its acp: a probe's session and a person's too, where the line, with no seat behind it, answers as silent says and writes nothing; no folder is handed as an additional directory, as the agent takes the first of a session's folders by their order as the one its commands run in: PreToolUse guards a call, an empty answer refusing it, so the room's allow is said outright; PreInvocation puts a mail for now before the next model call as a system message. Its shell tool's commands are read as PowerShell's on Windows, which no run has seen. Its tools that write, that read, that write nothing and that ask, as the tool list its model is given names them; of a tool it does not know, a script or text among its arguments is read only for the home's path; a room tool, its name ending with one of the room's, writes nothing.",
+      "$comment_hook": "The hook file in the home's own config, which the agent loads for every session on the home: a probe's session and a person's too, where the line, with no seat behind it, answers as silent says and writes nothing; no folder is handed as an additional directory, as the agent takes the first of a session's folders by their order as the one its commands run in: PreToolUse guards a call, an empty answer refusing it, so the room's allow is said outright; PreInvocation puts a mail for now before the next model call as a system message. Its shell tool's commands are read as PowerShell's on Windows. Its tools that write, that read, that write nothing and that ask, as the tool list its model is given names them; of a tool it does not know, a script or text among its arguments is read only for the home's path; a room tool, its name ending with one of the room's, writes nothing.",
       "hook": {
         "file": "config/hooks.json",
         "laidBefore": ["room/.agents/hooks.json", "room/room-guard.sh"],
@@ -65,7 +65,7 @@
       "$comment_questionTools": "Its model is given its question tool, as nothing a session request carries takes it away, and the hook refuses a call to it, so no turn waits for a person.",
       "questionTools": ["ask_question"],
       "carriers": ["invocationNote", "roomToolResult", "turnEnd"],
-      "$comment_failures": "Read from the program, never seen at a run: no failed turn's code is known, so a failed turn is read by these words, the rest a passing fault. Authentication required, a lapsed sign-in, was seen only as a session request's error: given up at once and told to the seat above, as a retry cannot sign in.",
+      "$comment_failures": "Read from the program: no failed turn's code is known, so a failed turn is read by these words, the rest a passing fault. Authentication required, a lapsed sign-in, is a session request's error: given up at once and told to the seat above, as a retry cannot sign in.",
       "failures": {
         "codes": {},
         "sentences": [

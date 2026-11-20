@@ -70,4 +70,4 @@ Read the same signal again before you call it fixed; no change is not an improve
 
 ## Report
 
-Under `STATUS`: each friction open with its class, evidence and correction, and what changed since the last one.
+In your final message: each friction open with its class, evidence and correction, and what changed since the last one.
