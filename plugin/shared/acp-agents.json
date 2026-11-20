@@ -65,7 +65,7 @@
       "$comment_questionTools": "Its model is given its question tool, as nothing a session request carries takes it away, and the hook refuses a call to it, so no turn waits for a person.",
       "questionTools": ["ask_question"],
       "carriers": ["invocationNote", "roomToolResult", "turnEnd"],
-      "$comment_failures": "Read from the program: no failed turn's code is known, so a failed turn is read by these words, the rest a passing fault. Authentication required, a lapsed sign-in, is a session request's error: given up at once and told to the seat above, as a retry cannot sign in.",
+      "$comment_failures": "Read from the program: no failed turn's code is known, so a failed turn is read by these words, the rest a passing fault. Authentication required, a lapsed sign-in, in a failed turn's error: given up at once and told to the seat above, as a retry cannot sign in.",
       "failures": {
         "codes": {},
         "sentences": [

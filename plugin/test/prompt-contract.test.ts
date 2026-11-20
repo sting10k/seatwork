@@ -185,13 +185,14 @@ test("an argument or action a prompt or skill quotes after a room tool's name is
         for (const [, quoted] of part.slice(tool[0].length).matchAll(/`([^`]+)`/g)) {
           const pair = /^([a-z_]+): (.+)$/.exec(quoted);
           if (pair) {
-            const word = pair[2].replace(/[[\]"]/g, "");
             const words = own.words.get(pair[1]);
             assert.ok(own.names.has(pair[1]), `${where} quotes ${quoted} for ${tool[1]}, which takes no ${pair[1]}`);
-            assert.ok(
-              !words?.size || words.has(word),
-              `${where} quotes ${quoted} for ${tool[1]}, whose ${pair[1]} takes no ${word}`,
-            );
+            // a list is read word by word
+            for (const word of pair[2].replace(/[[\]"]/g, "").split(/,\s*/))
+              assert.ok(
+                !words?.size || words.has(word),
+                `${where} quotes ${quoted} for ${tool[1]}, whose ${pair[1]} takes no ${word}`,
+              );
             read += 1;
           } else if (/^[a-z_]+$/.test(quoted)) {
             assert.ok(
