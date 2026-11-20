@@ -12,6 +12,9 @@ import PASEO_TOOLS from "../shared/paseo-tools.json";
 import { inRoom, narrates, readByPerson, ROLES, ROOM_PROJECT } from "../shared/workflow";
 import { HARNESSES, knownSpecs, rolePrompt } from "../server/orchestration/seats";
 import { loadPolicy } from "../server/policy";
+import { loadModels, promptVars } from "../server/orchestration/models";
+import { SIGNAL_VARS } from "../shared/signal-words";
+import { KNOWLEDGE_VARS } from "../shared/knowledge-words";
 import { PROJECT_FILES } from "../server/paths";
 import { launch } from "../server/room/launch";
 
@@ -210,6 +213,17 @@ test("a skill names as many of the room's laws as the room's page lists", () => 
   );
   assert.ok(counts.length > 0, "a skill names the room's laws by their number");
   for (const [where, count] of counts) assert.equal(count, laws, `${where} names ${count} laws`);
+});
+
+test("a room word's placeholder is no other variable's name, so a word added to shared/signals.json changes no prompt but where its own placeholder stands", () => {
+  const words = [...signals.signals, ...signals.room, ...signals.notices].map((row) => row.name);
+  assert.equal(Object.keys(SIGNAL_VARS).length, words.length, "two of the room's words share one placeholder");
+  const others = new Set([...Object.keys(promptVars(loadModels(), params())), ...Object.keys(KNOWLEDGE_VARS)]);
+  assert.deepEqual(
+    Object.keys(SIGNAL_VARS).filter((name) => others.has(name)),
+    [],
+    "a room word's placeholder is also a model's, the policy's or the knowledge tool's",
+  );
 });
 
 test("the specs the Lead may open all have a sheet, and a seat on a spec the room lacks is refused with the ones it has", async () => {
