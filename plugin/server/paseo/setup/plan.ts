@@ -11,6 +11,7 @@ import { ownTables } from "../../orchestration/onboard";
 import { toolNamesOf } from "../../room/tool-table";
 import PASEO_TOOLS from "../../../shared/paseo-tools.json";
 import TOOLLESS from "../../../shared/toolless.json";
+import { toollessRow } from "../../../shared/toolless";
 import SECRETS from "../../../shared/secrets.json";
 import { ROLES, toolless, traits } from "../../../shared/workflow";
 import { keptChanges, layOver, putBackRequired } from "./policy-changes";
@@ -407,7 +408,8 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
   if (harness === "opencode" && policy.opencode.runtime.config.permission)
     entry.options = { ...entry.options, permission: policy.opencode.runtime.config.permission };
   // Paseo lays a provider's sandbox over its mode's at each turn; Codex's own tools are off in the seat's home
-  if (harness === "codex" && toolless(role)) entry.options = { ...entry.options, ...TOOLLESS.codex.providerOptions };
+  const sandbox = toolless(role) ? toollessRow(harness)?.providerOptions : undefined;
+  if (sandbox) entry.options = { ...entry.options, ...sandbox };
   // Paseo starts Codex with goals on over the seat's home unless the provider keeps them off
   const featuresOff = [...policy.codex.runtime.featuresOff, ...(toolless(role) ? TOOLLESS.codex.featuresOff : [])];
   if (harness === "codex" && featuresOff.includes("goals"))

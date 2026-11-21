@@ -16,6 +16,7 @@ import {
 import path, { join } from "node:path";
 import PROJECT_CONFIG from "../../shared/project-config.json";
 import TOOLLESS from "../../shared/toolless.json";
+import { toollessRow } from "../../shared/toolless";
 import { toolless } from "../../shared/workflow";
 import { answerTools } from "../room/tool-table";
 import {
@@ -741,17 +742,17 @@ const linkedTo = (link: string): string =>
 /** Why a seat of `role` may not start on `harness`: the role starts with no tool and shared/toolless.json gives the harness no way to hold it there, or holds it there by refusing every call, its answer's too; null when it may. */
 export function toollessRefusal(role: string, harness: Harness): string | null {
   if (!toolless(role)) return null;
-  if (!Object.hasOwn(TOOLLESS, harness))
-    return `a ${role} seat starts with no tool, and the room knows no way to hold ${harness} to that`;
+  const row = toollessRow(harness);
+  if (!row) return `a ${role} seat starts with no tool, and the room knows no way to hold ${harness} to that`;
   const answers = answerTools(role);
-  if (harness === "pi" && TOOLLESS.pi.refuseCalls && answers.length)
-    return `a ${role} seat answers through ${answers.join(", ")}, and pi refuses every call it makes`;
+  if (row.refuseCalls && answers.length)
+    return `a ${role} seat answers through ${answers.join(", ")}, and ${harness} refuses every call it makes`;
   return null;
 }
 
 /** The Paseo mode a seat of `role` starts in on `harness` when its role starts with no tool; undefined leaves the table's. */
 export function toollessMode(role: string, harness: Harness): string | undefined {
-  return toolless(role) && harness === "codex" ? TOOLLESS.codex.mode : undefined;
+  return toolless(role) ? toollessRow(harness)?.mode : undefined;
 }
 
 /** The Pi extension of a seat that starts with no tool: every call is refused before it runs. */
