@@ -1,17 +1,27 @@
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after, afterEach, before, beforeEach } from "node:test";
+import { findProgram, THIS_MACHINE } from "../../server/programs";
+import { ACP_AGENTS } from "../../shared/harness";
 
-/** PATH as a test sets it: a throwaway folder of its own, so that what the room finds there is only what the test lays, whatever the machine has installed; `MACHINE_PATH`, the machine's, as a program the room does not look for runs with it. */
+/** PATH as a test sets it: a throwaway folder of its own, so that what the room finds there is only what the test lays, whatever the machine has installed, then the folder of the machine's git, which the room runs by name and by which it finds Git's shell on Windows; `MACHINE_PATH`, the machine's, as a program the room does not look for runs with it. */
 
 export const MACHINE_PATH = process.env.PATH;
+const GIT = findProgram("git");
 
-/** Runs the file, and each of its tests anew, on a PATH of a throwaway folder of its own, the machine's PATH put back when the file ends; gives the running test's folder. Called before the file's room starts, so that nothing of it reads the machine's. */
+/** Runs the file, and each of its tests anew, on a PATH of a throwaway folder of its own and git's folder, the machine's PATH put back when the file ends; gives the running test's folder. Called before the file's room starts, so that nothing of it reads the machine's. Throws where git's folder holds an ACP agent's program, as the room would find it there. */
 export function ownPath(): () => string {
   let dir = "";
   const fresh = () => {
     dir = mkdtempSync(join(process.env.SEATWORK_TEST_BASE!, "path-"));
-    process.env.PATH = dir;
+    const gitDir = GIT ? dirname(GIT) : null;
+    const beside = gitDir
+      ? Object.values(ACP_AGENTS).find(
+          ({ program }) => findProgram(program, { ...THIS_MACHINE, env: { ...process.env, PATH: gitDir } }) !== null,
+        )
+      : undefined;
+    if (beside) throw new Error(`${gitDir} holds ${beside.program}: a test's PATH here cannot leave it out`);
+    process.env.PATH = gitDir ? `${dir}${delimiter}${gitDir}` : dir;
   };
   before(fresh);
   beforeEach(fresh);
