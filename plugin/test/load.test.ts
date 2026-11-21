@@ -18,11 +18,12 @@ function sideOf(file: string): string | null {
   return /^index\.(client|server)\.tsx?$/.exec(path)?.[1] ?? null;
 }
 
+/** Every file under dir that Paseo's compiler loads as code: TypeScript or JavaScript, any module flavour, with or without JSX. */
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) return sources(path);
-    return /\.tsx?$/.test(entry.name) ? [path] : [];
+    return /\.[cm]?[jt]sx?$/.test(entry.name) ? [path] : [];
   });
 }
 
@@ -42,7 +43,7 @@ interface Source {
 
 function parse(file: string): Source {
   const text = readFileSync(file, "utf8");
-  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const tree = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, kind);
   const imports: Import[] = [];
   const literals: string[] = [];
