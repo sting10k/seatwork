@@ -12,7 +12,7 @@ import { ownerNote } from "../orchestration/rounds";
 import { parseSeat } from "../orchestration/seats";
 import { CANDIDATE, CLOSES_WORK, DONE, QUIET, REVIEW, STOP, verdictOf } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
-import { fitAt, promptMarks, stepUpAt } from "./launch";
+import { promptMarks, TABLE_IN_FORCE } from "./launch";
 import { ROOM_SENDER } from "../coordination/address";
 import { worktreesLine } from "./worktrees";
 import type { Run, TurnRecord } from "./finishes";
@@ -301,8 +301,7 @@ async function answerRotation(
           host: room.host,
           engine: eng,
           mark: (seat) => promptMarks(seat, room.policy, (cwd, role) => room.knowledge.promptFor(cwd, role)),
-          fit: fitAt,
-          up: stepUpAt,
+          ...TABLE_IN_FORCE,
           handOver: (from, to) => {
             room.knowledge.briefed(to);
             room.taskKeys.succeed(from, to);
@@ -341,7 +340,7 @@ async function answerRotation(
           priority: "fyi",
           signal: "ROTATED",
           subject: `ROTATED: ${record.role} ${record.title ?? id} continues in a fresh seat`,
-          body: `The room started ${nextTitle(record.title)} (${next.id}) on ${next.model}${next.raised ? " (a tier up: its task was sent back twice)" : ""}, with the brief in force and the handoff the old seat wrote. The seats the old one launched report to it now. ${next.left.length === 0 ? `The old seat ${id} is archived` : `The old seat ${id} is not archived, because these did not move to the successor: ${next.left.join("; ")}. Move them, then archive it`}: write to ${next.id} from here on.`,
+          body: `The room started ${nextTitle(record.title)} (${next.id}) on ${next.provider === record.provider ? "" : `${next.provider}/`}${next.model}${next.raised ? " (a tier up: its task was sent back twice)" : ""}, with the brief in force and the handoff the old seat wrote. The seats the old one launched report to it now. ${next.left.length === 0 ? `The old seat ${id} is archived` : `The old seat ${id} is not archived, because these did not move to the successor: ${next.left.join("; ")}. Move them, then archive it`}: write to ${next.id} from here on.`,
           needs: "nothing",
           quiet: true,
         });

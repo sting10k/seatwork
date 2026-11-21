@@ -34,6 +34,7 @@ import { enabledSeats, HARNESSES, knownSpecs, parseSeat, rolePrompt, type Seat }
 import { SEAT_TMP_DIR } from "../paths";
 import { decisionsOn, type RuntimePolicy } from "../policy";
 import type { SeatRecord } from "../coordination/engine";
+import { successorSeat, type TableInForce } from "../orchestration/rotation";
 
 /** A seat about to start, as the app asks for it; `spec` is the specialization its create request labels it with. */
 export interface SeatLaunch {
@@ -127,6 +128,30 @@ export function seatModelAt(cwd: string, role: string): { provider: string; mode
 /** The model of the next tier up that the table in force at a folder gives a seat on this provider, if it lists one. */
 export function stepUpAt(cwd: string, role: string, provider: string, model: string): string | undefined {
   return stepUp(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);
+}
+
+export const TABLE_IN_FORCE: TableInForce = { fit: fitAt, up: stepUpAt, seat: seatModelAt };
+
+/** Why no successor of `old` can start, asked as `rotate` and its start would ask it, starting nothing: the table in force gives it no seat, or its seat's start is refused; null where one can, or where the app has the seat no more. */
+export async function successorRefusal(
+  host: Pick<Host, "seat">,
+  policy: RuntimePolicy,
+  old: SeatRecord,
+  rejected: number,
+): Promise<string | null> {
+  const now = await host.seat(old.agentId);
+  if (!now) return null;
+  const next = successorSeat(TABLE_IN_FORCE, old, now, rejected);
+  if ("refused" in next) return next.refused;
+  try {
+    startHeld(
+      { provider: next.provider, ...(next.model ? { model: next.model } : {}), cwd: now.cwd, spec: old.spec },
+      policy,
+    );
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 /** The line that names the model a new seat for a task sent back twice starts on, a tier above the seat's; null where the table lists none. */
@@ -311,12 +336,11 @@ export function ownAgentMode(provider: string, policy: RuntimePolicy): string | 
   }
 }
 
-/** A room seat's start: held to its project and table and given its prompt; throws when refused. */
-export async function launch(
-  request: SeatLaunch,
+/** What a seat's start is held to before anything of it is laid: its ACP agent's program and sign-in, the room's setup, its folder, a harness without tools, its project, its specialization and the table in force; throws the sentence its start is refused with, starting nothing. */
+export function startHeld(
+  request: Pick<SeatLaunch, "provider" | "model" | "cwd" | "spec">,
   policy: RuntimePolicy,
-  log: (message: string) => void,
-): Promise<Launched> {
+): { seat: Seat; project: Project | null; models: Models; fit: Extract<SeatFit, { ok: true }> } {
   const seat = parseSeat(request.provider)!;
   const acp = seat.agent ? acpRefusal(seat.agent, policy) : null;
   if (acp) throw new Error(`seatwork: ${seat.provider} refused: ${acp}`);
@@ -344,6 +368,17 @@ export async function launch(
       `seatwork: ${seat.provider}/${request.model ?? "(default model)"} refused: ${table} for ${seat.role} only ${fit.listed.join(", ")} (${own ?? "the Seatwork screen sets it"}). Open the seat again on one of these.`,
     );
   }
+  return { seat, project, models, fit };
+}
+
+/** A room seat's start: held to its project and table and given its prompt; throws when refused. */
+export async function launch(
+  request: SeatLaunch,
+  policy: RuntimePolicy,
+  log: (message: string) => void,
+): Promise<Launched> {
+  const { seat, project, models, fit } = startHeld(request, policy);
+  const spec = request.spec;
   if (fit.model)
     log(
       `${seat.provider}: asked for ${request.model ?? "its default model"}, starts on ${fit.model} as the model table says`,

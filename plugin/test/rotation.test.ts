@@ -67,6 +67,7 @@ async function rotated(
     mark: () => ({}),
     fit: () => ({ ok: true }) as never,
     up: () => undefined,
+    seat: () => null,
     handOver: () => {},
   };
   const { id } = await rotate(deps, engine.seat(seat)!, handoffOf(handoff)!);
@@ -236,6 +237,7 @@ test("a successor starts in its predecessor's workspace, so a rotation makes no 
     mark: () => ({}),
     fit: () => ({ ok: true }) as never,
     up: () => undefined,
+    seat: () => null,
     handOver: () => {},
   };
   const old = {
@@ -290,6 +292,7 @@ test("a rotation leaves out the seats its predecessor launched that are archived
     mark: () => ({}),
     fit: () => ({ ok: true }) as never,
     up: () => undefined,
+    seat: () => null,
     handOver: () => {},
   };
   const old = {

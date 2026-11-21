@@ -1,13 +1,25 @@
-import { installRoom, PROJECT } from "./support/room";
+import { installRoom, PROJECT, registerProject, ROOM_HOME } from "./support/room";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import type { SeatRecord } from "../server/coordination/engine";
 import type { Host } from "../server/host";
 import { stepUp, type Models } from "../server/orchestration/models";
-import { handoffOf, rotate } from "../server/orchestration/rotation";
-import { fitAt, stepUpAt } from "../server/room/launch";
+import { handoffOf, rotate, successorSeat } from "../server/orchestration/rotation";
+import { stepUpAt, TABLE_IN_FORCE } from "../server/room/launch";
 
-before(() => installRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-peer"]));
+before(() =>
+  installRoom([
+    "claude-hq",
+    "claude-supervisor",
+    "claude-lead",
+    "codex-lead",
+    "claude-peer",
+    "codex-peer",
+    "codex-scribe",
+  ]),
+);
 
 const seat = { provider: "claude-lead/opus", thinking: "high" };
 const tier = (providers: string[], use: string | null) => ({ providers, thinking: "high", use, never: "—" });
@@ -69,8 +81,7 @@ test("a task sent back twice starts its successor a tier up where the table list
       threadsFor: () => [],
     } as never,
     mark: () => ({}),
-    fit: fitAt,
-    up: stepUpAt,
+    ...TABLE_IN_FORCE,
     handOver: () => {},
   });
   const handoff = handoffOf("HANDOFF\nCURRENT TASK: the store\nPROGRESS: half\nBLOCKERS: none")!;
@@ -90,4 +101,47 @@ test("a task sent back twice starts its successor a tier up where the table list
     made.map((input) => input.model),
     ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
   );
+});
+
+test("a successor that moves to the table's seat for a role of one model starts on that seat as it stands, never a tier up, with no thinking the table does not give; a seat of a role of tiers does not move, whatever seat the table names for its role", () => {
+  const folder = join(PROJECT, "..", "stray");
+  registerProject(folder, "stray", {
+    "project.json": JSON.stringify({
+      models: {
+        seats: {
+          lead: { provider: "codex-lead/made-up-model", thinking: "default", alternatives: [] },
+          peer: { provider: "codex-peer/gpt-6.1-sol", thinking: "high" },
+        },
+        lead: {
+          tiers: { low: { providers: ["codex-lead/made-up-model"] }, high: { providers: ["codex-lead/higher-model"] } },
+        },
+        peer: { tiers: { light: null, standard: null, deep: null } },
+      },
+    }),
+  });
+  try {
+    assert.deepEqual(
+      successorSeat(
+        TABLE_IN_FORCE,
+        { role: "lead", provider: "claude-lead" },
+        { cwd: folder, model: "claude-opus-5-5", thinking: "low" },
+        2,
+      ),
+      { provider: "codex-lead", model: "made-up-model", thinking: undefined, raised: false },
+    );
+    assert.deepEqual(
+      successorSeat(
+        TABLE_IN_FORCE,
+        { role: "peer", provider: "claude-peer" },
+        { cwd: folder, model: "claude-haiku-5-5", thinking: null },
+        0,
+      ),
+      {
+        refused:
+          "the table in force lists for peer only codex-peer/gpt-6.1-sol, codex-peer/gpt-6-astra, none on claude-peer",
+      },
+    );
+  } finally {
+    rmSync(join(ROOM_HOME, "projects.json"));
+  }
 });

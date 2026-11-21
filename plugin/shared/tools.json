@@ -451,7 +451,7 @@
     },
     "seatwork_rotate": {
       "callers": "spawners",
-      "description": "Replace a seat under you with a fresh seat on the same model that continues its work from a handoff the old seat writes. Only when your Owner asks for it: a seat's own agent CLI compacts its context as it grows.",
+      "description": "Replace a seat under you with a fresh seat that continues its work from a handoff the old seat writes, on its model while the table in force lists it, else on the table's. Only when your Owner asks for it: a seat's own agent CLI compacts its context as it grows.",
       "inputSchema": {
         "type": "object",
         "properties": {

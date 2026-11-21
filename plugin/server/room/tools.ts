@@ -24,6 +24,7 @@ import { seatShown, shownName } from "./owner";
 import { clip } from "../excerpt";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
 import { openSeat } from "./open";
+import { successorRefusal } from "./launch";
 import { OwnerAskRefused } from "./status";
 
 /** The room's tools, each answering for the seat that called it. */
@@ -324,6 +325,9 @@ export function roomTools(room: RoomContext): ToolCall {
     if (status === "gone") throw new Error(`seatwork_rotate refused: ${target} is archived or gone`);
     if (room.rotations.get(target))
       return `${seat.role} ${target} was already asked for its handoff; the notice comes when it answers.`;
+    // a successor that cannot start would leave a handoff written for nothing
+    const cannot = await successorRefusal(room.host, room.policy, seat, room.rounds.rejected(taskOf(room, target)));
+    if (cannot) throw new Error(`seatwork_rotate refused: ${cannot}`);
     const plain = unaware(seat.role);
     const asked = await engine.post({
       from: fromRoom,
