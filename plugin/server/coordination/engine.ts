@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import callLimits from "../../shared/host.json";
 import config from "../../shared/mail.json";
 import { PROJECT_FILES, REGISTRY_LOG, ROOM_HOME } from "../paths";
 import { HandRefused, MaybeTaken, type Handed, type Landing } from "../host";
@@ -168,7 +169,6 @@ const HAND_INS_KEPT = 8;
 const WAKES_KEPT = 32;
 const REPLIES_READ = 16;
 const PASSED_MOST = 16;
-const STEER_TRIES = 3;
 const CAME_IN_TURN = "[This mail came while your turn runs: read it, and your turn goes on.]";
 const CAME_IN_TURN_PLAIN = "(This came while you work: read it, and go on.)";
 const sum = (counts: readonly number[]) => counts.reduce((total, count) => total + count, 0);
@@ -1421,7 +1421,7 @@ export class MailEngine implements Directory {
     }
   }
 
-  /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. */
+  /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it, or the seat is in a turn that takes no text now, as one waiting on a permission; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. */
   private async pass(store: MailStore, agentId: string, held: boolean, waits = false): Promise<void> {
     const running = this.runs?.(agentId) === true;
     if (running) this.cutAway(store, agentId);
@@ -1429,7 +1429,7 @@ export class MailEngine implements Directory {
     const steering = this.steering.get(agentId);
     if (steering && !steering.ids.every((id) => queue.some((mail) => mail.id === id && mail.state === "sending")))
       this.steering.delete(agentId);
-    else if (steering && !held && !waits) {
+    else if (steering && !held && !waits && (!running || this.steers?.(agentId) === true)) {
       await this.steerOnce(store, agentId, steering, running);
       if (!this.steering.has(agentId)) this.again.add(agentId);
       return;
@@ -1442,7 +1442,7 @@ export class MailEngine implements Directory {
       if (!this.unsure.has(agentId)) this.again.add(agentId);
       return;
     }
-    const doubt = new Set([...(this.unsure.get(agentId)?.ids ?? []), ...(this.steering.get(agentId)?.ids ?? [])]);
+    const doubt = new Set(this.unsure.get(agentId)?.ids ?? []);
     const ready = this.deliverable(
       store,
       agentId,
@@ -1481,7 +1481,7 @@ export class MailEngine implements Directory {
     if ((await this.steerOnce(store, agentId, steering, true)) && send.length < now.length) this.again.add(agentId);
   }
 
-  /** Sends a text into the seat's running turn under its id; whether the app took it. Taken: its mail is delivered, kept as the turn's where the seat was in one and it has not ended since. Maybe taken: it stays sending and goes again as it was, under the same id, at the seat's next pass, `STEER_TRIES` sends in all, as the app answers an id whose earlier send failed after it reached the agent the same way each time. Any other answer, or those sends spent: its mail goes back to wait for the hook or the turn's end, not tried again in that turn. */
+  /** Sends a text into the seat's running turn under its id; whether the app took it. Taken: its mail is delivered, kept as the turn's where the seat was in one and it has not ended since. Maybe taken: it stays sending and goes again as it was, under the same id, at the seat's next pass, `steerTries` sends in all, as the app answers an id whose earlier send failed after it reached the agent the same way each time. Any other answer, or those sends spent: its mail goes back to wait for the hook or the turn's end, not tried again in that turn. */
   private async steerOnce(store: MailStore, agentId: string, steering: Steering, inTurn: boolean): Promise<boolean> {
     this.steering.set(agentId, steering);
     try {
@@ -1490,7 +1490,7 @@ export class MailEngine implements Directory {
       const tries = steering.tries + 1;
       // a seat archived meanwhile is sent nothing again
       const open = this.steering.get(agentId);
-      if (error instanceof MaybeTaken && open && tries < STEER_TRIES) {
+      if (error instanceof MaybeTaken && open && tries < callLimits.steerTries) {
         this.steering.set(agentId, { ...open, tries });
         this.log(
           `mail: the app may have taken the mail for now to ${agentId}; it goes again under its id at the next pass: ${errorText(error)}`,

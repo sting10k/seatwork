@@ -355,7 +355,7 @@ export class StandInApp {
     return { messageId, status: queued ? ("queued" as const) : ("dispatched" as const) };
   }
 
-  /** Upstream's send as the fork answers a plugin's, asked to steer and naming no source agent: refused for an agent the app does not have; under an id it completed, answered at once with nothing sent, and under one whose send failed after its text reached the agent, refused as of an outcome it does not know (`message-receipts`); into an agent's running turn, recorded in its history at once under the text's id, as the app records a steer it accepted, the turn going on; on an agent at rest a turn starts on it. */
+  /** Upstream's send as the fork answers a plugin's, asked to steer and naming no source agent: refused for an agent the app does not have or has archived, which the fork opens again; under an id it completed, answered at once with nothing sent, and under one whose send failed after its text reached the agent, refused as of an outcome it does not know (`message-receipts`); into an agent's running turn, recorded in its history at once under the text's id, as the app records a steer it accepted, the turn going on; on an agent at rest a turn starts on it. */
   private send(agentId: string, text: string, options: Sending): void {
     this.sends.push({ agentId, text, options });
     const agent = this.agent(agentId);

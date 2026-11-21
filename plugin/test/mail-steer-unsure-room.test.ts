@@ -29,6 +29,12 @@ const SENT_AGAIN = 'repeat="an earlier delivery was cut off; if you handled it, 
 const startTurn = (who: TestSeat, turnId: string) =>
   call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
 
+/** The seat asks a permission, or it is answered, as the app reports each. */
+const asks = (who: TestSeat, id: string) =>
+  call("agent.permission.before", { agent: who.agent, request: { id, kind: "tool", name: "Bash" } }, context);
+const answered = (who: TestSeat, requestId: string) =>
+  call("agent.permission.after", { agent: who.agent, requestId, resolution: { behavior: "allow" } }, context);
+
 /** What a hook's answer adds to the seat's context; empty where it adds nothing. */
 const addedBy = (answer: string): string =>
   answer ? (JSON.parse(answer).hookSpecificOutput?.additionalContext ?? "") : "";
@@ -102,7 +108,7 @@ test("a mail for now whose send into the turn the app did not answer in time sta
   assert.ok(!lead.inbox.some((one) => one.includes(body)), "the turn's end handed it again");
 });
 
-test("a mail for now whose first send failed after the app had it, the app answering its next send under that id with an outcome it does not know, is still taken as one the app may have: sent under that id at each pass, three sends in all, the hook carrying none of it; then it comes at the reader's next tool call, once", async () => {
+test("a mail for now whose first send failed after the app had it, the app answering its next send under that id with an outcome it does not know, is still taken as one the app may have: sent under that id at each pass, as many sends in all as the room's bound on them, the hook carrying none of it; then it comes at the reader's next tool call, once", async () => {
   const { supervisor, lead, answers, answer } = await heldSend("unsure-lost");
   losesSend.add(lead.agent.id);
   const body = "Use the docs port.";
@@ -121,10 +127,10 @@ test("a mail for now whose first send failed after the app had it, the app answe
     return carried !== "";
   });
   assert.match(carried, /Use the docs port\./);
-  assert.equal(sentTo(lead).length, 3, "not three sends before the hook carried it");
+  assert.equal(sentTo(lead).length, limits.steerTries, "not the bound's sends before the hook carried it");
   await pass();
   await settled(answers);
-  assert.equal(sentTo(lead).length, 3, "sent a fourth time");
+  assert.equal(sentTo(lead).length, limits.steerTries, "sent past the bound");
   assert.equal(new Set(sentTo(lead).map((one) => one.options.messageId)).size, 1, "sent again under another id");
   await turnEnds(lead, "On the docs port.");
   assert.ok(!lead.inbox.some((one) => one.includes(body)), "the turn's end handed it again");
@@ -219,4 +225,46 @@ test("a mail for now the app may have taken into a turn that then failed out of 
   await supervisor.mail({ to: lead.agent.id, signal: "STOP", subject: "halt", body: "Stop the docs work." });
   await settled(answers);
   assert.equal(sentTo(lead).length, asked, "sent into a seat that waits for a turn that works");
+});
+
+test("a mail for now whose first send into the turn never reached the app, so the app keeps no word of it, is not sent again while its reader waits on a permission, as the first send would not be, and goes once the permission is answered, kept once", async () => {
+  const folder = join(ROOM_HOME, "..", "unsure-permission");
+  registerProject(folder, "unsure-permission");
+  const supervisor = await seat(
+    "supervisor-unsure-permission",
+    "claude-supervisor",
+    null,
+    "[Supervisor] project",
+    folder,
+  );
+  const lead = await seat("lead-unsure-permission", "claude-lead", supervisor.agent.id, "[Lead] mesh", folder);
+  await startTurn(lead, "unsure-permission");
+  pastTheMinute();
+  const handle = agents[lead.agent.id] as { send(...args: unknown[]): Promise<void> };
+  const send = handle.send;
+  let asking = false;
+  // whether the Lead waited on a permission at each send the room asked of the app
+  const sentWhileAsking: boolean[] = [];
+  handle.send = (...args) => {
+    sentWhileAsking.push(asking);
+    // the first is lost on its way, and the app never hears of it
+    return sentWhileAsking.length === 1 ? new Promise<void>(() => {}) : send(...args);
+  };
+  const body = "Use the docs port.";
+  const sending = supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body });
+  await until("the send asked", () => sentWhileAsking.length === 1);
+  mock.timers.tick(limits.writeSeconds * 1000);
+  assert.equal(JSON.parse(await sending).state, IN_TURN);
+  await asks(lead, "perm-port");
+  asking = true;
+  // a mail posted for the Lead is a pass of its delivery
+  await supervisor.mail({ to: lead.agent.id, subject: "later", body: "The printer can wait." });
+  assert.deepEqual(sentWhileAsking, [false], "sent into the turn while its reader waits on a permission");
+  await answered(lead, "perm-port");
+  asking = false;
+  await supervisor.mail({ to: lead.agent.id, subject: "later still", body: "The scanner can wait." });
+  await until("the send asked again", () => sentWhileAsking.length === 2);
+  assert.deepEqual(sentWhileAsking, [false, false], "sent into the turn while its reader waits on a permission");
+  await turnEnds(lead, "On the docs port.");
+  assert.equal(rowsHolding(lead, body), 1);
 });
