@@ -150,7 +150,11 @@ function laidOver(override: unknown, where: string): Models {
 /** `base` with `override` laid over it: objects merge, other values replace, null removes a key. */
 export function layModels(base: Models, override: unknown, where: string): Models {
   if (!isObject(override)) throw new Error(`${where}: "models" must be an object shaped like ${MODELS_FILE}`);
-  const merged = merge(base, override) as Models;
+  return checkModels(merge(base, override) as Models, where);
+}
+
+/** `table` as the room reads a table: each role's seats written as the table writes them; throws, naming the entry, where it is not. */
+export function checkModels(merged: Models, where: string): Models {
   for (const role of rolesWhere((role) => role.models === "one")) {
     const others: unknown = merged.seats?.[role]?.alternatives ?? [];
     const shape = `{"provider": "<harness>-${role}/<model>", "thinking": "<level or default>"}`;

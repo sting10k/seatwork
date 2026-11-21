@@ -451,6 +451,45 @@ test("a Lead chosen on an ACP agent whose program is not here, or whose home is 
   }
 });
 
+test("a room whose table an earlier version laid, writing a role's other seats in a shape this one does not read, with that role's first seat chosen on an ACP agent the room cannot lay: the room comes up after the update and Apply goes through, the role on the room's own row, and the setup says so", async (t) => {
+  loginStoreOn(t, []);
+  programNamed(t, "made-up-agent");
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const laidFile = join(ROOM_HOME, "room", "models.json");
+  const lead = () => JSON.parse(readFileSync(laidFile, "utf8")).seats.lead;
+  const room = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8")).seats.lead;
+  // the Lead's row as an earlier version laid it: its other seats bare entries
+  const laidEarlier = () => {
+    const laid = JSON.parse(readFileSync(laidFile, "utf8"));
+    laid.seats.lead.alternatives = laid.seats.lead.alternatives.map((seat: { provider: string }) => seat.provider);
+    writeFileSync(laidFile, JSON.stringify(laid));
+  };
+  try {
+    await init(same);
+    editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "" }));
+    laidEarlier();
+    writeFileSync(setupFile, JSON.stringify({ ...JSON.parse(readFileSync(setupFile, "utf8")), models: agy.models }));
+    await updated();
+    await state();
+    assert.equal(stamp(), VERSION, "the room's files were not brought to this version");
+    assert.deepEqual(lead(), room);
+
+    laidEarlier();
+    const { notes } = await init(agy);
+    assert.deepEqual(lead(), room);
+    const seat = room.provider.slice(0, room.provider.indexOf("/"));
+    assert.ok(
+      notes.includes(
+        `the lead role keeps ${seat} until agy-lead is set up: see the Antigravity check on the Seatwork screen`,
+      ),
+      notes.join("\n"),
+    );
+  } finally {
+    await init(same);
+  }
+});
+
 test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: where this machine's policy names its program's path the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
