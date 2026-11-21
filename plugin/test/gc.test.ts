@@ -1,5 +1,5 @@
 import { delivered } from "./support/mail";
-import { hostOf, MAIL_POLICY, PROJECT, ROOM_HOME, shipSql } from "./support/room";
+import { hostOf, MAIL_CHARS, MAIL_POLICY, PROJECT, ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -67,7 +67,7 @@ test("GC archives a seat that is at rest, never one that waits on someone or wen
       }),
     },
   };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
   for (const agentId of Object.keys(seats))
     engine.rememberSeat({
       agentId,
@@ -217,7 +217,7 @@ test("GC clears what agent CLIs left in a seat's home once no seat of it is open
   for (const home of ["codex/lens", "codex/peer"]) mkdirSync(scratch(home), { recursive: true });
   const seat = { id: "a1", status: "running", updatedAt: new Date().toISOString(), provider: "codex-peer" };
   const paseo = { agents: { list: async () => ({ entries: [{ agent: seat }] }) } };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
   const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: table };
   await pass(paseo, engine, policy);
   assert.deepEqual([existsSync(scratch("codex/lens")), existsSync(scratch("codex/peer"))], [false, true]);
@@ -256,6 +256,7 @@ test("GC deletes the handoffs of a project's home and of the room, and the revie
   }
   const paseo = { agents: { list: async () => ({ entries: [] }) } };
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
     homeOf: (root: string) => (root === project ? home : root === unswept ? unsweptHome : null),
     rootOf: (cwd) => (cwd.startsWith(project) ? project : cwd.startsWith(unswept) ? unswept : null),
   });
@@ -313,6 +314,7 @@ test("a registered project with no seat open is swept as one with seats: its old
   store.close();
   const paseo = { agents: { list: async () => ({ entries: [] }) } };
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
     homeOf: (root: string) => (root === project ? home : null),
     projectsAt: (word: string) => (word === "all" ? [project] : []),
   });
@@ -353,7 +355,7 @@ test("one step of a GC pass that fails is logged and the others still run", asyn
     writeFileSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), "old");
     utimesSync(join(handoffs, "2026-10-01-10-00_aaaaaaaa.md"), old, old);
     const paseo = { agents: { list } };
-    const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, rooted);
+    const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS, ...rooted });
     engine.rememberSeat(seat);
     const log: string[] = [];
     const ran: string[] = [];
@@ -431,7 +433,10 @@ test("GC keeps the record of the seat that adopted an open seat, though another 
   };
   const handles: Record<string, object> = { [adopter]: live, [child]: live, [later]: live };
   const paseo = { agents: { ref: (id: string) => handles[id] ?? { refresh: async () => null, current: () => null } } };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { now: () => new Date(daysAgo(20)) });
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
+    now: () => new Date(daysAgo(20)),
+  });
   const record = (agentId: string, role: string, parentAgentId: string | null, cwd: string) => ({
     agentId,
     parentAgentId,
@@ -451,7 +456,7 @@ test("GC keeps the record of the seat that adopted an open seat, though another 
 
     collectFiles(ROOM_HOME, NOW, new Set([child]));
 
-    const again = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+    const again = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
     assert.equal(again.parentOf(child), adopter);
     assert.equal(again.seat(adopter)?.agentId, adopter, "the adopter's record went");
     again.close();
@@ -508,6 +513,7 @@ test("GC lets the room forget a seat the app has not listed for the keep, but no
   };
   const [one, other] = [join(PROJECT, "forget-one"), join(PROJECT, "forget-other")];
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
     now: () => new Date(at),
     homeOf: (root: string) => root,
     rootOf: (cwd) => cwd,
@@ -569,7 +575,7 @@ test("an archived seat whose parent could not be told does not keep the other id
       }),
     },
   };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
   engine.rememberSeat({
     agentId: "lead-t",
     parentAgentId: null,
@@ -633,7 +639,7 @@ test("the room's notice of a seat it archived idle starts no turn of the seat ab
       }),
     },
   };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
   engine.rememberSeat({
     agentId: "lead-q",
     parentAgentId: null,
@@ -663,7 +669,7 @@ test("the room's notice of a seat it archived idle starts no turn of the seat ab
 
 test("a GC step of the room's own that holds the event loop past its bound is said as a fault of the gc district, which wakes the room's operator, while a quick step says nothing", async () => {
   const paseo = { agents: { list: async () => ({ entries: [] }) } };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
   const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
   const hold = (ms: number) => () => {
     const until = Date.now() + ms;

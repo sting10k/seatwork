@@ -1,4 +1,4 @@
-import { MAIL_POLICY, PROJECT, shipSql } from "./support/room";
+import { MAIL_CHARS, MAIL_POLICY, PROJECT, shipSql } from "./support/room";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -87,7 +87,11 @@ test("the mail sweep goes on to the next seat when the app does not answer for o
     } as never,
     QUICK,
   );
-  const engine = new MailEngine(host, MAIL_POLICY, () => {}, { homeOf: (root: string) => root, rootOf: () => dir });
+  const engine = new MailEngine(host, MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
+    homeOf: (root: string) => root,
+    rootOf: () => dir,
+  });
   for (const id of ["seat-a", "seat-b"])
     engine.rememberSeat({
       agentId: id,
@@ -120,6 +124,7 @@ test("the mail sweep goes on to the next seat when the app does not answer for o
 function mailOver(app: StandInApp, dir: string) {
   app.put({ id: "seat-a", status: "idle" });
   const engine = new MailEngine(new PaseoHost(app.client(), QUICK), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
     homeOf: (root: string) => root,
     rootOf: () => dir,
   });

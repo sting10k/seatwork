@@ -1,5 +1,5 @@
 import signals from "../shared/signals.json";
-import { hostOf, installRoom, MAIL_POLICY, PROJECT, shipSql } from "./support/room";
+import { hostOf, installRoom, MAIL_CHARS, MAIL_POLICY, PROJECT, shipSql } from "./support/room";
 import { withPlugin } from "./support/plugin";
 import { roomSeats } from "./support/seats";
 import { fastestInTurns } from "./support/timing";
@@ -72,6 +72,7 @@ function rig(
   });
   const paseo = { agents: { ref: (id: string) => handle(id) } };
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, (line) => logs.push(line), {
+    mailChars: MAIL_CHARS,
     homeOf: (root: string) => root,
     rootOf: () => dir,
     // a clock with a step moves at each read, as real time passes between two reads of one pass
@@ -451,7 +452,7 @@ test("a seat that set wake-ups in two projects names the seat it wakes when an i
     }),
     MAIL_POLICY,
     () => {},
-    { homeOf: (root: string) => root, rootOf: (cwd) => cwd, now: () => new Date(START) },
+    { mailChars: MAIL_CHARS, homeOf: (root: string) => root, rootOf: (cwd) => cwd, now: () => new Date(START) },
   );
   both.rememberSeat(seatRecord(id.hq, "hq", null, { title: "[hq]" }));
   both.rememberSeat(seatRecord(id.one, "supervisor", id.hq, { cwd: first.dir, project: first.dir }));

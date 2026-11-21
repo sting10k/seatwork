@@ -1550,11 +1550,11 @@ test("a mail with no signal is plain words its reader acts on; a signal off its 
   const offRoute = await lead.mail({ ...long, signal: "DONE" }).then(() => assert.fail("the mail was sent"), refusalOf);
   assert.deepEqual([offRoute.code, offRoute.fix], ["SIGNAL_OFF_ROUTE", { signal: ["ACCEPT", "REJECT", "STOP"] }]);
   assert.deepEqual([lead.inbox.length, peer.inbox.length], [0, 0]);
-  await lead.mail({ to: "owner", signal: "DECISION_NEEDED", subject: "which unit", body: "x".repeat(6001) });
+  await lead.mail({ to: "owner", signal: "DECISION_NEEDED", subject: "which unit", body: "x".repeat(32_001) });
   assert.match(supervisor.inbox[0], /subject="DECISION_NEEDED: which unit"/);
   assert.match(
     supervisor.inbox[0],
-    /x{6000}\n\[cut at 6000 of 6001 characters; seatwork_inbox `id: \d+` shows it whole\]\n<\/mail>$/,
+    /x\n\[cut at \d+ of 32001 characters; seatwork_inbox `id: \d+` shows it whole\]\n<\/mail>$/,
   );
   await lead.mail({ ...long, body: "y".repeat(10) });
   assert.equal(peer.inbox.length, 1);
@@ -1579,7 +1579,7 @@ test("a mail sent with no subject reaches a Peer at rest as its words alone; a s
 test("a Peer is handed a long mail whole, naming no path to the room's mail, where other seats' mail lies; one longer than a delivery holds is refused at the call", async () => {
   const lead = await seat("lead-whole", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-whole", "claude-peer", lead.agent.id, "[Peer] task");
-  const body = "y".repeat(loadPolicy().room.params.mailChars + 1);
+  const body = "y".repeat(mailConfig.deliveryChars);
   await lead.mail({ to: peer.agent.id, subject: "run them last", body, needs: "nothing" });
   assert.equal(peer.inbox.length, 1);
   assert.ok(peer.inbox[0].includes(body), "the Peer was handed part of its mail");

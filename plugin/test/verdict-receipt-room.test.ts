@@ -45,7 +45,7 @@ const owedIds = async (who: TestSeat) =>
   );
 
 /** A Lead judging a Peer's hand-in in its turn, the Peer's reply to the Lead's mail that crossed it waiting for the Lead unread, as the real project's #193, #195 and #196. */
-async function judging(name: string) {
+async function judging(name: string, reply = "Item 3 of your mail is already done, in the hand-in I just sent.") {
   const repo = repoWith(join(PROJECT, "..", `receipt-${name}`), { "src/look.js": "export const look = 1;\n" });
   const lead = await seat(`lead-receipt-${name}`, "claude-lead", null, "[Lead] prototype", repo);
   const peer = await seat(`peer-receipt-${name}`, "claude-peer", lead.agent.id, "[Peer] client", repo);
@@ -56,7 +56,7 @@ async function judging(name: string) {
   assert.match(peer.inbox.at(-1)!, /merge it for item 3/);
   const handIn = mailId(lead.inbox.at(-1)!);
   await startTurn(lead, `judge-${name}`);
-  await turnEnds(peer, "Item 3 of your mail is already done, in the hand-in I just sent.");
+  await turnEnds(peer, reply);
   return { repo, lead, peer, handIn, seen: lead.inbox.length };
 }
 
@@ -72,6 +72,27 @@ for (const signal of ["ACCEPT", "REJECT"])
     assert.deepEqual(await owedIds(lead), []);
     await turnEnds(lead, "Judged.");
     assert.deepEqual(lead.inbox.slice(seen), [], "mail reached the judge after its verdict's turn");
+  });
+
+/** The owner's bound on a mail's body shown to a seat. */
+const mailChars = 32_000;
+
+for (const size of [mailChars, mailChars + 1])
+  test(`a reply of ${size} characters read with a verdict is shown in its receipt ${size > mailChars ? "cut at the room's bound, its line naming where it is whole" : "whole"}`, async () => {
+    const reply = "r".repeat(size);
+    const { lead, handIn } = await judging(`long-${size}`, reply);
+    const receipt = JSON.parse(
+      await lead.mail({ reply_to: handIn, signal: "ACCEPT", subject: "7747855", body: "Judged on a clean copy." }),
+    );
+    const read: string = receipt.replies_read;
+    if (size === mailChars) assert.ok(read.includes(`>\n${reply}\n</mail>`), "the reply was cut");
+    else
+      assert.match(
+        read,
+        new RegExp(
+          `\\n${"r".repeat(mailChars)}\\n\\[cut at ${mailChars} of ${size} characters; seatwork_inbox \`id: \\d+\` shows it whole\\]`,
+        ),
+      );
   });
 
 test("a hand-in of a newer head that waited unread for the judge is not what its verdict judged: the receipt leaves it, and it comes after the turn, owed", async () => {

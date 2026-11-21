@@ -1,5 +1,5 @@
 import { delivered } from "./support/mail";
-import { installRoom, hostOf, MAIL_POLICY, shipSql } from "./support/room";
+import { installRoom, hostOf, MAIL_CHARS, MAIL_POLICY, shipSql } from "./support/room";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { chime } from "../client/chime";
@@ -14,7 +14,7 @@ test("mail that was held when the daemon stopped moves at the room's first minut
   installRoom(["claude-lead"]);
   // before the restart the Lead was in a turn, so its mail waited on disk
   const busy = { agents: { ref: () => ({ refresh: async () => {}, current: () => ({ status: "running" }) }) } };
-  const before = new MailEngine(hostOf(busy), MAIL_POLICY, () => {});
+  const before = new MailEngine(hostOf(busy), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
   before.runs = () => true;
   const held = await before.post({
     from: { agentId: "room", role: "system" },

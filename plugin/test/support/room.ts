@@ -1,6 +1,7 @@
 /** Test room support: the throwaway homes test/isolate.cjs made for this process (a run without it would reach the real ones), and the plugin folder whose room files and policy ship into them. */
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import shippedPolicy from "../../paseo/policy.json";
 import { PaseoHost } from "../../server/paseo/host";
 
 const base = process.env.SEATWORK_TEST_BASE;
@@ -69,6 +70,8 @@ export function registerProject(root: string, name: string, files: Record<string
 export function hostOf(paseo: unknown): PaseoHost {
   return new PaseoHost(paseo as never);
 }
+
+export const MAIL_CHARS = shippedPolicy.room.params.mailChars;
 
 export const MAIL_POLICY = {
   port: 0,

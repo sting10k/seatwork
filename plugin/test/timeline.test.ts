@@ -12,6 +12,7 @@ import { seatName } from "../server/room/timeline";
 import tools from "../shared/tools.json";
 import bounds from "../shared/timeline.json";
 import signals from "../shared/signals.json";
+import { engineOver } from "./support/mail";
 import { plansOf } from "./support/plans";
 
 const WORDS = new Set([...signals.signals, ...signals.room, ...signals.notices].map((row) => row.name));
@@ -37,7 +38,7 @@ interface Delivered {
 /** A room for the timeline: a Supervisor, a Lead under it and a Peer under that, and what the narrator was sent. */
 function room(
   policy: Partial<TimelinePolicy> = {},
-  options: { startFails?: string; noModel?: boolean; refused?: string } = {},
+  options: { startFails?: string; noModel?: boolean; refused?: string; whole?: (body: string) => boolean } = {},
 ) {
   const home = join(ROOM_HOME, `timeline-${(homes += 1)}`);
   rmSync(home, { recursive: true, force: true });
@@ -96,7 +97,7 @@ function room(
       received: (seat, afterMs, untilMs) =>
         delivered.filter((one) => one.seat === seat && one.at > afterMs && one.at <= untilMs).map((one) => one.mail),
       heir: () => null,
-      whole: () => true,
+      whole: options.whole ?? (() => true),
       replaced: () => [],
       reached: (_root, id) => ({
         reached: delivered.filter((one) => one.mail.id === id).map((one) => one.seat),
@@ -1645,6 +1646,29 @@ test("once digestLines lines wait about open work and have gathered for coalesce
   assert.match(lead, /at work/);
   assert.match(lead, /2 seats/);
   assert.deepEqual(kept(r, "digest"), { sent: 1, shadow: 0 });
+});
+
+test("a digest of twelve lines each as long as a line may be goes to the Supervisor as one mail, whole, as the room's mail engine hands a body", async () => {
+  const engine = engineOver({});
+  const r = room({ mode: "on" }, { whole: (body) => engine.showsWhole(body) });
+  r.running.add("lead-1");
+  const texts: string[] = [];
+  while (texts.length < 12) {
+    const steps = Array.from({ length: bounds.linesMost }, () => {
+      const head = `Payments did step ${(stepsDone += 1)} `;
+      return head + "x".repeat(bounds.lineChars - head.length);
+    });
+    r.leadTurn(steps);
+    await r.fire();
+    await r.answer({ lines: steps.map((text, i) => ({ text, sources: [i + 1] })), courses: [] });
+    texts.push(...steps);
+  }
+  r.now += POLICY.coalesceMinutes * 60_000;
+  await r.timeline.tick();
+  await r.timeline.tick();
+  engine.close();
+  assert.equal(r.posted.length, 1);
+  for (const text of texts) assert.ok(r.posted[0].body.includes(text), `the digest lacks a line of ${text.length}`);
 });
 
 test("a Lead's first course after new work came to it from above is mailed at once, below digestLines; a change of course it reads later is not", async () => {

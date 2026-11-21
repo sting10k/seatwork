@@ -1,5 +1,7 @@
 import signals from "../shared/signals.json";
-import { deferred, hostOf, MAIL_POLICY, ROOM_HOME, shipSql } from "./support/room";
+import config from "../shared/mail.json";
+import settings from "../shared/settings.json";
+import { deferred, hostOf, MAIL_CHARS, MAIL_POLICY, ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -78,6 +80,93 @@ test("a seat is handed at most about deliveryChars of its mail at once, most urg
   turnEnds(engine, id.lead);
   await engine.deliver(id.lead);
   assert.equal(got.length, 2);
+  engine.close();
+});
+
+/** A Lead whose app takes a text up to the daemon's most and refuses a longer one as too long, as the daemon does; what it took. */
+function takesUpTo(most: number) {
+  const id = names("lead");
+  const got: string[] = [];
+  const handle = {
+    ...IDLE,
+    deliver: delivered((text) => (text.length > most ? Promise.reject(refusal("text_too_long")) : got.push(text))),
+  };
+  const engine = engineOver({ [id.lead]: handle });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  return { id, got, engine };
+}
+
+const DAEMON_CHARS = 32_000;
+
+test("a mail that opens a turn goes whole while its delivery stays within deliveryChars: the longest body the engine says shows whole rides whole beside a subject at its longest", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  let longest = 0;
+  for (let step = 1 << 16; step > 0; step >>= 1) if (engine.showsWhole("w".repeat(longest + step))) longest += step;
+  const body = "w".repeat(longest);
+  const sent = await engine.post(mail(id.lead, "s".repeat(config.subjectChars), { body }));
+  assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
+  assert.ok(got[0].includes(`>\n${body}\n</mail>`), `the body of ${longest} was cut`);
+  assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+  engine.close();
+});
+
+for (const size of [MAIL_CHARS, MAIL_CHARS + 1])
+  test(`a body of ${size} characters alone is delivered cut to fit one delivery, its line naming where it is whole, never bounced; at a running turn the hook's text fits too`, async () => {
+    const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+    const sent = await engine.post(mail(id.lead, "the whole log", { body: "l".repeat(size) }));
+    assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
+    assert.equal(got.length, 1);
+    assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+    assert.match(
+      got[0],
+      new RegExp(`\\[cut at \\d+ of ${size} characters; seatwork_inbox \`id: ${sent.id}\` shows it whole\\]`),
+    );
+    turnBegins(engine, id.lead);
+    const now = await engine.post(mail(id.lead, "for now", { body: "n".repeat(size), now: true }));
+    const told = engine.nowFor(id.lead);
+    assert.ok(told && told.text.length <= config.deliveryChars, `the hook's text was ${told?.text.length}`);
+    assert.match(told.text, new RegExp(`of ${size} characters; seatwork_inbox \`id: ${now.id}\` shows it whole\\]`));
+    engine.close();
+  });
+
+test("a body of 29,000 with a full decisions note riding under it is delivered in one delivery: the note whole, the body cut to fit, nothing refused as long", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`;
+  let told = 0;
+  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  const sent = await engine.post(mail(id.lead, "the plan", { body: "p".repeat(29_000) }));
+  assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
+  assert.equal(got.length, 1, "a delivery was refused as long");
+  assert.ok(got[0].endsWith(note), "the note did not ride whole");
+  assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+  assert.match(
+    got[0],
+    new RegExp(`\\[cut at \\d+ of 29000 characters; seatwork_inbox \`id: ${sent.id}\` shows it whole\\]`),
+  );
+  assert.equal(told, 1);
+  engine.close();
+});
+
+test("a second mail that would fit one delivery only without the note riding under it waits for the turn's end, whole, and is not cut to ride now", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  engine.appendix = () => ({
+    text: `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`,
+    told: () => {},
+  });
+  const half = Math.floor((config.deliveryChars - settings.decisionsChars) / 2) + 500;
+  assert.ok(2 * half < config.deliveryChars - 1000, "the two mails would not fit without the note");
+  engine.pause(id.lead);
+  const first = await engine.post(mail(id.lead, "first", { body: "a".repeat(half), priority: "blocking" }));
+  const second = await engine.post(mail(id.lead, "second", { body: "b".repeat(half) }));
+  engine.unpause(id.lead);
+  await engine.deliver(id.lead);
+  assert.equal(got.length, 1);
+  assert.ok(
+    got[0].includes(`<mail id="${first.id}"`) && !got[0].includes(`<mail id="${second.id}"`),
+    "both rode at once",
+  );
+  assert.match(got[0], /\[1 more mail wait for you: they come when this turn ends\]/);
+  assert.doesNotMatch(got[0], /\[cut at /);
   engine.close();
 });
 
@@ -958,6 +1047,7 @@ test("a store that cannot be read is said in the log and passed over by the coun
   const said: string[] = [];
   const paseo = { agents: { ref: () => IDLE } };
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, (line) => said.push(line), {
+    mailChars: MAIL_CHARS,
     homeOf: (root: string) => root,
   });
   engine.rememberSeat(seat(id.lead, "lead", null, project, project));
