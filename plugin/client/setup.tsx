@@ -376,7 +376,7 @@ function HostCard(props: { checks: State["checks"]; harnesses: Harness[]; colors
   );
 }
 
-/** An ACP agent's models, read from the agent itself only when its owner presses for them: what a press does, then how many it read and when, or why it read none. */
+/** An ACP agent's models, read from the agent itself only when its owner presses for them, on a card shown only while a seat of it can run: what a press does, then how many it read and when, or why it read none. */
 function AcpModelsCard(props: { agent: string; label: string; colors: Colors; key?: string }) {
   const { agent, label, colors: c } = props;
   const run = useRpc(setupAcpModels);
@@ -735,7 +735,7 @@ function RoomSetup({
       <HostCard checks={data.checks.filter((check) => check !== stale)} harnesses={data.harnesses} colors={c} />
 
       {data.harnesses
-        .filter((h) => acpAgent(h.id))
+        .filter((h) => acpAgent(h.id) && h.available)
         .map((h) => (
           <AcpModelsCard key={h.id} agent={h.id} label={h.label} colors={c} />
         ))}
