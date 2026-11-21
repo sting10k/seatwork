@@ -86,13 +86,14 @@ const packageOf = (specifier: string) =>
     .split("/")
     .slice(0, specifier.startsWith("@") ? 2 : 1)
     .join("/");
+const scopeOf = (name: string) => (name.startsWith("@") ? name.split("/")[0] : null);
 const readJson = (path: string) => JSON.parse(readFileSync(join(PLUGIN, path), "utf8"));
 
-test("every file the plugin's code imports is one Paseo's compiler bundles: in client/, server/ or shared/, on its own side", () => {
+test("every file the plugin's code imports, types too, is one Paseo's compiler takes: in client/, server/ or shared/, on its own side", () => {
   const refused: string[] = [];
   for (const source of walk)
-    for (const { specifier, typeOnly } of source.imports) {
-      if (typeOnly || !local(specifier)) continue;
+    for (const { specifier } of source.imports) {
+      if (!local(specifier)) continue;
       const side = sideOf(join(PLUGIN, target(source, specifier)));
       if (side === null || (side !== "shared" && side !== source.side))
         refused.push(`${source.path} imports ${specifier}`);
@@ -110,29 +111,34 @@ test("lint: every .json file the code imports sits in shared/", () => {
   assert.deepEqual(outside, []);
 });
 
-test("lint: every bare runtime import is a Node builtin on the server side, the plugin kit, a peer the kit declares, or a package the plugin's own install does not hold", () => {
+test("lint: no bare runtime import is one only the plugin's own install holds, as a machine it is installed on may not: of the packages its lock holds, only the kit and the kit's peers outside the kit's scope are provided (an import the lock does not hold fails at load and is not judged here); and a Node builtin, types too, is imported only on the server", () => {
   const kit = readJson(join("node_modules", KIT, "package.json"));
-  const provided = new Set([kit.name, ...Object.keys(kit.peerDependencies)]);
+  const provided = new Set([
+    kit.name,
+    ...Object.keys(kit.peerDependencies).filter((name) => scopeOf(name) !== scopeOf(kit.name)),
+  ]);
   const held = new Set(Object.keys(readJson("package-lock.json").packages));
   const ownOnly: string[] = [];
   for (const source of walk)
     for (const { specifier, typeOnly } of source.imports) {
-      if (typeOnly || local(specifier)) continue;
+      if (local(specifier)) continue;
       const name = packageOf(specifier);
       const ok = isBuiltin(specifier)
         ? source.side === "server"
-        : provided.has(name) || !held.has(`node_modules/${name}`);
+        : typeOnly || provided.has(name) || !held.has(`node_modules/${name}`);
       if (!ok) ownOnly.push(`${source.path} imports ${specifier}`);
     }
   assert.deepEqual(ownOnly, []);
 });
 
-test("lint: Paseo's server SDK and server/paseo/ are imported, types too, only from server/paseo/ and index.server.ts", () => {
+test("lint: Paseo's server SDK, the packages of the kit's scope other than the kit, and server/paseo/ are imported, types too, only from server/paseo/ and index.server.ts", () => {
   const behind = (path: string) => path === join("server", "paseo") || path.startsWith(join("server", "paseo") + sep);
   const reaches = (source: Source, specifier: string) =>
     local(specifier)
       ? behind(target(source, specifier))
-      : specifier === `${KIT}/server` || specifier.startsWith(`${KIT}/server/`);
+      : specifier === `${KIT}/server` ||
+        specifier.startsWith(`${KIT}/server/`) ||
+        (scopeOf(specifier) === scopeOf(KIT) && packageOf(specifier) !== KIT);
   const outside = walk
     .filter((source) => !behind(source.path) && source.path !== "index.server.ts")
     .flatMap((source) =>
