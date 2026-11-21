@@ -9,7 +9,7 @@ const CMD_SPECIAL = /([()\][%!^"`<>&|;, *?])/g;
 const UNPASSABLE = /[\r\n\0]/;
 const programFiles = new Map<string, string>();
 
-/** The machine a program is looked up and started on, `runnable` true for a file a program may be (on this one, a regular file its user may run); tests stand in Windows for it. */
+/** The machine a program is looked up and started on, `runnable` true for a file a program may be (on this one, a regular file its user may run, which on Windows is any regular file, as execute access tells only that it is there); tests stand in Windows for it. */
 export interface Machine {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
