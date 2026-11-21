@@ -32,7 +32,6 @@ export const REVIEWS_SWEPT_MOST = 200;
 export const PASEO_BACKUP = "config.json.bak-";
 const EARLIER_LEFT: Readonly<Record<string, string>> = {
   prompts: "the prompt texts an earlier version kept",
-  "paseo-providers-before.json": "an earlier version's record of Paseo's own providers it kept off",
 };
 
 /** How long a seat has been at rest, in ms; 0 while it works, starts, or waits on someone. */
@@ -263,7 +262,7 @@ function seatRecordsNeeded(since: number, open: ReadonlySet<string>) {
   };
 }
 
-/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts, its record of Paseo's own providers it kept off, and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `open` names the open seats. */
+/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `open` names the open seats. */
 export function collectFiles(roomHome: string, now: Date, open?: ReadonlySet<string>): string[] {
   const done: string[] = [];
   const since = now.getTime() - KEEP_LOG_DAYS * DAY_MS;

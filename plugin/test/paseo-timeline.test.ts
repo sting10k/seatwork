@@ -154,3 +154,9 @@ test("a command Claude Code's Monitor starts is kept with its call, which shows 
 test("a prompt with no id on it, as a CLI's own history gives one, is neither the room's nor a person's", () => {
   assert.deepEqual(eventOf({ type: "user_message", text: "words" }), { kind: "prompt", text: "words" });
 });
+
+test("a seat's words past what the room keeps of an entry are kept up to there with a line that says they were cut; at the bound they are kept whole", () => {
+  const at = (chars: number) => eventOf({ type: "assistant_message", text: "a".repeat(chars) }) as { text: string };
+  assert.equal(at(20_000).text, "a".repeat(20_000));
+  assert.equal(at(20_001).text, `${"a".repeat(20_000)}\n[cut by the room at 20000 characters]`);
+});

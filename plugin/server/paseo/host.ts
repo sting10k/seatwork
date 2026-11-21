@@ -6,6 +6,7 @@ import callLimits from "../../shared/host.json";
 import { SPEC_LABEL } from "../../shared/workflow";
 import {
   HandRefused,
+  MaybeTaken,
   type Dropped,
   type Handed,
   type Host,
@@ -68,6 +69,8 @@ const REFUSALS: Record<string, "gone" | "full" | "long"> = {
   queue_full: "full",
   text_too_long: "long",
 };
+
+const OUTCOME_UNKNOWN = "agent_request_outcome_unknown";
 
 const HOOK_REFUSED = new RegExp(`^Plugin ${callLimits.pluginId} agent\\.create\\.before failed: ([\\s\\S]+)$`);
 
@@ -230,6 +233,20 @@ export class PaseoHost implements Host {
       const code = (error as { code?: unknown } | null)?.code;
       const reason = typeof code === "string" ? REFUSALS[code] : undefined;
       if (reason) throw new HandRefused(reason, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }
+
+  /** Paseo's own send, asked to steer and naming no source agent, which waits for the app's answer: one that names a source goes by a queue that holds it and may lose it with a line in the daemon's log only. Where the agent's provider cannot steer, Paseo replaces the running turn with the text. Paseo keeps a receipt of each id: a send under an id it completed answers at once and sends nothing, and one under an id whose earlier send failed after it reached the provider is refused as OUTCOME_UNKNOWN, read with a send past its time as one the app may have taken. */
+  async steer(agentId: string, text: string, id: string): Promise<void> {
+    const handle = this.paseo.agents.ref(agentId);
+    try {
+      await within(this.limits.writeSeconds, `the text steered into ${agentId}`, () =>
+        handle.send(text, { activeTurnBehavior: "steer", messageId: deliveryId(id) }),
+      );
+    } catch (error) {
+      if (error instanceof Late || (error instanceof Error && error.message === OUTCOME_UNKNOWN))
+        throw new MaybeTaken(error.message);
       throw error;
     }
   }

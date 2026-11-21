@@ -91,7 +91,7 @@ test("a Supervisor opened in a project with more decisions than its prompt holds
   const done = "Done is every duration form in docs/rules.md parsed, each with a test, on the main branch.";
   await ownerDecides(recorder, { kind: bounds.decide.purposeKind }, purpose);
   await ownerDecides(recorder, { kind: bounds.decide.doneKind }, done);
-  const topics = Array.from({ length: 50 }, (_, i) => `rule ${i + 1} of the release list for every shipped build`);
+  const topics = Array.from({ length: 90 }, (_, i) => `rule ${i + 1} of the release list for every shipped build`);
   for (const [i, topic] of topics.entries())
     await ownerDecides(
       recorder,
@@ -118,6 +118,10 @@ test("a Supervisor opened in a project with more decisions than its prompt holds
   assert.equal(rest, topics.length - named.length, "the cut is said, and where the rest are read");
   const block = supervisor.prompt.slice(supervisor.prompt.indexOf("## Decisions in force"));
   assert.ok(block.length <= settings.decisionsChars, `${block.length} characters`);
+  assert.ok(
+    block.length > settings.decisionsChars - 100,
+    `${block.length} characters: the block stops short of its bound`,
+  );
   const lead = await seat("lead-acme-rules", "claude-lead", supervisor.agent.id, "[Lead] rules", acme);
   assert.ok(lead.prompt.includes(purpose), "a Lead's prompt holds the purpose too");
   const peer = await seat("peer-acme-rules", "claude-peer", lead.agent.id, "[Peer] rules", acme);

@@ -6,20 +6,31 @@ import { pluginRoom } from "./support/plugin";
 import { ROOM_HOME } from "./support/room";
 import { type TestSeat, turnOf } from "./support/seats";
 
-/** A mail its sender marks for now: read inside the reader's running turn at its next tool call, else as any mail. */
+/** A mail its sender marks for now that the app did not take into the reader's running turn: read inside that turn at its next tool call, else as any mail. */
 
-const { agents, call, context, seat, turnEnds } = pluginRoom(
-  ["claude-supervisor", "claude-lead", "codex-lead", "claude-peer", "codex-peer"],
-  {
-    // a Lead may sit on Codex too
-    before: () => {
-      const table = join(ROOM_HOME, "room", "models.json");
-      const models = JSON.parse(readFileSync(table, "utf8"));
-      models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
-      writeFileSync(table, JSON.stringify(models));
-    },
+const {
+  agents,
+  call,
+  context,
+  seat: made,
+  turnEnds,
+  refusesSend,
+} = pluginRoom(["claude-supervisor", "claude-lead", "codex-lead", "claude-peer", "codex-peer"], {
+  // a Lead may sit on Codex too
+  before: () => {
+    const table = join(ROOM_HOME, "room", "models.json");
+    const models = JSON.parse(readFileSync(table, "utf8"));
+    models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
+    writeFileSync(table, JSON.stringify(models));
   },
-);
+});
+
+/** A seat whose app takes no message into its running turn, so its mail for now goes by the room's hook. */
+const seat = async (...args: Parameters<typeof made>): Promise<TestSeat> => {
+  const one = await made(...args);
+  refusesSend.add(one.agent.id);
+  return one;
+};
 
 const IN_TURN =
   "the recipient is in a turn: it reads this at its next tool call, or when that turn ends if it makes none";
@@ -196,6 +207,20 @@ test("a Codex Peer in its turn reads its Lead's mail for now at its next tool ca
   assert.doesNotMatch(added, /<mail|seatwork|Lead/);
   await turnEnds(peer, "Moved to port 9876.");
   assert.deepEqual(peer.inbox, []);
+});
+
+test("a Claude Peer in its turn reads a mail for now sent with no subject as its words alone, and one with a subject under that subject", async () => {
+  const { lead } = await lineUp("now-made");
+  const peer = await seat("peer-now-made", "claude-peer", lead.agent.id, "[Peer] mesh");
+  await startTurn(peer, "made-peer");
+  const first = `Correction to my brief: this is a writing task, not a review ${"w".repeat(80)}`;
+  const body = `${first}\nEverything else in the brief stands.`;
+  assert.equal(JSON.parse(await lead.mail({ to: peer.agent.id, now: true, body })).state, IN_TURN);
+  const added = addedBy(await peer.hook("Bash", { command: "ls" }));
+  assert.ok(added.endsWith(`\n\n${body}`), added);
+  assert.equal(added.split(first.slice(0, 40)).length, 2, added);
+  await lead.mail({ to: peer.agent.id, now: true, subject: "scope", body: "Only the two test files." });
+  assert.match(addedBy(await peer.hook("Bash", { command: "ls" })), /\n\nscope\n\nOnly the two test files\.$/);
 });
 
 test("a Lead that a note asking nothing started, and that read a mail for now in that turn, starts its Supervisor's turn once at rest", async () => {

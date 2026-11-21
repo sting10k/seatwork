@@ -1,16 +1,20 @@
 import config from "../../shared/mail.json";
-import type { Delivery, Message } from "./store";
+import { STEERED_CUT, type Delivery, type Message } from "./store";
+import { clip } from "../excerpt";
 
 /** What a seat reads of a mail: one tagged block per mail, and one line per mail in a list. */
 
 /** `from`: the sender as this reader sees it; `chars`: how much of the body is shown; `now`: when it reaches its reader, in ms, absent for a mail looked up. */
 interface Shown {
   message: Message;
-  delivery?: Pick<Delivery, "kind" | "state" | "quiet">;
+  delivery?: Pick<Delivery, "kind" | "state" | "quiet" | "how">;
   from: string;
   chars?: number;
   now?: number;
 }
+
+/** Whether its reader may have had this mail before: an earlier delivery of it was cut off, or a stop cut away the turn it was handed into. */
+const sentAgain = (delivery: Shown["delivery"]) => delivery?.state === "sending" || delivery?.how === STEERED_CUT;
 
 /** A header value as one line, with what would end the header written as entities. */
 const attribute = (value: string) =>
@@ -63,9 +67,7 @@ export function envelope({ message, delivery, from, chars, now }: Shown): string
     ...(message.why ? [`note="${attribute(message.why)}"`] : []),
     ...(message.files.length > 0 ? [`files="${attribute(message.files.join(", "))}"`] : []),
     ...(late ? [`waited="${late}"`] : []),
-    ...(delivery?.state === "sending"
-      ? [`repeat="an earlier delivery was cut off; if you handled it, do nothing"`]
-      : []),
+    ...(sentAgain(delivery) ? [`repeat="an earlier delivery was cut off; if you handled it, do nothing"`] : []),
   ];
   return `<mail ${marks.join(" ")}>\n${shownBody(message, chars)}\n</mail>`;
 }
@@ -85,15 +87,23 @@ export function withoutMail(prompt: string): string {
   return end.trim();
 }
 
-/** One mail as a seat told nothing of the room reads it, whole, as it has no inbox and no mail of the room's is its to open: the words and the files they name, the subject after its signal heading the body, the room's notices only their body, and how long ago it was written when it comes late. */
+const SUBJECT_CHARS = 80;
+
+/** The subject the room makes of a mail's body when its sender wrote none: the body's first line, clipped. */
+export function subjectOf(body: string): string {
+  return clip(body.trim().split("\n")[0] ?? "", SUBJECT_CHARS);
+}
+
+/** One mail as a seat told nothing of the room reads it, whole, as it has no inbox and no mail of the room's is its to open: the words and the files they name, a subject its sender wrote after its signal heading the body, the room's notices only their body, and how long ago it was written when it comes late. */
 function plainly({ message, delivery, now }: Shown, fromRoom: boolean): string {
   const subject = message.subject.replace(/^\W+/, "");
   const signal = message.signal;
-  const heading = fromRoom
-    ? ""
-    : (signal && subject.startsWith(signal) ? subject.slice(signal.length).replace(/^\W+/, "") : subject).trim();
+  const heading =
+    fromRoom || message.subject === subjectOf(message.body)
+      ? ""
+      : (signal && subject.startsWith(signal) ? subject.slice(signal.length).replace(/^\W+/, "") : subject).trim();
   const body = message.body.trim();
-  const again = delivery?.state === "sending" ? ["(sent again: if you handled this already, do nothing)"] : [];
+  const again = sentAgain(delivery) ? ["(sent again: if you handled this already, do nothing)"] : [];
   const late = waited(message, now);
   if (late) again.push(`(written ${late} ago)`);
   const files = message.files.length > 0 ? `Files: ${message.files.join(", ")}` : "";

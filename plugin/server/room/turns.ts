@@ -672,12 +672,13 @@ async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<Sea
   const personWrote = end.events.some((event) => event.kind === "prompt" && event.from === "person");
   const card = room.operations.cards.turnEnded(id, personWrote, live);
   room.operations.spent(id, usage?.totalCostUsd, role, usage?.outputTokens, card);
-  if (!usage) return null;
+  const shown = end.events.some((event) => event.kind === "compaction");
   const before = room.lastUsage.get(id);
-  room.lastUsage.set(id, { ...usage });
+  if (usage) room.lastUsage.set(id, { ...usage });
+  const fell = usage !== null && contextFell(before, usage);
   // one the timeline showed is not told twice
-  if (contextFell(before, usage) && !end.events.some((event) => event.kind === "compaction"))
-    room.knowledge.compacted(id);
+  if (fell && !shown) room.knowledge.compacted(id);
+  if (fell || shown) room.reloads.tableCompacted(id);
   return usage;
 }
 

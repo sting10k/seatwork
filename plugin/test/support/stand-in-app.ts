@@ -30,6 +30,7 @@ export type StandInAgent = Partial<Agent> & { id: string };
 export type Call =
   | "refresh"
   | "deliver"
+  | "send"
   | "update"
   | "list"
   | "create"
@@ -50,6 +51,9 @@ export interface Arrival {
 
 /** What `deliver` is asked. */
 type Delivery = Parameters<Handle["deliver"]>[1];
+
+/** What `send` is asked. */
+type Sending = Parameters<Handle["send"]>[1];
 
 /** A start as the app took it: the options as given, the folder and workspace it started in. */
 export interface Start {
@@ -133,7 +137,12 @@ export class StandInApp {
   readonly reloads: { agentId: string; systemPrompt: string }[] = [];
   /** Every text a plugin asked to deliver, as asked, also those the app refused or kept as one it holds. */
   readonly deliveries: { agentId: string; text: string; options: Delivery }[] = [];
+  /** Every text a plugin asked to send, as asked. */
+  readonly sends: { agentId: string; text: string; options: Sending }[] = [];
   endless = false;
+  /** Whether a send fails once its text reached the agent, as a provider's error after the fork wrote its receipt. */
+  sendFailsLate = false;
+  private readonly receipts = new Map<string, "pending" | "completed">();
   private readonly ids = new Set<string>();
   private readonly history = new Map<string, History>();
   private readonly arrivals: Arrival[] = [];
@@ -272,6 +281,7 @@ export class StandInApp {
           return seen && { agent: { ...seen } as Agent, project: null };
         }),
       deliver: (text, options) => this.answer("deliver", () => this.deliver(id, text, options)),
+      send: (text, options) => this.answer("send", () => this.send(id, text, options)),
       // the fork's S2 reload, which the room calls with a prompt; upstream's refresh overload the room never calls
       reload: (({ systemPrompt }: { systemPrompt: string }) =>
         this.answer("reload", () => {
@@ -343,6 +353,22 @@ export class StandInApp {
     else if (!BUSY.has(String(agent.status))) this.flush(agentId);
     const queued = this.waiting.get(agentId)?.some((one) => one.id === messageId) ?? false;
     return { messageId, status: queued ? ("queued" as const) : ("dispatched" as const) };
+  }
+
+  /** Upstream's send as the fork answers a plugin's, asked to steer and naming no source agent: refused for an agent the app does not have or has archived, which the fork opens again; under an id it completed, answered at once with nothing sent, and under one whose send failed after its text reached the agent, refused as of an outcome it does not know (`message-receipts`); into an agent's running turn, recorded in its history at once under the text's id, as the app records a steer it accepted, the turn going on; on an agent at rest a turn starts on it. */
+  private send(agentId: string, text: string, options: Sending): void {
+    this.sends.push({ agentId, text, options });
+    const agent = this.agent(agentId);
+    if (!agent || agent.archivedAt) throw new Error(`Agent not found: ${agentId}`);
+    const id = options?.messageId ?? randomUUID();
+    const key = `${agentId}\n${id}`;
+    if (this.receipts.get(key) === "completed") return;
+    if (this.receipts.get(key) === "pending") throw new Error("agent_request_outcome_unknown");
+    this.receipts.set(key, "pending");
+    if (this.sendFailsLate) throw new Error(`the provider of ${agentId} failed`);
+    if (!BUSY.has(String(agent.status))) this.start(agentId, [{ id, text }], "idle");
+    else this.historyOf(agentId).append([{ ...deliveredRow(id, text), messageId: id }]);
+    this.receipts.set(key, "completed");
   }
 
   /** A turn starts on these texts, as the fork starts it: they are one prompt joined by a blank line under the first one's id, shown in the history as a plain user message, and the agent is in the turn. */

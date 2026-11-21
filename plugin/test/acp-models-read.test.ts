@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { SetupCheck } from "../shared/setup";
 import { probeAcp, standInAgent } from "./support/acp";
 import { pluginRoom } from "./support/plugin";
 import { ownPath } from "./support/path";
@@ -56,6 +57,9 @@ const offered = async () =>
   ).harnesses.find((one) => one.id === "agy")?.models;
 const apply = () =>
   call("rpc setup.init", { models: { seats: { lead: { provider: "agy-lead/own-large" } } }, chime: true }, context);
+const card = async () =>
+  ((await call("rpc setup.state", {}, context)) as { checks: SetupCheck[] }).checks.find((one) => one.id === "acp-agy")
+    ?.acp;
 const kept = () => JSON.parse(readFileSync(policyFile, "utf8")).acp.agents.agy.models;
 
 test("a press on a program that refuses to open a session is answered with the agent's own words, after one start, and the machine keeps the models it offered", async () => {
@@ -69,6 +73,7 @@ test("a press on a program that refuses to open a session is answered with the a
 
 test("a press starts the agent's program once, on the command, environment and session options its seats' providers carry; the machine's policy then holds its models with their labels, the screen offers them, and an Apply lays its seat's provider with them, starting it no more", async () => {
   const startsBefore = agent.starts().length;
+  assert.equal((await card())?.modelsRead, false, "the plugin's own list was told as read from the agent");
   const read = await press();
   assert.equal(agent.starts().length, startsBefore + 1, "a press did not start the program exactly once");
   assert.equal(read.models, 2);
@@ -90,6 +95,7 @@ test("a press starts the agent's program once, on the command, environment and s
   const { command, env, options } = laid as Record<string, unknown>;
   assert.deepEqual(probes.at(-1), { command, ...(env ? { env } : {}), ...(options ? { options } : {}) });
   await offered();
+  assert.equal((await card())?.modelsRead, true, "the models read from the agent were told as the plugin's own list");
   assert.equal(agent.starts().length, startsBefore + 1, "the screen or Apply started the program");
 });
 

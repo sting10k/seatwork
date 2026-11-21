@@ -1,4 +1,4 @@
-import { hostOf, installRoom, MAIL_POLICY, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
+import { hostOf, installRoom, MAIL_CHARS, MAIL_POLICY, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { loginStoreOn, programNamed } from "./support/acp";
 import { layProgram, ownPath } from "./support/path";
 import assert from "node:assert/strict";
@@ -632,7 +632,7 @@ test("a room whose policy lost what GC clears from seats' homes stops until set 
   const home = join(ROOM_HOME, "runtimes", "codex", "lens");
   for (const name of rebuilt) mkdirSync(join(home, name), { recursive: true });
   const paseo = { agents: { list: async () => ({ entries: [] }) } };
-  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {});
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
   try {
     await new Collector(
       hostOf(paseo),
@@ -677,7 +677,10 @@ test("a room whose policy lost the mail's repeat window stops until set up again
   };
   let at = Date.now();
   const paseo = { agents: { ref: () => IDLE } };
-  const engine = new MailEngine(hostOf(paseo), loadPolicy().mail, () => {}, { now: () => new Date(at) });
+  const engine = new MailEngine(hostOf(paseo), loadPolicy().mail, () => {}, {
+    mailChars: MAIL_CHARS,
+    now: () => new Date(at),
+  });
   try {
     engine.rememberSeat(seatRecord("lead-window", "lead"));
     engine.rememberSeat(seatRecord("peer-window", "peer", "lead-window"));

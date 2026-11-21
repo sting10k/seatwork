@@ -536,20 +536,28 @@ export function signInLinkPending(agent: string, policy: Pick<RuntimePolicy, "ac
 const typed = (words: readonly string[]): string =>
   words.map((word) => (/[\s"]/.test(word) ? `"${word.replaceAll('"', '\\"')}"` : word)).join(" ");
 
+/** The command its owner types to sign in for an ACP agent's seats, by the way this machine's policy names: the one that logs their home in, or, where they sign in by a link to the user's own login and that login is not there, the program's own login; null where a link is asked and nothing is to be typed. */
+export function signInCommand(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
+  const { signIn } = profileOf(agent);
+  const [program] = acpCommand(agent, policy);
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  if (link) return !existsSync(link.to) && link.login ? typed([program, ...link.login]) : null;
+  return typed([program, ...(signIn.login ?? []).map((arg) => arg.replaceAll("{home}", acpHome(agent)))]);
+}
+
 /** What its owner does to sign an ACP agent's home in, by the way this machine's policy names: its profile's words with the command that logs the home in, or what stands in the way of the room's link. */
 export function signInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
   const { signIn, label } = profileOf(agent);
-  const [program] = acpCommand(agent, policy);
+  const command = signInCommand(agent, policy);
   const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
   if (link && !existsSync(link.to))
-    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself, which keeps your own login in that file${link.login ? ` (in a terminal: ${typed([program, ...link.login])})` : ""}, then press Apply on the Seatwork screen; the room looks only for that file.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
+    return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself, which keeps your own login in that file${command ? ` (in a terminal: ${command})` : ""}, then press Apply on the Seatwork screen; the room looks only for that file.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
   const refusal = link ? linkRefusal(agent) : null;
   if (link && refusal)
     return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and this system refused to make it at ${link.at} (${refusal}) at the last Apply; the room makes no copy instead. ${process.platform === "win32" ? "Windows makes a symbolic link only for a user with that right: turn Developer Mode on (Settings > System > For developers)" : "Once what refused it is set right"}, then press Apply on the Seatwork screen, which tries again; or set signIn to "own" and sign the room's home in by itself.`;
   if (link)
     return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), and no link is at ${link.at}: press Apply on the Seatwork screen, which makes it.`;
-  const login = typed([program, ...(signIn.login ?? []).map((arg) => arg.replaceAll("{home}", acpHome(agent)))]);
-  return signIn.how.replaceAll("{login}", login).replaceAll("{home}", acpHome(agent));
+  return signIn.how.replaceAll("{login}", command ?? "").replaceAll("{home}", acpHome(agent));
 }
 
 /** What the Seatwork screen says of a way of signing in this machine's policy names for an ACP agent that the room does not take (a value it does not know, or a link where the agent's profile names none), and what is in force instead; null where the policy's way is in force. */
@@ -579,6 +587,40 @@ export function signedInWords(agent: string, policy: Pick<RuntimePolicy, "acp">)
   return `Its seats' home is signed in: ${acpHome(agent)}. ${lapsed}`;
 }
 
+/** An ACP agent's seats as the Seatwork screen's card of it tells them: their state in one short line (not set up and why, signed in and by which way, a sign-in the room cannot tell, a link asked and missing or refused), what the press that shows its check's full words is called, and the command that signs in, null where there is none to type. */
+export function acpStanding(
+  agent: string,
+  policy: Pick<RuntimePolicy, "acp">,
+): { line: string; press: string; command: string | null } {
+  const { program, label } = profileOf(agent);
+  const way = signInWayNote(agent, policy) ? " The sign-in way its policy names is not taken." : "";
+  const told = (line: string, press: string, command: string | null = null) => ({
+    line: `${line}${way}`,
+    press,
+    command,
+  });
+  if (!acpProgramHere(agent, policy)) return told(`Not set up: ${program} is not on Paseo's PATH.`, "How to set it up");
+  const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
+  const signIn = signInOf(agent, policy);
+  if (signIn === "in") {
+    if (!link) return told("Signed in, by its home's own login.", "Details");
+    return lstatSync(link.at, { throwIfNoEntry: false })?.isSymbolicLink()
+      ? told("Signed in, by a link to your own login.", "Details")
+      : told("Signed in, by its home's own login, not the link the policy asks for.", "Details");
+  }
+  const command = signInCommand(agent, policy);
+  if (signIn === "unknown") return told("Sign-in cannot be checked on this system.", "How to sign in", command);
+  if (!link) return told("Not set up: its home is not signed in.", "How to sign in", command);
+  if (!existsSync(link.to))
+    return told(
+      `Not set up: a link to your own login is asked, and you are not signed in to ${label}.`,
+      "How to sign in",
+      command,
+    );
+  if (linkRefusal(agent)) return told("Not set up: this system refused the link to your own login.", "What to do");
+  return told("Not set up yet: Apply makes the link to your own login.", "Details");
+}
+
 /** What the Seatwork screen says of an ACP agent's home whose sign-in the room cannot tell. */
 export function signInUnknownWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
   const { label } = profileOf(agent);
@@ -597,16 +639,25 @@ export function acpProgramHere(agent: string, policy: Pick<RuntimePolicy, "acp">
   return !!policy.acp.agents[agent]?.command?.trim() || findProgram(profileOf(agent).program) !== null;
 }
 
-/** The models an ACP agent's seats are offered and laid with on this machine: those its owner had read from the agent itself, kept in this machine's policy, where it holds any, each with the label the agent gave it; else its profile's, each labelled by its id. */
-export function acpModels(agent: string, policy: Pick<RuntimePolicy, "acp">): { id: string; label: string }[] {
+/** The models its owner had read from an ACP agent itself, kept in this machine's policy, each with the label the agent gave it; none where it holds none. */
+function modelsRead(agent: string, policy: Pick<RuntimePolicy, "acp">): { id: string; label: string }[] {
   const read = policy.acp.agents[agent]?.models;
-  const kept = Array.isArray(read)
+  return Array.isArray(read)
     ? read.flatMap((model) =>
         typeof model?.id === "string" && model.id
           ? [{ id: model.id, label: typeof model.label === "string" && model.label ? model.label : model.id }]
           : [],
       )
     : [];
+}
+
+/** Whether the models an ACP agent's seats are offered on this machine were read from the agent itself, not its profile's own list. */
+export const acpModelsRead = (agent: string, policy: Pick<RuntimePolicy, "acp">): boolean =>
+  modelsRead(agent, policy).length > 0;
+
+/** The models an ACP agent's seats are offered and laid with on this machine: those its owner had read from the agent itself, where this machine's policy keeps any; else its profile's, each labelled by its id. */
+export function acpModels(agent: string, policy: Pick<RuntimePolicy, "acp">): { id: string; label: string }[] {
+  const kept = modelsRead(agent, policy);
   return kept.length ? kept : (profileOf(agent).models ?? []).map((id) => ({ id, label: id }));
 }
 

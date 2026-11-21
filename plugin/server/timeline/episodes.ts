@@ -130,6 +130,10 @@ function shareOf(lengths: readonly number[], budget: number): number {
   return Infinity;
 }
 
+/** The words that end an item cut short: its whole length and where the rest is. */
+export const cutMark = (item: Pick<RawItem, "text" | "address">): string =>
+  ` [truncated: ${item.text.length} chars, see ${item.address}]`;
+
 /** Items within `budget` characters: each over its share is cut straight at its length and says so, with where the rest is. */
 export function fitItems(raw: readonly RawItem[], budget: number): Item[] {
   const share = shareOf(
@@ -141,7 +145,7 @@ export function fitItems(raw: readonly RawItem[], budget: number): Item[] {
       ? { ...item, truncated: false }
       : {
           ...item,
-          text: `${item.text.slice(0, share)} [truncated: ${item.text.length} chars, see ${item.address}]`,
+          text: `${item.text.slice(0, share)}${cutMark(item)}`,
           truncated: true,
         },
   );
@@ -183,6 +187,8 @@ function partHead(episode: Episode, part: string, ref: string | undefined, same:
   return `Mail to ${lead} that came after that turn began, by time; one that came before it ended came at a step the record does not show:`;
 }
 
+export const MORE_LINES = "much to tell takes more lines, each resting on its own items, not a longer one";
+
 /** One prompt to the narrator: the episodes, each with its course, then the flags to learn from. */
 export function promptOf(
   episodes: readonly Episode[],
@@ -192,7 +198,7 @@ export function promptOf(
   const bounds = options.bounds;
   if (bounds)
     out.push(
-      `At most ${bounds.linesMost} lines an episode, each under ${bounds.lineChars} characters; a course under ${bounds.courseChars}.`,
+      `At most ${bounds.linesMost} lines an episode, each at most ${bounds.lineChars} characters: ${MORE_LINES}; a course at most ${bounds.courseChars}.`,
     );
   let n = 0;
   episodes.forEach((episode, index) => {

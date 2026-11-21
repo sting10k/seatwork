@@ -1,4 +1,5 @@
 import { PROJECT, registerProject } from "./support/room";
+import mailConfig from "../shared/mail.json";
 import { existsSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
@@ -156,13 +157,14 @@ test("what the room points a Lead at to read a long mail whole, or its threads a
   const { owner, led } = await lead("files", top.agent.id);
   // the seats above it write on one thread
   await top.mail({ to: owner.agent.id, subject: "parser", thread: "parser-files", body: "Have the parser built." });
-  await owner.mail({ to: led.agent.id, subject: "parser", thread: "parser-files", body: "z".repeat(7000) });
+  const long = mailConfig.deliveryChars;
+  await owner.mail({ to: led.agent.id, subject: "parser", thread: "parser-files", body: "z".repeat(long) });
   const cut = led.inbox.at(-1)!;
   assert.match(cut, /z{100}/);
-  assert.doesNotMatch(cut, /z{7000}/);
+  assert.doesNotMatch(cut, new RegExp(`z{${long}}`));
   for (const file of filesNamed(cut)) assert.equal(revealsAbove(readFileSync(file, "utf8")), null, file);
   const whole = await led.call("seatwork_inbox", { id: /<mail id="(\d+)"/.exec(cut)![1] });
-  assert.match(whole, /z{7000}/);
+  assert.match(whole, new RegExp(`z{${long}}`));
   assert.equal(revealsAbove(whole), null, whole);
 
   // its successor is told the threads it was in

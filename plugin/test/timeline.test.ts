@@ -11,7 +11,9 @@ import { TimelineRefused } from "../server/timeline/tool";
 import { seatName } from "../server/room/timeline";
 import tools from "../shared/tools.json";
 import bounds from "../shared/timeline.json";
+import mailConfig from "../shared/mail.json";
 import signals from "../shared/signals.json";
+import { engineOver } from "./support/mail";
 import { plansOf } from "./support/plans";
 
 const WORDS = new Set([...signals.signals, ...signals.room, ...signals.notices].map((row) => row.name));
@@ -37,7 +39,7 @@ interface Delivered {
 /** A room for the timeline: a Supervisor, a Lead under it and a Peer under that, and what the narrator was sent. */
 function room(
   policy: Partial<TimelinePolicy> = {},
-  options: { startFails?: string; noModel?: boolean; refused?: string } = {},
+  options: { startFails?: string; noModel?: boolean; refused?: string; whole?: (body: string) => boolean } = {},
 ) {
   const home = join(ROOM_HOME, `timeline-${(homes += 1)}`);
   rmSync(home, { recursive: true, force: true });
@@ -96,7 +98,7 @@ function room(
       received: (seat, afterMs, untilMs) =>
         delivered.filter((one) => one.seat === seat && one.at > afterMs && one.at <= untilMs).map((one) => one.mail),
       heir: () => null,
-      whole: () => true,
+      whole: options.whole ?? (() => true),
       replaced: () => [],
       reached: (_root, id) => ({
         reached: delivered.filter((one) => one.mail.id === id).map((one) => one.seat),
@@ -881,6 +883,137 @@ test("a turn with nothing in it reaches no narrator, and past queueMost the olde
   assert.match(missed[0].text, /^1 turn of Payments not narrated: the narrator's queue was full/);
 });
 
+/** The episodes a prompt carries, by the number each one's item opens with. */
+const episodesIn = (prompt: string) => [...prompt.matchAll(/episode (\d+) e/g)].map((match) => Number(match[1]));
+
+test("six waiting episodes each at the policy's bound go to the narrator as several prompts, each within one delivery, the first by the start of a fresh narrator, all narrated in their order", async () => {
+  const r = room({ mode: "on" });
+  for (let n = 1; n <= 6; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(POLICY.episodeChars)}`]);
+  await r.fire();
+  assert.equal(r.scribe.starts.length, 1);
+  const seen: number[] = [];
+  const sizes: number[] = [];
+  while (seen.length < 6) {
+    const prompt = r.lastPrompt();
+    const carried = episodesIn(prompt);
+    assert.ok(carried.length > 0, `a prompt carried no episode after ${seen.join(", ")}`);
+    seen.push(...carried);
+    sizes.push(prompt.length);
+    await r.answer({
+      lines: carried.map((n, i) => ({ text: `The Lead did part ${n}.`, sources: [i + 1] })),
+      courses: [],
+    });
+  }
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6]);
+  assert.ok(sizes.length > 1, "the six went as one prompt");
+  for (const size of sizes) assert.ok(size <= mailConfig.deliveryChars, `a prompt of ${size} characters`);
+  assert.deepEqual(
+    linesOf(r)
+      .filter((line) => line.text.startsWith("The Lead did part"))
+      .map((line) => line.text),
+    [1, 2, 3, 4, 5, 6].map((n) => `The Lead did part ${n}.`),
+  );
+});
+
+for (const [label, policy, said] of [
+  [
+    "one item longer than a delivery, under a bound past it",
+    { episodeChars: 2 * mailConfig.deliveryChars },
+    ["e".repeat(3 * mailConfig.deliveryChars)],
+  ],
+  [
+    "many steps at the policy's bound, their heads with them",
+    {},
+    Array.from({ length: 200 }, (_, i) => `step ${i} ${"s".repeat(400)}`),
+  ],
+] as const)
+  test(`an episode that alone would pass one delivery is fitted to it, its cut items marked, beside a course at its longest: ${label}`, async () => {
+    const r = room({ mode: "on", ...policy });
+    r.course("c".repeat(bounds.courseChars));
+    r.leadTurn([...said]);
+    await r.fire();
+    const prompt = r.lastPrompt();
+    assert.ok(prompt.length <= mailConfig.deliveryChars, `a prompt of ${prompt.length} characters`);
+    assert.match(prompt, /\[truncated: \d+ chars, see turn:lead-1:t\d+#\d+\]/);
+  });
+
+/** The owner's bound on the items of one episode the narrator reads whole. */
+const EPISODE_CHARS = 24_000;
+
+for (const total of [EPISODE_CHARS, EPISODE_CHARS + 1])
+  test(`an episode whose items hold ${total} characters is read ${total > EPISODE_CHARS ? "cut, its cut item marked" : "whole"}`, async () => {
+    const r = room({ mode: "on" });
+    const last = total - 3 * 6000;
+    r.leadTurn([..."abc"].map((tag) => tag.repeat(6000)).concat("d".repeat(last)));
+    await r.fire();
+    const prompt = r.lastPrompt();
+    for (const tag of "abc") assert.ok(prompt.includes(tag.repeat(6000)), `the item of ${tag} was cut`);
+    if (total > EPISODE_CHARS)
+      assert.match(prompt, new RegExp(`d{100} \\[truncated: ${last} chars, see turn:lead-1:t\\d+#3\\]`));
+    else assert.ok(prompt.includes("d".repeat(last)) && !prompt.includes("[truncated:"), "the last item was cut");
+  });
+
+test("an episode fitted to one delivery goes within it beside the flags shown at their longest: the oldest flags give way, the newest stays", async () => {
+  const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars - 2000 });
+  for (let n = 1; n <= POLICY.flagsShown; n += 1)
+    r.timeline.act("sup-1", {
+      do: "flag",
+      kind: "missing",
+      source: `turn:x#${n}`,
+      why: `flag ${n} ${"w".repeat(bounds.flagChars - 10)}`,
+    });
+  r.leadTurn(["e".repeat(3 * mailConfig.deliveryChars)]);
+  await r.fire();
+  const prompt = r.lastPrompt();
+  assert.ok(prompt.length <= mailConfig.deliveryChars, `a prompt of ${prompt.length} characters`);
+  assert.ok(prompt.includes(`flag ${POLICY.flagsShown} w`), "the newest flag gave way");
+  assert.ok(!prompt.includes("flag 1 w"), "no flag gave way");
+});
+
+test("two episodes that fit one delivery together only without the flags go as two prompts, each with the flags", async () => {
+  const r = room({ mode: "on" });
+  for (let n = 1; n <= POLICY.flagsShown; n += 1)
+    r.timeline.act("sup-1", {
+      do: "flag",
+      kind: "missing",
+      source: `turn:x#${n}`,
+      why: `flag ${n} ${"w".repeat(bounds.flagChars - 10)}`,
+    });
+  for (let n = 1; n <= 2; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(14_000)}`]);
+  await r.fire();
+  const first = r.lastPrompt();
+  assert.deepEqual(episodesIn(first), [1]);
+  assert.ok(first.includes("flag 1 w"), "the first prompt left out a flag");
+  await r.answer({ lines: [{ text: "The Lead did part 1.", sources: [1] }], courses: [] });
+  assert.deepEqual(episodesIn(r.lastPrompt()), [2]);
+  assert.ok(r.lastPrompt().includes("flag 1 w"), "the second prompt left out a flag");
+});
+
+/** The prompt two waiting episodes make, each read whole, the first's items `first` characters long, the second's half a delivery. */
+async function twoEpisodes(first: number) {
+  const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars });
+  r.leadTurn([`episode 1 ${"e".repeat(first)}`]);
+  r.leadTurn([`episode 2 ${"e".repeat(mailConfig.deliveryChars / 2)}`]);
+  await r.fire();
+  return r.lastPrompt();
+}
+
+for (const over of [0, 1])
+  test(`two waiting episodes whose prompt together is ${over ? "one past" : "exactly"} one delivery go as ${over ? "two prompts" : "one"}`, async () => {
+    // the length a prompt of both has at a short first episode, grown by as many characters as it is short of the bound
+    const short = (await twoEpisodes(100)).length;
+    const prompt = await twoEpisodes(100 + mailConfig.deliveryChars - short + over);
+    assert.deepEqual(episodesIn(prompt), over ? [1] : [1, 2]);
+    if (!over) assert.equal(prompt.length, mailConfig.deliveryChars);
+  });
+
+test("waiting episodes that fit one delivery together go as one prompt, as many as a batch holds", async () => {
+  const r = room({ mode: "on" });
+  for (let n = 1; n <= 3; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(100)}`]);
+  await r.fire();
+  assert.deepEqual(episodesIn(r.lastPrompt()), [1, 2, 3]);
+});
+
 test("a long episode is cut to episodeChars, each cut item saying how long it was and where the rest is", async () => {
   const r = room({ episodeChars: 1000 });
   r.leadTurn(["short", "x".repeat(5000)]);
@@ -1647,6 +1780,29 @@ test("once digestLines lines wait about open work and have gathered for coalesce
   assert.deepEqual(kept(r, "digest"), { sent: 1, shadow: 0 });
 });
 
+test("a digest of twelve lines each as long as a line may be goes to the Supervisor as one mail, whole, as the room's mail engine hands a body", async () => {
+  const engine = engineOver({});
+  const r = room({ mode: "on" }, { whole: (body) => engine.showsWhole(body) });
+  r.running.add("lead-1");
+  const texts: string[] = [];
+  while (texts.length < 12) {
+    const steps = Array.from({ length: bounds.linesMost }, () => {
+      const head = `Payments did step ${(stepsDone += 1)} `;
+      return head + "x".repeat(bounds.lineChars - head.length);
+    });
+    r.leadTurn(steps);
+    await r.fire();
+    await r.answer({ lines: steps.map((text, i) => ({ text, sources: [i + 1] })), courses: [] });
+    texts.push(...steps);
+  }
+  r.now += POLICY.coalesceMinutes * 60_000;
+  await r.timeline.tick();
+  await r.timeline.tick();
+  engine.close();
+  assert.equal(r.posted.length, 1);
+  for (const text of texts) assert.ok(r.posted[0].body.includes(text), `the digest lacks a line of ${text.length}`);
+});
+
 test("a Lead's first course after new work came to it from above is mailed at once, below digestLines; a change of course it reads later is not", async () => {
   const r = room({ mode: "on" });
   r.leadTurn(["We parse in two passes."]);
@@ -1868,19 +2024,29 @@ test("lines the Supervisor read with do=read wake it for nothing, and a wake sti
   assert.deepEqual(r.withdrawn, [wakes()[0].id], "a wake is withdrawn once");
 });
 
-test("a course or line past its bound is refused with its length and the bound; one at its bound is kept whole", async () => {
+const MORE = "much to tell takes more lines, each resting on its own items, not a longer one";
+
+test("the narrator's prompt states the bounds of a line and a course as the call checks them: a line past its bound is refused with its length, the bound and that more lines carry more, a course with its length and the bound; one at its bound is kept whole", async () => {
   const r = room();
   const line = (text: string) => ({ text, sources: [1] });
   const course = (now: string) => ({ episode: 1, now, reason_quote: null });
   const sized = (length: number) => `Payments ${"x".repeat(length - "Payments ".length)}`;
   r.leadTurn(["We go step by step."]);
   await r.fire();
+  assert.ok(
+    r
+      .lastPrompt()
+      .includes(
+        `\nAt most ${bounds.linesMost} lines an episode, each at most ${bounds.lineChars} characters: ${MORE}; a course at most ${bounds.courseChars}.\n`,
+      ),
+    r.lastPrompt(),
+  );
   await assert.rejects(
     r.narrate({ lines: [line(sized(bounds.lineChars + 1))], courses: [course(sized(bounds.courseChars + 1))] }),
     (error: Error) => {
       assert.match(
         error.message,
-        new RegExp(`lines\\[0\\] is ${bounds.lineChars + 1} characters; at most ${bounds.lineChars}`),
+        new RegExp(`lines\\[0\\] is ${bounds.lineChars + 1} characters; at most ${bounds.lineChars}: ${MORE}`),
       );
       assert.match(
         error.message,

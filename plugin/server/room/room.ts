@@ -52,7 +52,7 @@ import {
   trustSeatFolder,
 } from "../orchestration/runtimes";
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
-import { capabilitiesOf } from "../../shared/harness";
+import { capabilitiesOf, steersIn } from "../../shared/harness";
 import { HOOK_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../paths";
 import { followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
@@ -78,6 +78,7 @@ import {
   ownAgentMode,
   decisionsMark,
   promptInForce,
+  tableInForce,
   promptMark,
   promptMarks,
   roomMark,
@@ -132,8 +133,9 @@ export interface Room {
   turnCut(agentId: string, cut: TurnCut): Promise<void>;
   archived(seat: SeatEvent): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
-  permissionAnswered(agentId: string): void;
+  permissionAnswered(agentId: string, requestId: string): void;
   olderSeats(): Promise<string[]>;
+  tableChanged(): void;
   ownSeat(): ReturnType<typeof operatorState>;
   projectConfig(): { project: string; lines: string[] }[];
   waiting(): Promise<{
@@ -265,6 +267,21 @@ function withToldNow(engine: MailEngine, knowledge: Knowledge, agentId: string, 
   mail?.told();
   notices?.told();
   return `${answer}\n\n${note}`;
+}
+
+/** Two lines told where a turn opens, as one, each marked told when it is. */
+function bothLines(
+  one: { line: string; told(): void } | null,
+  other: { line: string; told(): void } | null,
+): { line: string; told(): void } | null {
+  if (!one || !other) return one ?? other;
+  return {
+    line: `${one.line}\n${other.line}`,
+    told: () => {
+      one.told();
+      other.told();
+    },
+  };
 }
 
 /** Refuses an agent a seat of the room may not create: a seat of a role its creator's role does not list, or an agent that is no seat of the room (`role` undefined). */
@@ -671,15 +688,16 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
   }
 }
 
-/** A seat waits for a permission: its Owner is asked to answer, where the route up is open, and given the ids its answer takes. */
+/** A seat waits for a permission: no mail for now is sent into its turn, as the app's send would deny the permission, until the permission is answered or the turn ends, though a stop order still goes and ends the turn; and its Owner is asked to answer, where the route up is open, and given the ids its answer takes. */
 async function permissionAsked(room: RoomContext, agent: SeatEvent, request: unknown): Promise<void> {
   const { engine } = room;
+  const requestId = (request as { id?: unknown } | null)?.id;
+  room.running.asks(agent.id, typeof requestId === "string" ? requestId : "");
   const seat = parseSeat(agent.provider);
   const parentId = engine.parentOf(agent.id) ?? agent.parentId;
   const parent = parentId ? engine.seat(parentId) : undefined;
   // where the route up is off, the parent looks at the room instead of being told
   if (!seat || !parent || !routeOpen(seat.role, parent.role)) return;
-  const requestId = (request as { id?: unknown } | null)?.id;
   const ids = `agentId ${agent.id}${typeof requestId === "string" ? `, requestId ${requestId}` : ""}`;
   await engine.post({
     from: { agentId: agent.id, role: seat.role },
@@ -843,6 +861,36 @@ export function startRoom(input: {
   });
   const knowledge = startKnowledge(engine, policy, () => room, log, input.changed);
   engine.appendix = (agentId) => knowledge.appendix(agentId);
+  /** The decisions in force for a seat, null for a role told none; undefined where they cannot be read now. */
+  const inForce = (seat: SeatRecord): string | null | undefined => {
+    if (toldOf(seat.role).length === 0) return null;
+    return seat.cwd ? knowledge.inForceFor(seat.cwd, seat.role) : undefined;
+  };
+  const reloads = new PromptReloads({
+    host,
+    engine,
+    /** A seat's prompt in force, with the decisions in force as a new seat's has them. */
+    prompt: (seat) => {
+      const block = inForce(seat);
+      if (block === undefined) return undefined;
+      const now = promptInForce(seat, policy, () => block);
+      const laid = toldOf(seat.role).length > 0 ? { laid: decisionsMark(block) } : {};
+      const table = tableInForce(seat, policy);
+      return now && { mark: now.mark, ...laid, ...(table ? { table: table.mark } : {}), text: () => now.text };
+    },
+    table: (seat) => tableInForce(seat, policy),
+    takesPage: (seat) => {
+      const parsed = parseSeat(seat.provider);
+      return parsed !== null && capabilitiesOf(cliOf(parsed))?.pageLaidAgain === true;
+    },
+    // where decisions are off at the seat's project none is in force, so a project turned on, off or back to the room's is followed as a recorded decision is
+    decisions: (seat) => {
+      if (toldOf(seat.role).length === 0) return undefined;
+      const block = inForce(seat);
+      return block === undefined ? undefined : { block, mark: decisionsMark(block) };
+    },
+    log,
+  });
   const acceptance = startAcceptance(engine, policy, log);
   const hook = startHook(engine, policy, log);
   const operators = new Set<string>();
@@ -858,6 +906,12 @@ export function startRoom(input: {
   const running = new RunningTurns();
   const finishes = new Finishes(join(ROOM_HOME, "finishes.json"), join(ROOM_HOME, "finishes-at-work.json"));
   engine.runs = (seat) => running.has(seat) || finishes.atWork(seat);
+  engine.steers = (seat) => {
+    // the app's send into a turn denies the permission the turn waits on
+    if (running.asking(seat)) return false;
+    const parsed = parseSeat(engine.seat(seat)?.provider);
+    return parsed !== null && steersIn(capabilitiesOf(cliOf(parsed)));
+  };
   // a seat waiting on the model service takes only the room's resume until a turn of it works: a turn that fails would spend its mail
   engine.waits = (seat) => room.recovery.holding(seat);
   const timeline = startTimeline({
@@ -911,6 +965,7 @@ export function startRoom(input: {
     lastSignal: new Map(),
     lastUsage: new Map(),
     briefs: new Map(),
+    reloads,
     addSeats: input.addSeats,
   };
   const asked = new Map<string, Pick<SeatRecord, "asked" | "spec" | "mcp">>();
@@ -948,36 +1003,14 @@ export function startRoom(input: {
       engine.rememberSeat({ ...record, mcp: { saved, given } });
     return servers;
   };
-  /** The decisions in force for a seat, null for a role told none; undefined where they cannot be read now. */
-  const inForce = (seat: SeatRecord): string | null | undefined => {
-    if (toldOf(seat.role).length === 0) return null;
-    return seat.cwd ? knowledge.inForceFor(seat.cwd, seat.role) : undefined;
-  };
-  const reloads = new PromptReloads({
-    host,
-    engine,
-    /** A seat's prompt in force, with the decisions in force as a new seat's has them. */
-    prompt: (seat) => {
-      const block = inForce(seat);
-      if (block === undefined) return undefined;
-      const now = promptInForce(seat, policy, () => block);
-      const laid = toldOf(seat.role).length > 0 ? { laid: decisionsMark(block) } : {};
-      return now && { mark: now.mark, ...laid, text: () => now.text };
-    },
-    // where decisions are off at the seat's project none is in force, so a project turned on, off or back to the room's is followed as a recorded decision is
-    decisions: (seat) => {
-      if (toldOf(seat.role).length === 0) return undefined;
-      const block = inForce(seat);
-      return block === undefined ? undefined : { block, mark: decisionsMark(block) };
-    },
-    log,
-  });
   knowledge.follow = {
     decided: (agentId) => reloads.changed(agentId),
     compacted: (agentId) => reloads.compacted(agentId),
     owed: (agentId, opening) => reloads.owed(agentId, opening),
   };
-  knowledge.alsoTells = (agentId, opening) => timeline.ridingAt(agentId, opening);
+  // the table's note rides only the text that opens a turn, never a call inside one
+  knowledge.alsoTells = (agentId, opening) =>
+    bothLines(timeline.ridingAt(agentId, opening), opening ? reloads.tableOwed(agentId) : null);
   /** What the room and each district hold for an archived seat goes: its rounds, usage, brief and records. */
   const forget = (agentId: string) => {
     // the rounds of a task go with its last seat, not with one that a successor replaced
@@ -1162,7 +1195,8 @@ export function startRoom(input: {
       return seatArchived(room, gc, seat);
     },
     permissionAsked: (agent, request) => permissionAsked(room, agent, request),
-    permissionAnswered(agentId) {
+    permissionAnswered(agentId, requestId) {
+      running.answered(agentId, requestId);
       engine.settlePermission(agentId);
     },
     ownSeat: () =>
@@ -1178,6 +1212,8 @@ export function startRoom(input: {
         return lines.length ? [{ project: name, lines }] : [];
       });
     },
+    /** A project's table of models changed with no restart of the room. */
+    tableChanged: () => reloads.tableChanged(),
     /** The open seats on an older prompt, but those the room reloads at its start or turn end. */
     async olderSeats() {
       return [...(await host.live()).values()]

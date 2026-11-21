@@ -63,11 +63,17 @@ test("a rotation whose successor stands is not reported as failed when a later s
   assert.match(await supervisor.call("seatwork_inbox", {}), /ROTATED: lead \[Lead\] late continues in a fresh seat/);
 });
 
-test("the reason a seat is asked for its handoff is a clause, whatever length it was given", async () => {
+test("the reason a seat is asked for its handoff is a clause, whatever length it was given: whole up to the owner's 600 characters, cut past them", async () => {
+  const most = 600;
   const supervisor = await seat("sup-why", "claude-supervisor", null, "[Supervisor] why");
   const lead = await seat("lead-why", "claude-lead", supervisor.agent.id, "[Lead] why");
-  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id, why: "context ".repeat(5000) });
-  assert.ok(lead.inbox[0].length < 4000, `the request was ${lead.inbox[0].length} characters`);
+  const other = await seat("lead-why-2", "claude-lead", supervisor.agent.id, "[Lead] why two");
+  const longest = `w${"x".repeat(most - 1)}`;
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id, why: longest });
+  assert.ok(lead.inbox[0].includes(`(${longest})`), lead.inbox[0]);
+  await supervisor.call("seatwork_rotate", { agent_id: other.agent.id, why: `${longest}y${" more".repeat(5000)}` });
+  assert.ok(other.inbox[0].includes(`(${longest}…)`), other.inbox[0].slice(0, 2000));
+  assert.ok(other.inbox[0].length < 4000, `the request was ${other.inbox[0].length} characters`);
 });
 
 test("a mail names a bounded number of recipients, files and a bounded thread", async () => {

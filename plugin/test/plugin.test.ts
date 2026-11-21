@@ -30,6 +30,7 @@ import { PASEO_HOME } from "../server/paths";
 import type { TestSeat } from "./support/seats";
 import { startsNoted } from "./support/start";
 import { tempEnv } from "../server/room/room";
+import { toolsOf } from "../server/room/tool-table";
 import mailConfig from "../shared/mail.json";
 
 const runtimes = join(ROOM_HOME, "runtimes");
@@ -1370,6 +1371,24 @@ test("a seat refused a fourth question, or a settle of a number it has not open,
   }
 });
 
+test("a question to the Owner as long as the tool's text allows goes on the Owner's list whole; one character more is refused with its length", async () => {
+  const supervisor = await seat("supervisor-long-q", "claude-supervisor", null, "[Supervisor] project");
+  await startTurn(supervisor, "q1");
+  const { properties } = toolsOf("supervisor", false).find((tool) => tool.name === "seatwork_owner")!.inputSchema as {
+    properties: Record<string, { description: string }>;
+  };
+  const most = Number(/at most (\d+) characters/.exec(properties.question.description)?.[1]);
+  assert.ok(most > 0, properties.question.description);
+  const question = `Which ${"x".repeat(most - "Which ?".length)}?`;
+  await supervisor.call("seatwork_owner", { do: "ask", question });
+  const { waiting } = (await call("rpc room.waiting", {}, context)) as { waiting: { agentId: string; what: string }[] };
+  assert.ok(waiting.some((item) => item.agentId === supervisor.agent.id && item.what === question));
+  await assert.rejects(
+    supervisor.call("seatwork_owner", { do: "ask", question: `${question}y` }),
+    new RegExp(`question\` is ${most + 1} characters, past ${most}`),
+  );
+});
+
 test("a question a seat puts on its Owner's list stays through its turns, those its Owner writes in among them, and goes when the seat settles it, or with the seat", async () => {
   const supervisor = await seat("supervisor-asks", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-asks", "claude-lead", supervisor.agent.id, "[Lead] stream");
@@ -1531,21 +1550,36 @@ test("a mail with no signal is plain words its reader acts on; a signal off its 
   const offRoute = await lead.mail({ ...long, signal: "DONE" }).then(() => assert.fail("the mail was sent"), refusalOf);
   assert.deepEqual([offRoute.code, offRoute.fix], ["SIGNAL_OFF_ROUTE", { signal: ["ACCEPT", "REJECT", "STOP"] }]);
   assert.deepEqual([lead.inbox.length, peer.inbox.length], [0, 0]);
-  await lead.mail({ to: "owner", signal: "DECISION_NEEDED", subject: "which unit", body: "x".repeat(6001) });
+  await lead.mail({ to: "owner", signal: "DECISION_NEEDED", subject: "which unit", body: "x".repeat(32_001) });
   assert.match(supervisor.inbox[0], /subject="DECISION_NEEDED: which unit"/);
   assert.match(
     supervisor.inbox[0],
-    /x{6000}\n\[cut at 6000 of 6001 characters; seatwork_inbox `id: \d+` shows it whole\]\n<\/mail>$/,
+    /x\n\[cut at \d+ of 32001 characters; seatwork_inbox `id: \d+` shows it whole\]\n<\/mail>$/,
   );
   await lead.mail({ ...long, body: "y".repeat(10) });
   assert.equal(peer.inbox.length, 1);
   assert.match(peer.inbox[0], /^run them last\n\ny{10}$/);
 });
 
+test("a mail sent with no subject reaches a Peer at rest as its words alone; a seat that knows the room is shown the subject the room made of its first line, in its envelope and its inbox list", async () => {
+  const supervisor = await seat("supervisor-made", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-made", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  const peer = await seat("peer-made", "claude-peer", lead.agent.id, "[Peer] task");
+  const first = `Correction to my brief: edit the two test files ${"w".repeat(80)}`;
+  const body = `${first}\nEverything else in the brief stands.`;
+  await lead.mail({ to: peer.agent.id, body, needs: "nothing" });
+  assert.equal(peer.inbox.at(-1), body);
+  await supervisor.mail({ to: lead.agent.id, body, needs: "nothing" });
+  const made = `${first.slice(0, 80)}…`;
+  assert.ok(lead.inbox.at(-1)!.includes(`subject="${made}"`), lead.inbox.at(-1));
+  assert.ok(lead.inbox.at(-1)!.includes(`>\n${body}\n</mail>`), lead.inbox.at(-1));
+  assert.ok((await lead.call("seatwork_inbox", { view: "all" })).includes(made));
+});
+
 test("a Peer is handed a long mail whole, naming no path to the room's mail, where other seats' mail lies; one longer than a delivery holds is refused at the call", async () => {
   const lead = await seat("lead-whole", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-whole", "claude-peer", lead.agent.id, "[Peer] task");
-  const body = "y".repeat(loadPolicy().room.params.mailChars + 1);
+  const body = "y".repeat(mailConfig.deliveryChars);
   await lead.mail({ to: peer.agent.id, subject: "run them last", body, needs: "nothing" });
   assert.equal(peer.inbox.length, 1);
   assert.ok(peer.inbox[0].includes(body), "the Peer was handed part of its mail");
@@ -2009,7 +2043,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   );
   assert.match(
     lead.inbox.at(-1)!,
-    /from="room" subject="HANDOFF: [\s\S]*\(346K tokens of context\)[\s\S]*\nBLOCKERS: /,
+    /from="room" subject="HANDOFF: [^"]*"[^>]*>\nA fresh seat will continue your work \(346K tokens of context\)\. Nothing about the work changes, and nothing you did is lost\.\n[\s\S]*\nBLOCKERS: /,
   );
 
   await turnEnds(
@@ -2029,7 +2063,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   );
   assert.match(
     created[0].prompt!,
-    /## The brief in force\n[\s\S]*Outcome: [\s\S]*## The handoff\nHANDOFF\n\*\*CURRENT TASK:\*\* the store's fourth round\n[\s\S]*BLOCKERS: none\n[\s\S]*trust the tree/,
+    /^You continue the work of a seat that was replaced\. Nothing else changed: its brief stands, and the tree is as that seat left it\.\n\n## The brief in force\n[\s\S]*Outcome: [\s\S]*## The handoff\nHANDOFF\n\*\*CURRENT TASK:\*\* the store's fourth round\n[\s\S]*BLOCKERS: none\n[\s\S]*trust the tree/,
   );
   assert.match(
     created[0].prompt!,
@@ -2054,7 +2088,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   assert.match(await successor!.call("seatwork_inbox", { id: noted }), /subject="the store's format is settled"/);
 });
 
-test("a Peer replaced for its context is asked for its handoff, and its successor started, in its Owner's voice", async () => {
+test("a Peer replaced is asked for its handoff, and its successor started, in its Owner's voice", async () => {
   const lead = await seat("lead-rot-p", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-rot-p", "claude-peer", lead.agent.id, "[Peer] store");
   const starts = startsSeats();
@@ -2064,8 +2098,11 @@ test("a Peer replaced for its context is asked for its handoff, and its successo
   });
   hasTimeline(peer, [prompt(BRIEF)]);
 
-  await lead.call("seatwork_rotate", { agent_id: peer.agent.id, why: "its context is large" });
-  assert.match(peer.inbox[0], /^I am moving this work to a fresh session \(its context is large\)[\s\S]*\nBLOCKERS: /);
+  await lead.call("seatwork_rotate", { agent_id: peer.agent.id, why: "the owner asked for another model" });
+  assert.match(
+    peer.inbox[0],
+    /^I am moving this work to a fresh session \(the owner asked for another model\)\. Nothing about the work changes, and nothing you did is lost\.\n[\s\S]*\nBLOCKERS: /,
+  );
   assert.doesNotMatch(peer.inbox[0], /<mail|\bseat\b|\broom\b|\bOwner\b|successor/);
 
   await turnEnds(
@@ -2076,10 +2113,17 @@ test("a Peer replaced for its context is asked for its handoff, and its successo
   const created = starts.map((one) => one.request);
   assert.match(
     created[0].prompt!,
-    /^You continue work begun in an earlier session[\s\S]*## My request\nProject: [\s\S]*## The handoff/,
+    /^You continue work begun in an earlier session\. Nothing else changed: my request stands, and the tree is as that session left it\.\n\n## My request\nProject: [\s\S]*## The handoff/,
   );
   // the brief is the Lead's own words; what the room wrote around it names nothing of the room
   assert.doesNotMatch(created[0].prompt!.replace(BRIEF, ""), /\bseat\b|\broom\b|\bOwner\b|mail threads|seatwork_/);
+
+  const other = await seat("peer-rot-q", "claude-peer", lead.agent.id, "[Peer] reads");
+  await lead.call("seatwork_rotate", { agent_id: other.agent.id });
+  assert.match(
+    other.inbox[0],
+    /^I am moving this work to a fresh session\. Nothing about the work changes, and nothing you did is lost\.\n/,
+  );
 });
 
 test("a seat's reply to a handoff request is its handoff in its own words, headings or none; a turn that failed leaves the seat, and whoever asked is told", async () => {
@@ -2089,6 +2133,10 @@ test("a seat's reply to a handoff request is its handoff in its own words, headi
   const starts = startsSeats();
   const prompts = () => starts.map((one) => one.request.prompt);
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
+  assert.match(
+    lead.inbox.at(-1)!,
+    /subject="HANDOFF: [^"]*"[^>]*>\nA fresh seat will continue your work\. Nothing about the work changes, and nothing you did is lost\.\n/,
+  );
   assert.match(
     await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id }),
     /was already asked for its handoff/,

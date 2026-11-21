@@ -345,7 +345,9 @@ export class Lifecycle {
       this.refuseWithoutFork();
       if (!isSetUp(ROOM_HOME)) throw new Error("no room is set up on this daemon");
       if (!this.room) throw new Error(`seatwork: ${this.whyRefused()}. Press Apply first`);
-      return writeProjectModels(name, models, (providers) => this.addSeats(providers));
+      const written = await writeProjectModels(name, models, (providers) => this.addSeats(providers));
+      this.room?.tableChanged();
+      return written;
     });
   }
 

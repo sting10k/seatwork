@@ -23,7 +23,7 @@ const seat = (agentId: string, role: string, parent: string | null, title?: stri
 const taskKeys = { of: (seat: string) => seat, before: () => [] };
 
 /** A room with a mail engine over these agents; its host lists `open` (or fails) and counts the lists it gives. */
-function roomOf(handles: Record<string, object>, open: string[] | Error, options: EngineOptions = {}) {
+function roomOf(handles: Record<string, object>, open: string[] | Error, options: Partial<EngineOptions> = {}) {
   const engine = engineOver(handles, options);
   const asked = { live: 0 };
   const live = async () => {

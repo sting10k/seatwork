@@ -39,7 +39,15 @@ import {
   readsProjectDocs,
   roomInstructions,
 } from "../orchestration/instructions";
-import { enabledSeats, HARNESSES, knownSpecs, parseSeat, rolePrompt, type Seat } from "../orchestration/seats";
+import {
+  enabledSeats,
+  HARNESSES,
+  knownSpecs,
+  parseSeat,
+  rolePrompt,
+  tablePart,
+  type Seat,
+} from "../orchestration/seats";
 import { SEAT_TMP_DIR } from "../paths";
 import { decisionsOn, type RuntimePolicy } from "../policy";
 import type { SeatRecord } from "../coordination/engine";
@@ -262,21 +270,47 @@ export function promptMark(
   return markOf(withDecisions(text, decisions(seat.cwd, parseSeat(seat.provider)?.role)));
 }
 
+/** The part of a seat's page the model table in force at its project fills, as its page would print it, and its mark: what a seat's record keeps of the part its prompt or a note gave it; undefined where its page shows nothing of the table, or it cannot be read now. */
+export function tableInForce(
+  seat: Pick<SeatRecord, "provider" | "cwd" | "spec">,
+  policy: RuntimePolicy,
+): { text: string; mark: string } | undefined {
+  const parsed = parseSeat(seat.provider);
+  if (!parsed || !seat.cwd) return undefined;
+  try {
+    const project = projectAt(seat.cwd, parsed.role, parsed.provider);
+    const text = tablePart(parsed.role, {
+      harness: parsed.harness,
+      spec: seat.spec,
+      params: policy.room.params,
+      decisions: decisionsAt(policy, project),
+      models: tableOf(project).models,
+    });
+    return text ? { text, mark: markOf(text) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The mark of a block of decisions, null for none: what a seat's record keeps of the block its prompt or a note gave it. */
 export const decisionsMark = (block: string | null): string => markOf(block ?? "");
 
-/** What a seat's record keeps of the prompt it starts on now: its mark, and for a role told decisions the mark of the block of them it carries. */
+/** What a seat's record keeps of the prompt it starts on now: its mark, for a role told decisions the mark of the block of them it carries, and for a page the table fills the mark of that part. */
 export function promptMarks(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
   policy: RuntimePolicy,
   decisions: DecisionsAt,
-): Pick<SeatRecord, "prompt" | "decisions"> {
+): Pick<SeatRecord, "prompt" | "decisions" | "table"> {
   const role = parseSeat(seat.provider)?.role;
   const block = seat.cwd ? decisions(seat.cwd, role) : null;
   const prompt = promptMark(seat, policy, () => block);
   if (prompt === undefined) return {};
-  if (toldOf(role).length === 0) return { prompt };
-  return { prompt, decisions: { laid: decisionsMark(block) } };
+  const table = tableInForce(seat, policy);
+  return {
+    prompt,
+    ...(toldOf(role).length > 0 ? { decisions: { laid: decisionsMark(block) } } : {}),
+    ...(table ? { table: { laid: table.mark } } : {}),
+  };
 }
 
 /** The prompt the room gives a seat of `role` on `harness`: its role page, and but for a narrator its project's block, its skills where its agent CLI lists it none, the instruction files it reads and what its creator asked for (`asked`). */

@@ -1,7 +1,12 @@
 {
-  "$comment": "What the room does differently by agent CLI, as data the code reads in place of a CLI's name: the four Paseo providers by name, and each agent of shared/acp-agents.json on the same keys. hook: how the room's hook laid in a seat's home asks and is answered; answer, the shape of its answer (hookSpecificOutput: Claude Code's and Codex's hook JSON, which refuses a call or adds a note to it; note: the room's own extension or plugin in the seat's home, which adds a note to the call's result and refuses nothing; decision: a hook that allows or refuses with a reason, each said outright, and adds nothing to a call that goes on); toolName, the dotted path of the called tool's name in what the hook sends. carriers: how mail marked for now reaches a seat in its turn, in order, the first that comes taking it.",
-  "$comment_carriers": "hookNote: on the room's hook's answer to the seat's next tool call of any kind. invocationNote: a note the room's hook puts before the seat's next model call inside its turn, which cuts nothing. roomToolResult: on the answer to the seat's next call to one of the room's own tools. turnEnd: when the turn ends, as any mail. refusal: the hook refuses the seat's next call with the mail as its reason; named, not built, until a run shows a model reads such a refusal as mail. Each carrier's words say, in the sender's receipt, when a seat in a turn reads the mail; a carrier not built is passed over. hook: the carrier is the room's hook's answer, which carries nothing while the policy's hook.mode is off.",
+  "$comment": "What the room does differently by agent CLI, as data the code reads in place of a CLI's name: the four Paseo providers by name, and each agent of shared/acp-agents.json on the same keys. hook: how the room's hook laid in a seat's home asks and is answered; answer, the shape of its answer (hookSpecificOutput: Claude Code's and Codex's hook JSON, which refuses a call or adds a note to it; note: the room's own extension or plugin in the seat's home, which adds a note to the call's result and refuses nothing; decision: a hook that allows or refuses with a reason, each said outright, and adds nothing to a call that goes on); toolName, the dotted path of the called tool's name in what the hook sends. carriers: how mail marked for now reaches a seat in its turn, in order, the first that comes taking it. pageLaidAgain: whether a page the room lays again for an open seat reaches its model at its next request, as a Claude seat's does while the policy launches it with system-prompt-snapshot off; where not, as a Codex thread keeps the instructions it began with, a note that stands in place of part of its page is owed again after a compaction, which may take it away.",
+  "$comment_carriers": "steer: Paseo's own send, asked to steer and naming no source agent, hands the mail into the running turn as the reader's agent CLI takes a person's message there, which says it came while the seat worked; a send that names a source waits in a queue that can lose it. hookNote: on the room's hook's answer to the seat's next tool call of any kind. invocationNote: a note the room's hook puts before the seat's next model call inside its turn, which cuts nothing. roomToolResult: on the answer to the seat's next call to one of the room's own tools. turnEnd: when the turn ends, as any mail. refusal: the hook refuses the seat's next call with the mail as its reason; named, not built, until a run shows a model reads such a refusal as mail. Each carrier's words say, in the sender's receipt, when a seat in a turn reads the mail; a carrier not built is passed over. hook: the carrier is the room's hook's answer, which carries nothing while the policy's hook.mode is off. atSend: the room hands the mail by it as it is sent, so one still waiting did not go by it and goes by the next.",
   "carriers": {
+    "steer": {
+      "built": true,
+      "when": "at its next step, or as its next turn's start if that turn ends first",
+      "atSend": true
+    },
     "hookNote": { "built": true, "when": "at its next tool call", "hook": true },
     "invocationNote": { "built": true, "when": "before its next model call", "hook": true },
     "roomToolResult": { "built": true, "when": "at its next call to one of the room's tools" },
@@ -17,19 +22,20 @@
   "harnesses": {
     "claude": {
       "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name" },
-      "carriers": ["hookNote", "turnEnd"]
+      "carriers": ["steer", "hookNote", "turnEnd"],
+      "pageLaidAgain": true
     },
     "codex": {
       "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name" },
-      "carriers": ["hookNote", "turnEnd"]
+      "carriers": ["steer", "hookNote", "turnEnd"]
     },
     "pi": {
       "hook": { "answer": "note", "toolName": "tool" },
-      "carriers": ["hookNote", "turnEnd"]
+      "carriers": ["steer", "hookNote", "turnEnd"]
     },
     "opencode": {
       "hook": { "answer": "note", "toolName": "tool" },
-      "carriers": ["hookNote", "turnEnd"]
+      "carriers": ["steer", "hookNote", "turnEnd"]
     }
   }
 }

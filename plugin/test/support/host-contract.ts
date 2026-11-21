@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import limits from "../../shared/host.json";
 import { dirname, join } from "node:path";
-import { HandRefused, type Host, type LiveSeat } from "../../server/host";
+import { HandRefused, MaybeTaken, type Host, type LiveSeat } from "../../server/host";
 import type { AgentStream } from "../../server/screens";
 import { PASEO_HOME } from "../../server/paths";
 import { deliveryId } from "../../server/paseo/timeline";
@@ -79,6 +79,39 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       async run({ host, app }) {
         app.put({ id: "a", status: "idle" }).hang.add("refresh");
         assert.equal(await host.state("a"), "unknown");
+      },
+    },
+  ],
+  steer: [
+    {
+      says: "a text goes into a seat's running turn by the app's own send, asked to steer and naming no source agent, under the room's mark on its id, and the turn goes on",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "running" });
+        await host.steer("a", "Use the docs port.", "s-1");
+        assert.deepEqual(app.sends, [
+          {
+            agentId: "a",
+            text: "Use the docs port.",
+            options: { activeTurnBehavior: "steer", messageId: deliveryId("s-1") },
+          },
+        ]);
+        assert.equal(app.agent("a")?.status, "running");
+        assert.deepEqual(app.received(), []);
+      },
+    },
+    {
+      says: "a send the app refuses, or one that fails once its text reached the agent, fails as one the app did not take; one it does not answer in time, or one under an id whose earlier send failed so, fails as one it may have taken",
+      async run({ host, app }) {
+        const notTaken = (error: unknown) => error instanceof Error && !(error instanceof MaybeTaken);
+        app.put({ id: "a", status: "running" }).refuse.add("send");
+        await assert.rejects(host.steer("a", "hello", "s-1"), notTaken);
+        app.refuse.delete("send");
+        app.sendFailsLate = true;
+        await assert.rejects(host.steer("a", "hello", "s-2"), notTaken);
+        app.sendFailsLate = false;
+        await assert.rejects(host.steer("a", "hello", "s-2"), MaybeTaken);
+        app.hang.add("send");
+        await assert.rejects(host.steer("a", "hello", "s-3"), MaybeTaken);
       },
     },
   ],

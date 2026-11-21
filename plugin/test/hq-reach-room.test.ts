@@ -6,7 +6,7 @@ import { type TestSeat, turnOf } from "./support/seats";
 
 /** HQ, the room's own seat, is replaced while the Supervisors it opened go on: whichever HQ is open writes to them as the one that opened them did, and no other seat gains a way out of its own tree. */
 
-const { agents, call, context, fails, seat, turnEnds } = pluginRoom([
+const { agents, call, context, fails, seat, sends, turnEnds } = pluginRoom([
   "claude-hq",
   "claude-supervisor",
   "claude-lead",
@@ -51,9 +51,8 @@ test("a fresh HQ writes to the Supervisor an earlier HQ opened as that one did: 
   const now = JSON.parse(
     await fresh.mail({ to: supervisor.agent.id, now: true, subject: "now", body: "Hold the next release." }),
   );
-  const handed = JSON.parse(await supervisor.hook("Bash", { command: "ls" }));
   assert.match(
-    handed.hookSpecificOutput.additionalContext,
+    sends.findLast((one) => one.agentId === supervisor.agent.id)?.text ?? "",
     new RegExp(`<mail id="${now.sent}"[^>]*>\\nHold the next release\\.`),
   );
   await fresh.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." });

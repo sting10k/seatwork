@@ -7,6 +7,7 @@ import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { TimelineStore } from "../server/timeline/store";
+import bounds from "../shared/timeline.json";
 
 /** The seat a project's timeline wakes, through the room's own clock, when the app has archived a seat that watches it. */
 
@@ -216,11 +217,13 @@ test("a digest of more lines than one mail shows whole goes as the lines it show
   await minutesPass(5);
   const before = sup.inbox.length;
   const tags: string[] = [];
-  for (let turn = 0; turn < 4; turn += 1) {
+  for (let turn = 0; turn < 9; turn += 1) {
     const lines = Array.from({ length: 6 }, (_, i) => {
       const tag = `Ledger step ${turn * 6 + i + 1}.`;
       tags.push(tag);
-      return `${tag} ${"The import read another month of the export and matched each row to its account. ".repeat(4)}`.trim();
+      return `${tag} ${"The import read another month of the export and matched each row to its account. ".repeat(8)}`
+        .slice(0, bounds.lineChars)
+        .trim();
     });
     await progresses(lead, "Worked on the import.", null, lines);
   }

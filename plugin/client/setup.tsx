@@ -20,7 +20,6 @@ import {
 import settings from "../shared/settings.json";
 import { ROOM_PROJECT, ROOM_ROLE, traits } from "../shared/workflow";
 import { roomClean } from "../shared/room";
-import { acpAgent } from "../shared/harness";
 import {
   ownerPath as short,
   roomSettings,
@@ -53,6 +52,7 @@ import { ModelChip, RoleTree, type Harness } from "./models";
 
 type State = RpcOutput<typeof setupState>;
 type Project = State["projects"][number];
+type Check = State["checks"][number];
 type Choices = Record<string, unknown>;
 
 const STATE_KEY = ["seatwork", "setup.state"];
@@ -377,33 +377,65 @@ function HostCard(props: { checks: State["checks"]; harnesses: Harness[]; colors
   );
 }
 
-/** An ACP agent's models, read from the agent itself only when its owner presses for them, on a card shown only while a seat of it can run: what a press does, then how many it read and when, or why it read none. */
-function AcpModelsCard(props: { agent: string; label: string; colors: Colors; key?: string }) {
-  const { agent, label, colors: c } = props;
+/** An ACP agent the screen tells of, on its check: its seats' state in a short line; a press that shows the check's full words, with the command that signs in on a line of its own; the models its seats are offered and whence; and, while a seat of it can run, a press that reads them from the agent anew. */
+function AcpAgentCard(props: { check: Check; harness: Harness | undefined; colors: Colors; key?: string }) {
+  const { check, harness, colors: c } = props;
+  const card = check.acp!;
+  const label = check.label;
+  const [open, setOpen] = useState(false);
   const run = useRpc(setupAcpModels);
   const queries = useQueryClient();
   const read = useMutation({
-    mutationFn: () => run({ agent }),
+    mutationFn: () => run({ agent: card.agent }),
     onSuccess: () => void queries.invalidateQueries({ queryKey: STATE_KEY }),
   });
   const done = read.data as RpcOutput<typeof setupAcpModels> | undefined;
+  const count = harness?.models.length ?? 0;
+  const from = !card.modelsRead
+    ? "the plugin's own list"
+    : done && !read.error
+      ? `read from ${label} at ${new Date(done.at).toLocaleString()}`
+      : `read from ${label}`;
   return (
     <Card colors={c} style={RAIL}>
-      <RailHead icon="List" title={`${label}'s models`} colors={c} />
-      <Text style={small(c)}>
-        Pressing starts {label}'s program once on its home's sign-in and asks it for its models.
-      </Text>
-      <Btn
-        label={read.isPending ? "Reading…" : "Read its models"}
-        disabled={read.isPending}
-        onPress={() => read.isPending || read.mutate()}
-        colors={c}
-      />
-      {read.error ? <Text style={{ ...small(c), color: c.statusDanger }}>{failed(read.error)}</Text> : null}
-      {done && !read.error ? (
-        <Text style={small(c)}>
-          Read {done.models} {done.models === 1 ? "model" : "models"} at {new Date(done.at).toLocaleString()}.
+      <RailHead icon="Plugin" title={label} colors={c} />
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 9 }}>
+        <View style={{ paddingTop: 2 }}>
+          <Icon
+            name={check.ok ? "Check" : check.ok === false ? "TriangleAlert" : "CircleHelp"}
+            size={14}
+            color={check.ok ? c.statusSuccess : check.ok === false ? c.statusWarning : c.foregroundMuted}
+          />
+        </View>
+        <Text style={{ flex: 1, color: c.foreground, fontSize: 12.5, lineHeight: 18 }}>{card.line}</Text>
+      </View>
+      <Btn label={open ? "Hide" : card.press} onPress={() => setOpen(!open)} colors={c} />
+      {open ? (
+        <Text selectable style={small(c)}>
+          {check.detail}
         </Text>
+      ) : null}
+      {open && card.command ? (
+        <Text selectable {...MONO} style={{ ...MONO.style, color: c.foreground, fontSize: 12, lineHeight: 18 }}>
+          {card.command}
+        </Text>
+      ) : null}
+      <Text style={small(c)}>
+        Models offered: {count}, {from}.
+      </Text>
+      {harness?.available ? (
+        <>
+          <Text style={small(c)}>
+            Updates the models you can pick for {label} seats. Starts {label} once on its sign-in.
+          </Text>
+          <Btn
+            label={read.isPending ? "Refreshing…" : "Refresh model list"}
+            disabled={read.isPending}
+            onPress={() => read.isPending || read.mutate()}
+            colors={c}
+          />
+          {read.error ? <Text style={{ ...small(c), color: c.statusDanger }}>{failed(read.error)}</Text> : null}
+        </>
       ) : null}
     </Card>
   );
@@ -733,13 +765,24 @@ function RoomSetup({
         <Toggle label="Chime" value={values.chime} onChange={(chime) => save({ ...values, chime })} colors={c} />
       </Card>
 
-      <HostCard checks={data.checks.filter((check) => check !== stale)} harnesses={data.harnesses} colors={c} />
+      <HostCard
+        checks={data.checks.filter((check) => check !== stale && !check.acp)}
+        harnesses={data.harnesses}
+        colors={c}
+      />
 
-      {data.harnesses
-        .filter((h) => acpAgent(h.id) && h.available)
-        .map((h) => (
-          <AcpModelsCard key={h.id} agent={h.id} label={h.label} colors={c} />
-        ))}
+      {data.checks.flatMap((check) =>
+        check.acp ? (
+          <AcpAgentCard
+            key={check.id}
+            check={check}
+            harness={data.harnesses.find((h) => h.id === check.acp!.agent)}
+            colors={c}
+          />
+        ) : (
+          []
+        ),
+      )}
 
       <CleanCard colors={c} />
 

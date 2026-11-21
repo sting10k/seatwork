@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { SetupCheck } from "../shared/setup";
 import { spawn } from "node:child_process";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path, { dirname, join, relative } from "node:path";
@@ -46,7 +47,7 @@ const AGY = "/opt/agy/agy";
 
 ownPath();
 
-const { call, client, context, seat, turnEnds, fails, endTurn } = pluginRoom(
+const { call, client, context, seat, sends, turnEnds, fails, endTurn } = pluginRoom(
   ["claude-supervisor", "claude-lead", "agy-lead", "kite-lead", "wren-lead", "claude-peer", "agy-peer", "kite-peer"],
   {
     policy: (policy) => {
@@ -90,9 +91,7 @@ const startTurn = (who: TestSeat, turnId: string) =>
 const screen = async () => {
   client.config = { get: async () => ({ config: { plugins: { seatwork: { path: PLUGIN_DIR } } } }) };
   client.providers = { waitForReady: async () => ({ entries: [] }) };
-  return (
-    (await call("rpc setup.state", {}, context)) as { checks: { id: string; ok: boolean | null; detail?: string }[] }
-  ).checks;
+  return ((await call("rpc setup.state", {}, context)) as { checks: SetupCheck[] }).checks;
 };
 
 const waiting = async () =>
@@ -162,6 +161,10 @@ test("on a system where Antigravity may keep its login in the credential store, 
   assert.equal(check?.ok, null);
   assert.match(check?.detail ?? "", /cannot tell/);
   assert.ok(check?.detail?.includes(LOGIN()), check?.detail);
+  assert.deepEqual(
+    [check?.acp?.line, check?.acp?.press, check?.acp?.command],
+    ["Sign-in cannot be checked on this system.", "How to sign in", LOGIN()],
+  );
   await created("agy-lead", "keyring-agy");
 });
 
@@ -653,10 +656,15 @@ test("a Lead on Antigravity in its turn reads a mail for now before its next mod
   );
   assert.equal(await lead.hook("run_command", {}, undefined, "agy"), '{"decision":"allow"}');
   const first = JSON.parse(await lead.invocation("agy", 1));
-  const text = first.injectSteps?.[0]?.systemMessage?.systemMessage;
-  assert.deepEqual(first, { injectSteps: [{ systemMessage: { systemMessage: text } }] });
+  const text = first.injectSteps?.[0]?.userMessage;
+  assert.deepEqual(first, { injectSteps: [{ userMessage: text }] });
   assert.ok(String(text).includes(body), text);
   assert.equal(await lead.invocation("agy", 2), "{}", "the mail was injected twice");
+  assert.deepEqual(
+    sends.filter((one) => one.agentId === lead.agent.id),
+    [],
+    "the mail was sent into the turn by Paseo",
+  );
   assert.ok(!(await lead.call("seatwork_seats", {})).includes(body), "a room tool's answer carried the mail again");
   await turnEnds(lead, "Switched to the MCP tools.");
   assert.ok(!lead.inbox.some((one) => one.includes(body)), "the turn's end delivered the mail again");
@@ -677,6 +685,30 @@ test("a Lead on Antigravity in its turn reads a mail for now before its next mod
     lead.inbox.some((one) => one.includes(later)),
     "the turn's end did not deliver the mail",
   );
+});
+
+test("an ACP agent's note before a model call is put as the step its profile names: a system message where it names one or none", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-step", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-step", "agy-lead", supervisor.agent.id, "[Lead] step");
+  const hook = ACP_AGENTS.agy.hook as { noteStep?: string };
+  const shipped = hook.noteStep;
+  try {
+    for (const step of ["systemMessage", undefined]) {
+      if (step) hook.noteStep = step;
+      else delete hook.noteStep;
+      await startTurn(lead, `agy-step-${step ?? "none"}`);
+      const body = `Use the docs port (${step ?? "none"}).`;
+      await supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body });
+      const answer = JSON.parse(await lead.invocation("agy", 1));
+      const text = answer.injectSteps?.[0]?.systemMessage?.systemMessage;
+      assert.deepEqual(answer, { injectSteps: [{ systemMessage: { systemMessage: text } }] }, String(step));
+      assert.ok(String(text).includes(body), text);
+      await turnEnds(lead, "On the docs port.");
+    }
+  } finally {
+    hook.noteStep = shipped;
+  }
 });
 
 test("a Lead on an agent whose profile names no carrier the room builds but the turn's end reads a mail for now there, its sender told so, and nothing in its turn carries it", async () => {

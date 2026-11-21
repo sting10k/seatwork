@@ -2,7 +2,7 @@ import { MailEngine, type EngineOptions, type SeatRecord } from "../../server/co
 import type { LiveSeat } from "../../server/host";
 import type { RoomContext } from "../../server/room/context";
 import { RunningTurns } from "../../server/room/running";
-import { hostOf, MAIL_POLICY } from "./room";
+import { hostOf, MAIL_CHARS, MAIL_POLICY } from "./room";
 
 /** The mail tests' stand-ins: the app's handles of seats, the seats the engine keeps, an engine over them, and a room as the mail tools read it. */
 
@@ -60,11 +60,11 @@ const runningOf = new WeakMap<MailEngine, Set<string>>();
 /** An engine over these handles of the app, any other id a seat the daemon no longer has; a seat runs from the event that its turn began to the one that it ended, as the room tells the engine. */
 export function engineOver(
   handles: Record<string, object>,
-  options: EngineOptions = {},
+  options: Partial<EngineOptions> = {},
   policy: ConstructorParameters<typeof MailEngine>[1] = MAIL_POLICY,
 ): MailEngine {
   const paseo = { agents: { ref: (id: string) => handles[id] ?? GONE } };
-  const engine = new MailEngine(hostOf(paseo), policy, () => {}, options);
+  const engine = new MailEngine(hostOf(paseo), policy, () => {}, { mailChars: MAIL_CHARS, ...options });
   const running = new Set<string>();
   runningOf.set(engine, running);
   engine.runs = (id) => running.has(id);

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOM_DIR, ROOM_HOME, SEATS_FILE } from "../paths";
-import { loadModels, promptVars, render, type Models } from "./models";
+import { loadModels, promptVars, render, tableVars, type Models } from "./models";
 import { SIGNAL_VARS } from "../../shared/signal-words";
 import type { RoomParams } from "../policy";
 import { inRoom, isRole, RETIRED, REVIEWING_SPECS, unaware } from "../../shared/workflow";
@@ -115,33 +115,10 @@ const WITH_DECISIONS = "with_decisions";
 
 /** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out while the room's decisions are off. */
 export function rolePrompt(role: string, context: PromptContext): string {
-  const texts = [
-    join(ROOM_DIR, "harness", "room.md"),
-    join(ROOM_DIR, "harness", `${context.harness}-system.md`),
-    join(ROOM_DIR, "roles", `${role}.md`),
-  ].map((file) => {
-    const text = readIfExists(file);
-    if (!text) throw new Error(`seatwork: missing prompt file ${file} (set the room up again)`);
-    return { file, text };
-  });
-  const sheet = specSheet(context.spec);
-  const vars = {
-    ...promptVars(context.models ?? loadModels(), context.params),
-    ...SIGNAL_VARS,
-    ...KNOWLEDGE_VARS,
-    specs: knownSpecs()
-      .map((spec) => `\`${spec}\``)
-      .join(", "),
-    reviewing_specs: oneOf(REVIEWING_SPECS.map((spec) => `\`${spec}\``)),
-    ...(context.reviews ? { reviews_folder: context.reviews } : {}),
-    [WITH_DECISIONS]: "",
-  };
-  const marked = new RegExp(`\\{\\{\\s*${WITH_DECISIONS}\\s*\\}\\}`);
-  const [shared, cli, own, spec] = [...texts, ...(sheet ? [sheet] : [])].map(({ file, text }) => {
+  const vars = pageVars(context);
+  const [shared, cli, own, spec] = pageSources(role, context).map(({ file, lines }) => {
     const missing: string[] = [];
-    const lines = text.trim().split("\n");
-    const kept = context.decisions ? lines : lines.filter((line) => !marked.test(line));
-    const rendered = render(kept.join("\n"), vars, (name) => missing.push(name));
+    const rendered = render(lines.join("\n"), vars, (name) => missing.push(name));
     if (missing.length) console.error(`seatwork: ${file} uses unknown placeholders: ${missing.join(", ")}`);
     return rendered;
   });
@@ -157,4 +134,52 @@ export function rolePrompt(role: string, context: PromptContext): string {
         spec ? `---\n\n${spec}` : null,
       ];
   return parts.filter((p): p is string => typeof p === "string" && p.length > 0).join("\n\n");
+}
+
+/** The lines of a seat's page that the model table fills, rendered on the table in `context` as the page prints them; empty for a page that shows nothing of the table. */
+export function tablePart(role: string, context: PromptContext & { models: Models }): string {
+  const names = Object.keys(tableVars(context.models));
+  if (names.length === 0) return "";
+  const filled = new RegExp(`\\{\\{\\s*(${names.join("|")})\\s*\\}\\}`);
+  const sources = pageSources(role, context);
+  const shown = unaware(role) ? sources.slice(2) : sources;
+  const vars = pageVars(context);
+  return shown
+    .flatMap(({ lines }) => lines.filter((line) => filled.test(line)))
+    .map((line) => render(line, vars))
+    .join("\n\n");
+}
+
+/** What a page's placeholders are filled with: the table's and the room's numbers, the room's words, its specializations and the folder a reviewing seat writes in. */
+function pageVars(context: PromptContext): Record<string, string> {
+  return {
+    ...promptVars(context.models ?? loadModels(), context.params),
+    ...SIGNAL_VARS,
+    ...KNOWLEDGE_VARS,
+    specs: knownSpecs()
+      .map((spec) => `\`${spec}\``)
+      .join(", "),
+    reviewing_specs: oneOf(REVIEWING_SPECS.map((spec) => `\`${spec}\``)),
+    ...(context.reviews ? { reviews_folder: context.reviews } : {}),
+    [WITH_DECISIONS]: "",
+  };
+}
+
+/** The files a seat's page is made of, in its order, the room's layer, its agent CLI's part, its role's and its spec's, each with the lines it keeps: one read only while the room's decisions are on is left out while they are off. */
+function pageSources(role: string, context: PromptContext): { file: string; lines: string[] }[] {
+  const texts = [
+    join(ROOM_DIR, "harness", "room.md"),
+    join(ROOM_DIR, "harness", `${context.harness}-system.md`),
+    join(ROOM_DIR, "roles", `${role}.md`),
+  ].map((file) => {
+    const text = readIfExists(file);
+    if (!text) throw new Error(`seatwork: missing prompt file ${file} (set the room up again)`);
+    return { file, text };
+  });
+  const sheet = specSheet(context.spec);
+  const marked = new RegExp(`\\{\\{\\s*${WITH_DECISIONS}\\s*\\}\\}`);
+  return [...texts, ...(sheet ? [sheet] : [])].map(({ file, text }) => {
+    const lines = text.trim().split("\n");
+    return { file, lines: context.decisions ? lines : lines.filter((line) => !marked.test(line)) };
+  });
 }

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { capabilitiesOf, readsNowWhen } from "../../shared/harness";
+import { capabilitiesOf, readsNowWhen, STEERED_WHEN } from "../../shared/harness";
 import { cliOf, parseSeat } from "../orchestration/seats";
 import mailConfig from "../../shared/mail.json";
 import { isAbsolute, join } from "node:path";
@@ -7,8 +7,9 @@ import { note, owns, shownAs, traits, unaware } from "../../shared/workflow";
 import { exactSeat, MailError, namesTeam, over, reachable, resolve, shown } from "../coordination/address";
 import { refusal, type NextCall } from "../refusal";
 import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordination/engine";
-import { digest } from "../coordination/envelope";
+import { digest, subjectOf } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
+import { STEERED } from "../coordination/store";
 import { noteText, repeats } from "../coordination/wakeup";
 import { StoreError } from "../sqlite";
 import type { LiveSeat } from "../host";
@@ -28,13 +29,11 @@ import {
 } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
 import { tierUpNote } from "./launch";
-import { clip } from "../excerpt";
 
 /** The room's two mail tools: what a seat sends is checked, routed and posted; its inbox is read. */
 
 const MOST_THREAD_CHARS = 255;
 const WAKEUPS_SHOWN = 50;
-const SUBJECT_CHARS = 80;
 
 const INBOX: NextCall = { tool: "seatwork_inbox", args: { view: "all" } };
 const WAKES: NextCall = { tool: "seatwork_mail", args: { action: "wakes" } };
@@ -523,11 +522,7 @@ function drafted(
     .replace(/\s+/g, " ")
     .trim();
   const body = String(args.body ?? "");
-  const subject = !signal
-    ? words || clip(body.trim().split("\n")[0] ?? "", SUBJECT_CHARS)
-    : words
-      ? `${signal}: ${words}`
-      : signal;
+  const subject = !signal ? words || subjectOf(body) : words ? `${signal}: ${words}` : signal;
   // a stop order ends running turns: it travels down, to one seat
   const stops = signal === STOP;
   if (stops && (to.length !== 1 || team))
@@ -613,9 +608,16 @@ function stateOf(
   const named = (seat: string) => eng.label(seat, mail.sender);
   const said = to.map((seat) => {
     const one = deliveries.find((delivery) => delivery.seat === seat) ?? mail;
+    if (now && one.how === STEERED && (one.state === "delivered" || one.state === "read"))
+      return `the recipient is in a turn: this was handed into it, and it reads this ${STEERED_WHEN}`;
     if (now && (one.state === "delivered" || one.state === "read"))
       return "delivered: the recipient was at rest, and this mail started its turn";
-    if (now && one.state === "queued" && eng.takesNow(seat) && IN_A_TURN.includes(where.states.get(seat) ?? "")) {
+    if (
+      now &&
+      (one.state === "queued" || one.state === "sending") &&
+      eng.takesNow(seat) &&
+      IN_A_TURN.includes(where.states.get(seat) ?? "")
+    ) {
       const reader = parseSeat(eng.seat(seat)?.provider);
       const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)), now.hooked);
       return when
