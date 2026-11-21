@@ -303,3 +303,53 @@ test("the provider a rotation names is kept on disk with it: the room started ag
   await turnEnds(lead, "HANDOFF\nCURRENT TASK: the store\nBLOCKERS: none");
   assert.deepEqual(starts[0]?.request.config, { provider: "codex-lead/made-up-model", thinkingOptionId: "medium" });
 });
+
+test("a rotation that names a seat of the row whose start the room refuses, on an ACP agent whose program is not here, is refused at the call with that start's own sentence, though the seat's own would start", async (t) => {
+  const program = programNamed(t, "made-up-agent");
+  const project = projectFolder("lead-named-cannot");
+  tableIn(project, "lead-named-cannot", {
+    seats: {
+      lead: {
+        ...LEAD_ROW.seats.lead,
+        alternatives: [{ provider: "agy-lead/made-up-model", thinking: "default" }],
+      },
+    },
+  });
+  const supervisor = await seat("sup-named-cannot", "claude-supervisor", null, "[Supervisor] law", project);
+  const lead = await seat("lead-named-cannot", "claude-lead", supervisor.agent.id, "[Lead] stream", project);
+  const archived = runsOn(lead, "claude-lead", "claude-opus-5-5", project, "high");
+  await refusedAtTheCall(
+    supervisor,
+    lead,
+    new RegExp(
+      `^Error: seatwork_rotate refused: seatwork: agy-lead refused: [^,]+'s program, ${program}, is not on the PATH`,
+    ),
+    archived,
+    { provider: "agy-lead/made-up-model" },
+  );
+});
+
+test("a seat named at the call that the table no longer lists at the handoff is answered by the start: no successor starts on another seat, the seat stays, and whoever asked is told the row's seats", async () => {
+  const project = projectFolder("lead-named-late");
+  tableIn(project, "lead-named-late", LEAD_ROW);
+  const supervisor = await seat("sup-named-late", "claude-supervisor", null, "[Supervisor] law", project);
+  const lead = await seat("lead-named-late", "claude-lead", supervisor.agent.id, "[Lead] stream", project);
+  const archived = runsOn(lead, "claude-lead", "claude-opus-5-5", project, "high");
+  const starts = startsSeats();
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id, provider: "codex-lead/made-up-model" });
+  const later = { seats: { lead: { ...LEAD_ROW.seats.lead, alternatives: [] } } };
+  tableIn(project, "lead-named-late", later);
+  await turnEnds(lead, "HANDOFF\nCURRENT TASK: the store\nBLOCKERS: none");
+  assert.equal(starts.length, 0);
+  assert.equal(archived(), false);
+  const row = seatsOf(layModels(loadModels(), later, ""), "lead")
+    .map((one) => one.provider)
+    .join(", ")
+    .replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  assert.match(
+    supervisor.inbox.join("\n"),
+    new RegExp(
+      `ROTATION FAILED: lead \\[Lead\\] stream stays as it is[\\s\\S]*its successor could not be started \\(\`provider\` is one of ${row}\\)`,
+    ),
+  );
+});
