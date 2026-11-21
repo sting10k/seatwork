@@ -2,7 +2,16 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { inRoom, narrates, toldOf, unaware } from "../../shared/workflow";
 import type { Host } from "../host";
-import { fitSeat, loadModels, modeOf, projectModels, stepUp, type Models, type SeatFit } from "../orchestration/models";
+import {
+  fitSeat,
+  loadModels,
+  modeOf,
+  projectModels,
+  seatsOf,
+  stepUp,
+  type Models,
+  type SeatFit,
+} from "../orchestration/models";
 import {
   atOrMain,
   checkPlacement,
@@ -34,7 +43,7 @@ import { enabledSeats, HARNESSES, knownSpecs, parseSeat, rolePrompt, type Seat }
 import { SEAT_TMP_DIR } from "../paths";
 import { decisionsOn, type RuntimePolicy } from "../policy";
 import type { SeatRecord } from "../coordination/engine";
-import { successorSeat, type TableInForce } from "../orchestration/rotation";
+import { successorSeat, type RowSeatModel, type TableInForce } from "../orchestration/rotation";
 
 /** A seat about to start, as the app asks for it; `spec` is the specialization its create request labels it with. */
 export interface SeatLaunch {
@@ -113,36 +122,40 @@ export function fitAt(cwd: string, role: string, provider: string, model: string
   return fitSeat(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);
 }
 
-/** The seat the table in force at a folder gives a role of one model: its provider, model and thinking; null where it names none. */
-export function seatModelAt(cwd: string, role: string): { provider: string; model: string; thinking?: string } | null {
-  const seat = tableOf(projectAt(cwd, role, role)).models.seats[role];
-  if (!seat) return null;
-  const [provider, ...model] = seat.provider.split("/");
-  return {
-    provider,
-    model: model.join("/"),
-    ...(seat.thinking && seat.thinking !== "default" ? { thinking: seat.thinking } : {}),
-  };
+/** The seats the table in force at a folder gives a role of one model, the first then the others: each its provider, model and thinking (absent for "default"); none where it names none. */
+export function rowAt(cwd: string, role: string): RowSeatModel[] {
+  return seatsOf(tableOf(projectAt(cwd, role, role)).models, role).map((seat) => {
+    const [provider, ...model] = seat.provider.split("/");
+    return {
+      provider,
+      model: model.join("/"),
+      ...(seat.thinking && seat.thinking !== "default" ? { thinking: seat.thinking } : {}),
+    };
+  });
 }
+
+/** The seat the table in force at a folder gives a role of one model first: its provider, model and thinking; null where it names none. */
+export const seatModelAt = (cwd: string, role: string): RowSeatModel | null => rowAt(cwd, role)[0] ?? null;
 
 /** The model of the next tier up that the table in force at a folder gives a seat on this provider, if it lists one. */
 export function stepUpAt(cwd: string, role: string, provider: string, model: string): string | undefined {
   return stepUp(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);
 }
 
-export const TABLE_IN_FORCE: TableInForce = { fit: fitAt, up: stepUpAt, seat: seatModelAt };
+export const TABLE_IN_FORCE: TableInForce = { fit: fitAt, up: stepUpAt, row: rowAt };
 
-/** Why no successor of `old` can start, asked as `rotate` and its start would ask it, starting nothing: the table in force gives it no seat, or its seat's start is refused; null where one can, or where the app has the seat no more. */
+/** Why no successor of `old` can start, asked as `rotate` and its start would ask it, starting nothing: the table in force gives it no seat, or not the one `named`, or its seat's start is refused; null where one can, or where the app has the seat no more. */
 export async function successorRefusal(
   host: Pick<Host, "seat">,
   policy: RuntimePolicy,
   old: SeatRecord,
   rejected: number,
+  named?: string,
 ): Promise<string | null> {
   const now = await host.seat(old.agentId);
   if (!now) return null;
   try {
-    const next = successorSeat(TABLE_IN_FORCE, old, now, rejected);
+    const next = successorSeat(TABLE_IN_FORCE, old, now, rejected, named);
     if ("refused" in next) return next.refused;
     startHeld(
       { provider: next.provider, ...(next.model ? { model: next.model } : {}), cwd: now.cwd, spec: old.spec },

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import type { SeatRecord } from "../server/coordination/engine";
 import type { Host } from "../server/host";
-import { stepUp, type Models } from "../server/orchestration/models";
+import { allowed, layModels, loadModels, stepUp, type Models } from "../server/orchestration/models";
 import { handoffOf, rotate, successorSeat } from "../server/orchestration/rotation";
 import { stepUpAt, TABLE_IN_FORCE } from "../server/room/launch";
 
@@ -105,20 +105,17 @@ test("a task sent back twice starts its successor a tier up where the table list
 
 test("a successor that moves to the table's seat for a role of one model starts on that seat as it stands, never a tier up, with no thinking the table does not give; a seat of a role of tiers does not move, whatever seat the table names for its role", () => {
   const folder = join(PROJECT, "..", "stray");
-  registerProject(folder, "stray", {
-    "project.json": JSON.stringify({
-      models: {
-        seats: {
-          lead: { provider: "codex-lead/made-up-model", thinking: "default", alternatives: [] },
-          peer: { provider: "codex-peer/gpt-6.1-sol", thinking: "high" },
-        },
-        lead: {
-          tiers: { low: { providers: ["codex-lead/made-up-model"] }, high: { providers: ["codex-lead/higher-model"] } },
-        },
-        peer: { tiers: { light: null, standard: null, deep: null } },
-      },
-    }),
-  });
+  const models = {
+    seats: {
+      lead: { provider: "codex-lead/made-up-model", thinking: "default", alternatives: [] },
+      peer: { provider: "codex-peer/gpt-6.1-sol", thinking: "high" },
+    },
+    lead: {
+      tiers: { low: { providers: ["codex-lead/made-up-model"] }, high: { providers: ["codex-lead/higher-model"] } },
+    },
+    peer: { tiers: { light: null, standard: null, deep: null } },
+  };
+  registerProject(folder, "stray", { "project.json": JSON.stringify({ models }) });
   try {
     assert.deepEqual(
       successorSeat(
@@ -137,8 +134,7 @@ test("a successor that moves to the table's seat for a role of one model starts 
         0,
       ),
       {
-        refused:
-          "the table in force lists for peer only codex-peer/gpt-6.1-sol, codex-peer/gpt-6-astra, none on claude-peer",
+        refused: `the table in force lists for peer only ${allowed(layModels(loadModels(), models, "")).peer.join(", ")}, none on claude-peer`,
       },
     );
   } finally {

@@ -105,11 +105,12 @@ export function nextTitle(title: string | null): string {
   return numbered ? `${numbered[1]} (${Number(numbered[2]) + 1})` : `${title ?? "seat"} (2)`;
 }
 
-/** A rotation asked for: `starting` once the room has begun to start the successor. */
+/** A rotation asked for: `provider` the seat of the row its asker named for the successor (absent for none), `starting` once the room has begun to start the successor. */
 interface Asked {
   by: string;
   mailId: number;
   at: number;
+  provider?: string;
   state: "asked" | "starting";
 }
 
@@ -131,9 +132,9 @@ export class Rotations {
     return this.items.get(seat);
   }
 
-  /** `by` asked for a seat's handoff with the mail `mailId`. */
-  ask(seat: string, by: string, mailId: number, at: number): void {
-    this.items.set(seat, { by, mailId, at, state: "asked" });
+  /** `by` asked for a seat's handoff with the mail `mailId`, naming the successor's seat of the row as `provider` or none. */
+  ask(seat: string, by: string, mailId: number, at: number, provider?: string): void {
+    this.items.set(seat, { by, mailId, at, ...(provider ? { provider } : {}), state: "asked" });
     this.save();
   }
 
@@ -163,27 +164,46 @@ export class Rotations {
   }
 }
 
-/** The table in force at a folder as a successor's seat is read from it: what it makes of a seat on a provider and model (`fit`), the next tier up on a provider (`up`), and the one seat it gives a role of one model (`seat`, null where it names none). */
+/** A seat of a role of one model's row as a successor starts on it: its provider, its model, and its thinking level, absent for none. */
+export interface RowSeatModel {
+  provider: string;
+  model: string;
+  thinking?: string;
+}
+
+/** The table in force at a folder as a successor's seat is read from it: what it makes of a seat on a provider and model (`fit`), the next tier up on a provider (`up`), and the seats it gives a role of one model, the first then the others (`row`, none where it names none). */
 export interface TableInForce {
   fit(cwd: string, role: string, provider: string, model: string | undefined): SeatFit;
   up(cwd: string, role: string, provider: string, model: string): string | undefined;
-  seat(cwd: string, role: string): { provider: string; model: string; thinking?: string } | null;
+  row(cwd: string, role: string): RowSeatModel[];
 }
 
 /** The seat a successor starts on: its provider, its model (empty for its provider's default), the thinking level passed at its create (none where absent), and whether it is a tier up; or why none can start. */
 export type Successor =
   { provider: string; model: string; thinking: string | null | undefined; raised: boolean } | { refused: string };
 
-/** The seat a successor starts on, from the old seat, its live model, the table in force at its folder and its task's rejections: on the old seat's provider while the table lists it for the role, on the old model while listed, else the table's, a tier up for a task sent back twice where the table lists one; a role of one model whose provider the table lists no more moves to the table's seat for it; a role of tiers does not move. */
+/** The seat a successor starts on, from the old seat, its live model, the table in force at its folder, its task's rejections and the seat of the row its asker named: that seat, at its level, where one is named and the row of a role of one model lists it, refused otherwise; with none named, on the old seat's provider while the table lists it for the role, on the old model while listed, else the table's, a tier up for a task sent back twice where the table lists one; a role of one model whose provider the table lists no more moves to the row's first seat; a role of tiers does not move. */
 export function successorSeat(
   table: TableInForce,
   old: Pick<SeatRecord, "role" | "provider">,
   now: Pick<LiveSeat, "cwd" | "model" | "thinking">,
   rejected: number,
+  named?: string,
 ): Successor {
+  if (named) {
+    if (traits(old.role).models !== "one")
+      return {
+        refused: `a ${old.role} has tiers in the table and the room keeps no tier of a seat: leave \`provider\` out`,
+      };
+    const row = table.row(now.cwd, old.role);
+    const seat = row.find((one) => `${one.provider}/${one.model}` === named);
+    if (!seat)
+      return { refused: `\`provider\` is one of ${row.map((one) => `${one.provider}/${one.model}`).join(", ")}` };
+    return { provider: seat.provider, model: seat.model, thinking: seat.thinking, raised: false };
+  }
   const fit = table.fit(now.cwd, old.role, old.provider, now.model ?? undefined);
   if (!fit.ok) {
-    const seat = traits(old.role).models === "one" ? table.seat(now.cwd, old.role) : null;
+    const seat = traits(old.role).models === "one" ? (table.row(now.cwd, old.role)[0] ?? null) : null;
     if (!seat)
       return {
         refused: `the table in force lists for ${old.role} only ${fit.listed.join(", ")}, none on ${old.provider}`,
@@ -205,18 +225,19 @@ interface RotateDeps extends TableInForce {
   handOver(from: string, to: string): void;
 }
 
-/** Starts a seat's successor on the seat `successorSeat` gives it, with its brief, handoff and `kept` lines, hands it over and archives the seat; throws, starting nothing, where no successor can start. The successor's prompt holds nothing the old seat's creator asked for. */
+/** Starts a seat's successor on the seat `successorSeat` gives it (the row's `named` one where its asker named one), with its brief, handoff and `kept` lines, hands it over and archives the seat; throws, starting nothing, where no successor can start. The successor's prompt holds nothing the old seat's creator asked for. */
 export async function rotate(
   deps: RotateDeps,
   old: SeatRecord,
   handoff: Handoff,
   kept: readonly string[] = [],
   rejected = 0,
+  named?: string,
 ): Promise<{ id: string; provider: string; model: string; raised: boolean; left: string[] }> {
   const { host, engine } = deps;
   const now = await host.seat(old.agentId);
   if (!now) throw new Error("the app no longer has the seat");
-  const next = successorSeat(deps, old, now, rejected);
+  const next = successorSeat(deps, old, now, rejected, named);
   if ("refused" in next) throw new Error(next.refused);
   const { provider, model, thinking, raised } = next;
   const received = await host.prompts(old.agentId, 4000);

@@ -316,6 +316,7 @@ async function answerRotation(
         handoff,
         given ?? [],
         room.rounds.rejected(taskOf(room, id)),
+        asked.provider,
       );
     } catch (error) {
       eng.unpause(id);

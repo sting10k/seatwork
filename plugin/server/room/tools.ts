@@ -326,7 +326,14 @@ export function roomTools(room: RoomContext): ToolCall {
     if (room.rotations.get(target))
       return `${seat.role} ${target} was already asked for its handoff; the notice comes when it answers.`;
     // a successor that cannot start would leave a handoff written for nothing
-    const cannot = await successorRefusal(room.host, room.policy, seat, room.rounds.rejected(taskOf(room, target)));
+    const named = said(args.provider);
+    const cannot = await successorRefusal(
+      room.host,
+      room.policy,
+      seat,
+      room.rounds.rejected(taskOf(room, target)),
+      named,
+    );
     if (cannot) throw new Error(`seatwork_rotate refused: ${cannot}`);
     const plain = unaware(seat.role);
     const asked = await engine.post({
@@ -339,7 +346,7 @@ export function roomTools(room: RoomContext): ToolCall {
       needs: "reply",
       plain: true,
     });
-    room.rotations.ask(target, me, asked.id, Date.now());
+    room.rotations.ask(target, me, asked.id, Date.now(), named);
     return `asked ${seat.role} ${target} for its handoff${status === "running" ? "; it reads the request when its turn ends" : ""}. When it answers, the room starts its successor, hands its open seats over and archives it. You get one notice with the new seat's id.`;
   });
 
