@@ -71,7 +71,14 @@ export interface AcpAgent extends Capabilities {
 }
 
 const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string; hook?: boolean }>>;
-const BUILT_IN = TABLE.harnesses as Readonly<Record<string, Omit<Capabilities, "questionTools">>>;
+/** How one of Paseo's own CLIs is shown (shared/harnesses.json, `$comment_harnesses`). */
+export interface Shown {
+  label: string;
+  isolation: string;
+  color: string;
+}
+
+const BUILT_IN = TABLE.harnesses as Readonly<Record<string, Omit<Capabilities, "questionTools"> & Shown>>;
 
 /** The ACP agents the room knows, by name. */
 export const ACP_AGENTS = ACP.agents as unknown as Readonly<Record<string, AcpAgent>>;
@@ -79,6 +86,11 @@ export const ACP_AGENTS = ACP.agents as unknown as Readonly<Record<string, AcpAg
 /** An ACP agent's profile; undefined for a name that is none. */
 export function acpAgent(name: string): AcpAgent | undefined {
   return Object.hasOwn(ACP_AGENTS, name) ? ACP_AGENTS[name] : undefined;
+}
+
+/** How one of Paseo's own CLIs is shown; undefined for a name that is none, an ACP agent's among them. */
+export function shownOf(cli: string): Shown | undefined {
+  return Object.hasOwn(BUILT_IN, cli) ? BUILT_IN[cli] : undefined;
 }
 
 /** What the room reads of a CLI, one of Paseo's by name or an ACP agent by its profile's; null for a name that is neither. Every CLI refuses the room's question tools; an agent adds its own. */

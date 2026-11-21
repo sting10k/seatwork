@@ -30,7 +30,8 @@ import {
 } from "../shared/model-choices";
 import { above, childrenOf, ROLES, ROOTS, traits } from "../shared/workflow";
 import type { setupState } from "../shared/setup";
-import { Btn, Chip, CLI_COLOR, Dot, IconTile, MONO, Seg, tint, type Colors, type Inside } from "./kit";
+import { Btn, Chip, Dot, IconTile, MONO, Seg, tint, type Colors, type Inside } from "./kit";
+import { shownOf } from "../shared/harness";
 
 export type Harness = RpcOutput<typeof setupState>["harnesses"][number];
 type Role = string;
@@ -424,7 +425,7 @@ function PickBox(props: { label: string; text: string; cli?: string; open: boole
         backgroundColor: c.surface0,
       }}
     >
-      {props.cli ? <Dot color={CLI_COLOR[props.cli] ?? c.foregroundMuted} /> : null}
+      {props.cli ? <Dot color={shownOf(props.cli)?.color ?? c.foregroundMuted} /> : null}
       <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 13, fontWeight: "500" }}>
         {props.text}
       </Text>
@@ -500,7 +501,7 @@ function PickList(props: {
               backgroundColor: item.id === props.value ? tint(c.foreground, 0.08) : "transparent",
             }}
           >
-            {item.cli ? <Dot color={CLI_COLOR[item.cli] ?? c.foregroundMuted} /> : null}
+            {item.cli ? <Dot color={shownOf(item.cli)?.color ?? c.foregroundMuted} /> : null}
             <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "500" }}>{item.label}</Text>
             <Text
               {...MONO}

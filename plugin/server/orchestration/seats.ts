@@ -8,14 +8,15 @@ import { inRoom, isRole, RETIRED, REVIEWING_SPECS, unaware } from "../../shared/
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import { parseJson, readText } from "../persisted";
 import { acpAgent } from "../../shared/harness";
+import TABLE from "../../shared/harnesses.json";
 
 /** The seats of the room: a provider named `<harness>-<role>`, or `<agent>-<role>` for an ACP agent of shared/acp-agents.json, the room's prompts for them, and which of them this machine has. */
 
-/** Paseo's own providers a seat runs on, by their names. */
-export const HARNESSES = ["claude", "codex", "pi", "opencode"] as const;
+/** One of Paseo's own providers a seat runs on: a row of shared/harnesses.json. */
+export type BuiltIn = keyof typeof TABLE.harnesses;
 
-/** One of Paseo's own providers a seat runs on. */
-export type BuiltIn = (typeof HARNESSES)[number];
+/** Paseo's own providers a seat runs on, by their names, in the order of shared/harnesses.json. */
+export const HARNESSES = Object.keys(TABLE.harnesses) as readonly BuiltIn[];
 
 /** A seat's agent CLI: one of Paseo's own providers, or `acp`, an agent Paseo's generic ACP provider runs, named by `Seat.agent`. */
 export type Harness = BuiltIn | "acp";

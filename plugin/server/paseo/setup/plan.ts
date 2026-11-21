@@ -5,7 +5,7 @@ import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed, type RuntimePolicy } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
 import { acpCommand, acpHome, acpModels, acpRefusal } from "../../orchestration/runtimes";
-import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
+import { ACP_AGENTS, acpAgent, shownOf } from "../../../shared/harness";
 import { claudeRoomPlugins } from "../../orchestration/runtimes";
 import { ownTables } from "../../orchestration/onboard";
 import { toolNamesOf } from "../../room/tool-table";
@@ -91,14 +91,6 @@ export interface RoomPlan {
   shipped: Record<string, any>;
   warnings: string[];
 }
-
-const LABEL: Record<BuiltIn, string> = { claude: "Claude", codex: "Codex", pi: "Pi", opencode: "OpenCode" };
-const ISOLATION: Record<BuiltIn, string> = {
-  claude: "on the user's Claude sign-in with the user's settings file switched off",
-  codex: "on an isolated Codex runtime (CODEX_HOME per role)",
-  pi: "on an isolated Pi runtime (PI_CODING_AGENT_DIR per role)",
-  opencode: "on an isolated OpenCode runtime (OPENCODE_CONFIG_DIR per role)",
-};
 
 /** A JSON file the plugin ships; a missing one is an error. */
 function readJson(file: string): any {
@@ -384,10 +376,11 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     options?: Record<string, unknown>;
   };
   const runtime = join(roomHome, "runtimes", harness, role);
+  const shown = shownOf(harness)!;
   const entry: ProviderEntry = {
     extends: harness,
-    label: `${LABEL[harness]} ${traits(role).profile}`,
-    description: `${traits(role).profile} seat ${ISOLATION[harness]}; Paseo tools: ${allow.join(", ") || "none"}`,
+    label: `${shown.label} ${traits(role).profile}`,
+    description: `${traits(role).profile} seat ${shown.isolation}; Paseo tools: ${allow.join(", ") || "none"}`,
     paseoTools: paseoToolsOf(role, tools),
     // the seat's isolation is part of its provider: it holds for a session the plugin did not open
     env: Object.fromEntries(
