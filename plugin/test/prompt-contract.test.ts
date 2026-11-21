@@ -66,6 +66,17 @@ test("every role's prompt on every agent CLI is filled in and names only the roo
   }
 });
 
+test("the alternatives a role's prompt names are its row's other seats, each by its provider alone, the first not among them", () => {
+  const table = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8")) as {
+    seats: Record<string, { provider: string; alternatives?: { provider: string }[] }>;
+  };
+  const vars = promptVars(loadModels(), params());
+  const rows = Object.entries(table.seats).filter(([, seat]) => seat.alternatives?.length);
+  assert.ok(rows.length > 0, "the room's table lists no other seat");
+  for (const [role, seat] of rows)
+    assert.equal(vars[`${role}_alternatives`], seat.alternatives!.map((one) => `\`${one.provider}\``).join(", "), role);
+});
+
 test("a role's prompt and its room tools' texts name only the Paseo tools its role is given", () => {
   const { allow } = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8")).paseoTools as {
     allow: Record<string, string[]>;

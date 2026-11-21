@@ -126,6 +126,17 @@ test("a successor that moves to the table's seat for a role of one model starts 
       ),
       { provider: "codex-lead", model: "made-up-model", thinking: undefined, raised: false },
     );
+    // a seat of the row named for it starts on that seat as it stands, never a tier up, sent back twice or not
+    assert.deepEqual(
+      successorSeat(
+        TABLE_IN_FORCE,
+        { role: "lead", provider: "claude-lead" },
+        { cwd: folder, model: "claude-opus-5-5", thinking: "low" },
+        2,
+        "codex-lead/made-up-model",
+      ),
+      { provider: "codex-lead", model: "made-up-model", thinking: undefined, raised: false },
+    );
     assert.deepEqual(
       successorSeat(
         TABLE_IN_FORCE,

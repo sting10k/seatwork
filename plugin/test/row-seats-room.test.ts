@@ -90,6 +90,7 @@ test("a project whose own table gives a role's alternatives as anything but a li
   for (const [name, alternatives, named] of [
     ["row-bare", [seatOf.provider], JSON.stringify(seatOf.provider)],
     ["row-levelless", [{ provider: seatOf.provider }], JSON.stringify({ provider: seatOf.provider })],
+    ["row-providerless", [{ thinking: seatOf.thinking }], JSON.stringify({ thinking: seatOf.thinking })],
     ["row-unlisted", seatOf, '"alternatives" must be a list'],
   ] as const) {
     const root = projectFolder(name);
