@@ -484,6 +484,11 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
     writeFileSync(token, "{}");
     const ready = await listed();
     assert.equal(ready.agy?.available, true);
+    assert.equal(
+      ready.check?.ok,
+      true,
+      "an agent here and signed in, with no seat chosen on it, shows no passing check",
+    );
     assert.deepEqual(
       ready.agy?.models.map((m) => m.id),
       ACP_AGENTS.agy.models,

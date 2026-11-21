@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { acpCommand, acpProgramHere } from "../server/orchestration/runtimes";
@@ -38,6 +38,40 @@ test("a folder by the program's name is not the program", (t) => {
   const program = programNamed(t, "made-up-agent");
   mkdirSync(join(path(), WINDOWS ? `${program}.exe` : program));
   assert.equal(acpProgramHere("agy", unnamed), false);
+});
+
+test("a link by the program's name to a file is the program, as an installer may lay it; one to a folder is not", (t) => {
+  const program = programNamed(t, "made-up-agent");
+  const name = WINDOWS ? `${program}.exe` : program;
+  const real = join(path(), "real");
+  mkdirSync(real);
+  const file = join(real, name);
+  writeFileSync(file, "");
+  if (!WINDOWS) chmodSync(file, 0o755);
+  const toFile = join(path(), "to-file");
+  const toFolder = join(path(), "to-folder");
+  mkdirSync(toFile);
+  mkdirSync(toFolder);
+  try {
+    symlinkSync(file, join(toFile, name), "file");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    return t.skip("this user may not make a symbolic link");
+  }
+  symlinkSync(real, join(toFolder, name), WINDOWS ? "junction" : "dir");
+  process.env.PATH = toFile;
+  assert.equal(acpProgramHere("agy", unnamed), true);
+  process.env.PATH = toFolder;
+  assert.equal(acpProgramHere("agy", unnamed), false);
+});
+
+test("a path of blanks in this machine's policy is no path: the program is looked for by its profile's name, which its seats run", (t) => {
+  const program = programNamed(t, "made-up-agent");
+  const blank = policy("  ");
+  assert.equal(acpProgramHere("agy", blank), false);
+  assert.equal(acpCommand("agy", blank)[0], program);
+  layProgram(path(), program);
+  assert.equal(acpProgramHere("agy", blank), true);
 });
 
 test(
