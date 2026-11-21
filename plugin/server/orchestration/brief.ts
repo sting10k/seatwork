@@ -1,14 +1,13 @@
+import mailConfig from "../../shared/mail.json";
 import { unaware } from "../../shared/workflow";
 import type { MailStore } from "../coordination/store";
 import { QUIET } from "../signals";
 
 /** Which text is a seat's brief: the room reads none of its words, only which mail started the seat's turns. */
 
-const FIRST_CHARS = 8_000;
-const BRIEF_CHARS = 20_000;
 const BRIEF_MAILS = 50;
 
-/** A brief in force as the room built it: the prompt the seat was created with, cut to its size, the mails from above that started its turns, oldest first, each as the seat reads it, and how many older ones were left out for length. */
+/** A brief in force as the room built it: the prompt the seat was created with, whole up to the bound of a brief, the mails from above that started its turns, oldest first, each as the seat reads it, and how many older ones were left out for length. */
 export interface Brief {
   first: string;
   mails: string[];
@@ -24,7 +23,7 @@ const asWritten = (mail: { signal: string; subject: string; body: string }, plai
   return [`### Later: ${subject.trim()}`, mail.body.trim()].filter(Boolean).join("\n");
 };
 
-/** The brief a seat works to: the brief the room built for it at a rotation, else the first of the prompts its history holds, then every mail from a seat above it that started one of its turns, in order; the newest of them, BRIEF_MAILS at most, while the whole stays within BRIEF_CHARS, and the rest counted as left out. */
+/** The brief a seat works to: the brief the room built for it at a rotation, else the first of the prompts its history holds, then every mail from a seat above it that started one of its turns, in order; the newest of them, BRIEF_MAILS at most, while the whole stays within the bound of a brief, the first prompt always whole, and the rest counted as left out; that bound is the one a brief is held to when a seat is opened. */
 export function briefInForce(
   mail: Pick<MailStore, "briefing"> | null,
   seat: { agentId: string; role: string; brief?: Brief },
@@ -39,7 +38,7 @@ export function briefInForce(
   const mails: string[] = [];
   let used = first.length;
   for (const one of [...all].reverse()) {
-    if (used + one.length > BRIEF_CHARS) break;
+    if (used + one.length > mailConfig.bodyChars) break;
     mails.unshift(one);
     used += one.length;
   }
@@ -55,8 +54,8 @@ export function briefText(brief: Brief): string {
   return [brief.first, left, ...brief.mails].filter(Boolean).join("\n\n");
 }
 
-/** A first prompt past FIRST_CHARS ends there, and says it was cut. */
+/** A first prompt past the bound of a brief ends there, and says it was cut. */
 const cut = (text: string): string =>
-  text.length <= FIRST_CHARS
+  text.length <= mailConfig.bodyChars
     ? text
-    : `${text.slice(0, FIRST_CHARS).trimEnd()}\n[cut by the room at ${FIRST_CHARS} characters]`;
+    : `${text.slice(0, mailConfig.bodyChars).trimEnd()}\n[cut by the room at ${mailConfig.bodyChars} characters]`;

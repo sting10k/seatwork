@@ -10,6 +10,7 @@ import type { Host, NewSeat } from "../server/host";
 import type { MailEngine } from "../server/coordination/engine";
 import { sendMail } from "../server/room/mail-tools";
 import { briefInForce } from "../server/orchestration/brief";
+import mailConfig from "../shared/mail.json";
 import { engineOver, IDLE, mailRoom, namesOf, openList, seatRecord } from "./support/mail";
 
 test("a handoff is the reply whole, as the seat wrote it, whatever its headings; an empty reply is none", () => {
@@ -128,7 +129,7 @@ test("a seat's brief is the mail from above that started its turns, however much
   engine.rememberSeat(seatRecord(sibling, "peer", id.lead));
   const owner = 40;
   for (let n = 1; n <= owner; n += 1)
-    await mails(id.peer)({ subject: `point ${n}`, body: `Point ${n}: ${"keep it. ".repeat(60)}` });
+    await mails(id.peer)({ subject: `point ${n}`, body: `Point ${n}: ${"keep it. ".repeat(300)}` });
   for (let n = 1; n <= 200; n += 1)
     await engine.post({
       from: { agentId: sibling, role: "peer" },
@@ -141,10 +142,50 @@ test("a seat's brief is the mail from above that started its turns, however much
     });
   const brief = briefInForce(engine.storeOf(id.peer, false), engine.seat(id.peer)!, [BRIEF])!;
   assert.ok(brief.mails.length > 0, "no mail from above is in the brief");
+  assert.ok(brief.left > 0, "every mail from above fit: the bound was not met");
   assert.equal(brief.mails.length + brief.left, owner, "a mail from above is neither in the brief nor counted out");
   assert.match(brief.mails.at(-1)!, new RegExp(`point ${owner}\\b`), "the newest mail from above is not kept");
   assert.ok(!brief.mails.some((one) => one.includes("Nothing for you.")));
-  assert.ok(brief.first.length + brief.mails.join("").length <= 20_000);
+  assert.ok(brief.first.length + brief.mails.join("").length <= mailConfig.bodyChars);
+});
+
+test("a successor is given its seat's first prompt whole up to the bound a brief has when a seat is opened, then the newest mails from above while the whole stays within it; a first prompt past the bound is cut there and says so", async () => {
+  const most = mailConfig.bodyChars;
+  const point = (n: number) => `Point ${n}: ${"keep it. ".repeat(110).trim()}`;
+  /** The brief a successor of a Peer created with `first` reads, after three mails from its Lead. */
+  const successorBrief = async (first: string) => {
+    const { id, handles, engine, mails } = leadAndPeer();
+    for (const n of [1, 2, 3]) await mails(id.peer)({ subject: `point ${n}`, body: point(n) });
+    const { prompt } = await rotated(engine, handles, id.peer, [first], "the store is half done");
+    return prompt.slice(
+      prompt.indexOf("## My request\n") + "## My request\n".length,
+      prompt.indexOf("\n\n## The handoff"),
+    );
+  };
+  const opened = (length: number) => `Outcome: ${"w".repeat(length - "Outcome: ".length)}`;
+
+  const roomy = opened(most - 2 * `### Later: point 1\n${point(1)}`.length);
+  const some = await successorBrief(roomy);
+  assert.ok(some.startsWith(`${roomy}\n\n`), "the first prompt was not given whole");
+  assert.ok(some.includes(point(3)) && some.includes(point(2)), "the newest mails that fit were left out");
+  assert.ok(!some.includes(point(1)), "a mail past the bound was given");
+  assert.match(some, /\(1 earlier mail from above is left out for length\)/);
+
+  const tight = opened(roomy.length + 1);
+  const fewer = await successorBrief(tight);
+  assert.ok(fewer.includes(point(3)) && !fewer.includes(point(2)), "the whole went past the bound");
+  assert.match(fewer, /\(2 earlier mails from above are left out for length\)/);
+
+  const full = opened(most);
+  const whole = await successorBrief(full);
+  assert.ok(whole.startsWith(`${full}\n\n`), "a first prompt at the bound was not given whole");
+  assert.ok(![1, 2, 3].some((n) => whole.includes(point(n))), "a mail past the bound was given");
+
+  const over = opened(most + 1);
+  assert.equal(
+    await successorBrief(over).then((one) => one.split("\n\n")[0]),
+    `${over.slice(0, most)}\n[cut by the room at ${most} characters]`,
+  );
 });
 
 test("the brief a rotation built is logged once, on the successor's own record: a later record of the seat does not copy it, and a restart reads it back", async () => {
