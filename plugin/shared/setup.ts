@@ -28,6 +28,26 @@ const harness = z.object({
   ),
 });
 
+/** An ACP agent's check as its card on the screen tells it: the agent, its seats' state in one short line, the name of the press that shows the check's full words, the command that signs in (null for none to type), and whether the models its seats are offered were read from the agent itself, not the plugin's own list. */
+const acpCard = z.object({
+  agent: z.string(),
+  line: z.string(),
+  press: z.string(),
+  command: z.string().nullable(),
+  modelsRead: z.boolean(),
+});
+
+/** What the owner should know before trusting the room on this machine: `ok` null is "cannot tell", `applies` marks what Apply sets right, and `acp` is the card of the ACP agent the check is of. */
+const check = z.object({
+  id: z.string(),
+  label: z.string(),
+  ok: z.boolean().nullable(),
+  detail: z.string(),
+  applies: z.boolean().optional(),
+  acp: acpCard.optional(),
+});
+export type SetupCheck = z.input<typeof check>;
+
 const project = z.object({
   name: z.string(),
   root: z.string(),
@@ -47,15 +67,7 @@ export const setupState = defineRpc({
     table: z.json(),
     harnesses: z.array(harness),
     projects: z.array(project),
-    checks: z.array(
-      z.object({
-        id: z.string(),
-        label: z.string(),
-        ok: z.boolean().nullable(),
-        detail: z.string(),
-        applies: z.boolean().optional(),
-      }),
-    ),
+    checks: z.array(check),
   }),
 });
 

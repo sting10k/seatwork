@@ -3,6 +3,7 @@ import { loginStoreOn, programNamed } from "./support/acp";
 import { layProgram, ownPath } from "./support/path";
 import fs from "node:fs";
 import assert from "node:assert/strict";
+import type { SetupCheck } from "../shared/setup";
 import {
   appendFileSync,
   chmodSync,
@@ -243,7 +244,7 @@ const state = () =>
   call("rpc setup.state", {}, context) as Promise<{
     applied: { models: unknown; version: string; seats: string[] } | null;
     harnesses: { id: string; available: boolean; why: string; models: { id: string; defaultThinking: string }[] }[];
-    checks: { id: string; ok: boolean | null; detail: string; applies?: boolean }[];
+    checks: SetupCheck[];
     table: unknown;
   }>;
 const createPeer = () =>
@@ -412,6 +413,10 @@ test("a Lead chosen on an ACP agent whose program is not here, or whose home is 
   const unnamed = (await state()).checks.find((one) => one.id === "acp-agy");
   assert.equal(unnamed?.ok, false, "the screen said nothing of the seat chosen");
   assert.ok(unnamed?.detail.includes(program) && unnamed.detail.includes("acp.agents.agy.command"), unnamed?.detail);
+  assert.deepEqual(
+    [unnamed?.acp?.agent, unnamed?.acp?.line, unnamed?.acp?.press, unnamed?.acp?.command],
+    ["agy", `Not set up: ${program} is not on Paseo's PATH.`, "How to set it up", null],
+  );
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
   const { notes } = await init(agy);
   const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
@@ -427,6 +432,10 @@ test("a Lead chosen on an ACP agent whose program is not here, or whose home is 
   const check = (await state()).checks.find((one) => one.id === "acp-agy");
   assert.equal(check?.ok, false);
   assert.ok(check?.detail.includes(`/opt/agy/agy acp --gemini_dir ${home} --login`), check?.detail);
+  assert.deepEqual(
+    [check?.acp?.line, check?.acp?.press, check?.acp?.command],
+    ["Not set up: its home is not signed in.", "How to sign in", `/opt/agy/agy acp --gemini_dir ${home} --login`],
+  );
   const create = call(
     "agent.create.before",
     agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }),
@@ -517,6 +526,10 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
     assert.ok(before.agy?.why.includes(login), before.agy?.why);
     assert.equal(before.check?.ok, null);
     assert.ok(before.check?.detail.includes(login), before.check?.detail);
+    assert.deepEqual(
+      [before.check?.acp?.line, before.check?.acp?.press, before.check?.acp?.command],
+      ["Not set up: its home is not signed in.", "How to sign in", login],
+    );
 
     // signed in: ready, with the models its profile lists
     mkdirSync(dirname(token), { recursive: true });
@@ -531,6 +544,10 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
     assert.deepEqual(
       ready.agy?.models.map((m) => m.id),
       ACP_AGENTS.agy.models,
+    );
+    assert.deepEqual(
+      [ready.check?.acp?.line, ready.check?.acp?.press, ready.check?.acp?.command, ready.check?.acp?.modelsRead],
+      ["Signed in, by its home's own login.", "Details", null, false],
     );
 
     // the Lead given its first model on the screen, as the screen writes the choice, and Apply
@@ -570,6 +587,10 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
       assert.equal(linkWay.agy?.available, true, linkWay.agy?.why);
       assert.equal(linkWay.check?.ok, false);
       assert.equal(linkWay.check?.applies, true, "the screen offers no Apply that makes the link");
+      assert.deepEqual(
+        [linkWay.check?.acp?.line, linkWay.check?.acp?.press, linkWay.check?.acp?.command],
+        ["Not set up yet: Apply makes the link to your own login.", "Details", null],
+      );
       await init({ models, chime: true });
       assert.ok(lstatSync(token).isSymbolicLink());
       assert.equal(lead(), `agy-lead/${model.id}`);
@@ -665,6 +686,10 @@ test("a way of signing in this machine's policy names that the room does not kno
     assert.equal(check?.ok, false);
     assert.ok(check?.detail.includes('acp.agents.agy.signIn is "Link"'), check?.detail);
     assert.ok(check?.detail.includes('"own" is in force'), check?.detail);
+    assert.equal(
+      check?.acp?.line,
+      "Signed in, by its home's own login. The sign-in way its policy names is not taken.",
+    );
   } finally {
     rmSync(token, { force: true });
     editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn: "own" }));
@@ -690,6 +715,14 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     assert.equal(missing?.ok, false);
     assert.ok(missing?.detail.includes(`${ownLogin} is not there: sign in with Antigravity itself`), missing?.detail);
     assert.ok(missing?.detail.includes("(in a terminal: /opt/agy/agy acp --login)"), missing?.detail);
+    assert.deepEqual(
+      [missing?.acp?.line, missing?.acp?.press, missing?.acp?.command],
+      [
+        "Not set up: a link to your own login is asked, and you are not signed in to Antigravity.",
+        "How to sign in",
+        "/opt/agy/agy acp --login",
+      ],
+    );
     const create = call(
       "agent.create.before",
       agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] t" }),
@@ -717,6 +750,10 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
       chmodSync(ownLogin, rights);
     }
     assert.equal(linked?.ok, true);
+    assert.deepEqual(
+      [linked?.acp?.line, linked?.acp?.press, linked?.acp?.command],
+      ["Signed in, by a link to your own login.", "Details", null],
+    );
     assert.ok(
       linked?.detail.includes(
         "The room's seats and your own Antigravity share one login file. Antigravity rewrites that file each time it renews the login, and two renewals at the same moment can break it: then the room's seats and your own Antigravity are signed out until you sign in again. signIn \"own\" keeps the two apart.",
@@ -753,6 +790,10 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     assert.equal(unmade?.ok, false);
     assert.equal(unmade?.applies, true, "Apply is not offered to try the link again");
     assert.ok(unmade?.detail.includes(`refused to make it at ${loginLink} (EPERM)`), unmade?.detail);
+    assert.deepEqual(
+      [unmade?.acp?.line, unmade?.acp?.press, unmade?.acp?.command],
+      ["Not set up: this system refused the link to your own login.", "What to do", null],
+    );
     const offered = (await state()).harnesses.find((h) => h.id === "agy");
     assert.equal(offered?.available, false, "Antigravity is offered as ready where its link was refused");
     assert.ok(offered?.why.includes(`refused to make it at ${loginLink}`), offered?.why);
@@ -772,7 +813,9 @@ test("a home the policy has the room sign in by a link: Apply links it to the us
     await init(agy);
     assert.ok(lstatSync(loginLink).isFile(), "the room put a link over the home's own login");
     assert.equal(readFileSync(loginLink, "utf8"), "the home's own login");
-    assert.match((await check())?.detail ?? "", /holds a login of its own .* which is in force/);
+    const own = await check();
+    assert.match(own?.detail ?? "", /holds a login of its own .* which is in force/);
+    assert.equal(own?.acp?.line, "Signed in, by its home's own login, not the link the policy asks for.");
   } finally {
     rmSync(loginLink, { force: true });
     way("own");

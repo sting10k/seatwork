@@ -2,8 +2,10 @@ import { execFile } from "node:child_process";
 import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
 import { parseSeat } from "../../orchestration/seats";
 import {
+  acpModelsRead,
   acpProgramHere,
   acpRefusal,
+  acpStanding,
   signInLinkPending,
   signedInWords,
   signInOf,
@@ -18,6 +20,7 @@ import type { PaseoApi } from "../api";
 import { findProgram, launchOf } from "../../programs";
 import { ROOM_HOME } from "../../paths";
 import type { Setup } from "./plan";
+import type { SetupCheck } from "../../../shared/setup";
 
 /** Whether a dotted version (a suffix after `-` ignored) is at least `wanted`. */
 const atLeast = (version: string, wanted: number[]): boolean => {
@@ -78,11 +81,11 @@ export async function setupChecks(
     ownSeat: { label: string; ok: boolean | null; detail: string } | null;
     projectConfig: { project: string; lines: string[] }[];
   },
-): Promise<{ id: string; label: string; ok: boolean | null; detail: string; applies?: boolean }[]> {
+): Promise<SetupCheck[]> {
   const { pluginDir, setup, seats, chosen, version, olderSeats, behind, ownSeat, projectConfig } = room;
   const { config } = await paseo.config.get();
   const tools = config.mcp?.enabled === false || config.mcp?.injectIntoAgents === false ? false : config.mcp?.enabled;
-  const checks: { id: string; label: string; ok: boolean | null; detail: string; applies?: boolean }[] = [
+  const checks: SetupCheck[] = [
     {
       id: "paseo-tools",
       label: "Paseo's tools for agents",
@@ -155,6 +158,7 @@ export async function setupChecks(
       label: acpAgent(agent)!.label,
       ok: way || (refused && wanted) ? false : signIn === "in" ? true : null,
       detail: way ? `${way} ${words}` : words,
+      acp: { agent, ...acpStanding(agent, acp!), modelsRead: acpModelsRead(agent, acp!) },
       ...(refused && signInLinkPending(agent, acp!) && { applies: true }),
     });
   }

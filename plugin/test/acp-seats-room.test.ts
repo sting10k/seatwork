@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { SetupCheck } from "../shared/setup";
 import { spawn } from "node:child_process";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path, { dirname, join, relative } from "node:path";
@@ -90,9 +91,7 @@ const startTurn = (who: TestSeat, turnId: string) =>
 const screen = async () => {
   client.config = { get: async () => ({ config: { plugins: { seatwork: { path: PLUGIN_DIR } } } }) };
   client.providers = { waitForReady: async () => ({ entries: [] }) };
-  return (
-    (await call("rpc setup.state", {}, context)) as { checks: { id: string; ok: boolean | null; detail?: string }[] }
-  ).checks;
+  return ((await call("rpc setup.state", {}, context)) as { checks: SetupCheck[] }).checks;
 };
 
 const waiting = async () =>
@@ -162,6 +161,10 @@ test("on a system where Antigravity may keep its login in the credential store, 
   assert.equal(check?.ok, null);
   assert.match(check?.detail ?? "", /cannot tell/);
   assert.ok(check?.detail?.includes(LOGIN()), check?.detail);
+  assert.deepEqual(
+    [check?.acp?.line, check?.acp?.press, check?.acp?.command],
+    ["Sign-in cannot be checked on this system.", "How to sign in", LOGIN()],
+  );
   await created("agy-lead", "keyring-agy");
 });
 

@@ -271,7 +271,7 @@ function RoleNode(props: {
     const more =
       others > 0 ? (
         <Text
-          accessibilityLabel={`${others} other ${others === 1 ? "seat" : "seats"}`}
+          accessibilityLabel={`${others} ${others === 1 ? "alternative" : "alternatives"}`}
           style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}
         >
           +{others}
@@ -586,11 +586,11 @@ function ModelCard(props: {
           {onFirst ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Make ${tag} first`}
+              accessibilityLabel={`Set ${tag} as default`}
               onPress={onFirst}
               style={{ paddingVertical: 4, paddingHorizontal: 6 }}
             >
-              <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500" }}>Make first</Text>
+              <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500" }}>Set as default</Text>
             </Pressable>
           ) : null}
           {onRemove ? (
@@ -698,7 +698,12 @@ function RowSeats(props: {
   const first = seatChoice(table, role);
   return (
     <View style={{ gap: 10 }}>
-      {heading(`A new ${label} opens on this seat`)}
+      <View style={{ gap: 2 }}>
+        {heading("Default seat")}
+        <Text
+          style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}
+        >{`A new ${label} opens on it.`}</Text>
+      </View>
       <ModelCard
         choice={first}
         harnesses={harnesses}
@@ -707,7 +712,7 @@ function RowSeats(props: {
         onChange={(next) => onChange(whole ? chooseFirst(choices, table, role, next) : chooseSeat(choices, role, next))}
         colors={c}
       />
-      {heading(others.length ? "Its other seats" : "No other seat")}
+      {heading(others.length ? "Alternatives" : "No alternatives")}
       {others.map((seat, at) => (
         <View key={entryOf(role, seat)}>
           <ModelCard
@@ -724,7 +729,7 @@ function RowSeats(props: {
       ))}
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Add a seat"
+        accessibilityLabel="Add an alternative"
         disabled={!fresh}
         onPress={() => (fresh ? onChange(addOther(choices, table, role, fresh)) : undefined)}
         style={{
@@ -741,13 +746,13 @@ function RowSeats(props: {
         }}
       >
         <Icon name="Plus" size={15} color={c.foregroundMuted} />
-        <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "500" }}>Add a seat</Text>
+        <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "500" }}>Add an alternative</Text>
         <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 12 }}>
           {fresh ? "then choose its agent CLI and model" : "every ready model is a seat here already"}
         </Text>
       </Pressable>
       <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
-        {`The ${openedBy(role)} that opens a ${label} or rotates one names one of these as provider, as its card writes it.`}
+        {`The ${openedBy(role)} opens or rotates a ${label} on one of these when you ask for it by name.`}
       </Text>
     </View>
   );
