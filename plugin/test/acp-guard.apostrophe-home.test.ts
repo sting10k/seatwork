@@ -4,10 +4,12 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { ACP_AGENTS } from "../shared/harness";
 import { pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { PROJECT, ROOM_HOME } from "./support/room";
 
 /** The room's guard on Antigravity where the room home's path holds an apostrophe, as a Windows user folder's may: a quote inside a quoted path is read as its shell reads it, PowerShell's '' and a POSIX shell's '\'' alike. */
 
+ownPath();
 const { seat } = pluginRoom(["claude-supervisor", "agy-lead"], {
   policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy" }),
   before: () => {

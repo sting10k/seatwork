@@ -15,7 +15,7 @@ function failure(agent: string, program: string, code: string, error: string | n
   if (code === "timed_out")
     return `${label} did not answer within the time Paseo gives it, and its program was stopped; ${unchanged}. Try again later.`;
   if (code === "program_not_found")
-    return `Paseo found no program at ${program}; ${unchanged}. Set acp.agents.${agent}.command in the room's policy.json to the path of ${label}'s program.`;
+    return `Paseo found no program ${program}; ${unchanged}. Install ${label}'s program and start Paseo again so its daemon sees it, or set acp.agents.${agent}.command in the room's policy.json to the path of its program.`;
   if (code === "invalid_input")
     return `Paseo did not take the room's call to read ${label}'s models; ${unchanged}. Paseo said: ${error}`;
   return `Paseo could not read ${label}'s models (${code}); ${unchanged}. Paseo said: ${error}`;

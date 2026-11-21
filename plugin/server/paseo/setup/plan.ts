@@ -304,7 +304,7 @@ function paseoToolsOf(role: string, tools: Tools): PaseoTools {
     : { enabled: false };
 }
 
-/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10; or why none starts: this Paseo lacks a seam the profile names, this machine's policy names no program, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 export function acpLaunch(
   agent: string,
   policy: Record<string, any>,
@@ -316,14 +316,13 @@ export function acpLaunch(
     return { refused: `this Paseo lacks ${lacked.join(", ")}, which the room's seats on ${profile.label} need` };
   const acp = { acp: { agents: policy.acp?.agents ?? {} } };
   const refused = acpRefusal(agent, acp);
-  const command = acpCommand(agent, acp);
-  if (refused || !command) return { refused: refused! };
+  if (refused) return { refused };
   const options = {
     ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
     ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
   };
   return {
-    command,
+    command: acpCommand(agent, acp),
     ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
     ...(Object.keys(options).length ? { options } : {}),
   };

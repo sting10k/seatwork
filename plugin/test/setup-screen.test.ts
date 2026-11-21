@@ -1,5 +1,6 @@
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
-import { loginStoreOn } from "./support/acp";
+import { loginStoreOn, programNamed } from "./support/acp";
+import { layProgram, ownPath } from "./support/path";
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import {
@@ -45,6 +46,7 @@ let ownLoginWas: unknown[] = [];
 /** Whether this system lets the test make a symbolic link, as Windows does only for a user with that right. */
 let linkable = true;
 
+const path = ownPath();
 const { call, names, restart, stop, client, subscribe } = pluginRoom(null, {
   before: () => {
     mkdirSync(dirname(ownLogin), { recursive: true });
@@ -315,6 +317,7 @@ test("a daemon that only downloaded the plugin: nothing is created, a room seat 
       ["codex", false],
       ["pi", false],
       ["opencode", false],
+      ["agy", false],
     ],
   );
   assert.equal(screen.harnesses[1].why, "codex is not installed");
@@ -391,13 +394,14 @@ test("the room's policy, its rights opened or made read-only by hand, is its own
   }
 });
 
-test("a Lead chosen on an ACP agent whose program is not named, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async (t) => {
+test("a Lead chosen on an ACP agent whose program is not here, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
   await init(same);
   const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
-  // no program named: Apply goes through, the Lead keeps its seat, and the screen says what to set
+  // no path named and the program not on the PATH: Apply goes through, the Lead keeps its seat, and the screen says what to do
+  const program = programNamed(t, "made-up-agent");
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "" }));
   await init(agy);
   assert.equal(
@@ -407,7 +411,7 @@ test("a Lead chosen on an ACP agent whose program is not named, or whose home is
   );
   const unnamed = (await state()).checks.find((one) => one.id === "acp-agy");
   assert.equal(unnamed?.ok, false, "the screen said nothing of the seat chosen");
-  assert.ok(unnamed?.detail.includes("set acp.agents.agy.command"), unnamed?.detail);
+  assert.ok(unnamed?.detail.includes(program) && unnamed.detail.includes("acp.agents.agy.command"), unnamed?.detail);
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
   const { notes } = await init(agy);
   const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
@@ -447,7 +451,7 @@ test("a Lead chosen on an ACP agent whose program is not named, or whose home is
   }
 });
 
-test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: once this machine's policy names its program the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
+test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: where this machine's policy names its program's path the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
@@ -467,12 +471,12 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
   };
   way("own");
   try {
-    // the program named, the home not signed in: listed, not ready, the words with the command on the screen
+    // the program named, the home not signed in: listed, not ready, the words with the command on the screen, the check failing nothing while no seat is chosen on it
     const before = await listed();
     assert.equal(before.agy?.available, false, "Antigravity was not listed, or listed ready");
     const login = `/opt/agy/agy acp --gemini_dir ${home} --login`;
     assert.ok(before.agy?.why.includes(login), before.agy?.why);
-    assert.equal(before.check?.ok, false);
+    assert.equal(before.check?.ok, null);
     assert.ok(before.check?.detail.includes(login), before.check?.detail);
 
     // signed in: ready, with the models its profile lists
@@ -532,6 +536,78 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
     await init(same);
   }
   assert.deepEqual(ownLoginNow(), ownLoginWas, "the room touched the user's own login");
+});
+
+test("an ACP agent whose policy names no path is offered by its program's name: without a file by that name on the PATH, not ready with the words that say what to do, no check while no seat is chosen on it, and once one is, a failing check, no seat laid and a create refused in the same words; with one, ready, its seat laid with that name for Paseo to find and created, a check that fails nothing once no seat is chosen; nothing of it run", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
+  const program = programNamed(t, "made-up-agent");
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  await init(same);
+  let kept: unknown;
+  editPolicy((policy) => void (kept = policy.acp.agents.agy));
+  const way = (signIn: string) => editPolicy((policy) => void (policy.acp.agents.agy = { command: "", signIn }));
+  const token = join(ROOM_HOME, "acp", "agy", "antigravity-cli", "antigravity-oauth-token");
+  const listed = async () => {
+    const screen = await state();
+    return {
+      agy: screen.harnesses.find((h) => h.id === "agy"),
+      check: screen.checks.find((c) => c.id === "acp-agy"),
+    };
+  };
+  const create = () =>
+    call("agent.create.before", agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }), context);
+  try {
+    // signed in by a link to the owner's own login, which is there and which the next Apply would link to: the program is still not here
+    way("link");
+    assert.equal(
+      (await listed()).agy?.available,
+      false,
+      "a link Apply would make offered an agent whose program is not here",
+    );
+    way("own");
+    mkdirSync(dirname(token), { recursive: true });
+    writeFileSync(token, "{}");
+    const absent = await listed();
+    assert.equal(absent.agy?.available, false, "an agent whose program is not here was offered ready");
+    const why = absent.agy!.why;
+    assert.ok(why.includes(program) && why.includes("acp.agents.agy.command"), why);
+    assert.equal(absent.check, undefined, "a check of an agent neither here nor chosen");
+
+    await init(agy);
+    assert.ok(!("agy-lead" in daemon.config.providers), "a provider was laid for a program not here");
+    const chosen = (await listed()).check;
+    assert.equal(chosen?.ok, false, "a seat chosen on an agent whose program is not here shows no failing check");
+    assert.ok(chosen?.detail.includes(why), chosen?.detail);
+    await assert.rejects(Promise.resolve(create()), (error: Error) => {
+      assert.equal(error.message.slice(error.message.indexOf("refused: ") + "refused: ".length), why);
+      return true;
+    });
+
+    const laid = layProgram(path(), program);
+    assert.equal((await listed()).agy?.available, true, "an agent whose program is here was not offered ready");
+    await init(agy);
+    assert.equal((daemon.config.providers["agy-lead"] as { command?: string[] } | undefined)?.command?.[0], program);
+    await create();
+    rmSync(token);
+    await init(same);
+    const idle = (await listed()).check;
+    assert.equal(idle?.ok, null, "an agent here, signed out, with no seat chosen on it, shows a failing check");
+    // the policy asks for the room's link to the owner's own login: the check fails until Apply makes it
+    way("link");
+    assert.equal(
+      (await listed()).check?.ok,
+      false,
+      "a link the policy asks for and Apply would make shows no failing check",
+    );
+    way("own");
+    assert.equal(laid.ran(), false, "the room ran the program it looked for");
+  } finally {
+    rmSync(token, { force: true });
+    editPolicy((policy) => void (policy.acp.agents.agy = kept));
+    await init(same);
+  }
 });
 
 test("a way of signing in this machine's policy names that the room does not know is said on the screen, with what is in force, never taken silently", async () => {

@@ -3,11 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { agentCreate, FORK_SEAMS } from "./support/server";
 
 /** A Paseo without the seam an ACP agent's profile needs (S10 for Antigravity): only the seats on that agent are refused. */
 
+ownPath();
 const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead", "agy-lead"], {
   seams: FORK_SEAMS.filter((id) => id !== "S10"),
   policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy" }),

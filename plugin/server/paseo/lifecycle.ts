@@ -249,19 +249,18 @@ export class Lifecycle {
         defaultThinking: m.defaultThinking ?? "",
       })),
     }));
-    // an ACP agent whose program this machine's policy names is offered as the CLIs are, ready once a seat of it can run
-    const policy = setup ? loadPolicy() : null;
-    const agents = policy ? Object.keys(ACP_AGENTS).filter((agent) => policy.acp.agents[agent]?.command?.trim()) : [];
-    for (const agent of agents) {
+    // each ACP agent is offered as the CLIs are, ready once a seat of it can run; before a setup, on a policy that names no path
+    const policy = { acp: setup ? loadPolicy().acp : { agents: {} } };
+    for (const agent of Object.keys(ACP_AGENTS)) {
       const profile = acpAgent(agent)!;
       const missing = profile.seams.filter((id) => !this.server.seams?.includes(id));
-      const why = missing.length ? acpForkLine(new Map([[profile.label, missing]])) : acpUnready(agent, policy!);
+      const why = missing.length ? acpForkLine(new Map([[profile.label, missing]])) : acpUnready(agent, policy);
       harnesses.push({
         id: agent as never,
         label: profile.label,
         available: !why,
         why: why ?? "",
-        models: acpModels(agent, policy!).map((model) => ({ ...model, thinking: [], defaultThinking: "" })),
+        models: acpModels(agent, policy).map((model) => ({ ...model, thinking: [], defaultThinking: "" })),
       });
     }
     return {

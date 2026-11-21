@@ -47,7 +47,7 @@ import { acpAgent, type AcpAgent } from "../../shared/harness";
 import { acpHome, signInLink } from "./acp-files";
 
 export { acpHome, signInLink };
-import { gitShell } from "../programs";
+import { findProgram, gitShell } from "../programs";
 import { localSkills, localSkillsOf, skillsIn } from "./local-skills";
 import { codexProjectHookTrust, projectSkillFiles, readHead } from "./project-config";
 import { realOrSelf } from "./registry";
@@ -524,10 +524,12 @@ function linkRefusal(agent: string): string | null {
   return existsSync(file) ? readFileSync(file, "utf8").trim() || "refused" : null;
 }
 
-/** Whether the next Apply makes the room's sign-in link for an ACP agent: the policy names its program and has it sign in by a link, the user's own login is there, and nothing lies at the link's place. */
+/** Whether the next Apply makes the room's sign-in link for an ACP agent: its program is here, the policy has it sign in by a link, the user's own login is there, and nothing lies at the link's place. */
 export function signInLinkPending(agent: string, policy: Pick<RuntimePolicy, "acp">): boolean {
   const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
-  return !!link && !!acpCommand(agent, policy) && existsSync(link.to) && !lstatSync(link.at, { throwIfNoEntry: false });
+  return (
+    !!link && acpProgramHere(agent, policy) && existsSync(link.to) && !lstatSync(link.at, { throwIfNoEntry: false })
+  );
 }
 
 /** A command line as a person types it: a word with a space or a quote in quotes. */
@@ -537,7 +539,7 @@ const typed = (words: readonly string[]): string =>
 /** What its owner does to sign an ACP agent's home in, by the way this machine's policy names: its profile's words with the command that logs the home in, or what stands in the way of the room's link. */
 export function signInWords(agent: string, policy: Pick<RuntimePolicy, "acp">): string {
   const { signIn, label } = profileOf(agent);
-  const program = policy.acp.agents[agent]?.command?.trim() || "<its program>";
+  const [program] = acpCommand(agent, policy);
   const link = signInWayOf(agent, policy) === "link" ? signInLink(agent) : null;
   if (link && !existsSync(link.to))
     return `This machine's policy has its seats sign in by a link to your own login (acp.agents.${agent}.signIn "link"), but ${link.to} is not there: sign in with ${label} itself, which keeps your own login in that file${link.login ? ` (in a terminal: ${typed([program, ...link.login])})` : ""}, then press Apply on the Seatwork screen; the room looks only for that file.${signIn.keyringOn?.includes(process.platform) ? ` On this system ${label} may keep your login in the system's credential store instead, which no link reaches: then set signIn to "own" and sign the room's home in by itself.` : ""}`;
@@ -583,11 +585,16 @@ export function signInUnknownWords(agent: string, policy: Pick<RuntimePolicy, "a
   return `The room cannot tell whether the home ${label}'s seats share (${acpHome(agent)}) is signed in: on this system ${label} may keep its login in the system's credential store, under one name for every home, so its seats are set up and may run on a login made elsewhere. If you have not signed this home in: ${signInWords(agent, policy)}`;
 }
 
-/** The program and arguments an ACP agent's seats run, from this machine's policy and its profile; null where the policy names no program. */
-export function acpCommand(agent: string, policy: Pick<RuntimePolicy, "acp">): string[] | null {
-  const program = policy.acp.agents[agent]?.command?.trim();
-  if (!program) return null;
-  return [program, ...profileOf(agent).args.map((arg) => arg.replaceAll("{home}", acpHome(agent)))];
+/** The program and arguments an ACP agent's seats run: the path this machine's policy names, or else the name its profile gives its program, which Paseo finds on its daemon's PATH; then its profile's arguments. */
+export function acpCommand(agent: string, policy: Pick<RuntimePolicy, "acp">): [string, ...string[]] {
+  const { program, args } = profileOf(agent);
+  const path = policy.acp.agents[agent]?.command?.trim();
+  return [path || program, ...args.map((arg) => arg.replaceAll("{home}", acpHome(agent)))];
+}
+
+/** Whether an ACP agent's program is here, as the room tells it running nothing: where this machine's policy names a path, taken as said (Paseo checks it); else a file by its profile's name in a folder of the PATH this process runs with, which is Paseo's daemon's, read anew at each call. */
+export function acpProgramHere(agent: string, policy: Pick<RuntimePolicy, "acp">): boolean {
+  return !!policy.acp.agents[agent]?.command?.trim() || findProgram(profileOf(agent).program) !== null;
 }
 
 /** The models an ACP agent's seats are offered and laid with on this machine: those its owner had read from the agent itself, kept in this machine's policy, where it holds any, each with the label the agent gave it; else its profile's, each labelled by its id. */
@@ -636,9 +643,9 @@ export function keepOutOfCommits(agent: string, cwd: string): void {
 
 /** Why a seat of the ACP agent `agent` cannot start on this machine, in words that tell its owner what to do; null when it can. */
 export function acpRefusal(agent: string, policy: Pick<RuntimePolicy, "acp">): string | null {
-  const { label } = profileOf(agent);
-  if (!acpCommand(agent, policy))
-    return `this machine's policy names no program for ${label}: set acp.agents.${agent}.command in the room's policy.json to the path of its program, then Apply on the Seatwork screen`;
+  const { label, program } = profileOf(agent);
+  if (!acpProgramHere(agent, policy))
+    return `${label}'s program, ${program}, is not on the PATH Paseo's daemon runs with: install it and start Paseo again so the daemon sees it, or set acp.agents.${agent}.command in the room's policy.json to the path of its program, then press Apply on the Seatwork screen`;
   if (signInOf(agent, policy) === "out")
     return `the home ${label}'s seats share (${acpHome(agent)}) is not signed in. ${signInWords(agent, policy)}`;
   return null;

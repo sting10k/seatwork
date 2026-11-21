@@ -692,7 +692,12 @@ test("GC deletes the log files an ACP agent's home keeps once unwritten past the
     if (aged) utimesSync(join(acp, path), old, old);
   };
   // a made-up agent that keeps a logs folder, as no shipped profile does
-  (ACP_AGENTS as Record<string, AcpAgent>).kite = { ...ACP_AGENTS.agy, logs: "logs", sessions: [] };
+  (ACP_AGENTS as Record<string, AcpAgent>).kite = {
+    ...ACP_AGENTS.agy,
+    program: "made-up-kite",
+    logs: "logs",
+    sessions: [],
+  };
   try {
     put("kite/logs/old.log", true);
     put("kite/logs/new.log", false);

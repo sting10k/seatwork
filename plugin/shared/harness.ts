@@ -46,6 +46,7 @@ export interface Capabilities {
 /** One ACP agent's profile (shared/acp-agents.json, `$comment_keys`). */
 export interface AcpAgent extends Capabilities {
   label: string;
+  program: string;
   args: readonly string[];
   homeEnv?: string;
   role: { channel: "system" | "meta"; path?: string };

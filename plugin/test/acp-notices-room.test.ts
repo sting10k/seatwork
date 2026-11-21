@@ -5,6 +5,7 @@ import { test } from "node:test";
 import bounds from "../shared/knowledge.json";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { decisionsOn, pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { ROOM_HOME } from "./support/room";
 import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
@@ -14,9 +15,11 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 (ACP_AGENTS as Record<string, AcpAgent>).lark = {
   ...ACP_AGENTS.agy,
   label: "Lark",
+  program: "made-up-lark",
   carriers: ["roomToolResult", "turnEnd"],
 };
 
+ownPath();
 const { seat, endTurn, call, context } = pluginRoom(["claude-supervisor", "claude-lead", "agy-lead", "lark-lead"], {
   timers: "clock",
   policy: (policy) => {

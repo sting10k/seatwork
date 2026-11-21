@@ -16,6 +16,17 @@ export function loginStoreOn(t: TestContext, systems: readonly string[], agent =
   });
 }
 
+/** Gives an ACP agent's profile, for one test, a made-up name for its program, so that no program of the machine's goes by it, and puts the profile's own back when the test ends; the name. */
+export function programNamed(t: TestContext, name: string, agent = "agy"): string {
+  const profile = ACP_AGENTS[agent] as { program: string };
+  const kept = profile.program;
+  profile.program = name;
+  t.after(() => {
+    profile.program = kept;
+  });
+  return name;
+}
+
 /** An ACP program of the test's own, a node script in a folder of the test's base: each start of it, a `--version` run among them, is a line of its `starts` file with the arguments it was given; a session it opens reports two models and two modes of its own, and is refused with the message `refuse` names, until the test gives null. */
 export function standInAgent(): { program: string; starts(): string[][]; refuse(message: string | null): void } {
   const dir = mkdtempSync(join(process.env.SEATWORK_TEST_BASE!, "stand-in-agent-"));

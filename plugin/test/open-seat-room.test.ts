@@ -7,6 +7,7 @@ import { roomProjectDir } from "../server/orchestration/registry";
 import { loginStoreOn } from "./support/acp";
 import { git } from "./support/git";
 import { pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { PASEO_HOME } from "../server/paths";
 import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { parserRepo, type SeatStart } from "./support/seats";
@@ -15,6 +16,7 @@ import { parserRepo, type SeatStart } from "./support/seats";
 
 const AGY = "/opt/agy/agy";
 
+ownPath();
 const { agents, client, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-peer", "agy-peer"],
   {

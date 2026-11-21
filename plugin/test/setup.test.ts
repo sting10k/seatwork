@@ -1,5 +1,6 @@
 import { hostOf, installRoom, MAIL_POLICY, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
-import { loginStoreOn } from "./support/acp";
+import { loginStoreOn, programNamed } from "./support/acp";
+import { layProgram, ownPath } from "./support/path";
 import assert from "node:assert/strict";
 import {
   cpSync,
@@ -57,6 +58,8 @@ import {
   tierChoices,
   tierDiff,
 } from "../shared/model-choices";
+
+const path = ownPath();
 
 // every harness has the same two models, plus the one the room's own table puts HQ on
 const catalog: Catalog = async () => ({
@@ -975,6 +978,7 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
   const agents = ACP_AGENTS as Record<string, AcpAgent>;
   agents.kite = {
     label: "Kite",
+    program: "made-up-kite",
     args: ["serve", "--state={home}"],
     homeEnv: "KITE_HOME",
     role: { channel: "system" },
@@ -1018,13 +1022,28 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
   }
 });
 
-test("a seat on an ACP agent whose program this machine's policy does not name is not written, and setup says what to set", async () => {
-  const { providers, warnings } = await setUpRoom(source, { seats: ["agy-lead"] }, paseoAccepts);
-  assert.equal(providers["agy-lead"], undefined);
+test("a seat on an ACP agent whose policy names no path, signed in, is written with its program's name for Paseo to find once a file by that name is on the PATH, and not written while none is, setup saying what to do", async (t) => {
+  loginStoreOn(t, []);
+  const program = programNamed(t, "made-up-agent");
+  await withAcpProgram("agy", "");
+  const home = join(ROOM_HOME, "acp", "agy");
+  mkdirSync(join(home, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
+
+  const absent = await setUpRoom(source, { seats: ["agy-lead"] }, paseoAccepts);
+  assert.equal(absent.providers["agy-lead"], undefined);
   assert.ok(
-    warnings.some((w) => w.includes("agy-lead") && w.includes("acp.agents.agy.command")),
-    warnings.join("\n"),
+    absent.warnings.some((w) => w.includes("agy-lead") && w.includes(program) && w.includes("acp.agents.agy.command")),
+    absent.warnings.join("\n"),
   );
+
+  const laid = layProgram(path(), program);
+  const { providers } = await setUpRoom(source, { seats: ["agy-lead"] }, paseoAccepts);
+  assert.deepEqual(providers["agy-lead"]?.command, [
+    program,
+    ...ACP_AGENTS.agy.args.map((arg) => arg.replaceAll("{home}", home)),
+  ]);
+  assert.equal(laid.ran(), false, "the room ran the program it looked for");
 });
 
 test("a room home whose policy has the safety block an earlier release shipped, unchanged, is set up with the hook and acceptance blocks as shipped and no safety block left", async () => {

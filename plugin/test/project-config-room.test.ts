@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { git, repoWith } from "./support/git";
 import { pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 
 /** A project's own harness config reaches its seats as each harness reads it, and the room warns of what in it breaks the room: once per file, key and value, on the screen's checks and to the project's Supervisor, never to a Lead or Peer, and the seat is still created. */
 
+ownPath();
 const { call, client, seat } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-lead", "codex-peer"],
   {

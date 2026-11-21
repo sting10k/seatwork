@@ -29,8 +29,7 @@ work goes as planned.
 
 Each role runs on the agent CLI and model you choose: Claude Code, Codex, Pi
 or OpenCode, or an ACP agent the room has a profile for (it ships one,
-Antigravity's `agy acp`, offered on the Seatwork screen once the room's policy
-names its program).
+Antigravity's `agy acp`, offered on the Seatwork screen as the four CLIs are).
 
 What the plugin adds to Paseo:
 

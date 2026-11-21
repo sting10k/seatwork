@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { agentCreate, FORK_SEAMS } from "./support/server";
 import { until } from "./support/until";
@@ -17,6 +18,7 @@ const config: Record<string, any> = {
   plugins: { seatwork: { path: PLUGIN_DIR } },
 };
 
+ownPath();
 const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead"], {
   seams: FORK_SEAMS.filter((id) => id !== "S11"),
   policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy" }),
