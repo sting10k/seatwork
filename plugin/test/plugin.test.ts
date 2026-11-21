@@ -2009,7 +2009,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   );
   assert.match(
     lead.inbox.at(-1)!,
-    /from="room" subject="HANDOFF: [\s\S]*\(346K tokens of context\)[\s\S]*\nBLOCKERS: /,
+    /from="room" subject="HANDOFF: [^"]*"[^>]*>\nA fresh seat will continue your work \(346K tokens of context\)\. Nothing about the work changes, and nothing you did is lost\.\n[\s\S]*\nBLOCKERS: /,
   );
 
   await turnEnds(
@@ -2029,7 +2029,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   );
   assert.match(
     created[0].prompt!,
-    /## The brief in force\n[\s\S]*Outcome: [\s\S]*## The handoff\nHANDOFF\n\*\*CURRENT TASK:\*\* the store's fourth round\n[\s\S]*BLOCKERS: none\n[\s\S]*trust the tree/,
+    /^You continue the work of a seat that was replaced\. Nothing else changed: its brief stands, and the tree is as that seat left it\.\n\n## The brief in force\n[\s\S]*Outcome: [\s\S]*## The handoff\nHANDOFF\n\*\*CURRENT TASK:\*\* the store's fourth round\n[\s\S]*BLOCKERS: none\n[\s\S]*trust the tree/,
   );
   assert.match(
     created[0].prompt!,
@@ -2054,7 +2054,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
   assert.match(await successor!.call("seatwork_inbox", { id: noted }), /subject="the store's format is settled"/);
 });
 
-test("a Peer replaced for its context is asked for its handoff, and its successor started, in its Owner's voice", async () => {
+test("a Peer replaced is asked for its handoff, and its successor started, in its Owner's voice", async () => {
   const lead = await seat("lead-rot-p", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-rot-p", "claude-peer", lead.agent.id, "[Peer] store");
   const starts = startsSeats();
@@ -2064,8 +2064,11 @@ test("a Peer replaced for its context is asked for its handoff, and its successo
   });
   hasTimeline(peer, [prompt(BRIEF)]);
 
-  await lead.call("seatwork_rotate", { agent_id: peer.agent.id, why: "its context is large" });
-  assert.match(peer.inbox[0], /^I am moving this work to a fresh session \(its context is large\)[\s\S]*\nBLOCKERS: /);
+  await lead.call("seatwork_rotate", { agent_id: peer.agent.id, why: "the owner asked for another model" });
+  assert.match(
+    peer.inbox[0],
+    /^I am moving this work to a fresh session \(the owner asked for another model\)\. Nothing about the work changes, and nothing you did is lost\.\n[\s\S]*\nBLOCKERS: /,
+  );
   assert.doesNotMatch(peer.inbox[0], /<mail|\bseat\b|\broom\b|\bOwner\b|successor/);
 
   await turnEnds(
@@ -2076,10 +2079,17 @@ test("a Peer replaced for its context is asked for its handoff, and its successo
   const created = starts.map((one) => one.request);
   assert.match(
     created[0].prompt!,
-    /^You continue work begun in an earlier session[\s\S]*## My request\nProject: [\s\S]*## The handoff/,
+    /^You continue work begun in an earlier session\. Nothing else changed: my request stands, and the tree is as that session left it\.\n\n## My request\nProject: [\s\S]*## The handoff/,
   );
   // the brief is the Lead's own words; what the room wrote around it names nothing of the room
   assert.doesNotMatch(created[0].prompt!.replace(BRIEF, ""), /\bseat\b|\broom\b|\bOwner\b|mail threads|seatwork_/);
+
+  const other = await seat("peer-rot-q", "claude-peer", lead.agent.id, "[Peer] reads");
+  await lead.call("seatwork_rotate", { agent_id: other.agent.id });
+  assert.match(
+    other.inbox[0],
+    /^I am moving this work to a fresh session\. Nothing about the work changes, and nothing you did is lost\.\n/,
+  );
 });
 
 test("a seat's reply to a handoff request is its handoff in its own words, headings or none; a turn that failed leaves the seat, and whoever asked is told", async () => {
@@ -2089,6 +2099,10 @@ test("a seat's reply to a handoff request is its handoff in its own words, headi
   const starts = startsSeats();
   const prompts = () => starts.map((one) => one.request.prompt);
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
+  assert.match(
+    lead.inbox.at(-1)!,
+    /subject="HANDOFF: [^"]*"[^>]*>\nA fresh seat will continue your work\. Nothing about the work changes, and nothing you did is lost\.\n/,
+  );
   assert.match(
     await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id }),
     /was already asked for its handoff/,

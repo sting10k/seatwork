@@ -10,7 +10,7 @@ import { PROJECT_FILES, ROOM_HANDOFFS } from "../paths";
 import { ROOM_SENDER } from "../coordination/address";
 import { traits, unaware } from "../../shared/workflow";
 
-/** A seat whose context has grown is replaced: its handoff is asked for and read, and its successor starts on it. */
+/** A seat is replaced when its Owner asks: its handoff is asked for and read, and its successor starts on it. */
 
 const HANDOFF_CHARS = 10_000;
 const RAISE_AFTER_REJECTIONS = 2;
@@ -20,8 +20,8 @@ export function handoffRequest(why: string, plain = false): string {
   const because = why ? ` (${why})` : "";
   return [
     plain
-      ? `I am moving this work to a fresh session${because}: every step reads the whole context again, and this one has grown large. Nothing about the work changes, and nothing you did is lost.`
-      : `A fresh seat will continue your work${because}: every step a seat takes reads its whole context again, and yours has grown large. Nothing about the work changes, and nothing you did is lost.`,
+      ? `I am moving this work to a fresh session${because}. Nothing about the work changes, and nothing you did is lost.`
+      : `A fresh seat will continue your work${because}. Nothing about the work changes, and nothing you did is lost.`,
     plain
       ? "Write the handoff as your whole final message, 500 words at most: the next session reads it whole, as you wrote it. Say:"
       : "Write the handoff as your whole final message, 500 words at most: your successor reads it whole, as you wrote it. Say:",
@@ -67,7 +67,7 @@ export function successorPrompt(input: {
 }): string {
   if (input.plain)
     return [
-      "You continue work begun in an earlier session whose context had grown large. Nothing else changed: my request stands, and the tree is as that session left it.",
+      "You continue work begun in an earlier session. Nothing else changed: my request stands, and the tree is as that session left it.",
       "",
       "## My request",
       input.brief ?? "(it could not be read: ask me for it before you edit)",
@@ -79,7 +79,7 @@ export function successorPrompt(input: {
       "Before your first edit hold the handoff against the tree (git status, git log, the files it names) and trust the tree where the two differ. Then continue from where it stopped, and report as my request says.",
     ].join("\n");
   return [
-    "You continue the work of a seat that was replaced because its context had grown large. Nothing else changed: its brief stands, and the tree is as that seat left it.",
+    "You continue the work of a seat that was replaced. Nothing else changed: its brief stands, and the tree is as that seat left it.",
     "",
     "## The brief in force",
     input.brief ?? "(the room could not read it: ask your Owner for the brief before you edit)",
