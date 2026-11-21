@@ -267,4 +267,5 @@ test("a mail for now whose first send into the turn never reached the app, so th
   assert.deepEqual(sentWhileAsking, [false, false], "sent into the turn while its reader waits on a permission");
   await turnEnds(lead, "On the docs port.");
   assert.equal(rowsHolding(lead, body), 1);
+  assert.ok(!lead.inbox.some((one) => one.includes(body)), "the turn's end handed it again");
 });

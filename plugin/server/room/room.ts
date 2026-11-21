@@ -688,7 +688,7 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
   }
 }
 
-/** A seat waits for a permission: nothing is sent into its turn until the permission is answered or the turn ends, and its Owner is asked to answer, where the route up is open, and given the ids its answer takes. */
+/** A seat waits for a permission: no mail for now is sent into its turn, as the app's send would deny the permission, until the permission is answered or the turn ends, though a stop order still goes and ends the turn; and its Owner is asked to answer, where the route up is open, and given the ids its answer takes. */
 async function permissionAsked(room: RoomContext, agent: SeatEvent, request: unknown): Promise<void> {
   const { engine } = room;
   const requestId = (request as { id?: unknown } | null)?.id;
