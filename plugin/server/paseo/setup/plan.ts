@@ -5,7 +5,7 @@ import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed, type RuntimePolicy } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
 import { acpCommand, acpHome, acpModels, acpRefusal } from "../../orchestration/runtimes";
-import { ACP_AGENTS, acpAgent, shownOf } from "../../../shared/harness";
+import { ACP_AGENTS, acpAgent, capabilitiesOf, shownOf } from "../../../shared/harness";
 import { claudeRoomPlugins } from "../../orchestration/runtimes";
 import { ownTables } from "../../orchestration/onboard";
 import { toolNamesOf } from "../../room/tool-table";
@@ -376,7 +376,7 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     settings?: Record<string, unknown>;
     options?: Record<string, unknown>;
   };
-  const runtime = join(roomHome, "runtimes", harness, role);
+  const runtime = capabilitiesOf(harness)?.userHome ? "" : join(roomHome, "runtimes", harness, role);
   const shown = shownOf(harness)!;
   const entry: ProviderEntry = {
     extends: harness,

@@ -36,11 +36,12 @@ export interface Hook {
   silent?: Readonly<Record<string, unknown>>;
 }
 
-/** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person. */
+/** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person; whether its seats run on the user's own home of it, the room laying them none (absent: the room lays one). */
 export interface Capabilities {
   hook: Hook | null;
   carriers: readonly Carrier[];
   questionTools: readonly string[];
+  userHome?: boolean;
 }
 
 /** One ACP agent's profile (shared/acp-agents.json, `$comment_keys`). */

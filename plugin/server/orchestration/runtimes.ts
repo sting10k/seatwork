@@ -44,7 +44,7 @@ import {
   openCodePlugin,
   piExtension,
 } from "../hook/hooks";
-import { acpAgent, type AcpAgent } from "../../shared/harness";
+import { acpAgent, capabilitiesOf, type AcpAgent } from "../../shared/harness";
 import { acpHome, signInLink } from "./acp-files";
 
 export { acpHome, signInLink };
@@ -858,7 +858,7 @@ export function envFor(seat: Pick<Seat, "harness" | "role" | "agent">, policy: R
     return homeEnv ? { [homeEnv]: acpHome(seat.agent) } : {};
   }
   const harness = seat.harness as BuiltIn;
-  const home = harness === "claude" ? "" : runtimeDir(seat);
+  const home = capabilitiesOf(harness)?.userHome ? "" : runtimeDir(seat);
   return Object.fromEntries(
     Object.entries(policy.launch[harness].env).map(([name, value]) => [name, value.replaceAll("{runtime}", home)]),
   );

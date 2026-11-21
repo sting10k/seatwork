@@ -122,6 +122,23 @@ test("the provider written for a seat starts it as the plugin does: the same env
   }
 });
 
+test("an owner's launch environment that names a seat's home gives the provider the same home as the seat's start, a seat the room lays no home for among them", async () => {
+  installRoom([]);
+  const file = join(ROOM_HOME, "policy.json");
+  writeFileSync(join(ROOM_HOME, "policy.shipped.json"), readFileSync(file));
+  const policy = JSON.parse(readFileSync(file, "utf8"));
+  for (const harness of HARNESSES) policy[harness].launch.env.OWNER_HOME = "{runtime}";
+  writeFileSync(file, JSON.stringify(policy));
+  const { providers } = await plan({ seats: ["pi-peer", "opencode-peer"] });
+
+  assert.deepEqual(
+    [...new Set(Object.keys(providers).map((id) => parseSeat(id)!.harness))].sort(),
+    [...HARNESSES].sort(),
+  );
+  for (const [id, provider] of Object.entries(providers))
+    assert.deepEqual(provider.env, envFor(parseSeat(id)!, loadPolicy()), id);
+});
+
 test("every seat setup writes, of each role on each harness, has options Paseo's own provider schema takes: the daemon refuses to open a seat whose options it does not", async () => {
   installRoom([]);
   const seats = HARNESSES.flatMap((harness) => Object.keys(workflow.roles).map((role) => `${harness}-${role}`));
