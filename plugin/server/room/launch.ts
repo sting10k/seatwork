@@ -141,9 +141,9 @@ export async function successorRefusal(
 ): Promise<string | null> {
   const now = await host.seat(old.agentId);
   if (!now) return null;
-  const next = successorSeat(TABLE_IN_FORCE, old, now, rejected);
-  if ("refused" in next) return next.refused;
   try {
+    const next = successorSeat(TABLE_IN_FORCE, old, now, rejected);
+    if ("refused" in next) return next.refused;
     startHeld(
       { provider: next.provider, ...(next.model ? { model: next.model } : {}), cwd: now.cwd, spec: old.spec },
       policy,

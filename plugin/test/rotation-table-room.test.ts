@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { REGISTRY_LOG } from "../server/paths";
 import { programNamed } from "./support/acp";
 import { ownPath } from "./support/path";
 import { pluginRoom } from "./support/plugin";
-import { PROJECT, registerProject } from "./support/room";
+import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { projectFolder, type TestSeat } from "./support/seats";
 import { BRIEF, prompt } from "./support/timeline";
 
@@ -169,6 +170,27 @@ test("a Lead whose new seat is on an ACP agent whose program is not here is refu
     ),
     archived,
   );
+});
+
+test("a Lead whose folder is no longer a registered project is refused at the call with its start's own sentence", async () => {
+  const project = projectFolder("lead-unlisted");
+  const supervisor = await seat("sup-unlisted", "claude-supervisor", null, "[Supervisor] law", project);
+  const lead = await seat("lead-unlisted", "claude-lead", supervisor.agent.id, "[Lead] stream", project);
+  const archived = runsOn(lead, "claude-lead", "claude-opus-5-5", project, "high");
+  const registry = join(ROOM_HOME, "projects.json");
+  const kept = readFileSync(registry, "utf8");
+  const { projects } = JSON.parse(kept) as { projects: { name: string }[] };
+  writeFileSync(registry, JSON.stringify({ projects: projects.filter((one) => one.name !== "lead-unlisted") }));
+  try {
+    await refusedAtTheCall(
+      supervisor,
+      lead,
+      /^Error: seatwork_rotate refused: seatwork: claude-lead refused: .*lead-unlisted is not a registered Seatwork project/,
+      archived,
+    );
+  } finally {
+    writeFileSync(registry, kept);
+  }
 });
 
 test("a table changed between the call and the handoff is answered by the start: the seat stays, and whoever asked is told why", async () => {

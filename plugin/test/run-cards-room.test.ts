@@ -318,14 +318,14 @@ test("a text the app refuses counts once on its run's card by its code, however 
 });
 
 test("a notice the room sends about a Lead counts on its card", async () => {
-  const { sup, lead } = await chain("stuck");
+  const { dir, sup, lead } = await chain("stuck");
   startsSeats({
     before: () => {
       throw new Error("no capacity");
     },
   });
   Object.assign(agents[lead.agent.id], {
-    current: () => ({ status: "idle", provider: "claude-lead", model: "claude-opus-5-5" }),
+    current: () => ({ status: "idle", provider: "claude-lead", model: "claude-opus-5-5", cwd: dir }),
   });
   await sup.call("seatwork_rotate", { agent_id: lead.agent.id });
   await turnEnds(lead, "HANDOFF\nCURRENT TASK: the parser\nPROGRESS: none\nBLOCKERS: none");
