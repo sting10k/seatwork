@@ -203,7 +203,7 @@
     "expireUnreadDays": 2
   },
   "owner": {
-    "$comment": "chime: while the Paseo app is open, a short sound when a seat nobody above reads by mail (HQ, a Supervisor, a seat you opened yourself) ends a turn with DECISION_NEEDED or a failure, or asks a question with seatwork_owner.",
+    "$comment": "chime: while the Paseo app is open, a short sound when something new waits on you: a turn that failed for good of a seat nobody above reads by mail (HQ, a Supervisor, a seat you opened yourself), a seat stopped by its quota, or a question asked with seatwork_owner.",
     "chime": true
   },
   "gc": {
@@ -240,7 +240,7 @@
   "room": {
     "$comment_instructions": "Files whose text a seat reads after the room's prompt, on every agent CLI: one list every role reads, or lists by role, where \"all\" is every role and each other key a role of the workflow. A path lies in the room home, under ~/ in the user's home, or is absolute. A project's project.json in its home may list its own files the same way, its paths in the project's root; its seats read them after these. room/harness/not-a-person.md is the room's own, for how a model works; the room's AGENTS.md is the person's to write. A Peer reads its files too and is told nothing of the room, so what it reads names no room, seat or mail. A project's own AGENTS.md files reach each seat as Codex reads them (shared/project-docs.json). None of the user's own instruction files reach a seat unless given: on Claude list ~/.claude/CLAUDE.md here, on Codex add AGENTS.md to codex.runtime.shareFiles.",
     "instructions": ["room/harness/not-a-person.md", "AGENTS.md"],
-    "$comment_params": "Quoted by role prompts as {{placeholders}}; change them here, never in a prompt. mailChars: how much of a mail's body a seat is shown; seatwork_inbox shows the rest, and a seat told nothing of the room is shown it whole. reviewStallMinutes: how long a review round waits for its last reviewing seat (workflow.json reviewers.specs), which reads long before writing. readBudgetTokens: reading per Peer task before the Lead must split it, as much as a default-tier model reasons over well. cheapReadBudgetTokens: the same for the cheap tier, which loses the thread sooner. ownerLanguage: the language of what a seat writes for a person to read, such as Vietnamese; the room's records and mail between seats stay English.",
+    "$comment_params": "The room's parameters. A role page may quote one as a {{placeholder}}, named in snake case without its unit (ownerLanguage is {{owner_language}}), so a value changes here, never in a prompt. mailChars: how much of a mail's body a seat is shown; seatwork_inbox shows the rest, and a seat told nothing of the room is shown it whole. reviewStallMinutes: how long a review round waits for its last reviewing seat (workflow.json reviewers.specs), which reads long before writing. readBudgetTokens: reading per Peer task before the Lead must split it, as much as a default-tier model reasons over well. cheapReadBudgetTokens: the same for the cheap tier, which loses the thread sooner. ownerLanguage: the language of what a seat writes for a person to read, such as Vietnamese; the room's records and mail between seats stay English.",
     "params": {
       "reviewStallMinutes": 30,
       "readBudgetTokens": 80000,
