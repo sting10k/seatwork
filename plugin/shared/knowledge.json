@@ -1,7 +1,7 @@
 {
   "$comment": "What seatwork_knowledge holds a seat's words to, quoted in the tool's description as {{<section>_<key>}}, so a seat knows each bound before a refusal. decide: statementChars, the most characters of a decision's statement and of a withdrawal's reason; topicChars, of its topic, the rest cut, so two topics alike in their first characters are one; purposeKind, doneKind, ruleKind, the words of decide's `kind`: a project's purpose and what done looks like, one of each, which lead every prompt's decisions whole, and a rule for how the work is done; purposeTopic, doneTopic, the topics a purpose and a done are kept under, so a row's kind follows from its topic. search: hits by default, hitsMost at most; also, the other wordings read. expand: around, the entries on each side by default, aroundMost at most. pack: chars of evidence by default, charsMost at most.",
   "decide": {
-    "statementChars": 500,
+    "statementChars": 600,
     "topicChars": 60,
     "purposeTopic": "project-purpose",
     "doneTopic": "project-done",

@@ -30,6 +30,7 @@ import { PASEO_HOME } from "../server/paths";
 import type { TestSeat } from "./support/seats";
 import { startsNoted } from "./support/start";
 import { tempEnv } from "../server/room/room";
+import { toolsOf } from "../server/room/tool-table";
 import mailConfig from "../shared/mail.json";
 
 const runtimes = join(ROOM_HOME, "runtimes");
@@ -1368,6 +1369,24 @@ test("a seat refused a fourth question, or a settle of a number it has not open,
         `${args.do}: the refusal does not name question ${index + 1}`,
       );
   }
+});
+
+test("a question to the Owner as long as the tool's text allows goes on the Owner's list whole; one character more is refused with its length", async () => {
+  const supervisor = await seat("supervisor-long-q", "claude-supervisor", null, "[Supervisor] project");
+  await startTurn(supervisor, "q1");
+  const { properties } = toolsOf("supervisor", false).find((tool) => tool.name === "seatwork_owner")!.inputSchema as {
+    properties: Record<string, { description: string }>;
+  };
+  const most = Number(/at most (\d+) characters/.exec(properties.question.description)?.[1]);
+  assert.ok(most > 0, properties.question.description);
+  const question = `Which ${"x".repeat(most - "Which ?".length)}?`;
+  await supervisor.call("seatwork_owner", { do: "ask", question });
+  const { waiting } = (await call("rpc room.waiting", {}, context)) as { waiting: { agentId: string; what: string }[] };
+  assert.ok(waiting.some((item) => item.agentId === supervisor.agent.id && item.what === question));
+  await assert.rejects(
+    supervisor.call("seatwork_owner", { do: "ask", question: `${question}y` }),
+    new RegExp(`question\` is ${most + 1} characters, past ${most}`),
+  );
 });
 
 test("a question a seat puts on its Owner's list stays through its turns, those its Owner writes in among them, and goes when the seat settles it, or with the seat", async () => {

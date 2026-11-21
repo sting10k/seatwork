@@ -30,7 +30,7 @@ import { OwnerAskRefused } from "./status";
 /** The room's tools, each answering for the seat that called it. */
 
 const MOST_DEPTH = 16;
-const MOST_WHY_CHARS = 300;
+const MOST_WHY_CHARS = 600;
 
 /** The code a refusal of a word that names no seat to take gives, by what is wrong with it. */
 const SEAT_REFUSED = { none: "UNKNOWN_SEAT", "not yours": "NOT_YOUR_SEAT", several: "AMBIGUOUS_SEAT" } as const;

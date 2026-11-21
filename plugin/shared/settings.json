@@ -4,7 +4,7 @@
   "keepClosedFollowupsDays": 30,
   "keepRemovedDays": 30,
   "controlsMost": 20,
-  "decisionsChars": 6000,
+  "decisionsChars": 8000,
   "cacheColdMinutes": 60,
   "markSeconds": 2
 }

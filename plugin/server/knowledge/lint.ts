@@ -6,7 +6,7 @@ import { hasSecret } from "../redact";
 export function lintSentence(text: string, least: number, most: number): string | null {
   if (/[\u0000-\u001f\u007f]/.test(text)) return "it holds a control character";
   if (text.length < least) return "it is too short to say anything";
-  if (text.length > most) return `it is over ${most} characters`;
+  if (text.length > most) return `it is ${text.length} characters, past ${most}: say it in one shorter sentence`;
   if (hasSecret(text)) return "it holds a secret";
   return null;
 }

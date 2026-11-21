@@ -17,7 +17,7 @@ interface Owed {
   question?: number;
 }
 
-export const OWNER_QUESTION_CHARS = 200;
+export const OWNER_QUESTION_CHARS = 300;
 const QUESTIONS_MOST = 3;
 
 /** A question the Owner's list does not take, and why. */

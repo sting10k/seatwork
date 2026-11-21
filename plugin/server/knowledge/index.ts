@@ -63,7 +63,7 @@ interface EndedTurn {
   startedAt: string;
 }
 
-const MAIL = { batch: 500, batches: 5, chars: 20_000 } as const;
+const MAIL = { batch: 500, batches: 5, chars: 32_000 } as const;
 const SEARCH = {
   pool: 50,
   limit: bounds.search.hits,

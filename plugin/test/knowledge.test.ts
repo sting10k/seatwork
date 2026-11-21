@@ -410,6 +410,28 @@ test("mail is read once from where the reader stopped, each mail kept for its se
   knowledge.close();
 });
 
+test("a mail is kept in the record whole up to the owner's 32,000 characters, its subject and body together; past them it is cut", () => {
+  const most = 32_000;
+  const to = ["peer-k"];
+  const sized = (id: number, length: number) =>
+    letter(id, `report ${id}`, "lead-1", "b".repeat(length - `report ${id}\n\n`.length), { to });
+  const { knowledge, project } = district({ mail: [sized(1, most), sized(2, most + 1)] });
+  assert.equal(knowledge.readMail(), 2);
+  const kept = dbOf(knowledge.storeOf(project))
+    .prepare(
+      "SELECT s.ref, e.text FROM entries e JOIN sources s ON s.id = e.source_id WHERE e.kind = 'mail' ORDER BY s.ref",
+    )
+    .all() as { ref: string; text: string }[];
+  assert.deepEqual(
+    kept.map((row) => [row.ref, row.text.length]),
+    [
+      ["1", most],
+      ["2", most],
+    ],
+  );
+  knowledge.close();
+});
+
 test("old entries go in slices with their sources, the full-text index follows, and freed pages go back", () => {
   const store = storeIn("expire");
   addTurns(store, "old", "2026-01-01T00:00:00.000Z", 4500, "old word");
@@ -612,7 +634,7 @@ test("seatwork_knowledge tells a seat the most characters a decision's statement
   const statement = most("statement");
   await assert.rejects(
     () => decide(knowledge, "hq-b", { scope: "room", topic: "logs", statement: words(statement + 1) }),
-    /statement: it is over/,
+    new RegExp(`statement: it is ${statement + 1} characters, past ${statement}: say it in one shorter sentence`),
   );
   assert.equal(
     (await decide(knowledge, "hq-b", { scope: "room", topic: "logs", statement: words(statement) })).state,
@@ -621,7 +643,10 @@ test("seatwork_knowledge tells a seat the most characters a decision's statement
   const reason = most("reason");
   const withdraw = (why: string) =>
     decide(knowledge, "hq-b", { do: "withdraw", scope: "room", topic: "logs", reason: why });
-  await assert.rejects(() => withdraw(words(reason + 1)), /reason: it is over/);
+  await assert.rejects(
+    () => withdraw(words(reason + 1)),
+    new RegExp(`reason: it is ${reason + 1} characters, past ${reason}`),
+  );
   assert.equal((await withdraw(words(reason))).state, "withdrawn");
   const topic = most("topic");
   assert.equal(topicOf("a".repeat(topic + 1)), "a".repeat(topic));
