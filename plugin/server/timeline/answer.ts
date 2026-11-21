@@ -1,4 +1,4 @@
-import { numbering, type Episode, type Item } from "./episodes";
+import { MORE_LINES, numbering, type Episode, type Item } from "./episodes";
 
 /** The narrator's answer as its tool takes it: held to what its prompt showed, each way it falls short said back to the narrator, so it fixes its call in the same turn. */
 
@@ -117,7 +117,7 @@ export function checkAnswer(
     const text = said(raw.text);
     if (!text) return problems.push(`${label}: \`text\` is empty`);
     if (text.length > limits.lineChars)
-      problems.push(`${label} is ${text.length} characters; at most ${limits.lineChars}: say it shorter`);
+      problems.push(`${label} is ${text.length} characters; at most ${limits.lineChars}: ${MORE_LINES}`);
     if (!Array.isArray(raw.sources) || raw.sources.length === 0 || !raw.sources.every(whole))
       return problems.push(`${label}: \`sources\` lists the numbers of the items it rests on, as [3, 4]`);
     const numbers = [...new Set(raw.sources as number[])];

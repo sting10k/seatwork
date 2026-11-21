@@ -1868,19 +1868,29 @@ test("lines the Supervisor read with do=read wake it for nothing, and a wake sti
   assert.deepEqual(r.withdrawn, [wakes()[0].id], "a wake is withdrawn once");
 });
 
-test("a course or line past its bound is refused with its length and the bound; one at its bound is kept whole", async () => {
+const MORE = "much to tell takes more lines, each resting on its own items, not a longer one";
+
+test("the narrator's prompt states the bounds of a line and a course as the call checks them: a line past its bound is refused with its length, the bound and that more lines carry more, a course with its length and the bound; one at its bound is kept whole", async () => {
   const r = room();
   const line = (text: string) => ({ text, sources: [1] });
   const course = (now: string) => ({ episode: 1, now, reason_quote: null });
   const sized = (length: number) => `Payments ${"x".repeat(length - "Payments ".length)}`;
   r.leadTurn(["We go step by step."]);
   await r.fire();
+  assert.ok(
+    r
+      .lastPrompt()
+      .includes(
+        `\nAt most ${bounds.linesMost} lines an episode, each at most ${bounds.lineChars} characters: ${MORE}; a course at most ${bounds.courseChars}.\n`,
+      ),
+    r.lastPrompt(),
+  );
   await assert.rejects(
     r.narrate({ lines: [line(sized(bounds.lineChars + 1))], courses: [course(sized(bounds.courseChars + 1))] }),
     (error: Error) => {
       assert.match(
         error.message,
-        new RegExp(`lines\\[0\\] is ${bounds.lineChars + 1} characters; at most ${bounds.lineChars}`),
+        new RegExp(`lines\\[0\\] is ${bounds.lineChars + 1} characters; at most ${bounds.lineChars}: ${MORE}`),
       );
       assert.match(
         error.message,
