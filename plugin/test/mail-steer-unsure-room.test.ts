@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { afterEach, mock, test } from "node:test";
+import { afterEach, before, mock, test } from "node:test";
 import limits from "../shared/host.json";
 import { pluginRoom } from "./support/plugin";
 import { registerProject, ROOM_HOME } from "./support/room";
@@ -9,10 +9,17 @@ import { until } from "./support/until";
 
 /** A mail for now whose send into its reader's running turn the app may have taken, as it did not answer in time: kept in hand and sent again under its id, which the app keeps once, a bounded number of times, then left to the reader's next tool call. */
 
-const { agents, call, context, endTurn, history, losesSend, seat, sendWaits, sends, turnEnds } = pluginRoom(
+const { agents, call, context, endTurn, fails, history, losesSend, seat, sendWaits, sends, turnEnds } = pluginRoom(
   ["claude-supervisor", "claude-lead"],
   { timers: "timeouts" },
 );
+
+/** The room's clock when the file began, before any tick: the minute's pass runs on whole minutes from it. */
+let began = 0;
+before(() => (began = Date.now()));
+
+/** Steps the room's clock a second past its next minute, so the minute's pass, a pass of every seat with mail waiting, runs now and not within the next half minute. */
+const pastTheMinute = () => mock.timers.tick(60_000 - ((Date.now() - began) % 60_000) + 1_000);
 
 const IN_TURN =
   "the recipient is in a turn: it reads this at its next tool call, or when that turn ends if it makes none";
@@ -167,4 +174,49 @@ test("a seat archived while the app may have taken a mail for now into its turn 
   mock.timers.tick(60_000);
   await settled(answers);
   assert.equal(sentTo(lead).length, asked, "sent again to the archived seat");
+});
+
+test("a second mail for now posted while the app may have taken the first goes into the turn as soon as the first is answered, not at the reader's next tool call", async () => {
+  const { supervisor, lead, answers, answer } = await heldSend("unsure-second");
+  pastTheMinute();
+  await sentLate(supervisor, lead, "Use the docs port.");
+  assert.equal(sentTo(lead).length, 1, "the first went again before the second was posted");
+  answer();
+  sendWaits.delete(lead.agent.id);
+  await supervisor.mail({ to: lead.agent.id, now: true, subject: "printer", body: "Then the printer." });
+  await until("the second mail sent into the turn", async () => {
+    await settled(answers);
+    return sentTo(lead).some((one) => one.text.includes("Then the printer."));
+  });
+  await turnEnds(lead, "Done.");
+});
+
+test("a seat archived before the app answers a mail for now sent into its turn, the send then running past its time, is sent nothing again", async () => {
+  const { supervisor, lead, answers, answer } = await heldSend("unsure-archived-open");
+  const sending = supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body: "Use the docs port." });
+  await until("the send asked", () => sentTo(lead).length === 1);
+  await call("agent.archive.after", { agent: lead.agent, archivedAt: new Date().toISOString() }, context);
+  mock.timers.tick(limits.writeSeconds * 1000);
+  await sending;
+  answer();
+  sendWaits.delete(lead.agent.id);
+  // the room's minute, whose sweep is a pass of every seat with mail waiting
+  mock.timers.tick(60_000);
+  await settled(answers);
+  assert.equal(sentTo(lead).length, 1, "sent again to the archived seat");
+});
+
+test("a mail for now the app may have taken into a turn that then failed out of quota is not sent to its seat again while the seat waits for a turn that works, even with a stop waiting for it", async () => {
+  const { supervisor, lead, answers, answer } = await heldSend("unsure-quota");
+  pastTheMinute();
+  await sentLate(supervisor, lead, "Use the docs port.");
+  assert.equal(sentTo(lead).length, 1, "the first went again before its turn failed");
+  answer();
+  sendWaits.delete(lead.agent.id);
+  await settled(answers);
+  const asked = sentTo(lead).length;
+  await fails(lead, "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit");
+  await supervisor.mail({ to: lead.agent.id, signal: "STOP", subject: "halt", body: "Stop the docs work." });
+  await settled(answers);
+  assert.equal(sentTo(lead).length, asked, "sent into a seat that waits for a turn that works");
 });
