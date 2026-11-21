@@ -7,6 +7,7 @@ import { gitShell } from "../server/programs";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { loginStoreOn } from "./support/acp";
+import { MACHINE_PATH, ownPath } from "./support/path";
 import { keptRetries, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { type TestSeat, turnOf } from "./support/seats";
 import { agentCreate } from "./support/server";
@@ -18,6 +19,7 @@ import { until } from "./support/until";
 // a made-up agent: its home named by a variable, its role in Paseo's system prompt, a failing stop reason, no seam beyond the room's, no hook, a question tool of its own, mail for now by a carrier the room does not build, else at a turn's end, a mode, other failures, two sign-in files and no credential store, a line kept out of commits, a logs folder
 (ACP_AGENTS as Record<string, AcpAgent>).kite = {
   label: "Kite",
+  program: "made-up-kite",
   args: ["serve", "--state={home}"],
   homeEnv: "KITE_HOME",
   role: { channel: "system" },
@@ -32,10 +34,17 @@ import { until } from "./support/until";
   keepOutOfCommits: ["/.kite/"],
   logs: "logs",
 };
-// another, whose program this machine's policy does not name
-(ACP_AGENTS as Record<string, AcpAgent>).wren = { ...ACP_AGENTS.kite, label: "Wren", homeEnv: "WREN_HOME" };
+// another, whose policy names no path and whose program is not on the PATH
+(ACP_AGENTS as Record<string, AcpAgent>).wren = {
+  ...ACP_AGENTS.kite,
+  label: "Wren",
+  program: "made-up-wren",
+  homeEnv: "WREN_HOME",
+};
 
 const AGY = "/opt/agy/agy";
+
+ownPath();
 
 const { call, client, context, seat, turnEnds, fails, endTurn } = pluginRoom(
   ["claude-supervisor", "claude-lead", "agy-lead", "kite-lead", "wren-lead", "claude-peer", "agy-peer", "kite-peer"],
@@ -48,7 +57,11 @@ const { call, client, context, seat, turnEnds, fails, endTurn } = pluginRoom(
     before: () => {
       const table = join(ROOM_HOME, "room", "models.json");
       const models = JSON.parse(readFileSync(table, "utf8"));
-      models.seats.lead.alternatives = ["agy-lead/agy-model", "kite-lead/kite-model", "wren-lead/wren-model"];
+      models.seats.lead.alternatives = [
+        { provider: "agy-lead/agy-model", thinking: "default" },
+        { provider: "kite-lead/kite-model", thinking: "default" },
+        { provider: "wren-lead/wren-model", thinking: "default" },
+      ];
       models.peer.tiers.standard.providers.push("agy-peer/agy-model", "kite-peer/kite-model");
       writeFileSync(table, JSON.stringify(models));
     },
@@ -129,11 +142,14 @@ test("an ACP agent's home not signed in is shown on the Seatwork screen with the
     assert.ok(check?.detail?.includes(refusalOf(error)), `${check?.detail}\n${error.message}`);
     return true;
   });
-  // with no program named either, the program is what its owner is told of first
-  await assert.rejects(
-    created("wren-lead", "unnamed-wren"),
-    /names no program for Wren: set acp\.agents\.wren\.command/,
-  );
+  // with its program not here either, the program is what its owner is told of first, on the screen as at the create
+  const wren = (await screen()).find((one) => one.id === "acp-wren");
+  assert.equal(wren?.ok, false, "a seat chosen on an agent whose program is not here shows no failing check");
+  await assert.rejects(created("wren-lead", "unnamed-wren"), (error: Error) => {
+    assert.match(refusalOf(error), /made-up-wren.*acp\.agents\.wren\.command/);
+    assert.ok(wren?.detail?.includes(refusalOf(error)), `${wren?.detail}\n${error.message}`);
+    return true;
+  });
   // half a sign-in is none
   signIn("kite", ["auth/kite.json"]);
   await assert.rejects(created("kite-lead", "half-signed"), /is not signed in/);
@@ -231,7 +247,7 @@ test(
         : spawn("/bin/sh", ["-c", line], { env });
     const run = (line: string, body: object, gate: Record<string, string>) =>
       new Promise<string>((resolve, reject) => {
-        const child = shell(line, { PATH: process.env.PATH, ...gate });
+        const child = shell(line, { PATH: MACHINE_PATH, ...gate });
         let out = "";
         child.stdout.on("data", (chunk) => (out += chunk));
         child.on("error", reject);

@@ -8,7 +8,7 @@ import { briefInForce, briefText } from "./brief";
 import type { SeatFit } from "./models";
 import { PROJECT_FILES, ROOM_HANDOFFS } from "../paths";
 import { ROOM_SENDER } from "../coordination/address";
-import { unaware } from "../../shared/workflow";
+import { traits, unaware } from "../../shared/workflow";
 
 /** A seat whose context has grown is replaced: its handoff is asked for and read, and its successor starts on it. */
 
@@ -105,11 +105,12 @@ export function nextTitle(title: string | null): string {
   return numbered ? `${numbered[1]} (${Number(numbered[2]) + 1})` : `${title ?? "seat"} (2)`;
 }
 
-/** A rotation asked for: `starting` once the room has begun to start the successor. */
+/** A rotation asked for: `provider` the seat of the row its asker named for the successor (absent for none), `starting` once the room has begun to start the successor. */
 interface Asked {
   by: string;
   mailId: number;
   at: number;
+  provider?: string;
   state: "asked" | "starting";
 }
 
@@ -131,9 +132,9 @@ export class Rotations {
     return this.items.get(seat);
   }
 
-  /** `by` asked for a seat's handoff with the mail `mailId`. */
-  ask(seat: string, by: string, mailId: number, at: number): void {
-    this.items.set(seat, { by, mailId, at, state: "asked" });
+  /** `by` asked for a seat's handoff with the mail `mailId`, naming the successor's seat of the row as `provider` or none. */
+  ask(seat: string, by: string, mailId: number, at: number, provider?: string): void {
+    this.items.set(seat, { by, mailId, at, ...(provider ? { provider } : {}), state: "asked" });
     this.save();
   }
 
@@ -163,28 +164,82 @@ export class Rotations {
   }
 }
 
-/** What starting a successor needs: the app, the mail engine, what a seat's record keeps of the prompt it starts on (`mark`), the table in force at a folder (`fit`, `up`), and moving what the room keeps for the old seat (`handOver`). */
-interface RotateDeps {
+/** A seat of a role of one model's row as a successor starts on it: its provider, its model, and its thinking level, absent for none. */
+export interface RowSeatModel {
+  provider: string;
+  model: string;
+  thinking?: string;
+}
+
+/** The table in force at a folder as a successor's seat is read from it: what it makes of a seat on a provider and model (`fit`), the next tier up on a provider (`up`), and the seats it gives a role of one model, the first then the others (`row`, none where it names none). */
+export interface TableInForce {
+  fit(cwd: string, role: string, provider: string, model: string | undefined): SeatFit;
+  up(cwd: string, role: string, provider: string, model: string): string | undefined;
+  row(cwd: string, role: string): RowSeatModel[];
+}
+
+/** The seat a successor starts on: its provider, its model (empty for its provider's default), the thinking level passed at its create (none where absent), and whether it is a tier up; or why none can start. */
+export type Successor =
+  { provider: string; model: string; thinking: string | null | undefined; raised: boolean } | { refused: string };
+
+/** The seat a successor starts on, from the old seat, its live model, the table in force at its folder, its task's rejections and the seat of the row its asker named: that seat, at its level, where one is named and the row of a role of one model lists it, refused otherwise; with none named, on the old seat's provider while the table lists it for the role, on the old model while listed, else the table's, a tier up for a task sent back twice where the table lists one; a role of one model whose provider the table lists no more moves to the row's first seat; a role of tiers does not move. */
+export function successorSeat(
+  table: TableInForce,
+  old: Pick<SeatRecord, "role" | "provider">,
+  now: Pick<LiveSeat, "cwd" | "model" | "thinking">,
+  rejected: number,
+  named?: string,
+): Successor {
+  if (named) {
+    if (traits(old.role).models !== "one")
+      return {
+        refused: `a ${old.role} has tiers in the table and the room keeps no tier of a seat: leave \`provider\` out`,
+      };
+    const row = table.row(now.cwd, old.role);
+    const seat = row.find((one) => `${one.provider}/${one.model}` === named);
+    if (!seat)
+      return { refused: `\`provider\` is one of ${row.map((one) => `${one.provider}/${one.model}`).join(", ")}` };
+    return { provider: seat.provider, model: seat.model, thinking: seat.thinking, raised: false };
+  }
+  const fit = table.fit(now.cwd, old.role, old.provider, now.model ?? undefined);
+  if (!fit.ok) {
+    const seat = traits(old.role).models === "one" ? (table.row(now.cwd, old.role)[0] ?? null) : null;
+    if (!seat)
+      return {
+        refused: `the table in force lists for ${old.role} only ${fit.listed.join(", ")}, none on ${old.provider}`,
+      };
+    return { provider: seat.provider, model: seat.model, thinking: seat.thinking, raised: false };
+  }
+  const same = fit.model ?? now.model ?? "";
+  const higher =
+    rejected >= RAISE_AFTER_REJECTIONS && same ? table.up(now.cwd, old.role, old.provider, same) : undefined;
+  const thinking = fit.model ? (fit.thinking === "default" ? undefined : fit.thinking) : now.thinking;
+  return { provider: old.provider, model: higher ?? same, thinking, raised: higher !== undefined };
+}
+
+/** What starting a successor needs: the app, the mail engine, what a seat's record keeps of the prompt it starts on (`mark`), the table in force at a folder, and moving what the room keeps for the old seat (`handOver`). */
+interface RotateDeps extends TableInForce {
   host: Host;
   engine: MailEngine;
   mark(seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">): Pick<SeatRecord, "prompt" | "decisions">;
-  fit(cwd: string, role: string, provider: string, model: string | undefined): SeatFit;
-  up(cwd: string, role: string, provider: string, model: string): string | undefined;
   handOver(from: string, to: string): void;
 }
 
-/** Starts a seat's successor on its brief, handoff and `kept` lines, hands it over and archives the seat; a task sent back twice (`rejected`) starts a tier up where the table lists one. The successor's prompt holds nothing the old seat's creator asked for. */
+/** Starts a seat's successor on the seat `successorSeat` gives it (the row's `named` one where its asker named one), with its brief, handoff and `kept` lines, hands it over and archives the seat; throws, starting nothing, where no successor can start. The successor's prompt holds nothing the old seat's creator asked for. */
 export async function rotate(
   deps: RotateDeps,
   old: SeatRecord,
   handoff: Handoff,
   kept: readonly string[] = [],
   rejected = 0,
-): Promise<{ id: string; model: string; raised: boolean; left: string[] }> {
+  named?: string,
+): Promise<{ id: string; provider: string; model: string; raised: boolean; left: string[] }> {
   const { host, engine } = deps;
   const now = await host.seat(old.agentId);
   if (!now) throw new Error("the app no longer has the seat");
-  const { model, thinking, raised } = successorModel(deps, old, now, rejected);
+  const next = successorSeat(deps, old, now, rejected, named);
+  if ("refused" in next) throw new Error(next.refused);
+  const { provider, model, thinking, raised } = next;
   const received = await host.prompts(old.agentId, 4000);
   const brief = briefInForce(engine.storeOf(old.agentId, false), old, received);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[T:]/g, "-");
@@ -195,7 +250,7 @@ export async function rotate(
   const title = nextTitle(old.title);
   const id = await host.create({
     key: `rotation:${old.agentId}:${stamp}`,
-    provider: old.provider,
+    provider,
     model,
     ...(thinking ? { thinking } : {}),
     cwd: now.cwd,
@@ -218,31 +273,15 @@ export async function rotate(
     ...(brief ? { brief } : {}),
     agentId: id,
     parentAgentId: owner,
+    provider,
     title,
     cwd: now.cwd,
-    ...deps.mark({ provider: old.provider, title, cwd: now.cwd, spec: old.spec }),
+    ...deps.mark({ provider, title, cwd: now.cwd, spec: old.spec }),
   });
   // the successor stands: failures are said; the old seat goes only when nothing is left on it
   const left = await moveOver(deps, old, id);
   if (left.length === 0) await host.archive(old.agentId).catch(failedTo(left, "the old seat's archive"));
-  return { id, model: model || "its provider's default", raised, left };
-}
-
-/** The successor's model and thinking: the old seat's while the table in force still lists it, else the table's, a tier up for a task sent back twice where the table lists one. */
-function successorModel(
-  deps: RotateDeps,
-  old: SeatRecord,
-  now: LiveSeat,
-  rejected: number,
-): { model: string; thinking: string | null | undefined; raised: boolean } {
-  const fit = deps.fit(now.cwd, old.role, old.provider, now.model ?? undefined);
-  if (!fit.ok)
-    throw new Error(`the table in force lists for ${old.role} only ${fit.listed.join(", ")}, none on ${old.provider}`);
-  const same = fit.model ?? now.model ?? "";
-  const higher =
-    rejected >= RAISE_AFTER_REJECTIONS && same ? deps.up(now.cwd, old.role, old.provider, same) : undefined;
-  const thinking = fit.model ? (fit.thinking === "default" ? undefined : fit.thinking) : now.thinking;
-  return { model: higher ?? same, thinking, raised: higher !== undefined };
+  return { id, provider, model: model || "its provider's default", raised, left };
 }
 
 /** Writes the handoff into `folder`, its project's handoffs or the room's, for people: the successor is given its text. */

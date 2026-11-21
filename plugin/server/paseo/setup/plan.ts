@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { allowed, layModels, modeOf, tiersOf, type Models } from "../../orchestration/models";
+import { allowed, checkModels, layModels, modeOf, tiersOf, type Models } from "../../orchestration/models";
 import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed, type RuntimePolicy } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
@@ -175,7 +175,16 @@ const partOf = (models: Models, role: string): Record<string, unknown> =>
 const lackedSeams = (agent: string, seams: readonly string[] | undefined): string[] =>
   acpAgent(agent)!.seams.filter((id) => !seams?.includes(id));
 
-/** Gives back, in `models`, each role whose own seat is a seat on an ACP agent the room cannot lay (no program, no sign-in, a seam this Paseo lacks) what it ran on at the last Apply, read from `applied`, or else the room's own part, so that Apply goes through and the role keeps working until that seat is set up; says so, and names those seats (`unlaid`), which stay chosen, so the screen says what they lack. */
+/** The table laid at the last Apply, where it is one the room reads; null where there is none or it is not. */
+function laidTable(file: string): Models | null {
+  try {
+    return checkModels(parseJson(readFileSync(file, "utf8")) as Models, file);
+  } catch {
+    return null;
+  }
+}
+
+/** Gives back, in `models`, each role whose own seat is a seat on an ACP agent the room cannot lay (no program, no sign-in, a seam this Paseo lacks) what it ran on at the last Apply, read from `applied` where the room reads that table, or else the room's own part, so that Apply goes through and the role keeps working until that seat is set up; says so, and names those seats (`unlaid`), which stay chosen, so the screen says what they lack. */
 function keepLaidSeats(
   models: Models,
   policy: Pick<RuntimePolicy, "acp">,
@@ -197,7 +206,7 @@ function keepLaidSeats(
   for (const role of ROLES) {
     const provider = seatOf(models, role);
     if (!provider || layable(provider)) continue;
-    if (before === null && existsSync(applied)) before = parseJson(readFileSync(applied, "utf8")) as Models;
+    before ??= laidTable(applied);
     const ran = before ? seatOf(before, role) : null;
     const back = before && ran && layable(ran) ? before : base;
     partOf(models, role)[role] = structuredClone(partOf(back, role)[role]);
@@ -304,7 +313,7 @@ function paseoToolsOf(role: string, tools: Tools): PaseoTools {
     : { enabled: false };
 }
 
-/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10; or why none starts: this Paseo lacks a seam the profile names, this machine's policy names no program, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 export function acpLaunch(
   agent: string,
   policy: Record<string, any>,
@@ -316,14 +325,13 @@ export function acpLaunch(
     return { refused: `this Paseo lacks ${lacked.join(", ")}, which the room's seats on ${profile.label} need` };
   const acp = { acp: { agents: policy.acp?.agents ?? {} } };
   const refused = acpRefusal(agent, acp);
-  const command = acpCommand(agent, acp);
-  if (refused || !command) return { refused: refused! };
+  if (refused) return { refused };
   const options = {
     ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
     ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
   };
   return {
-    command,
+    command: acpCommand(agent, acp),
     ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
     ...(Object.keys(options).length ? { options } : {}),
   };

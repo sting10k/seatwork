@@ -36,7 +36,7 @@ const { call, restart } = pluginRoom(["claude-lead", "codex-lead"], {
     }
     const table = join(ROOM_HOME, "room", "models.json");
     const models = JSON.parse(readFileSync(table, "utf8"));
-    models.seats.lead.alternatives = [`codex-lead/${codexModel}`];
+    models.seats.lead.alternatives = [{ provider: `codex-lead/${codexModel}`, thinking: "default" }];
     writeFileSync(table, JSON.stringify(models));
   },
 });

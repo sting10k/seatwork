@@ -1,5 +1,6 @@
 import { hostOf, installRoom, MAIL_POLICY, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
-import { loginStoreOn } from "./support/acp";
+import { loginStoreOn, programNamed } from "./support/acp";
+import { layProgram, ownPath } from "./support/path";
 import assert from "node:assert/strict";
 import {
   cpSync,
@@ -20,10 +21,12 @@ import shippedPolicy from "../paseo/policy.json";
 import { loadPolicy } from "../server/policy";
 import { ensureRuntime, envFor, runtimeDir } from "../server/orchestration/runtimes";
 import { parseToml } from "../server/toml";
+import { seatsOf } from "../server/orchestration/models";
 import { parseSeat, type BuiltIn } from "../server/orchestration/seats";
 import { toolNamesOf } from "../server/room/tool-table";
 import { HARNESSES } from "../server/orchestration/seats";
 import workflow from "../shared/workflow.json";
+import { maySpawn, rolesWhere, ROOM_ROLE, traits } from "../shared/workflow";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import moved from "../shared/policy-moved.json";
 import { addSeats, setUpRoom } from "../server/paseo/setup/init";
@@ -45,18 +48,31 @@ import { IDLE, seatRecord } from "./support/mail";
 import { FORK_SEAMS } from "./support/server";
 import { isSetUp, readSetup } from "../server/paseo/setup/room-home";
 import {
+  addOther,
   changedRoles,
+  chooseFirst,
+  chooseOther,
   chooseSeat,
   chooseTier,
   clearRole,
+  dropOther,
   dropTier,
+  freeModels,
+  freshSeat,
+  hasOthers,
+  makeFirst,
   merge,
+  openedBy,
+  otherSeats,
+  SEAT_ROLES,
   seatChanged,
   seatChoice,
   type Table,
   tierChoices,
   tierDiff,
 } from "../shared/model-choices";
+
+const path = ownPath();
 
 // every harness has the same two models, plus the one the room's own table puts HQ on
 const catalog: Catalog = async () => ({
@@ -233,9 +249,8 @@ test("a role's seat and profile follow the model this machine chose for it", asy
 test("a seat of one model with alternatives lists its own first, as its default, then each alternative, as its harness's catalog names them", async () => {
   const { providers, models } = await plan();
   for (const role of ["supervisor", "lead"]) {
-    const { provider, alternatives = [] } = models.seats[role];
-    const listed = [provider, ...alternatives].map((entry) => entry.split("/"));
-    assert.ok(alternatives.length > 0, `the room's table gives the ${role} no alternative`);
+    const listed = seatsOf(models, role).map((seat) => seat.provider.split("/"));
+    assert.ok(listed.length > 1, `the room's table gives the ${role} no alternative`);
     assert.deepEqual(
       providers[listed[0][0]].models?.map((row) => [row.id, row.label, row.isDefault === true]),
       listed.map(([, model], i) => [
@@ -334,6 +349,115 @@ test("the screen's choices become the table the room runs on: one model for a se
   assert.deepEqual(dropTier(choices, room, "peer", "long").peer, {
     tiers: { light: (choices.peer as { tiers: Record<string, unknown> }).tiers.light, deep: null },
   });
+});
+
+test("a role's other seats as the screen chooses them: added, changed, made first and taken out, each at its own level, the row written whole and run on as written, and a change to the others alone waits for Apply", async () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const before = otherSeats(room, "lead");
+  const first = seatChoice(room, "lead");
+  const added = { harness: "codex", model: "m-one", thinking: "low" };
+  let choices = addOther({}, room, "lead", added);
+  let table = merge(room, choices) as Table;
+  assert.deepEqual([seatChoice(table, "lead"), otherSeats(table, "lead")], [first, [...before, added]]);
+  assert.equal(seatChanged(room, table, "lead"), true, "a seat added to the others does not wait for Apply");
+  assert.equal(otherSeats(table, "lead").length, before.length + 1);
+
+  choices = makeFirst(choices, table, "lead", before.length);
+  table = merge(room, choices) as Table;
+  assert.deepEqual([seatChoice(table, "lead"), otherSeats(table, "lead")], [added, [...before, first]]);
+
+  const pi = { harness: "pi", model: "vendor/m-two", thinking: "" };
+  choices = chooseOther(choices, table, "lead", 0, pi);
+  table = merge(room, choices) as Table;
+  choices = dropOther(choices, table, "lead", 1);
+  table = merge(room, choices) as Table;
+  const kept = [pi, ...before.slice(2), first];
+  assert.deepEqual(otherSeats(table, "lead"), kept);
+
+  const { models, providers } = await plan({ models: choices });
+  assert.deepEqual((models as unknown as Table).seats.lead, {
+    provider: "codex-lead/m-one",
+    thinking: "low",
+    alternatives: kept.map((seat) => ({
+      provider: `${seat.harness}-lead/${seat.model}`,
+      thinking: seat.thinking || "default",
+    })),
+  });
+  for (const seat of ["codex-lead", "pi-lead"]) assert.ok(seat in providers, seat);
+  // the same row in another order differs too
+  const swapped = merge(room, makeFirst({}, room, "lead", 0)) as Table;
+  assert.equal(seatChanged(merge(room, makeFirst({}, swapped, "lead", 0)) as Table, swapped, "lead"), true);
+  assert.equal(seatChanged(room, merge(room, makeFirst({}, swapped, "lead", 0)) as Table, "lead"), false);
+});
+
+test("a project's change to a role's other seats makes the row its own, written whole; the row given back is the room's whole", () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const own = dropOther({}, room, "lead", 0);
+  assert.deepEqual(changedRoles(own), ["lead"]);
+  assert.deepEqual(Object.keys((own.seats as Table["seats"]).lead).sort(), ["alternatives", "provider", "thinking"]);
+  assert.deepEqual(otherSeats(merge(room, own) as Table, "lead"), otherSeats(room, "lead").slice(1));
+  const back = merge(room, clearRole(own, "lead")) as Table;
+  assert.deepEqual(
+    [seatChoice(back, "lead"), otherSeats(back, "lead")],
+    [seatChoice(room, "lead"), otherSeats(room, "lead")],
+  );
+});
+
+test("a project's change to a role's first seat makes the row its own, written whole as it shows: a later change to the room's others does not reach it, and the row given back is the room's as it is then", () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const pi = { harness: "pi", model: "vendor/m-two", thinking: "" };
+  const own = chooseFirst({}, room, "lead", pi);
+  const later = merge(room, dropOther({}, room, "lead", 0)) as Table;
+  const project = merge(later, own) as Table;
+  assert.deepEqual([seatChoice(project, "lead"), otherSeats(project, "lead")], [pi, otherSeats(room, "lead")]);
+  const back = merge(later, clearRole(own, "lead")) as Table;
+  assert.deepEqual(
+    [seatChoice(back, "lead"), otherSeats(back, "lead")],
+    [seatChoice(later, "lead"), otherSeats(later, "lead")],
+  );
+});
+
+test("the screen offers a row no seat twice and no agent CLI that is not ready, and the other seats only to a role a role opens", () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const row = [seatChoice(room, "lead"), ...otherSeats(room, "lead")];
+  const onClaude = row.filter((seat) => seat.harness === "claude").map((seat) => seat.model);
+  const models = (ids: string[]) => ids.map((id) => ({ id, defaultThinking: "high" }));
+  const claude = { id: "claude", available: true, models: models([...onClaude, "claude-haiku-5-5"]) };
+  const unready = { id: "kite", available: false, models: models(["kite-model"]) };
+  const codex = { id: "codex", available: true, models: models(["gpt-6"]) };
+  assert.deepEqual(freshSeat(room, "lead", [unready, claude, codex]), {
+    harness: "claude",
+    model: "claude-haiku-5-5",
+    thinking: "high",
+  });
+  const full = { ...claude, models: models(onClaude) };
+  assert.deepEqual(freshSeat(room, "lead", [unready, full, codex])?.harness, "codex");
+  assert.equal(freshSeat(room, "lead", [unready, full]), null);
+  // a seat may keep its own model, and take none another seat of the row is on
+  assert.deepEqual(
+    freeModels(room, "lead", 1, claude).map((model) => model.id),
+    [row[1].model, "claude-haiku-5-5"],
+  );
+
+  const opened = SEAT_ROLES.filter((role) => hasOthers(role));
+  assert.ok(opened.length > 0 && opened.length < SEAT_ROLES.length, opened.join(", "));
+  assert.ok(!opened.includes(ROOM_ROLE!), "the room's own seat, which no role opens, is offered others");
+  for (const role of opened)
+    assert.ok(
+      rolesWhere(() => true).some((parent) => maySpawn(parent, role)),
+      role,
+    );
+});
+
+test("the line under a row names, by its label, each role that opens the row's role, and no other", () => {
+  const roles = rolesWhere(() => true);
+  assert.ok(
+    roles.some((role) => roles.filter((parent) => maySpawn(parent, role)).length > 1),
+    "no role is opened by several",
+  );
+  for (const role of roles)
+    for (const parent of roles)
+      assert.equal(openedBy(role).includes(traits(parent).label), maySpawn(parent, role), `${parent} opening ${role}`);
 });
 
 test("a project's own choices name the roles they change, and a role given back leaves nothing of itself behind", () => {
@@ -975,6 +1099,7 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
   const agents = ACP_AGENTS as Record<string, AcpAgent>;
   agents.kite = {
     label: "Kite",
+    program: "made-up-kite",
     args: ["serve", "--state={home}"],
     homeEnv: "KITE_HOME",
     role: { channel: "system" },
@@ -1018,13 +1143,28 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
   }
 });
 
-test("a seat on an ACP agent whose program this machine's policy does not name is not written, and setup says what to set", async () => {
-  const { providers, warnings } = await setUpRoom(source, { seats: ["agy-lead"] }, paseoAccepts);
-  assert.equal(providers["agy-lead"], undefined);
+test("a seat on an ACP agent whose policy names no path, signed in, is written with its program's name for Paseo to find once a file by that name is on the PATH, and not written while none is, setup saying what to do", async (t) => {
+  loginStoreOn(t, []);
+  const program = programNamed(t, "made-up-agent");
+  await withAcpProgram("agy", "");
+  const home = join(ROOM_HOME, "acp", "agy");
+  mkdirSync(join(home, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
+
+  const absent = await setUpRoom(source, { seats: ["agy-lead"] }, paseoAccepts);
+  assert.equal(absent.providers["agy-lead"], undefined);
   assert.ok(
-    warnings.some((w) => w.includes("agy-lead") && w.includes("acp.agents.agy.command")),
-    warnings.join("\n"),
+    absent.warnings.some((w) => w.includes("agy-lead") && w.includes(program) && w.includes("acp.agents.agy.command")),
+    absent.warnings.join("\n"),
   );
+
+  const laid = layProgram(path(), program);
+  const { providers } = await setUpRoom(source, { seats: ["agy-lead"] }, paseoAccepts);
+  assert.deepEqual(providers["agy-lead"]?.command, [
+    program,
+    ...ACP_AGENTS.agy.args.map((arg) => arg.replaceAll("{home}", home)),
+  ]);
+  assert.equal(laid.ran(), false, "the room ran the program it looked for");
 });
 
 test("a room home whose policy has the safety block an earlier release shipped, unchanged, is set up with the hook and acceptance blocks as shipped and no safety block left", async () => {

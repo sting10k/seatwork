@@ -120,6 +120,8 @@ test("GC's file sweep clears what the room left longer ago than it keeps it, and
   const prompts = join(ROOM_HOME, "prompts");
   mkdirSync(prompts, { recursive: true });
   writeFileSync(join(prompts, "aaaa.md"), "a prompt");
+  const keptOff = join(ROOM_HOME, "paseo-providers-before.json");
+  writeFileSync(keptOff, "{}");
 
   // local skills taken out: kept as long as a folder set aside by Remove
   const removed = join(ROOM_HOME, "skills-local", "removed");
@@ -142,7 +144,8 @@ test("GC's file sweep clears what the room left longer ago than it keeps it, and
     [backups[0], backups[2], "config.json.bak-mine"],
   );
   assert.equal(existsSync(prompts), false);
-  assert.equal(done.length, 4);
+  assert.equal(existsSync(keptOff), false);
+  assert.equal(done.length, 5);
   assert.deepEqual(collectFiles(ROOM_HOME, NOW), [], "a second sweep found something to clear");
   assert.deepEqual(
     collectFiles(ROOM_HOME, new Date(2027, 0, 1)).filter((line) => line.includes("config.json.bak-")),
@@ -689,7 +692,12 @@ test("GC deletes the log files an ACP agent's home keeps once unwritten past the
     if (aged) utimesSync(join(acp, path), old, old);
   };
   // a made-up agent that keeps a logs folder, as no shipped profile does
-  (ACP_AGENTS as Record<string, AcpAgent>).kite = { ...ACP_AGENTS.agy, logs: "logs", sessions: [] };
+  (ACP_AGENTS as Record<string, AcpAgent>).kite = {
+    ...ACP_AGENTS.agy,
+    program: "made-up-kite",
+    logs: "logs",
+    sessions: [],
+  };
   try {
     put("kite/logs/old.log", true);
     put("kite/logs/new.log", false);

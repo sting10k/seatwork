@@ -29,8 +29,7 @@ work goes as planned.
 
 Each role runs on the agent CLI and model you choose: Claude Code, Codex, Pi
 or OpenCode, or an ACP agent the room has a profile for (it ships one,
-Antigravity's `agy acp`, offered on the Seatwork screen once the room's policy
-names its program).
+Antigravity's `agy acp`, offered on the Seatwork screen as the four CLIs are).
 
 What the plugin adds to Paseo:
 
@@ -222,10 +221,8 @@ archived.
 ## What it changes on your machine
 
 - Paseo's config: the room's providers and profiles, and the switch that
-  gives agents Paseo's tools. Where this machine's policy names an ACP
-  agent's program, Paseo's own provider of that program (Antigravity's) is
-  turned off at every setup, as it would run the program on its own; Remove
-  gives it back as it was.
+  gives agents Paseo's tools. Paseo's own Antigravity provider, which an
+  earlier version turned off, stays off, and Remove does not give it back.
 - Switches for every agent on the machine, not only the room's: Paseo's
   browser tools and terminal agent hooks off, as Paseo ships them, and
   dictation and voice mode off (from the daemon's next restart). Paseo's

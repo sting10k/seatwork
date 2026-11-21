@@ -1,5 +1,5 @@
 import type { ExecFileOptions } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 
 /** Where an agent's or Paseo's CLI is and how to start it: by PATHEXT and through cmd.exe on Windows, as the file itself elsewhere. */
@@ -9,7 +9,7 @@ const CMD_SPECIAL = /([()\][%!^"`<>&|;, *?])/g;
 const UNPASSABLE = /[\r\n\0]/;
 const programFiles = new Map<string, string>();
 
-/** The machine a program is looked up and started on; tests stand in Windows for it. */
+/** The machine a program is looked up and started on, `runnable` true for a file a program may be (on this one, a regular file its user may run, which on Windows is any regular file, as execute access tells only that it is there); tests stand in Windows for it. */
 export interface Machine {
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
@@ -28,6 +28,7 @@ export const THIS_MACHINE: Machine = {
   env: process.env,
   runnable(file) {
     try {
+      if (!statSync(file).isFile()) return false;
       accessSync(file, constants.X_OK);
       return true;
     } catch {

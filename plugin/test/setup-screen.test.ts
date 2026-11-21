@@ -1,5 +1,6 @@
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
-import { loginStoreOn } from "./support/acp";
+import { loginStoreOn, programNamed } from "./support/acp";
+import { layProgram, ownPath } from "./support/path";
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import {
@@ -45,6 +46,7 @@ let ownLoginWas: unknown[] = [];
 /** Whether this system lets the test make a symbolic link, as Windows does only for a user with that right. */
 let linkable = true;
 
+const path = ownPath();
 const { call, names, restart, stop, client, subscribe } = pluginRoom(null, {
   before: () => {
     mkdirSync(dirname(ownLogin), { recursive: true });
@@ -315,6 +317,7 @@ test("a daemon that only downloaded the plugin: nothing is created, a room seat 
       ["codex", false],
       ["pi", false],
       ["opencode", false],
+      ["agy", false],
     ],
   );
   assert.equal(screen.harnesses[1].why, "codex is not installed");
@@ -391,13 +394,14 @@ test("the room's policy, its rights opened or made read-only by hand, is its own
   }
 });
 
-test("a Lead chosen on an ACP agent whose program is not named, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async (t) => {
+test("a Lead chosen on an ACP agent whose program is not here, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
   await init(same);
   const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
-  // no program named: Apply goes through, the Lead keeps its seat, and the screen says what to set
+  // no path named and the program not on the PATH: Apply goes through, the Lead keeps its seat, and the screen says what to do
+  const program = programNamed(t, "made-up-agent");
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "" }));
   await init(agy);
   assert.equal(
@@ -407,11 +411,7 @@ test("a Lead chosen on an ACP agent whose program is not named, or whose home is
   );
   const unnamed = (await state()).checks.find((one) => one.id === "acp-agy");
   assert.equal(unnamed?.ok, false, "the screen said nothing of the seat chosen");
-  assert.ok(unnamed?.detail.includes("set acp.agents.agy.command"), unnamed?.detail);
-  assert.ok(
-    !unnamed?.detail.includes("Paseo's own"),
-    "Paseo's own provider is said to be kept off with no program named",
-  );
+  assert.ok(unnamed?.detail.includes(program) && unnamed.detail.includes("acp.agents.agy.command"), unnamed?.detail);
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
   const { notes } = await init(agy);
   const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
@@ -451,7 +451,46 @@ test("a Lead chosen on an ACP agent whose program is not named, or whose home is
   }
 });
 
-test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: once this machine's policy names its program the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
+test("a room whose table an earlier version laid, writing a role's other seats in a shape this one does not read, with that role's first seat chosen on an ACP agent the room cannot lay: the room comes up after the update and Apply goes through, the role on the room's own row, and the setup says so", async (t) => {
+  loginStoreOn(t, []);
+  programNamed(t, "made-up-agent");
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const laidFile = join(ROOM_HOME, "room", "models.json");
+  const lead = () => JSON.parse(readFileSync(laidFile, "utf8")).seats.lead;
+  const room = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8")).seats.lead;
+  // the Lead's row as an earlier version laid it: its other seats bare entries
+  const laidEarlier = () => {
+    const laid = JSON.parse(readFileSync(laidFile, "utf8"));
+    laid.seats.lead.alternatives = laid.seats.lead.alternatives.map((seat: { provider: string }) => seat.provider);
+    writeFileSync(laidFile, JSON.stringify(laid));
+  };
+  try {
+    await init(same);
+    editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "" }));
+    laidEarlier();
+    writeFileSync(setupFile, JSON.stringify({ ...JSON.parse(readFileSync(setupFile, "utf8")), models: agy.models }));
+    await updated();
+    await state();
+    assert.equal(stamp(), VERSION, "the room's files were not brought to this version");
+    assert.deepEqual(lead(), room);
+
+    laidEarlier();
+    const { notes } = await init(agy);
+    assert.deepEqual(lead(), room);
+    const seat = room.provider.slice(0, room.provider.indexOf("/"));
+    assert.ok(
+      notes.includes(
+        `the lead role keeps ${seat} until agy-lead is set up: see the Antigravity check on the Seatwork screen`,
+      ),
+      notes.join("\n"),
+    );
+  } finally {
+    await init(same);
+  }
+});
+
+test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: where this machine's policy names its program's path the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
@@ -471,12 +510,12 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
   };
   way("own");
   try {
-    // the program named, the home not signed in: listed, not ready, the words with the command on the screen
+    // the program named, the home not signed in: listed, not ready, the words with the command on the screen, the check failing nothing while no seat is chosen on it
     const before = await listed();
     assert.equal(before.agy?.available, false, "Antigravity was not listed, or listed ready");
     const login = `/opt/agy/agy acp --gemini_dir ${home} --login`;
     assert.ok(before.agy?.why.includes(login), before.agy?.why);
-    assert.equal(before.check?.ok, false);
+    assert.equal(before.check?.ok, null);
     assert.ok(before.check?.detail.includes(login), before.check?.detail);
 
     // signed in: ready, with the models its profile lists
@@ -484,6 +523,11 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
     writeFileSync(token, "{}");
     const ready = await listed();
     assert.equal(ready.agy?.available, true);
+    assert.equal(
+      ready.check?.ok,
+      true,
+      "an agent here and signed in, with no seat chosen on it, shows no passing check",
+    );
     assert.deepEqual(
       ready.agy?.models.map((m) => m.id),
       ACP_AGENTS.agy.models,
@@ -536,6 +580,78 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
     await init(same);
   }
   assert.deepEqual(ownLoginNow(), ownLoginWas, "the room touched the user's own login");
+});
+
+test("an ACP agent whose policy names no path is offered by its program's name: without a file by that name on the PATH, not ready with the words that say what to do, no check while no seat is chosen on it, and once one is, a failing check, no seat laid and a create refused in the same words; with one, ready, its seat laid with that name for Paseo to find and created, a check that fails nothing once no seat is chosen; nothing of it run", async (t) => {
+  // a home with no login file is not signed in where the agent keeps its login only there
+  loginStoreOn(t, []);
+  const program = programNamed(t, "made-up-agent");
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  await init(same);
+  let kept: unknown;
+  editPolicy((policy) => void (kept = policy.acp.agents.agy));
+  const way = (signIn: string) => editPolicy((policy) => void (policy.acp.agents.agy = { command: "", signIn }));
+  const token = join(ROOM_HOME, "acp", "agy", "antigravity-cli", "antigravity-oauth-token");
+  const listed = async () => {
+    const screen = await state();
+    return {
+      agy: screen.harnesses.find((h) => h.id === "agy"),
+      check: screen.checks.find((c) => c.id === "acp-agy"),
+    };
+  };
+  const create = () =>
+    call("agent.create.before", agentCreate({ provider: "agy-lead", cwd: PROJECT, title: "[Lead] task" }), context);
+  try {
+    // signed in by a link to the owner's own login, which is there and which the next Apply would link to: the program is still not here
+    way("link");
+    assert.equal(
+      (await listed()).agy?.available,
+      false,
+      "a link Apply would make offered an agent whose program is not here",
+    );
+    way("own");
+    mkdirSync(dirname(token), { recursive: true });
+    writeFileSync(token, "{}");
+    const absent = await listed();
+    assert.equal(absent.agy?.available, false, "an agent whose program is not here was offered ready");
+    const why = absent.agy!.why;
+    assert.ok(why.includes(program) && why.includes("acp.agents.agy.command"), why);
+    assert.equal(absent.check, undefined, "a check of an agent neither here nor chosen");
+
+    await init(agy);
+    assert.ok(!("agy-lead" in daemon.config.providers), "a provider was laid for a program not here");
+    const chosen = (await listed()).check;
+    assert.equal(chosen?.ok, false, "a seat chosen on an agent whose program is not here shows no failing check");
+    assert.ok(chosen?.detail.includes(why), chosen?.detail);
+    await assert.rejects(Promise.resolve(create()), (error: Error) => {
+      assert.equal(error.message.slice(error.message.indexOf("refused: ") + "refused: ".length), why);
+      return true;
+    });
+
+    const laid = layProgram(path(), program);
+    assert.equal((await listed()).agy?.available, true, "an agent whose program is here was not offered ready");
+    await init(agy);
+    assert.equal((daemon.config.providers["agy-lead"] as { command?: string[] } | undefined)?.command?.[0], program);
+    await create();
+    rmSync(token);
+    await init(same);
+    const idle = (await listed()).check;
+    assert.equal(idle?.ok, null, "an agent here, signed out, with no seat chosen on it, shows a failing check");
+    // the policy asks for the room's link to the owner's own login: the check fails until Apply makes it
+    way("link");
+    assert.equal(
+      (await listed()).check?.ok,
+      false,
+      "a link the policy asks for and Apply would make shows no failing check",
+    );
+    way("own");
+    assert.equal(laid.ran(), false, "the room ran the program it looked for");
+  } finally {
+    rmSync(token, { force: true });
+    editPolicy((policy) => void (policy.acp.agents.agy = kept));
+    await init(same);
+  }
 });
 
 test("a way of signing in this machine's policy names that the room does not know is said on the screen, with what is in force, never taken silently", async () => {
@@ -1518,125 +1634,6 @@ test("a room set up on this version leaves the owner's own agents their Paseo to
 
   await call("rpc setup.remove", {}, context);
   daemon.config.providers.claude = { enabled: true };
-});
-
-/** Names an ACP agent's program in the room's policy, an empty one naming none. */
-const agyProgram = (command: string) =>
-  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command }));
-/** Paseo's own Antigravity provider as the daemon holds it. */
-const agyProvider = () => daemon.config.providers.antigravity as { enabled?: boolean } | undefined;
-/** What the screen's check of Antigravity says, or null where it has none. */
-const agyCheck = async () => (await state()).checks.find((one) => one.id === "acp-agy")?.detail ?? null;
-
-test("while this machine's policy names an ACP agent's program, every setup keeps Paseo's own provider of that program off, whatever was set by hand since, and the screen says so; a policy that names none leaves it as it is, and gives it back once it stops naming it; on Windows paths the same", async () => {
-  const mine = { additionalModels: [{ id: "my-model", label: "Mine" }] };
-  daemon.config.providers.antigravity = structuredClone(mine);
-  await init();
-  assert.deepEqual(daemon.config.providers.antigravity, mine, "a policy that names no program changed it");
-  assert.equal(await agyCheck(), null);
-
-  for (const command of ["/opt/agy/bin/agy", "C:\\Users\\me\\AppData\\Local\\Programs\\agy\\agy.exe"]) {
-    agyProgram(command);
-    await init();
-    assert.deepEqual(daemon.config.providers.antigravity, { ...mine, enabled: false }, command);
-    assert.match(
-      (await agyCheck()) ?? "",
-      /Paseo's own Antigravity provider \(antigravity\) runs the same program, so the room keeps it off; Remove gives it back\./,
-    );
-    // the owner turns it on by hand: an update, which leaves what the owner changed by hand elsewhere, turns it off again
-    agyProvider()!.enabled = true;
-    await updated();
-    await state();
-    assert.equal(agyProvider()?.enabled, false, command);
-    await init();
-    assert.deepEqual(
-      daemon.patches.filter(
-        (patch: Record<string, any>) =>
-          patch.removeProviders?.includes("antigravity") ||
-          ![undefined, false].includes(patch.providers?.antigravity?.enabled),
-      ),
-      [],
-      "a setup that keeps it off turned it on in between",
-    );
-  }
-
-  agyProgram("");
-  await init();
-  assert.deepEqual(daemon.config.providers.antigravity, mine);
-  agyProgram("/opt/agy/bin/agy");
-  await init();
-  assert.equal(agyProvider()?.enabled, false, "named again");
-  agyProgram("");
-  await init();
-  assert.deepEqual(daemon.config.providers.antigravity, mine, "named again, given back again");
-  // named again, and turned on by hand before Remove: it stays as the owner has it
-  agyProgram("/opt/agy/bin/agy");
-  await init();
-  agyProvider()!.enabled = true;
-
-  await call("rpc setup.remove", {}, context);
-
-  assert.deepEqual(daemon.config.providers.antigravity, { ...mine, enabled: true });
-  delete daemon.config.providers.antigravity;
-});
-
-test("Remove gives Paseo's own provider the room kept off back as it stood before the room first turned it off: an entry the room added goes, the owner's switch is set again, the rest of the owner's entry stays", async () => {
-  const mine = { additionalModels: [{ id: "my-model", label: "Mine" }] };
-  for (const was of [undefined, { enabled: true }, { enabled: false }, mine]) {
-    if (was) daemon.config.providers.antigravity = structuredClone(was);
-    else delete daemon.config.providers.antigravity;
-    await init();
-    agyProgram("/opt/agy/bin/agy");
-    await init();
-    assert.equal(agyProvider()?.enabled, false);
-
-    await call("rpc setup.remove", {}, context);
-
-    assert.deepEqual(daemon.config.providers.antigravity, was);
-  }
-  delete daemon.config.providers.antigravity;
-});
-
-test("an off the owner sets by hand once the room stopped keeping Paseo's own provider off stays theirs, at the next setup and at Remove, whether the room gave it back or found it turned on by hand", async () => {
-  for (const before of ["given back", "turned on by hand"]) {
-    delete daemon.config.providers.antigravity;
-    await init();
-    agyProgram("/opt/agy/bin/agy");
-    await init();
-    if (before === "turned on by hand") agyProvider()!.enabled = true;
-    agyProgram("");
-    await init();
-    daemon.config.providers.antigravity = { enabled: false };
-    await init();
-    assert.deepEqual(agyProvider(), { enabled: false }, `${before}, the next setup`);
-
-    await call("rpc setup.remove", {}, context);
-
-    assert.deepEqual(agyProvider(), { enabled: false }, `${before}, Remove`);
-  }
-  delete daemon.config.providers.antigravity;
-});
-
-test("an off the owner sets by hand while the room keeps no provider off is what a later give-back returns to, once the program is named and unnamed again, or at Remove", async () => {
-  for (const end of ["unnamed", "removed"]) {
-    delete daemon.config.providers.antigravity;
-    await init();
-    agyProgram("/opt/agy/bin/agy");
-    await init();
-    agyProgram("");
-    await init();
-    daemon.config.providers.antigravity = { enabled: false };
-    agyProgram("/opt/agy/bin/agy");
-    await init();
-    if (end === "unnamed") {
-      agyProgram("");
-      await init();
-      assert.deepEqual(agyProvider(), { enabled: false }, "named again, then unnamed");
-    }
-    await call("rpc setup.remove", {}, context);
-    assert.deepEqual(agyProvider(), { enabled: false }, end);
-  }
-  delete daemon.config.providers.antigravity;
 });
 
 test("removing the plugin takes the room out of Paseo by itself, and puts its home, what was set aside and an earlier version's backups of Paseo's config in the Trash", async () => {

@@ -46,6 +46,7 @@ export interface Capabilities {
 /** One ACP agent's profile (shared/acp-agents.json, `$comment_keys`). */
 export interface AcpAgent extends Capabilities {
   label: string;
+  program: string;
   args: readonly string[];
   homeEnv?: string;
   role: { channel: "system" | "meta"; path?: string };
@@ -67,7 +68,6 @@ export interface AcpAgent extends Capabilities {
   keepOutOfCommits: readonly string[];
   logs?: string;
   sessions?: readonly string[];
-  paseoProvider?: string;
 }
 
 const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string; hook?: boolean }>>;

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { probeAcp, standInAgent } from "./support/acp";
 import { pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { PLUGIN_DIR, ROOM_HOME } from "./support/room";
 
 /** A Paseo with S11, and an ACP agent's program of the test's own that counts its starts: its models are read from it only when its owner presses for them on the Seatwork screen, then offered and laid from this machine's policy with no start more. */
@@ -17,6 +18,7 @@ const config: Record<string, any> = {
   plugins: { seatwork: { path: PLUGIN_DIR } },
 };
 
+ownPath();
 const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead"], {
   policy: (policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: agent.program }),
   before: () => {

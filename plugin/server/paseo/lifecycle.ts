@@ -25,8 +25,8 @@ import { ensureRoomProject } from "./room-project";
 import { catalogFrom, harnessStates } from "./setup/catalog";
 import { setupChecks } from "./setup/checks";
 import { addSeats, setUpRoom, sourceOf } from "./setup/init";
-import { giveBack, keepProviders, keepSwitches, lastSet, leaveAtUninstall, noteSet, takeRoomOut } from "./setup/leave";
-import { applyWithSdk, paseoProvidersOff, roomSetOf } from "./setup/paseo-config";
+import { giveBack, keepSwitches, lastSet, leaveAtUninstall, noteSet, takeRoomOut } from "./setup/leave";
+import { applyWithSdk, roomSetOf } from "./setup/paseo-config";
 import { roomModels, type Setup } from "./setup/plan";
 import { GET_FORK, readAcpModels } from "./setup/acp-models";
 import { isSetUp, keepAcpModels, readSetup } from "./setup/room-home";
@@ -249,19 +249,18 @@ export class Lifecycle {
         defaultThinking: m.defaultThinking ?? "",
       })),
     }));
-    // an ACP agent whose program this machine's policy names is offered as the CLIs are, ready once a seat of it can run
-    const policy = setup ? loadPolicy() : null;
-    const agents = policy ? Object.keys(ACP_AGENTS).filter((agent) => policy.acp.agents[agent]?.command?.trim()) : [];
-    for (const agent of agents) {
+    // each ACP agent is offered as the CLIs are, ready once a seat of it can run; before a setup, on a policy that names no path
+    const policy = { acp: setup ? loadPolicy().acp : { agents: {} } };
+    for (const agent of Object.keys(ACP_AGENTS)) {
       const profile = acpAgent(agent)!;
       const missing = profile.seams.filter((id) => !this.server.seams?.includes(id));
-      const why = missing.length ? acpForkLine(new Map([[profile.label, missing]])) : acpUnready(agent, policy!);
+      const why = missing.length ? acpForkLine(new Map([[profile.label, missing]])) : acpUnready(agent, policy);
       harnesses.push({
         id: agent as never,
         label: profile.label,
         available: !why,
         why: why ?? "",
-        models: acpModels(agent, policy!).map((model) => ({ ...model, thinking: [], defaultThinking: "" })),
+        models: acpModels(agent, policy).map((model) => ({ ...model, thinking: [], defaultThinking: "" })),
       });
     }
     return {
@@ -483,10 +482,8 @@ export class Lifecycle {
     let laid: HomesLaid = { made: [], failed: [] };
     const plan = await setUpRoom(source, setup, async (planned) => {
       laid = layHomes(enabledSeats(), loadPolicy());
-      const off = paseoProvidersOff(planned.policy);
-      await keepProviders(paseo, off);
       // given back first: a setup Paseo took only part of leaves the note of what the room set true
-      const back = await giveBack(paseo, last, roomSetOf(planned), off);
+      const back = await giveBack(paseo, last, roomSetOf(planned));
       const { set, removed, voice, byHand } = await applyWithSdk(paseo, planned, {
         daemonPolicy: true,
         last: update ? last : null,

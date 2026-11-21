@@ -5,6 +5,7 @@ import { test } from "node:test";
 import bounds from "../shared/knowledge.json";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { decisionsOn, pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { ROOM_HOME } from "./support/room";
 import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
@@ -14,9 +15,11 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 (ACP_AGENTS as Record<string, AcpAgent>).lark = {
   ...ACP_AGENTS.agy,
   label: "Lark",
+  program: "made-up-lark",
   carriers: ["roomToolResult", "turnEnd"],
 };
 
+ownPath();
 const { seat, endTurn, call, context } = pluginRoom(["claude-supervisor", "claude-lead", "agy-lead", "lark-lead"], {
   timers: "clock",
   policy: (policy) => {
@@ -27,7 +30,10 @@ const { seat, endTurn, call, context } = pluginRoom(["claude-supervisor", "claud
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
     const models = JSON.parse(readFileSync(table, "utf8"));
-    models.seats.lead.alternatives = ["agy-lead/agy-model", "lark-lead/lark-model"];
+    models.seats.lead.alternatives = [
+      { provider: "agy-lead/agy-model", thinking: "default" },
+      { provider: "lark-lead/lark-model", thinking: "default" },
+    ];
     writeFileSync(table, JSON.stringify(models));
     for (const agent of ["agy", "lark"]) {
       const token = join(ROOM_HOME, "acp", agent, "antigravity-cli", "antigravity-oauth-token");

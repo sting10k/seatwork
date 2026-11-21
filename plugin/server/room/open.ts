@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import mailConfig from "../../shared/mail.json";
 import { inRoom, named, routeOpen, traits } from "../../shared/workflow";
-import { tiersOf } from "../orchestration/models";
+import { seatsOf, tiersOf, type RowSeat } from "../orchestration/models";
 import { loadRegistry, projectsNamed } from "../orchestration/registry";
 import { taskOf, type RoomContext } from "./context";
 import { tableAt } from "./launch";
@@ -15,24 +15,24 @@ const word = (value: unknown): string => (typeof value === "string" ? value.trim
 /** The refusal of a call the tool cannot resolve, before anything is opened or made. */
 const refused = (why: string) => new Error(`seatwork_open refused: ${why}`);
 
-/** The row of the table a seat of `role` takes: its providers and thinking, and the tier it is when the role has tiers. */
+/** The row of the table a seat of `role` takes: its seats in order, each with its level (a tier's one level for all its providers), and the tier it is when the role has tiers. */
 function rowOf(
   models: ReturnType<typeof tableAt>["models"],
   role: string,
   asked: string,
-): { providers: string[]; thinking: string; tier: string | null } {
+): { seats: RowSeat[]; tier: string | null } {
   if (traits(role).models === "tiers") {
     const tiers = tiersOf(models, role)?.tiers ?? {};
     const names = Object.keys(tiers);
     if (!names.length) throw refused(`the table has no row for ${role}`);
     const tier = tiers[asked];
     if (!tier) throw refused(`give \`tier\`, one of ${names.join(", ")}`);
-    return { providers: tier.providers, thinking: tier.thinking, tier: asked };
+    return { seats: tier.providers.map((provider) => ({ provider, thinking: tier.thinking })), tier: asked };
   }
   if (asked) throw refused(`a ${role} has one row in the table and no tier: leave \`tier\` out`);
-  const seat = models.seats[role];
-  if (!seat) throw refused(`the table has no row for ${role}`);
-  return { providers: [seat.provider, ...(seat.alternatives ?? [])], thinking: seat.thinking, tier: null };
+  const seats = seatsOf(models, role);
+  if (!seats.length) throw refused(`the table has no row for ${role}`);
+  return { seats, tier: null };
 }
 
 /** Where the seat opens: a worktree the caller made, by its name; else the caller's own workspace where its role briefs the seats under it, which share its tree; else the workspace on the project's root, found or made, never renamed. */
@@ -91,8 +91,10 @@ export async function openSeat(room: RoomContext, me: string, args: Record<strin
   }
   const { models } = tableAt(root, role);
   const row = rowOf(models, role, word(args.tier));
-  const provider = word(args.provider) || row.providers[0];
-  if (!row.providers.includes(provider)) throw refused(`\`provider\` is one of ${row.providers.join(", ")}`);
+  const asked = word(args.provider);
+  const seat = asked ? row.seats.find((one) => one.provider === asked) : row.seats[0];
+  if (!seat) throw refused(`\`provider\` is one of ${row.seats.map((one) => one.provider).join(", ")}`);
+  const provider = seat.provider;
   const place = await placeOf(room, me, root, word(args.worktree));
   const slash = provider.indexOf("/");
   const spec = word(args.spec);
@@ -102,7 +104,7 @@ export async function openSeat(room: RoomContext, me: string, args: Record<strin
     key: randomUUID(),
     provider: provider.slice(0, slash),
     model: provider.slice(slash + 1),
-    thinking: row.thinking,
+    ...(seat.thinking === "default" ? {} : { thinking: seat.thinking }),
     cwd: place.cwd,
     workspaceId,
     parent: me,

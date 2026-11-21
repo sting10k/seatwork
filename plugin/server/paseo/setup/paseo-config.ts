@@ -3,7 +3,6 @@ import type { PaseoApi } from "../api";
 import { isRoomProvider } from "../../orchestration/seats";
 import type { RoomPlan } from "./plan";
 import { isObject } from "../../../shared/json";
-import { ACP_AGENTS } from "../../../shared/harness";
 
 /** Whether a profile is the room's own, by the id prefixes the room has written. */
 const isOwnProfile = (id: string) => id.startsWith("agent_profile_seatwork_");
@@ -47,15 +46,6 @@ const PART_NAMES: Record<string, string> = {
 /** What the owner reads for a part of what the room sets: a switch, or `ownTools.<cli>`. */
 const partName = (part: string) =>
   PART_NAMES[part] ?? `the Paseo tools of ${part.replace(/^ownTools\./, "")} agents of the owner's`;
-
-/** Paseo's own providers that run the program of an ACP agent this policy names, which the room keeps off. */
-export function paseoProvidersOff(policy: Json): string[] {
-  const named = (policy.acp?.agents ?? {}) as Record<string, { command?: unknown }>;
-  return Object.entries(ACP_AGENTS).flatMap(([agent, profile]) => {
-    const command = named[agent]?.command;
-    return profile.paseoProvider && typeof command === "string" && command.trim() ? [profile.paseoProvider] : [];
-  });
-}
 
 /** What the room's plan sets in the daemon by its policy. */
 export function roomSetOf(plan: RoomPlan): RoomSet {
@@ -136,10 +126,9 @@ export async function applyWithSdk(
       .filter(([cli]) => !hand.has(`ownTools.${cli}`))
       .map(([cli, paseoTools]) => [cli, { paseoTools }]),
   );
-  const off = Object.fromEntries(paseoProvidersOff(plan.policy).map((id) => [id, { enabled: false }]));
   await paseo.config.patch({
     ...seats,
-    providers: { ...ownTools, ...off, ...plan.providers } as never,
+    providers: { ...ownTools, ...plan.providers } as never,
     ...(hand.has("browserTools") ? {} : { browserTools: { enabled: room.browserTools } }),
     ...(hand.has("terminalHooks") ? {} : { enableTerminalAgentHooks: room.terminalHooks }),
     ...(Object.keys(features).length ? { features } : {}),

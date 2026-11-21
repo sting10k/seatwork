@@ -4,16 +4,18 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { ACP_AGENTS } from "../shared/harness";
 import { pluginRoom } from "./support/plugin";
+import { ownPath } from "./support/path";
 import { PROJECT, ROOM_HOME } from "./support/room";
 
 /** The room's guard on Antigravity where the room home's path holds a blank, as a Windows user folder's may: a shell command names a place by the words its shell reads, quotes and escapes taken as that shell takes them. */
 
+ownPath();
 const { seat } = pluginRoom(["claude-supervisor", "agy-lead"], {
   policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy" }),
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
     const models = JSON.parse(readFileSync(table, "utf8"));
-    models.seats.lead.alternatives = ["agy-lead/agy-model"];
+    models.seats.lead.alternatives = [{ provider: "agy-lead/agy-model", thinking: "default" }];
     writeFileSync(table, JSON.stringify(models));
     const token = join(ROOM_HOME, "acp", "agy", "antigravity-cli", "antigravity-oauth-token");
     mkdirSync(dirname(token), { recursive: true });
