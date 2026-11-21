@@ -989,6 +989,24 @@ test("two episodes that fit one delivery together only without the flags go as t
   assert.ok(r.lastPrompt().includes("flag 1 w"), "the second prompt left out a flag");
 });
 
+/** The prompt two waiting episodes make, each read whole, the first's items `first` characters long, the second's half a delivery. */
+async function twoEpisodes(first: number) {
+  const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars });
+  r.leadTurn([`episode 1 ${"e".repeat(first)}`]);
+  r.leadTurn([`episode 2 ${"e".repeat(mailConfig.deliveryChars / 2)}`]);
+  await r.fire();
+  return r.lastPrompt();
+}
+
+for (const over of [0, 1])
+  test(`two waiting episodes whose prompt together is ${over ? "one past" : "exactly"} one delivery go as ${over ? "two prompts" : "one"}`, async () => {
+    // the length a prompt of both has at a short first episode, grown by as many characters as it is short of the bound
+    const short = (await twoEpisodes(100)).length;
+    const prompt = await twoEpisodes(100 + mailConfig.deliveryChars - short + over);
+    assert.deepEqual(episodesIn(prompt), over ? [1] : [1, 2]);
+    if (!over) assert.equal(prompt.length, mailConfig.deliveryChars);
+  });
+
 test("waiting episodes that fit one delivery together go as one prompt, as many as a batch holds", async () => {
   const r = room({ mode: "on" });
   for (let n = 1; n <= 3; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(100)}`]);

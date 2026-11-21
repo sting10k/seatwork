@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import mailConfig from "../shared/mail.json";
 import { deliveryId } from "../server/paseo/timeline";
 import { cardsOf } from "./support/cards";
@@ -12,7 +12,7 @@ import { until } from "./support/until";
 
 /** A mail its sender marks for now, to a seat in its turn whose app takes a person's message into a running turn: handed into that turn by Paseo's own send as it is sent, once, and read as the room's mail. */
 
-const { call, context, endTurn, refusesSend, seat, sendWaits, sends, turnEnds } = pluginRoom(
+const { call, client, context, endTurn, refusesSend, restart, seat, sendWaits, sends, turnEnds } = pluginRoom(
   ["claude-supervisor", "claude-lead", "codex-lead"],
   {
     // a Lead may sit on Codex too
@@ -22,6 +22,7 @@ const { call, context, endTurn, refusesSend, seat, sendWaits, sends, turnEnds } 
       models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
       writeFileSync(table, JSON.stringify(models));
     },
+    timers: "minute",
   },
 );
 
@@ -162,3 +163,48 @@ for (const order of ["before", "after"])
     assert.ok(!stop.includes(earlier), "a mail of an earlier turn was handed again");
     await endTurn(lead, [{ type: "assistant_message", text: "Stopped." }], null, { kind: "canceled" });
   });
+
+test("a mail for now that waits beside a stop goes with the stop, not into the turn the stop ends", async () => {
+  const { supervisor, lead } = await lineUp("steer-beside-stop");
+  await startTurn(lead, "steer-beside-stop");
+  let answer = () => {};
+  sendWaits.set(lead.agent.id, new Promise<void>((resolve) => (answer = resolve)));
+  const first = supervisor.mail({ to: lead.agent.id, now: true, subject: "hold", body: "Hold on." });
+  await until("the first send asked", () => sentTo(lead).length === 1);
+  const body = "Keep the docs port open.";
+  await supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body });
+  await supervisor.mail({ to: lead.agent.id, signal: "STOP", subject: "halt", body: "Stop the docs work." });
+  answer();
+  await first;
+  sendWaits.delete(lead.agent.id);
+  await until("the stop handed", () => lead.inbox.some((one) => one.includes("STOP: halt")));
+  assert.equal(sentTo(lead).length, 1, "a mail for now went into the turn the stop ends");
+  const stop = lead.inbox.find((one) => one.includes("STOP: halt")) ?? "";
+  assert.ok(stop.includes(body), "the mail for now did not go with the stop");
+  await endTurn(lead, [{ type: "assistant_message", text: "Stopped." }], null, { kind: "canceled" });
+});
+
+test("a stop after the room started again, once it found the reader in its turn, hands again the mail for now that went into the turn it cuts, as the room keeps which mail went into that turn", async () => {
+  const { supervisor, lead } = await lineUp("steer-restart");
+  await startTurn(lead, "steer-restart");
+  const body = "Keep to the docs port.";
+  await supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body });
+  assert.equal(sentTo(lead).length, 1);
+  await restart();
+  let listed = false;
+  const list = client.agents.list;
+  client.agents.list = async (...args: unknown[]) => {
+    const page = await list(...args);
+    listed = true;
+    return page;
+  };
+  // the room's first minute after its start, when it lists the seats the app runs
+  mock.timers.tick(60_000);
+  await until("the room's list of the seats the app runs", () => listed);
+  client.agents.list = list;
+  await supervisor.mail({ to: lead.agent.id, signal: "STOP", subject: "halt", body: "Stop the docs work." });
+  await endTurn(lead, [{ type: "assistant_message", text: "Stopped." }], null, { kind: "canceled" });
+  const stop = lead.inbox.find((one) => one.includes("STOP: halt")) ?? "";
+  assert.match(stop, /STOP: halt/);
+  assert.ok(stop.includes(body), "the mail the stop may have cut away was not handed again");
+});

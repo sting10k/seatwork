@@ -201,6 +201,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       refresh: async () => {},
       current: () => ({
         status: busy(id) ? "running" : died.has(id) ? "error" : "idle",
+        activeTurn: turns.has(id) ? { turnId: turns.get(id)!.id, startedAt: turns.get(id)!.startedAt } : undefined,
         provider,
         cwd,
         workspaceId: started?.workspaceId ?? null,
