@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { capabilitiesOf, readsNowWhen } from "../../shared/harness";
+import { capabilitiesOf, readsNowWhen, STEERED_WHEN } from "../../shared/harness";
 import { cliOf, parseSeat } from "../orchestration/seats";
 import mailConfig from "../../shared/mail.json";
 import { isAbsolute, join } from "node:path";
@@ -9,6 +9,7 @@ import { refusal, type NextCall } from "../refusal";
 import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordination/engine";
 import { digest, subjectOf } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
+import { STEERED } from "../coordination/store";
 import { noteText, repeats } from "../coordination/wakeup";
 import { StoreError } from "../sqlite";
 import type { LiveSeat } from "../host";
@@ -607,6 +608,8 @@ function stateOf(
   const named = (seat: string) => eng.label(seat, mail.sender);
   const said = to.map((seat) => {
     const one = deliveries.find((delivery) => delivery.seat === seat) ?? mail;
+    if (now && one.how === STEERED && (one.state === "delivered" || one.state === "read"))
+      return `the recipient is in a turn: this was handed into it, and it reads this ${STEERED_WHEN}`;
     if (now && (one.state === "delivered" || one.state === "read"))
       return "delivered: the recipient was at rest, and this mail started its turn";
     if (now && one.state === "queued" && eng.takesNow(seat) && IN_A_TURN.includes(where.states.get(seat) ?? "")) {

@@ -75,7 +75,9 @@ export interface AcpAgent extends Capabilities {
   sessions?: readonly string[];
 }
 
-const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string; hook?: boolean }>>;
+const CARRIERS = TABLE.carriers as Readonly<
+  Record<Carrier, { built: boolean; when: string; hook?: boolean; atSend?: boolean }>
+>;
 const BUILT_IN = TABLE.harnesses as Readonly<Record<string, Omit<Capabilities, "questionTools">>>;
 
 /** The ACP agents the room knows, by name. */
@@ -101,8 +103,16 @@ export function inTurnCarriers(capabilities: Capabilities | null, hooked: boolea
   );
 }
 
-/** When a seat in a turn reads mail for now, in the sender's receipt: by its first carrier inside a turn, null where it reads it only at the turn's end. */
+/** When a seat in a turn reads mail for now still waiting for it, in the sender's receipt: by its first carrier inside a turn that does not hand the mail as it is sent, null where it reads it only at the turn's end. */
 export function readsNowWhen(capabilities: Capabilities | null, hooked: boolean): string | null {
-  const first = inTurnCarriers(capabilities, hooked)[0];
+  const first = inTurnCarriers(capabilities, hooked).find((carrier) => !CARRIERS[carrier].atSend);
   return first ? CARRIERS[first].when : null;
 }
+
+/** Whether a CLI's seats take mail for now into their running turn by the app as it is sent. */
+export function steersIn(capabilities: Capabilities | null): boolean {
+  return capabilities?.carriers.includes("steer") === true && CARRIERS.steer.built;
+}
+
+/** When a seat reads mail for now the app took into its running turn, in the sender's receipt. */
+export const STEERED_WHEN = CARRIERS.steer.when;

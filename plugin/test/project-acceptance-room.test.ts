@@ -18,7 +18,7 @@ import { startsNoted, turnHeadNoted } from "./support/start";
 let quiet = "";
 let loud = "";
 const SETTINGS = (name: string) => join(ROOM_HOME, "projects", name, "project.json");
-const { call, client, context, endTurn, restart, seat, turnEnds } = pluginRoom(
+const { call, client, context, endTurn, refusesSend, restart, seat, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"],
   {
     before: () => {
@@ -123,9 +123,10 @@ test("a project whose own settings turn acceptance off keeps no record of its wo
   }
 });
 
-test("in a project whose own settings turn acceptance off, a mail for now is read at the reader's next tool call and a question tool is still refused", async () => {
+test("in a project whose own settings turn acceptance off, a mail for now the app did not take into the reader's turn is read at its next tool call and a question tool is still refused", async () => {
   const supervisor = await seat("sup-now", "claude-supervisor", null, "[Supervisor] quiet", quiet);
   const lead = await seat("lead-now", "claude-lead", supervisor.agent.id, "[Lead] quiet", quiet);
+  refusesSend.add(lead.agent.id);
   await turn(lead);
   const sent = JSON.parse(
     await supervisor.mail({ to: lead.agent.id, now: true, subject: "use the MCP", body: "Work through the docs MCP." }),
@@ -157,7 +158,7 @@ test("in a room whose acceptance is off, a project that turns it on hands its Pe
   }
 });
 
-test("a room whose hook is off keeps its record of work handed in: no hook answers its seats, and a mail for now is said to wait for the turn's end", async () => {
+test("a room whose hook is off keeps its record of work handed in: no hook answers its seats, and a mail for now the app did not take into the reader's turn is said to wait for the turn's end", async () => {
   editPolicy((policy) => (policy.hook.mode = "off"));
   await restart();
   try {
@@ -165,6 +166,7 @@ test("a room whose hook is off keeps its record of work handed in: no hook answe
     await changedTurn(peer, tree, true);
     assert.equal(handIns(peer.agent.id).length, 1);
     assert.equal(await lead.hook("request_user_input", {}), "");
+    refusesSend.add(lead.agent.id);
     await turn(lead);
     const sent = JSON.parse(
       await supervisor.mail({ to: lead.agent.id, now: true, subject: "now", body: "Stop there." }),

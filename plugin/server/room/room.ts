@@ -52,7 +52,7 @@ import {
   trustSeatFolder,
 } from "../orchestration/runtimes";
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
-import { capabilitiesOf } from "../../shared/harness";
+import { capabilitiesOf, steersIn } from "../../shared/harness";
 import { HOOK_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../paths";
 import { followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
@@ -905,6 +905,10 @@ export function startRoom(input: {
   const running = new RunningTurns();
   const finishes = new Finishes(join(ROOM_HOME, "finishes.json"), join(ROOM_HOME, "finishes-at-work.json"));
   engine.runs = (seat) => running.has(seat) || finishes.atWork(seat);
+  engine.steers = (seat) => {
+    const parsed = parseSeat(engine.seat(seat)?.provider);
+    return parsed !== null && steersIn(capabilitiesOf(cliOf(parsed)));
+  };
   // a seat waiting on the model service takes only the room's resume until a turn of it works: a turn that fails would spend its mail
   engine.waits = (seat) => room.recovery.holding(seat);
   const timeline = startTimeline({

@@ -47,7 +47,7 @@ const AGY = "/opt/agy/agy";
 
 ownPath();
 
-const { call, client, context, seat, turnEnds, fails, endTurn } = pluginRoom(
+const { call, client, context, seat, sends, turnEnds, fails, endTurn } = pluginRoom(
   ["claude-supervisor", "claude-lead", "agy-lead", "kite-lead", "wren-lead", "claude-peer", "agy-peer", "kite-peer"],
   {
     policy: (policy) => {
@@ -660,6 +660,11 @@ test("a Lead on Antigravity in its turn reads a mail for now before its next mod
   assert.deepEqual(first, { injectSteps: [{ userMessage: text }] });
   assert.ok(String(text).includes(body), text);
   assert.equal(await lead.invocation("agy", 2), "{}", "the mail was injected twice");
+  assert.deepEqual(
+    sends.filter((one) => one.agentId === lead.agent.id),
+    [],
+    "the mail was sent into the turn by Paseo",
+  );
   assert.ok(!(await lead.call("seatwork_seats", {})).includes(body), "a room tool's answer carried the mail again");
   await turnEnds(lead, "Switched to the MCP tools.");
   assert.ok(!lead.inbox.some((one) => one.includes(body)), "the turn's end delivered the mail again");

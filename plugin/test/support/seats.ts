@@ -124,6 +124,15 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const waiting = new Map<string, { id: string; text: string }[]>();
   const answered = new Map<string, Map<string, "queued" | "dispatched">>();
   const plugins = new Map<string, string>();
+  /** Each text the room sent a seat by Paseo's own send, as asked; the seats whose send the app refuses; the seats whose send the app answers only once what is set settles; the rows a send into a running turn left in it, as the app records a steer it took. */
+  const sends: {
+    agentId: string;
+    text: string;
+    options: { activeTurnBehavior?: string; messageId?: string; sourceAgentId?: string };
+  }[] = [];
+  const refusesSend = new Set<string>();
+  const sendWaits = new Map<string, Promise<void>>();
+  const steeredRows = new Map<string, object[]>();
   const background = new Set<string>();
   const holding = new Set<string>();
   const died = new Set<string>();
@@ -211,6 +220,19 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         }
         ids.set(messageId, status);
         return { messageId, status };
+      },
+      send: async (text: string, options: (typeof sends)[number]["options"] = {}) => {
+        sends.push({ agentId: id, text, options });
+        await sendWaits.get(id);
+        if (refusesSend.has(id)) throw new Error(`Agent ${id} did not take the message`);
+        const messageId = options.messageId ?? randomUUID();
+        plugins.set(`${id}\n${messageId}`, room.pluginId);
+        if (!busy(id)) inbox.push(text);
+        else
+          steeredRows.set(id, [
+            ...(steeredRows.get(id) ?? []),
+            { type: "user_message", text, clientMessageId: messageId, messageId },
+          ]);
       },
       update: async (options: { name?: string; labels?: Record<string, string> }) => {
         const look = looks.get(id)!;
@@ -328,7 +350,9 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     });
 
   /** A turn's result as the fork's S1 gives it at the end of a live turn, whatever its outcome: its items go into the seat's history. */
-  const resultOf = (who: { agent: { id: string } }, items: object[], turnId: string) => {
+  const resultOf = (who: { agent: { id: string } }, given: object[], turnId: string) => {
+    const items = [...(steeredRows.get(who.agent.id) ?? []), ...given];
+    steeredRows.delete(who.agent.id);
     const kept = history(who.agent.id).append(items, turnId);
     const page = kept.read({ limit: Math.max(items.length, 1) });
     const entries = (items.length ? page.entries : []).map((entry) => ({ ...entry, item: normalized(entry.item) }));
@@ -609,6 +633,9 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
 
   return {
     agents,
+    sends,
+    refusesSend,
+    sendWaits,
     shows,
     reconnect,
     streaming,

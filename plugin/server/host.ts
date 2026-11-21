@@ -105,6 +105,8 @@ export interface Host {
   state(agentId: string): Promise<SeatState>;
   /** Hands text to a seat, to land as `when` says; the same `id` asked again while the first still waits is kept once. Throws HandRefused for a seat gone or a text the app will not hold. */
   deliver(agentId: string, text: string, when: Landing, id: string): Promise<Handed>;
+  /** Hands text into a seat's running turn, as its agent CLI takes a person's message there, under the room's mark on `id`; resolves once the app took it, throws else. */
+  steer(agentId: string, text: string, id: string): Promise<void>;
   /** Moves the app's own record of a seat's parent. */
   reparent(child: string, parent: string): Promise<void>;
   /** Shows a seat in the app under `title`, and sets these labels on it beside the app's own; a blank title leaves the app's own. */

@@ -82,6 +82,34 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
   ],
+  steer: [
+    {
+      says: "a text goes into a seat's running turn by the app's own send, asked to steer and naming no source agent, under the room's mark on its id, and the turn goes on",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "running" });
+        await host.steer("a", "Use the docs port.", "s-1");
+        assert.deepEqual(app.sends, [
+          {
+            agentId: "a",
+            text: "Use the docs port.",
+            options: { activeTurnBehavior: "steer", messageId: deliveryId("s-1") },
+          },
+        ]);
+        assert.equal(app.agent("a")?.status, "running");
+        assert.deepEqual(app.received(), []);
+      },
+    },
+    {
+      says: "a send the app refuses, or does not answer in time, fails",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "running" }).refuse.add("send");
+        await assert.rejects(host.steer("a", "hello", "s-1"));
+        app.refuse.delete("send");
+        app.hang.add("send");
+        await assert.rejects(host.steer("a", "hello", "s-2"), /did not answer the text steered into a/);
+      },
+    },
+  ],
   deliver: [
     {
       says: "an archived seat, or one the app does not have, is refused as gone, a stop order too, and stays archived",

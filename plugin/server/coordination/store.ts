@@ -111,6 +111,8 @@ export const GONE = "reader-gone";
 export const PASSED = "passed";
 export const NOW = "now";
 export const IN_TURN = "in-turn";
+export const STEERED = "steered";
+export const STEERED_CUT = "steered-cut";
 
 const MESSAGE = `m.id, m.at, m.thread, m.reply_to, m.sender, m.sender_role, m.signal, m.subject, m.body,
   m.file, m.files, m.needs, m.why, m.answered_at, m.answered_by`;

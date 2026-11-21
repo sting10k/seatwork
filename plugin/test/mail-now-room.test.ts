@@ -6,20 +6,31 @@ import { pluginRoom } from "./support/plugin";
 import { ROOM_HOME } from "./support/room";
 import { type TestSeat, turnOf } from "./support/seats";
 
-/** A mail its sender marks for now: read inside the reader's running turn at its next tool call, else as any mail. */
+/** A mail its sender marks for now that the app did not take into the reader's running turn: read inside that turn at its next tool call, else as any mail. */
 
-const { agents, call, context, seat, turnEnds } = pluginRoom(
-  ["claude-supervisor", "claude-lead", "codex-lead", "claude-peer", "codex-peer"],
-  {
-    // a Lead may sit on Codex too
-    before: () => {
-      const table = join(ROOM_HOME, "room", "models.json");
-      const models = JSON.parse(readFileSync(table, "utf8"));
-      models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
-      writeFileSync(table, JSON.stringify(models));
-    },
+const {
+  agents,
+  call,
+  context,
+  seat: made,
+  turnEnds,
+  refusesSend,
+} = pluginRoom(["claude-supervisor", "claude-lead", "codex-lead", "claude-peer", "codex-peer"], {
+  // a Lead may sit on Codex too
+  before: () => {
+    const table = join(ROOM_HOME, "room", "models.json");
+    const models = JSON.parse(readFileSync(table, "utf8"));
+    models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
+    writeFileSync(table, JSON.stringify(models));
   },
-);
+});
+
+/** A seat whose app takes no message into its running turn, so its mail for now goes by the room's hook. */
+const seat = async (...args: Parameters<typeof made>): Promise<TestSeat> => {
+  const one = await made(...args);
+  refusesSend.add(one.agent.id);
+  return one;
+};
 
 const IN_TURN =
   "the recipient is in a turn: it reads this at its next tool call, or when that turn ends if it makes none";

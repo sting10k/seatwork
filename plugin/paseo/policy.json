@@ -234,7 +234,7 @@
     }
   },
   "hook": {
-    "$comment": "The room's hook, the machine's: laid for every seat of a role or an agent on the machine, or for none; no project holds it. mode on: each seat runs it, and the room's own lines ride on it inside a turn (mail marked for now, knowledge's notices, the timeline's digest); it refuses a question tool, and on an ACP agent a file write or a shell command that names a place in the home its seats share, where its sign-in and the hook itself lie: it reads the path a write targets and the words of a command, no other argument, and is no sandbox. off: no seat runs it, and those lines wait for the turn's end. What else refuses a call is the harness's own rules, claude.disallowedTools and the same prefixes as a Codex seat's forbidden rules; on Claude Code, Codex, Pi and OpenCode nothing reads a seat's commands or writes.",
+    "$comment": "The room's hook, the machine's: laid for every seat of a role or an agent on the machine, or for none; no project holds it. mode on: each seat runs it, and the room's own lines ride on it inside a turn (mail marked for now that the app did not take into the turn, knowledge's notices, the timeline's digest); it refuses a question tool, and on an ACP agent a file write or a shell command that names a place in the home its seats share, where its sign-in and the hook itself lie: it reads the path a write targets and the words of a command, no other argument, and is no sandbox. off: no seat runs it, and those lines wait for the turn's end. What else refuses a call is the harness's own rules, claude.disallowedTools and the same prefixes as a Codex seat's forbidden rules; on Claude Code, Codex, Pi and OpenCode nothing reads a seat's commands or writes.",
     "mode": "on"
   },
   "room": {

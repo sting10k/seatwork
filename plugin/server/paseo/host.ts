@@ -234,6 +234,14 @@ export class PaseoHost implements Host {
     }
   }
 
+  /** Paseo's own send, asked to steer and naming no source agent, which waits for the app's answer: one that names a source goes by a queue that holds it and may lose it with a line in the daemon's log only. Where the agent's provider cannot steer, Paseo replaces the running turn with the text. */
+  async steer(agentId: string, text: string, id: string): Promise<void> {
+    const handle = this.paseo.agents.ref(agentId);
+    await within(this.limits.writeSeconds, `the text steered into ${agentId}`, () =>
+      handle.send(text, { activeTurnBehavior: "steer", messageId: deliveryId(id) }),
+    );
+  }
+
   async reparent(child: string, parent: string): Promise<void> {
     // Paseo's parent link is a label; moving it keeps the parent's archive from cascading to the adopted child
     const handle = this.paseo.agents.ref(child);

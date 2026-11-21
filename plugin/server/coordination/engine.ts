@@ -21,6 +21,8 @@ import {
   PASSED,
   READ_FIRST,
   REFUSED,
+  STEERED,
+  STEERED_CUT,
   TAKEN,
   type Delivery,
   type FiredWake,
@@ -96,10 +98,11 @@ export type EngineOptions = Partial<Omit<MailLimits, "mailChars">> &
 /** `idle` is any seat a message starts a turn in: at rest, closed, or after a failed turn. */
 type Status = "idle" | "running" | "permission" | "unknown" | "gone";
 
-/** What mail needs from the app that runs the seats: a seat's status, a text handed to it to land when it is at rest or `now`, ending a running turn (the same `id` again while the first waits is one; refused with `HandRefused`), its parent moved. */
+/** What mail needs from the app that runs the seats: a seat's status, a text handed to it to land when it is at rest or `now`, ending a running turn (the same `id` again while the first waits is one; refused with `HandRefused`), a text handed into its running turn, which resolves once the app took it, its parent moved. */
 interface MailHost {
   state(agentId: string): Promise<Status>;
   deliver(agentId: string, text: string, when: Landing, id: string): Promise<Handed>;
+  steer(agentId: string, text: string, id: string): Promise<void>;
   reparent(child: string, parent: string): Promise<void>;
 }
 
@@ -162,11 +165,12 @@ const sum = (counts: readonly number[]) => counts.reduce((total, count) => total
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 
-/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
+/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `steers` one whose app takes a text into its running turn, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
 export class MailEngine implements Directory {
   appendix: ((agentId: string) => { text: string; told(): void } | null) | null = null;
   holds: ((agentId: string) => string | null) | null = null;
   runs: ((agentId: string) => boolean) | null = null;
+  steers: ((agentId: string) => boolean) | null = null;
   waits: ((agentId: string) => boolean) | null = null;
   stored: ((mail: Mail, deliveries: readonly Delivery[], about: string | undefined) => void) | null = null;
   expired: (() => void) | null = null;
@@ -187,6 +191,8 @@ export class MailEngine implements Directory {
   private readonly released = new Map<string, number[]>();
   private readonly forNow = new Map<string, number[]>();
   private readonly cutIn = new Map<string, number[]>();
+  private readonly steeredIn = new Map<string, number[]>();
+  private readonly unsteered = new Map<string, number[]>();
   private readonly unsure = new Map<string, Attempt>();
   private readonly listedAt = new Map<string, number>();
   private readonly paused = new Set<string>();
@@ -440,7 +446,7 @@ export class MailEngine implements Directory {
       if (isIds(kept?.handIns)) this.tasks.set(seat, { handIns: kept.handIns });
   }
 
-  /** Which mails the seats' turns take, by id, as the file keeps them: those that started a running turn, those the app keeps for a seat's finish, those its finish let go to its next turn, those their senders marked for now that wait to be handed inside its running turn, and those handed there inside its running turn. */
+  /** Which mails the seats' turns take, by id, as the file keeps them: those that started a running turn, those the app keeps for a seat's finish, those its finish let go to its next turn, those their senders marked for now that wait to be handed inside its running turn, those handed there inside its running turn, and of these those the app took into it as its own message. */
   private wakeLists(): [string, Map<string, number[]>][] {
     return [
       ["woke", this.woke],
@@ -448,6 +454,7 @@ export class MailEngine implements Directory {
       ["released", this.released],
       ["forNow", this.forNow],
       ["cutIn", this.cutIn],
+      ["steeredIn", this.steeredIn],
     ];
   }
 
@@ -572,7 +579,7 @@ export class MailEngine implements Directory {
 
   /** The app said it archived the seat, or has it no more: kept with its record until the app lists it again. */
   archived(agentId: string): void {
-    if ([this.forNow, this.cutIn].filter((list) => list.delete(agentId)).length > 0) this.keepWakes();
+    if ([this.forNow, this.cutIn, this.steeredIn].filter((list) => list.delete(agentId)).length > 0) this.keepWakes();
     const seat = this.seats.get(agentId);
     if (seat && !seat.archived) this.rememberSeat({ ...seat, archived: this.now().toISOString() });
   }
@@ -626,7 +633,9 @@ export class MailEngine implements Directory {
     for (const id of gone) {
       this.seats.delete(id);
       this.listedAt.delete(id);
-      for (const held of [this.woke, this.waking, this.released, this.unsure, this.forNow, this.cutIn]) held.delete(id);
+      for (const held of [this.woke, this.waking, this.released, this.unsure, this.forNow, this.cutIn, this.steeredIn])
+        held.delete(id);
+      this.unsteered.delete(id);
       this.keepWakes();
       this.keepTasks(id, null);
       this.paused.delete(id);
@@ -1215,10 +1224,11 @@ export class MailEngine implements Directory {
     };
   }
 
-  /** The mail marked for now that was handed to this seat inside its turns since this was last read; read once. */
+  /** The mail marked for now that was handed to this seat inside its turns since this was last read, read once at a turn's end: what the app took into that turn can no more be cut away with it. */
   takeCutIn(agentId: string): number[] {
     const ids = this.cutIn.get(agentId) ?? [];
-    if (this.cutIn.delete(agentId)) this.keepWakes();
+    this.unsteered.delete(agentId);
+    if ([this.cutIn, this.steeredIn].filter((list) => list.delete(agentId)).length > 0) this.keepWakes();
     return ids;
   }
 
@@ -1394,6 +1404,8 @@ export class MailEngine implements Directory {
 
   /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. */
   private async pass(store: MailStore, agentId: string, held: boolean, waits = false): Promise<void> {
+    const running = this.runs?.(agentId) === true;
+    if (running) this.cutAway(store, agentId);
     const queue = store.queued(agentId);
     const retry = this.unsure.get(agentId);
     if (retry && !retry.ids.every((id) => queue.some((mail) => mail.id === id && mail.state === "sending")))
@@ -1411,9 +1423,10 @@ export class MailEngine implements Directory {
       this.now().getTime(),
     );
     if (ready.length === 0) return;
-    const running = this.runs?.(agentId) === true;
     // a stop order does not wait for the turn, or the permission prompt, it finds
     const stops = running && ready.some((mail) => mail.urgent);
+    if (running && !stops && !held && !waits && this.steers?.(agentId) === true)
+      await this.steerIn(store, agentId, ready);
     const taken =
       waits && !held ? ready.filter((mail) => mail.urgent) : this.takes(agentId, running, held, stops, ready);
     if (taken.length === 0) return;
@@ -1425,6 +1438,45 @@ export class MailEngine implements Directory {
     const alone = this.attemptOf(agentId, send.slice(0, 1), stops, taken.length - 1, null);
     if ((await this.handOver(store, agentId, queue, alone)) === "long")
       await this.bounce(store, agentId, alone.mails, "long");
+  }
+
+  /** Hands the mail marked for now that waits for a seat into its running turn by the app, as its reader's CLI takes a person's message there, the room adding no line that says it came in the turn: marked sending until the app took it, so the hook passes over it, then delivered; at any other answer back to wait for the hook or the turn's end, not tried again in that turn. What does not fit one delivery goes at the next pass. */
+  private async steerIn(store: MailStore, agentId: string, ready: readonly Mail[]): Promise<void> {
+    const ids = this.forNow.get(agentId) ?? [];
+    const tried = this.unsteered.get(agentId) ?? [];
+    const now = ready.filter((mail) => mail.state === "queued" && ids.includes(mail.id) && !tried.includes(mail.id));
+    if (now.length === 0) return;
+    const send = this.fitted(agentId, now, 0);
+    const taken = send.map((mail) => mail.id);
+    const text = this.fit(agentId, send, (mails) => mails);
+    store.mark(agentId, taken, "sending");
+    try {
+      await this.host.steer(agentId, text, hashOf([agentId, taken, text, STEERED]));
+    } catch (error) {
+      store.mark(agentId, taken, "queued");
+      this.unsteered.set(agentId, [...tried, ...taken]);
+      this.log(
+        `mail: the mail for now to ${agentId} was not handed into its turn, and waits for its next call or the turn's end: ${errorText(error)}`,
+      );
+      return;
+    }
+    // mail marked for now while the app answered is in the list now, not in the one read before
+    const left = (this.forNow.get(agentId) ?? []).filter((id) => !taken.includes(id));
+    if (left.length) this.forNow.set(agentId, left);
+    else this.forNow.delete(agentId);
+    this.keep(this.cutIn, agentId, taken);
+    this.keep(this.steeredIn, agentId, taken);
+    store.mark(agentId, taken, "delivered", STEERED);
+    if (send.length < now.length) this.again.add(agentId);
+  }
+
+  /** Where a stop order waits for a seat in its turn, the mail the app took into that turn goes back to wait, to go with the stop: the stop may cut it away before the reader took it, and the room cannot tell whether it did. */
+  private cutAway(store: MailStore, agentId: string): void {
+    const ids = this.steeredIn.get(agentId);
+    if (!ids || !store.queued(agentId).some((mail) => mail.urgent && mail.state === "queued")) return;
+    this.steeredIn.delete(agentId);
+    this.keepWakes();
+    store.mark(agentId, ids, "queued", STEERED_CUT);
   }
 
   /** Of the mail a seat takes, what fits one delivery beside the `beside` characters the room adds to it, most urgent first: always one, then each while the shown text stays within `deliveryChars`. */
