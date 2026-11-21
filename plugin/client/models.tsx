@@ -5,6 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import {
   addOther,
   changedRoles,
+  chooseFirst,
   chooseOther,
   chooseSeat,
   chooseTier,
@@ -18,6 +19,7 @@ import {
   isTierLabel,
   makeFirst,
   merge,
+  openedBy,
   otherSeats,
   seatChanged,
   seatChoice,
@@ -173,6 +175,7 @@ export function RoleTree(props: {
                   table={table}
                   harnesses={harnesses}
                   choices={choices}
+                  whole={mode === "project"}
                   onChange={onChange}
                   colors={c}
                 />
@@ -675,16 +678,17 @@ function ModelCard(props: {
   );
 }
 
-/** A role's seats its Owner may name: the first, on which a seat opens, then the others, a card each; then a place to add one more. */
+/** A role's seats its Owner may name: the first, on which a seat opens, then the others, a card each; then a place to add one more. On a project's screen (`whole`) a change of the first seat writes the row whole, as a change of the others does everywhere. */
 function RowSeats(props: {
   role: Role;
   table: Table;
   harnesses: Harness[];
   choices: Choices;
+  whole: boolean;
   onChange(choices: Choices): void;
   colors: Colors;
 }) {
-  const { role, table, harnesses, choices, onChange, colors: c } = props;
+  const { role, table, harnesses, choices, whole, onChange, colors: c } = props;
   const others = otherSeats(table, role);
   const fresh = freshSeat(table, role, harnesses);
   const label = traits(role).label;
@@ -700,7 +704,7 @@ function RowSeats(props: {
         harnesses={harnesses}
         free={(h) => freeModels(table, role, 0, h)}
         tag={entryOf(role, first)}
-        onChange={(next) => onChange(chooseSeat(choices, role, next))}
+        onChange={(next) => onChange(whole ? chooseFirst(choices, table, role, next) : chooseSeat(choices, role, next))}
         colors={c}
       />
       {heading(others.length ? "Its other seats" : "No other seat")}
@@ -743,7 +747,7 @@ function RowSeats(props: {
         </Text>
       </Pressable>
       <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
-        {`Its Owner names a seat as its card writes it, as provider, when it opens a ${label} or rotates one.`}
+        {`The ${openedBy(role)} that opens a ${label} or rotates one names one of these as provider, as its card writes it.`}
       </Text>
     </View>
   );

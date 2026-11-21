@@ -1,4 +1,4 @@
-import { rolesWhere, SPAWN } from "./workflow";
+import { rolesWhere, SPAWN, traits } from "./workflow";
 import { isObject } from "./json";
 
 /** The room's model table as the setup screen edits it: choices are differences laid over it, in its own shape. */
@@ -76,8 +76,17 @@ export function seatChoice(table: Table, role: string): ModelChoice {
   return parse(table.seats[role].provider, table.seats[role].thinking);
 }
 
+/** The roles that open a role, in the spawn data's order. */
+const openers = (role: string): string[] => Object.keys(SPAWN).filter((parent) => SPAWN[parent].includes(role));
+
 /** Whether a role of one model is one a role opens, whose Owner may name another of its row's seats: the room starts the others itself, on the first. */
-export const hasOthers = (role: string): boolean => Object.values(SPAWN).some((made) => made.includes(role));
+export const hasOthers = (role: string): boolean => openers(role).length > 0;
+
+/** The roles that open a role, by their labels, as a person reads them: "Supervisor", "Supervisor or Lead". */
+export function openedBy(role: string): string {
+  const labels = openers(role).map((parent) => traits(parent).label);
+  return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} or ${labels[labels.length - 1]}` : (labels[0] ?? "");
+}
 
 /** A role of one model's seats in the table's order, the first then the others, each with its own level. */
 function rowChoices(table: Table, role: string): ModelChoice[] {
@@ -93,6 +102,13 @@ function chooseRow(choices: Json, role: string, row: ModelChoice[]): Json {
   const [first, ...others] = row;
   const seat = (choice: ModelChoice) => ({ provider: entryOf(role, choice), thinking: thinkingOf(choice) });
   return merge(choices, { seats: { [role]: { ...seat(first), alternatives: others.map(seat) } } }) as Json;
+}
+
+/** The choices with a role of one model's first seat set, the row written whole as the table shows it. */
+export function chooseFirst(choices: Json, table: Table, role: string, choice: ModelChoice): Json {
+  const row = rowChoices(table, role);
+  row[0] = choice;
+  return chooseRow(choices, role, row);
 }
 
 /** The choices with the `at`th of a role's other seats set. */

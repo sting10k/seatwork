@@ -26,7 +26,7 @@ import { parseSeat, type BuiltIn } from "../server/orchestration/seats";
 import { toolNamesOf } from "../server/room/tool-table";
 import { HARNESSES } from "../server/orchestration/seats";
 import workflow from "../shared/workflow.json";
-import { maySpawn, rolesWhere, ROOM_ROLE } from "../shared/workflow";
+import { maySpawn, rolesWhere, ROOM_ROLE, traits } from "../shared/workflow";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import moved from "../shared/policy-moved.json";
 import { addSeats, setUpRoom } from "../server/paseo/setup/init";
@@ -50,6 +50,7 @@ import { isSetUp, readSetup } from "../server/paseo/setup/room-home";
 import {
   addOther,
   changedRoles,
+  chooseFirst,
   chooseOther,
   chooseSeat,
   chooseTier,
@@ -61,6 +62,7 @@ import {
   hasOthers,
   makeFirst,
   merge,
+  openedBy,
   otherSeats,
   SEAT_ROLES,
   seatChanged,
@@ -401,6 +403,20 @@ test("a project's change to a role's other seats makes the row its own, written 
   );
 });
 
+test("a project's change to a role's first seat makes the row its own, written whole as it shows: a later change to the room's others does not reach it, and the row given back is the room's as it is then", () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const pi = { harness: "pi", model: "vendor/m-two", thinking: "" };
+  const own = chooseFirst({}, room, "lead", pi);
+  const later = merge(room, dropOther({}, room, "lead", 0)) as Table;
+  const project = merge(later, own) as Table;
+  assert.deepEqual([seatChoice(project, "lead"), otherSeats(project, "lead")], [pi, otherSeats(room, "lead")]);
+  const back = merge(later, clearRole(own, "lead")) as Table;
+  assert.deepEqual(
+    [seatChoice(back, "lead"), otherSeats(back, "lead")],
+    [seatChoice(later, "lead"), otherSeats(later, "lead")],
+  );
+});
+
 test("the screen offers a row no seat twice and no agent CLI that is not ready, and the other seats only to a role a role opens", () => {
   const room = roomModels(PLUGIN_DIR) as unknown as Table;
   const row = [seatChoice(room, "lead"), ...otherSeats(room, "lead")];
@@ -431,6 +447,17 @@ test("the screen offers a row no seat twice and no agent CLI that is not ready, 
       rolesWhere(() => true).some((parent) => maySpawn(parent, role)),
       role,
     );
+});
+
+test("the line under a row names, by its label, each role that opens the row's role, and no other", () => {
+  const roles = rolesWhere(() => true);
+  assert.ok(
+    roles.some((role) => roles.filter((parent) => maySpawn(parent, role)).length > 1),
+    "no role is opened by several",
+  );
+  for (const role of roles)
+    for (const parent of roles)
+      assert.equal(openedBy(role).includes(traits(parent).label), maySpawn(parent, role), `${parent} opening ${role}`);
 });
 
 test("a project's own choices name the roles they change, and a role given back leaves nothing of itself behind", () => {
