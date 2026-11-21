@@ -345,18 +345,14 @@ function buildOpenCode(runtime: string, role: string, policy: RuntimePolicy["ope
   for (const name of policy.shareEntries) share(runtime, OPENCODE_CONFIG_HOME, name);
 }
 
-/** Links a role's skills where its harness reads them; a link to a skill the room renamed or dropped is removed. */
-function installRoleSkills(runtime: string, seat: Pick<Seat, "harness" | "role">): void {
-  const role = seat.role;
-  const target = seat.harness === "claude" ? claudeSkillsDir(role) : join(runtime, "skills");
+/** Links a role's skills into the folder its harness reads them from; a link to a skill the room renamed or dropped is removed. */
+function installRoleSkills(target: string, role: string): void {
   ensureDir(target);
   for (const name of readdirSync(target)) {
     const link = join(target, name);
     if (lstatSync(link).isSymbolicLink() && !existsSync(link)) unlinkSync(link);
   }
   for (const [name, dir] of roleSkillDirs(role)) share(target, dir, name);
-  if (seat.harness === "claude")
-    lay(claudeRoleDir(role), join(CLAUDE_ROOM_PLUGIN, SKILLS_LIST), `${skillLines(role).join("\n")}\n`);
 }
 
 /** A role's skills, each with the folder it is linked from: its own first, then the shared ones it is given, then the ones its room seat added; a name already taken keeps its first folder. */
@@ -808,7 +804,8 @@ export function ensureRuntime(seat: Pick<Seat, "harness" | "role" | "agent">, po
   if (seat.agent) return layAcpHome(seat.agent, policy);
   if (seat.harness === "claude") {
     layClaudePlugins(seat.role, policy.hook.mode !== "off");
-    installRoleSkills("", seat);
+    installRoleSkills(claudeSkillsDir(seat.role), seat.role);
+    lay(claudeRoleDir(seat.role), join(CLAUDE_ROOM_PLUGIN, SKILLS_LIST), `${skillLines(seat.role).join("\n")}\n`);
     return null;
   }
   const dir = runtimeDir(seat);
@@ -826,7 +823,7 @@ export function ensureRuntime(seat: Pick<Seat, "harness" | "role" | "agent">, po
       builtAt: new Date().toISOString(),
     });
   }
-  installRoleSkills(dir, seat);
+  installRoleSkills(join(dir, "skills"), seat.role);
   return dir;
 }
 
@@ -840,10 +837,10 @@ export interface HomesLaid {
 export function layHomes(seats: readonly Seat[], policy: RuntimePolicy): HomesLaid {
   const laid: HomesLaid = { made: [], failed: [] };
   for (const seat of seats) {
-    const fresh = seat.harness !== "claude" && !existsSync(runtimeDir(seat));
+    const fresh = !existsSync(runtimeDir(seat));
     try {
-      ensureRuntime(seat, policy);
-      if (fresh) laid.made.push(seat.provider);
+      const home = ensureRuntime(seat, policy);
+      if (fresh && home) laid.made.push(seat.provider);
     } catch (error) {
       laid.failed.push(`${seat.provider}: ${error instanceof Error ? error.message : String(error)}`);
     }

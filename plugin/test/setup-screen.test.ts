@@ -801,6 +801,23 @@ test("a seat Paseo holds without its home, as one added before the room laid hom
   assert.deepEqual(daemon.reread, [["codex-peer"]]);
 });
 
+test("a seat on an ACP agent Paseo holds without its home, as one signed in through the system's credential store, gets its home when the plugin starts again, and Paseo reads it again", async (t) => {
+  loginStoreOn(t, [process.platform]);
+  editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
+  await init({ models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true });
+  const home = join(ROOM_HOME, "acp", "agy");
+  try {
+    assert.ok(existsSync(home) && "agy-lead" in daemon.config.providers);
+    rmSync(home, { recursive: true });
+    daemon.reread.length = 0;
+    await restart();
+    assert.ok(existsSync(home));
+    assert.deepEqual(daemon.reread, [["agy-lead"]]);
+  } finally {
+    await init({ models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true });
+  }
+});
+
 test("on a Paseo without a seam the room calls, the set-up room does not start: its seats and Init are refused, and the screen names the seam", async () => {
   const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S3"));
   const output = { log: console.log, error: console.error };
