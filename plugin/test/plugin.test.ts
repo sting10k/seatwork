@@ -1542,6 +1542,21 @@ test("a mail with no signal is plain words its reader acts on; a signal off its 
   assert.match(peer.inbox[0], /^run them last\n\ny{10}$/);
 });
 
+test("a mail sent with no subject reaches a Peer at rest as its words alone; a seat that knows the room is shown the subject the room made of its first line, in its envelope and its inbox list", async () => {
+  const supervisor = await seat("supervisor-made", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-made", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  const peer = await seat("peer-made", "claude-peer", lead.agent.id, "[Peer] task");
+  const first = `Correction to my brief: edit the two test files ${"w".repeat(80)}`;
+  const body = `${first}\nEverything else in the brief stands.`;
+  await lead.mail({ to: peer.agent.id, body, needs: "nothing" });
+  assert.equal(peer.inbox.at(-1), body);
+  await supervisor.mail({ to: lead.agent.id, body, needs: "nothing" });
+  const made = `${first.slice(0, 80)}…`;
+  assert.ok(lead.inbox.at(-1)!.includes(`subject="${made}"`), lead.inbox.at(-1));
+  assert.ok(lead.inbox.at(-1)!.includes(`>\n${body}\n</mail>`), lead.inbox.at(-1));
+  assert.ok((await lead.call("seatwork_inbox", { view: "all" })).includes(made));
+});
+
 test("a Peer is handed a long mail whole, naming no path to the room's mail, where other seats' mail lies; one longer than a delivery holds is refused at the call", async () => {
   const lead = await seat("lead-whole", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-whole", "claude-peer", lead.agent.id, "[Peer] task");

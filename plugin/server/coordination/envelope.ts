@@ -1,5 +1,6 @@
 import config from "../../shared/mail.json";
 import type { Delivery, Message } from "./store";
+import { clip } from "../excerpt";
 
 /** What a seat reads of a mail: one tagged block per mail, and one line per mail in a list. */
 
@@ -85,13 +86,21 @@ export function withoutMail(prompt: string): string {
   return end.trim();
 }
 
-/** One mail as a seat told nothing of the room reads it, whole, as it has no inbox and no mail of the room's is its to open: the words and the files they name, the subject after its signal heading the body, the room's notices only their body, and how long ago it was written when it comes late. */
+const SUBJECT_CHARS = 80;
+
+/** The subject the room makes of a mail's body when its sender wrote none: the body's first line, clipped. */
+export function subjectOf(body: string): string {
+  return clip(body.trim().split("\n")[0] ?? "", SUBJECT_CHARS);
+}
+
+/** One mail as a seat told nothing of the room reads it, whole, as it has no inbox and no mail of the room's is its to open: the words and the files they name, a subject its sender wrote after its signal heading the body, the room's notices only their body, and how long ago it was written when it comes late. */
 function plainly({ message, delivery, now }: Shown, fromRoom: boolean): string {
   const subject = message.subject.replace(/^\W+/, "");
   const signal = message.signal;
-  const heading = fromRoom
-    ? ""
-    : (signal && subject.startsWith(signal) ? subject.slice(signal.length).replace(/^\W+/, "") : subject).trim();
+  const heading =
+    fromRoom || message.subject === subjectOf(message.body)
+      ? ""
+      : (signal && subject.startsWith(signal) ? subject.slice(signal.length).replace(/^\W+/, "") : subject).trim();
   const body = message.body.trim();
   const again = delivery?.state === "sending" ? ["(sent again: if you handled this already, do nothing)"] : [];
   const late = waited(message, now);

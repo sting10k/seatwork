@@ -198,6 +198,20 @@ test("a Codex Peer in its turn reads its Lead's mail for now at its next tool ca
   assert.deepEqual(peer.inbox, []);
 });
 
+test("a Claude Peer in its turn reads a mail for now sent with no subject as its words alone, and one with a subject under that subject", async () => {
+  const { lead } = await lineUp("now-made");
+  const peer = await seat("peer-now-made", "claude-peer", lead.agent.id, "[Peer] mesh");
+  await startTurn(peer, "made-peer");
+  const first = `Correction to my brief: this is a writing task, not a review ${"w".repeat(80)}`;
+  const body = `${first}\nEverything else in the brief stands.`;
+  assert.equal(JSON.parse(await lead.mail({ to: peer.agent.id, now: true, body })).state, IN_TURN);
+  const added = addedBy(await peer.hook("Bash", { command: "ls" }));
+  assert.ok(added.endsWith(`\n\n${body}`), added);
+  assert.equal(added.split(first.slice(0, 40)).length, 2, added);
+  await lead.mail({ to: peer.agent.id, now: true, subject: "scope", body: "Only the two test files." });
+  assert.match(addedBy(await peer.hook("Bash", { command: "ls" })), /\n\nscope\n\nOnly the two test files\.$/);
+});
+
 test("a Lead that a note asking nothing started, and that read a mail for now in that turn, starts its Supervisor's turn once at rest", async () => {
   const { supervisor, lead } = await lineUp("now-receipt");
   await supervisor.mail({ to: lead.agent.id, subject: "Friday", body: "The demo is on Friday.", needs: "nothing" });

@@ -7,7 +7,7 @@ import { note, owns, shownAs, traits, unaware } from "../../shared/workflow";
 import { exactSeat, MailError, namesTeam, over, reachable, resolve, shown } from "../coordination/address";
 import { refusal, type NextCall } from "../refusal";
 import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordination/engine";
-import { digest } from "../coordination/envelope";
+import { digest, subjectOf } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
 import { noteText, repeats } from "../coordination/wakeup";
 import { StoreError } from "../sqlite";
@@ -28,13 +28,11 @@ import {
 } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
 import { tierUpNote } from "./launch";
-import { clip } from "../excerpt";
 
 /** The room's two mail tools: what a seat sends is checked, routed and posted; its inbox is read. */
 
 const MOST_THREAD_CHARS = 255;
 const WAKEUPS_SHOWN = 50;
-const SUBJECT_CHARS = 80;
 
 const INBOX: NextCall = { tool: "seatwork_inbox", args: { view: "all" } };
 const WAKES: NextCall = { tool: "seatwork_mail", args: { action: "wakes" } };
@@ -523,11 +521,7 @@ function drafted(
     .replace(/\s+/g, " ")
     .trim();
   const body = String(args.body ?? "");
-  const subject = !signal
-    ? words || clip(body.trim().split("\n")[0] ?? "", SUBJECT_CHARS)
-    : words
-      ? `${signal}: ${words}`
-      : signal;
+  const subject = !signal ? words || subjectOf(body) : words ? `${signal}: ${words}` : signal;
   // a stop order ends running turns: it travels down, to one seat
   const stops = signal === STOP;
   if (stops && (to.length !== 1 || team))
