@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import mailConfig from "../../shared/mail.json";
 import table from "../../shared/timeline.json";
 import { rolesWhere, traits } from "../../shared/workflow";
 import { PROJECT_FILES } from "../paths";
@@ -7,6 +8,7 @@ import { QUIET } from "../signals";
 import { checkAnswer, type Checked, type Outcome } from "./answer";
 import {
   addressesOf,
+  cutMark,
   fitItems,
   heardOf,
   knownTo,
@@ -348,6 +350,7 @@ export class Timeline {
         rotateTokens: this.policy.scribeRotateTokens,
         answerMinutes: table.answerMinutes,
         batchMost: BATCH_MOST,
+        promptChars: mailConfig.deliveryChars,
       }),
       now: () => this.now().getTime(),
       later: (ms, run) => this.later(ms, run),
@@ -463,16 +466,30 @@ export class Timeline {
     at: string | NonNullable<Episode["turn"]>,
     flushed: boolean,
   ): Episode {
-    return {
+    const episode: Episode = {
       lead,
       at: typeof at === "string" ? at : at.startedAt,
       turn: typeof at === "string" ? null : at,
       refs: [...new Set(raw.map((item) => item.address.replace(/#\d+$/, "")))],
-      items: fitItems(raw, this.policy.episodeChars),
+      items: [],
       course: null,
       closed: null,
       flushed,
     };
+    episode.items = fitItems(raw, Math.min(this.policy.episodeChars, this.itemsRoom(episode, raw)));
+    return episode;
+  }
+
+  /** What a prompt of this episode alone leaves its items within one delivery: past its own words, with a course at its longest and no flag, and each item's cut mark. */
+  private itemsRoom(episode: Episode, raw: RawItem[]): number {
+    const blank = {
+      ...episode,
+      course: "c".repeat(table.courseChars),
+      items: raw.map((item) => ({ ...item, text: "", truncated: false })),
+    };
+    const words = promptOf([blank], { flags: [], bounds: LIMITS }).length;
+    const marks = raw.reduce((sum, item) => sum + cutMark(item).length, 0);
+    return mailConfig.deliveryChars - words - marks;
   }
 
   /** The newest flags of a project, shown to the narrator as what not to write. */
@@ -486,7 +503,7 @@ export class Timeline {
     }));
   }
 
-  /** A job's prompt: each episode shows its Lead's course as recorded now, which its answer is held to, or none once a report closed it, with the newest such close before it, and the newest flags. */
+  /** A job's prompt: each episode shows its Lead's course as recorded now, which its answer is held to, or none once a report closed it, with the newest such close before it, and the newest flags, of which a prompt of one episode shows as many as fit one delivery. */
   private promptFor(root: string, job: Job): string {
     const project = this.project(root)!;
     const before = new Map<string, { until: string; closed: string | null }>();
@@ -501,7 +518,13 @@ export class Timeline {
       before.set(seat, { until, closed: episode.closed });
     }
     const flags = this.flagsFor(project);
-    return promptOf(job.episodes, { flags, bounds: LIMITS });
+    let prompt = promptOf(job.episodes, { flags, bounds: LIMITS });
+    // an episode alone always goes, its items fitted to one delivery when it was made: the flags give way, oldest first, where they would pass it
+    while (job.episodes.length === 1 && flags.length > 0 && prompt.length > mailConfig.deliveryChars) {
+      flags.pop();
+      prompt = promptOf(job.episodes, { flags, bounds: LIMITS });
+    }
+    return prompt;
   }
 
   /** Opens the project of a narrator `seat`, where a prompt the last run sent it may wait though nothing of this run opened it yet. */

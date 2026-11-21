@@ -11,6 +11,7 @@ import { TimelineRefused } from "../server/timeline/tool";
 import { seatName } from "../server/room/timeline";
 import tools from "../shared/tools.json";
 import bounds from "../shared/timeline.json";
+import mailConfig from "../shared/mail.json";
 import signals from "../shared/signals.json";
 import { engineOver } from "./support/mail";
 import { plansOf } from "./support/plans";
@@ -880,6 +881,119 @@ test("a turn with nothing in it reaches no narrator, and past queueMost the olde
   const missed = linesOf(r).filter((line) => line.kind === "missed");
   assert.equal(missed.length, 1);
   assert.match(missed[0].text, /^1 turn of Payments not narrated: the narrator's queue was full/);
+});
+
+/** The episodes a prompt carries, by the number each one's item opens with. */
+const episodesIn = (prompt: string) => [...prompt.matchAll(/episode (\d+) e/g)].map((match) => Number(match[1]));
+
+test("six waiting episodes each at the policy's bound go to the narrator as several prompts, each within one delivery, the first by the start of a fresh narrator, all narrated in their order", async () => {
+  const r = room({ mode: "on" });
+  for (let n = 1; n <= 6; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(POLICY.episodeChars)}`]);
+  await r.fire();
+  assert.equal(r.scribe.starts.length, 1);
+  const seen: number[] = [];
+  const sizes: number[] = [];
+  while (seen.length < 6) {
+    const prompt = r.lastPrompt();
+    const carried = episodesIn(prompt);
+    assert.ok(carried.length > 0, `a prompt carried no episode after ${seen.join(", ")}`);
+    seen.push(...carried);
+    sizes.push(prompt.length);
+    await r.answer({
+      lines: carried.map((n, i) => ({ text: `The Lead did part ${n}.`, sources: [i + 1] })),
+      courses: [],
+    });
+  }
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6]);
+  assert.ok(sizes.length > 1, "the six went as one prompt");
+  for (const size of sizes) assert.ok(size <= mailConfig.deliveryChars, `a prompt of ${size} characters`);
+  assert.deepEqual(
+    linesOf(r)
+      .filter((line) => line.text.startsWith("The Lead did part"))
+      .map((line) => line.text),
+    [1, 2, 3, 4, 5, 6].map((n) => `The Lead did part ${n}.`),
+  );
+});
+
+for (const [label, policy, said] of [
+  [
+    "one item longer than a delivery, under a bound past it",
+    { episodeChars: 2 * mailConfig.deliveryChars },
+    ["e".repeat(3 * mailConfig.deliveryChars)],
+  ],
+  [
+    "many steps at the policy's bound, their heads with them",
+    {},
+    Array.from({ length: 200 }, (_, i) => `step ${i} ${"s".repeat(400)}`),
+  ],
+] as const)
+  test(`an episode that alone would pass one delivery is fitted to it, its cut items marked, beside a course at its longest: ${label}`, async () => {
+    const r = room({ mode: "on", ...policy });
+    r.course("c".repeat(bounds.courseChars));
+    r.leadTurn([...said]);
+    await r.fire();
+    const prompt = r.lastPrompt();
+    assert.ok(prompt.length <= mailConfig.deliveryChars, `a prompt of ${prompt.length} characters`);
+    assert.match(prompt, /\[truncated: \d+ chars, see turn:lead-1:t\d+#\d+\]/);
+  });
+
+/** The owner's bound on the items of one episode the narrator reads whole. */
+const EPISODE_CHARS = 24_000;
+
+for (const total of [EPISODE_CHARS, EPISODE_CHARS + 1])
+  test(`an episode whose items hold ${total} characters is read ${total > EPISODE_CHARS ? "cut, its cut item marked" : "whole"}`, async () => {
+    const r = room({ mode: "on" });
+    const last = total - 3 * 6000;
+    r.leadTurn([..."abc"].map((tag) => tag.repeat(6000)).concat("d".repeat(last)));
+    await r.fire();
+    const prompt = r.lastPrompt();
+    for (const tag of "abc") assert.ok(prompt.includes(tag.repeat(6000)), `the item of ${tag} was cut`);
+    if (total > EPISODE_CHARS)
+      assert.match(prompt, new RegExp(`d{100} \\[truncated: ${last} chars, see turn:lead-1:t\\d+#3\\]`));
+    else assert.ok(prompt.includes("d".repeat(last)) && !prompt.includes("[truncated:"), "the last item was cut");
+  });
+
+test("an episode fitted to one delivery goes within it beside the flags shown at their longest: the oldest flags give way, the newest stays", async () => {
+  const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars - 2000 });
+  for (let n = 1; n <= POLICY.flagsShown; n += 1)
+    r.timeline.act("sup-1", {
+      do: "flag",
+      kind: "missing",
+      source: `turn:x#${n}`,
+      why: `flag ${n} ${"w".repeat(bounds.flagChars - 10)}`,
+    });
+  r.leadTurn(["e".repeat(3 * mailConfig.deliveryChars)]);
+  await r.fire();
+  const prompt = r.lastPrompt();
+  assert.ok(prompt.length <= mailConfig.deliveryChars, `a prompt of ${prompt.length} characters`);
+  assert.ok(prompt.includes(`flag ${POLICY.flagsShown} w`), "the newest flag gave way");
+  assert.ok(!prompt.includes("flag 1 w"), "no flag gave way");
+});
+
+test("two episodes that fit one delivery together only without the flags go as two prompts, each with the flags", async () => {
+  const r = room({ mode: "on" });
+  for (let n = 1; n <= POLICY.flagsShown; n += 1)
+    r.timeline.act("sup-1", {
+      do: "flag",
+      kind: "missing",
+      source: `turn:x#${n}`,
+      why: `flag ${n} ${"w".repeat(bounds.flagChars - 10)}`,
+    });
+  for (let n = 1; n <= 2; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(14_000)}`]);
+  await r.fire();
+  const first = r.lastPrompt();
+  assert.deepEqual(episodesIn(first), [1]);
+  assert.ok(first.includes("flag 1 w"), "the first prompt left out a flag");
+  await r.answer({ lines: [{ text: "The Lead did part 1.", sources: [1] }], courses: [] });
+  assert.deepEqual(episodesIn(r.lastPrompt()), [2]);
+  assert.ok(r.lastPrompt().includes("flag 1 w"), "the second prompt left out a flag");
+});
+
+test("waiting episodes that fit one delivery together go as one prompt, as many as a batch holds", async () => {
+  const r = room({ mode: "on" });
+  for (let n = 1; n <= 3; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(100)}`]);
+  await r.fire();
+  assert.deepEqual(episodesIn(r.lastPrompt()), [1, 2, 3]);
 });
 
 test("a long episode is cut to episodeChars, each cut item saying how long it was and where the rest is", async () => {

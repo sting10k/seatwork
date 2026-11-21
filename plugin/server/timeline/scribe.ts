@@ -43,7 +43,14 @@ export interface ScribeHost {
 export interface ScribeDeps {
   host: ScribeHost;
   title: string;
-  limits(): { batchSeconds: number; queueMost: number; rotateTokens: number; answerMinutes: number; batchMost: number };
+  limits(): {
+    batchSeconds: number;
+    queueMost: number;
+    rotateTokens: number;
+    answerMinutes: number;
+    batchMost: number;
+    promptChars: number;
+  };
   now(): number;
   later(ms: number, run: () => void): () => void;
   log(line: string): void;
@@ -108,10 +115,14 @@ export class ScribeSeat {
       });
   }
 
-  /** Sends the next prompt when none is in flight: the episodes queued, a batch at a time. */
+  /** Sends the next prompt when none is in flight: the episodes queued, oldest first, as many of a batch as keep the prompt they make within `promptChars`, always one; the rest go in the next. */
   async pump(): Promise<void> {
     if (this.flight || this.stopped || this.queue.length === 0) return;
-    await this.send(jobOf(this.queue.splice(0, Math.max(1, this.deps.limits().batchMost))));
+    const { batchMost, promptChars } = this.deps.limits();
+    const most = Math.min(Math.max(1, batchMost), this.queue.length);
+    let take = 1;
+    while (take < most && this.deps.prompt(jobOf(this.queue.slice(0, take + 1))).length <= promptChars) take += 1;
+    await this.send(jobOf(this.queue.splice(0, take)));
   }
 
   /** Sends a job's prompt, starting the narrator when none stands, or under `key` a start that was cut; a send that cannot go is the job's failure. */

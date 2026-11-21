@@ -130,6 +130,10 @@ function shareOf(lengths: readonly number[], budget: number): number {
   return Infinity;
 }
 
+/** The words that end an item cut short: its whole length and where the rest is. */
+export const cutMark = (item: Pick<RawItem, "text" | "address">): string =>
+  ` [truncated: ${item.text.length} chars, see ${item.address}]`;
+
 /** Items within `budget` characters: each over its share is cut straight at its length and says so, with where the rest is. */
 export function fitItems(raw: readonly RawItem[], budget: number): Item[] {
   const share = shareOf(
@@ -141,7 +145,7 @@ export function fitItems(raw: readonly RawItem[], budget: number): Item[] {
       ? { ...item, truncated: false }
       : {
           ...item,
-          text: `${item.text.slice(0, share)} [truncated: ${item.text.length} chars, see ${item.address}]`,
+          text: `${item.text.slice(0, share)}${cutMark(item)}`,
           truncated: true,
         },
   );
