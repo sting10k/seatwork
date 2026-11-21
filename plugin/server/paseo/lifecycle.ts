@@ -25,8 +25,8 @@ import { ensureRoomProject } from "./room-project";
 import { catalogFrom, harnessStates } from "./setup/catalog";
 import { setupChecks } from "./setup/checks";
 import { addSeats, setUpRoom, sourceOf } from "./setup/init";
-import { giveBack, keepProviders, keepSwitches, lastSet, leaveAtUninstall, noteSet, takeRoomOut } from "./setup/leave";
-import { applyWithSdk, paseoProvidersOff, roomSetOf } from "./setup/paseo-config";
+import { giveBack, keepSwitches, lastSet, leaveAtUninstall, noteSet, takeRoomOut } from "./setup/leave";
+import { applyWithSdk, roomSetOf } from "./setup/paseo-config";
 import { roomModels, type Setup } from "./setup/plan";
 import { GET_FORK, readAcpModels } from "./setup/acp-models";
 import { isSetUp, keepAcpModels, readSetup } from "./setup/room-home";
@@ -483,10 +483,8 @@ export class Lifecycle {
     let laid: HomesLaid = { made: [], failed: [] };
     const plan = await setUpRoom(source, setup, async (planned) => {
       laid = layHomes(enabledSeats(), loadPolicy());
-      const off = paseoProvidersOff(planned.policy);
-      await keepProviders(paseo, off);
       // given back first: a setup Paseo took only part of leaves the note of what the room set true
-      const back = await giveBack(paseo, last, roomSetOf(planned), off);
+      const back = await giveBack(paseo, last, roomSetOf(planned));
       const { set, removed, voice, byHand } = await applyWithSdk(paseo, planned, {
         daemonPolicy: true,
         last: update ? last : null,

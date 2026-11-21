@@ -30,7 +30,10 @@ const CONTROLS_MOST: number = settings.controlsMost;
 const DAY_MS = 86_400_000;
 export const REVIEWS_SWEPT_MOST = 200;
 export const PASEO_BACKUP = "config.json.bak-";
-const EARLIER_PROMPTS = "prompts";
+const EARLIER_LEFT: Readonly<Record<string, string>> = {
+  prompts: "the prompt texts an earlier version kept",
+  "paseo-providers-before.json": "an earlier version's record of Paseo's own providers it kept off",
+};
 
 /** How long a seat has been at rest, in ms; 0 while it works, starts, or waits on someone. */
 function restMs(seat: LiveSeat): number {
@@ -260,7 +263,7 @@ function seatRecordsNeeded(since: number, open: ReadonlySet<string>) {
   };
 }
 
-/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts, and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `open` names the open seats. */
+/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts, its record of Paseo's own providers it kept off, and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `open` names the open seats. */
 export function collectFiles(roomHome: string, now: Date, open?: ReadonlySet<string>): string[] {
   const done: string[] = [];
   const since = now.getTime() - KEEP_LOG_DAYS * DAY_MS;
@@ -278,10 +281,11 @@ export function collectFiles(roomHome: string, now: Date, open?: ReadonlySet<str
     done.push(`deleted ${folder}, local skills taken out more than ${KEEP_REMOVED_DAYS} days ago`);
   for (const file of dropStamped(PASEO_HOME, PASEO_BACKUP, KEEP_LOG_DAYS, now, Infinity, true))
     done.push(`deleted ${file}, a backup older than ${KEEP_LOG_DAYS} days`);
-  const prompts = join(roomHome, EARLIER_PROMPTS);
-  if (existsSync(prompts)) {
-    rmSync(prompts, { recursive: true, force: true });
-    done.push(`deleted ${prompts}, the prompt texts an earlier version kept`);
+  for (const [name, what] of Object.entries(EARLIER_LEFT)) {
+    const left = join(roomHome, name);
+    if (!existsSync(left)) continue;
+    rmSync(left, { recursive: true, force: true });
+    done.push(`deleted ${left}, ${what}`);
   }
   return done;
 }

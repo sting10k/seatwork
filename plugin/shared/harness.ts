@@ -67,7 +67,6 @@ export interface AcpAgent extends Capabilities {
   keepOutOfCommits: readonly string[];
   logs?: string;
   sessions?: readonly string[];
-  paseoProvider?: string;
 }
 
 const CARRIERS = TABLE.carriers as Readonly<Record<Carrier, { built: boolean; when: string; hook?: boolean }>>;
