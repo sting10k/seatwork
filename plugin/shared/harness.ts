@@ -15,6 +15,9 @@ export type FailureKind = "limited" | "service" | "fatal";
 /** The grammar a shell tool's commands are read in: a POSIX shell's, or PowerShell's. */
 export type Shell = "sh" | "powershell";
 
+/** The kind of step an ACP agent's hook puts a note before a model call as: a system message, or a message in the user's own voice. */
+export type NoteStep = "systemMessage" | "userMessage";
+
 /** The room's hook in a seat's home: its answer's shape, where it sends the tool's name; for an ACP agent, where it is laid and what is written there, and what more it reads of a call (shared/acp-agents.json, `$comment_keys`). */
 export interface Hook {
   answer: HookAnswer;
@@ -33,6 +36,7 @@ export interface Hook {
   event?: string;
   noteEvent?: string;
   noteAnswer?: "injectSteps";
+  noteStep?: NoteStep;
   silent?: Readonly<Record<string, unknown>>;
 }
 

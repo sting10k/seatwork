@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { acpAgent, capabilitiesOf, type Hook, type Shell } from "../../shared/harness";
+import { acpAgent, capabilitiesOf, type Hook, type NoteStep, type Shell } from "../../shared/harness";
 import tools from "../../shared/tools.json";
 import { acpHome, signInLink } from "../orchestration/acp-files";
 
@@ -34,7 +34,7 @@ export function answerHook(
   const hook = capabilities?.hook;
   if (hook?.event && hook.noteEvent && at(body, hook.event) === hook.noteEvent) {
     const carried = capabilities!.carriers.includes("invocationNote") ? note?.() : undefined;
-    return { ...renderNote(carried), noted: Boolean(carried) };
+    return { ...renderNote(carried, hook.noteStep), noted: Boolean(carried) };
   }
   const tool = String(at(body, hook?.toolName ?? "tool_name") ?? "");
   if (capabilities?.questionTools.includes(tool))
@@ -242,11 +242,17 @@ export function render(cli: Cli, answer: { refused?: string; note?: string }): {
   return { type: "application/json", text: JSON.stringify({ hookSpecificOutput: output }) };
 }
 
-/** The answer of the hook that puts a note before a model call (`noteAnswer` injectSteps): the note as a system message, or nothing to add. */
-function renderNote(note: string | undefined): { type: string; text: string } {
+/** Each kind of step a note before a model call is put as, in the shape the agent reads. */
+const NOTE_STEPS: Record<NoteStep, (note: string) => object> = {
+  systemMessage: (note) => ({ systemMessage: { systemMessage: note } }),
+  userMessage: (note) => ({ userMessage: note }),
+};
+
+/** The answer of the hook that puts a note before a model call (`noteAnswer` injectSteps): the note as the step its agent's profile names, a system message where it names none, or nothing to add. */
+function renderNote(note: string | undefined, step: NoteStep = "systemMessage"): { type: string; text: string } {
   return {
     type: "application/json",
-    text: JSON.stringify(note ? { injectSteps: [{ systemMessage: { systemMessage: note } }] } : {}),
+    text: JSON.stringify(note ? { injectSteps: [NOTE_STEPS[step](note)] } : {}),
   };
 }
 
