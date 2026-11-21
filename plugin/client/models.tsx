@@ -3,13 +3,22 @@ import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
+  addOther,
   changedRoles,
+  chooseOther,
   chooseSeat,
   chooseTier,
   clearRole,
+  dropOther,
   dropTier,
+  entryOf,
+  freeModels,
+  freshSeat,
+  hasOthers,
   isTierLabel,
+  makeFirst,
   merge,
+  otherSeats,
   seatChanged,
   seatChoice,
   tierChoices,
@@ -158,6 +167,15 @@ export function RoleTree(props: {
                   onChange={onChange}
                   colors={c}
                 />
+              ) : hasOthers(open) ? (
+                <RowSeats
+                  role={open}
+                  table={table}
+                  harnesses={harnesses}
+                  choices={choices}
+                  onChange={onChange}
+                  colors={c}
+                />
               ) : (
                 <ModelCard
                   choice={seatChoice(table, open)}
@@ -246,7 +264,17 @@ function RoleNode(props: {
   } else {
     changed = seatChanged(running, table, role);
     const now = seatChoice(table, role);
-    models =
+    const others = hasOthers(role) ? otherSeats(table, role).length : 0;
+    const more =
+      others > 0 ? (
+        <Text
+          accessibilityLabel={`${others} other ${others === 1 ? "seat" : "seats"}`}
+          style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}
+        >
+          +{others}
+        </Text>
+      ) : null;
+    const first =
       pending && changed && running ? (
         <View
           style={{
@@ -269,6 +297,22 @@ function RoleNode(props: {
       ) : (
         <ModelChip choice={now} harnesses={harnesses} colors={c} />
       );
+    models = more ? (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 8,
+          justifyContent: narrow ? "flex-start" : "flex-end",
+        }}
+      >
+        {first}
+        {more}
+      </View>
+    ) : (
+      first
+    );
   }
   const who = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 11, flex: 1, minWidth: 120 }}>
@@ -473,24 +517,27 @@ function PickList(props: {
   );
 }
 
-/** One model of a role: the agent CLI, the model, its thinking level; one of several also has a name. */
+/** One model of a role: the agent CLI, the model, its thinking level; one of several also has a name, and one of a row's seats may be made its first; `free` gives the models of an agent CLI it may take, all where absent. */
 function ModelCard(props: {
   choice: ModelChoice;
   harnesses: Harness[];
   onChange(next: ModelChoice): void;
+  free?(harness: Harness): Harness["models"];
   tag?: string;
   use?: string;
   note?: string;
   onRemove?(): void;
+  onFirst?(): void;
   colors: Colors;
 }) {
-  const { choice, harnesses, onChange, tag, use, note, onRemove, colors: c } = props;
+  const { choice, harnesses, onChange, tag, use, note, onRemove, onFirst, colors: c } = props;
+  const free = props.free ?? ((h: Harness) => h.models);
   const [opened, setOpened] = useState(null as "cli" | "model" | null);
   const harness = harnesses.find((h) => h.id === choice.harness);
   const model = harness?.models.find((m) => m.id === choice.model);
   // a model this host's list does not have stays choosable: it is what the room runs on now
   const models = [
-    ...(harness?.models ?? []),
+    ...(harness ? free(harness) : []),
     ...(model || !choice.model
       ? []
       : [
@@ -533,6 +580,16 @@ function ModelCard(props: {
           <Text style={{ flex: 1, color: c.foregroundMuted, fontSize: 12.5, lineHeight: 17 }}>
             {[use, note].filter(Boolean).join(" ")}
           </Text>
+          {onFirst ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Make ${tag} first`}
+              onPress={onFirst}
+              style={{ paddingVertical: 4, paddingHorizontal: 6 }}
+            >
+              <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500" }}>Make first</Text>
+            </Pressable>
+          ) : null}
           {onRemove ? (
             <Pressable
               accessibilityRole="button"
@@ -574,7 +631,7 @@ function ModelCard(props: {
       {opened === "cli" ? (
         <PickList
           items={harnesses
-            .filter((h) => h.available || h.id === choice.harness)
+            .filter((h) => (h.available && free(h).length > 0) || h.id === choice.harness)
             .map((h) => ({
               id: h.id,
               label: h.label,
@@ -583,7 +640,8 @@ function ModelCard(props: {
             }))}
           value={choice.harness}
           onPick={(id) => {
-            const first = harnesses.find((h) => h.id === id)?.models[0];
+            const picked = harnesses.find((h) => h.id === id);
+            const first = picked ? free(picked)[0] : undefined;
             if (id !== choice.harness)
               onChange({ harness: id, model: first?.id ?? "", thinking: first?.defaultThinking ?? "" });
             setOpened(null);
@@ -613,6 +671,80 @@ function ModelCard(props: {
           />
         </Field>
       ) : null}
+    </View>
+  );
+}
+
+/** A role's seats its Owner may name: the first, on which a seat opens, then the others, a card each; then a place to add one more. */
+function RowSeats(props: {
+  role: Role;
+  table: Table;
+  harnesses: Harness[];
+  choices: Choices;
+  onChange(choices: Choices): void;
+  colors: Colors;
+}) {
+  const { role, table, harnesses, choices, onChange, colors: c } = props;
+  const others = otherSeats(table, role);
+  const fresh = freshSeat(table, role, harnesses);
+  const label = traits(role).label;
+  const heading = (text: string) => (
+    <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, fontWeight: "600" }}>{text}</Text>
+  );
+  const first = seatChoice(table, role);
+  return (
+    <View style={{ gap: 10 }}>
+      {heading(`A new ${label} opens on this seat`)}
+      <ModelCard
+        choice={first}
+        harnesses={harnesses}
+        free={(h) => freeModels(table, role, 0, h)}
+        tag={entryOf(role, first)}
+        onChange={(next) => onChange(chooseSeat(choices, role, next))}
+        colors={c}
+      />
+      {heading(others.length ? "Its other seats" : "No other seat")}
+      {others.map((seat, at) => (
+        <View key={entryOf(role, seat)}>
+          <ModelCard
+            choice={seat}
+            harnesses={harnesses}
+            free={(h) => freeModels(table, role, at + 1, h)}
+            tag={entryOf(role, seat)}
+            onFirst={() => onChange(makeFirst(choices, table, role, at))}
+            onRemove={() => onChange(dropOther(choices, table, role, at))}
+            onChange={(next) => onChange(chooseOther(choices, table, role, at, next))}
+            colors={c}
+          />
+        </View>
+      ))}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Add a seat"
+        disabled={!fresh}
+        onPress={() => (fresh ? onChange(addOther(choices, table, role, fresh)) : undefined)}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 9,
+          height: 46,
+          paddingHorizontal: 14,
+          borderRadius: 12,
+          borderWidth: 1,
+          borderStyle: "dashed",
+          borderColor: tint(c.foreground, 0.2),
+          opacity: fresh ? 1 : 0.5,
+        }}
+      >
+        <Icon name="Plus" size={15} color={c.foregroundMuted} />
+        <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "500" }}>Add a seat</Text>
+        <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 12 }}>
+          {fresh ? "then choose its agent CLI and model" : "every ready model is a seat here already"}
+        </Text>
+      </Pressable>
+      <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
+        {`Its Owner names a seat as its card writes it, as provider, when it opens a ${label} or rotates one.`}
+      </Text>
     </View>
   );
 }

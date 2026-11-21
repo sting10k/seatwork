@@ -26,6 +26,7 @@ import { parseSeat, type BuiltIn } from "../server/orchestration/seats";
 import { toolNamesOf } from "../server/room/tool-table";
 import { HARNESSES } from "../server/orchestration/seats";
 import workflow from "../shared/workflow.json";
+import { maySpawn, rolesWhere, ROOM_ROLE } from "../shared/workflow";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import moved from "../shared/policy-moved.json";
 import { addSeats, setUpRoom } from "../server/paseo/setup/init";
@@ -47,12 +48,21 @@ import { IDLE, seatRecord } from "./support/mail";
 import { FORK_SEAMS } from "./support/server";
 import { isSetUp, readSetup } from "../server/paseo/setup/room-home";
 import {
+  addOther,
   changedRoles,
+  chooseOther,
   chooseSeat,
   chooseTier,
   clearRole,
+  dropOther,
   dropTier,
+  freeModels,
+  freshSeat,
+  hasOthers,
+  makeFirst,
   merge,
+  otherSeats,
+  SEAT_ROLES,
   seatChanged,
   seatChoice,
   type Table,
@@ -337,6 +347,90 @@ test("the screen's choices become the table the room runs on: one model for a se
   assert.deepEqual(dropTier(choices, room, "peer", "long").peer, {
     tiers: { light: (choices.peer as { tiers: Record<string, unknown> }).tiers.light, deep: null },
   });
+});
+
+test("a role's other seats as the screen chooses them: added, changed, made first and taken out, each at its own level, the row written whole and run on as written, and a change to the others alone waits for Apply", async () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const before = otherSeats(room, "lead");
+  const first = seatChoice(room, "lead");
+  const added = { harness: "codex", model: "m-one", thinking: "low" };
+  let choices = addOther({}, room, "lead", added);
+  let table = merge(room, choices) as Table;
+  assert.deepEqual([seatChoice(table, "lead"), otherSeats(table, "lead")], [first, [...before, added]]);
+  assert.equal(seatChanged(room, table, "lead"), true, "a seat added to the others does not wait for Apply");
+  assert.equal(otherSeats(table, "lead").length, before.length + 1);
+
+  choices = makeFirst(choices, table, "lead", before.length);
+  table = merge(room, choices) as Table;
+  assert.deepEqual([seatChoice(table, "lead"), otherSeats(table, "lead")], [added, [...before, first]]);
+
+  const pi = { harness: "pi", model: "vendor/m-two", thinking: "" };
+  choices = chooseOther(choices, table, "lead", 0, pi);
+  table = merge(room, choices) as Table;
+  choices = dropOther(choices, table, "lead", 1);
+  table = merge(room, choices) as Table;
+  const kept = [pi, ...before.slice(2), first];
+  assert.deepEqual(otherSeats(table, "lead"), kept);
+
+  const { models, providers } = await plan({ models: choices });
+  assert.deepEqual((models as unknown as Table).seats.lead, {
+    provider: "codex-lead/m-one",
+    thinking: "low",
+    alternatives: kept.map((seat) => ({
+      provider: `${seat.harness}-lead/${seat.model}`,
+      thinking: seat.thinking || "default",
+    })),
+  });
+  for (const seat of ["codex-lead", "pi-lead"]) assert.ok(seat in providers, seat);
+  // the same row in another order differs too
+  const swapped = merge(room, makeFirst({}, room, "lead", 0)) as Table;
+  assert.equal(seatChanged(merge(room, makeFirst({}, swapped, "lead", 0)) as Table, swapped, "lead"), true);
+  assert.equal(seatChanged(room, merge(room, makeFirst({}, swapped, "lead", 0)) as Table, "lead"), false);
+});
+
+test("a project's change to a role's other seats makes the row its own, written whole; the row given back is the room's whole", () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const own = dropOther({}, room, "lead", 0);
+  assert.deepEqual(changedRoles(own), ["lead"]);
+  assert.deepEqual(Object.keys((own.seats as Table["seats"]).lead).sort(), ["alternatives", "provider", "thinking"]);
+  assert.deepEqual(otherSeats(merge(room, own) as Table, "lead"), otherSeats(room, "lead").slice(1));
+  const back = merge(room, clearRole(own, "lead")) as Table;
+  assert.deepEqual(
+    [seatChoice(back, "lead"), otherSeats(back, "lead")],
+    [seatChoice(room, "lead"), otherSeats(room, "lead")],
+  );
+});
+
+test("the screen offers a row no seat twice and no agent CLI that is not ready, and the other seats only to a role a role opens", () => {
+  const room = roomModels(PLUGIN_DIR) as unknown as Table;
+  const row = [seatChoice(room, "lead"), ...otherSeats(room, "lead")];
+  const onClaude = row.filter((seat) => seat.harness === "claude").map((seat) => seat.model);
+  const models = (ids: string[]) => ids.map((id) => ({ id, defaultThinking: "high" }));
+  const claude = { id: "claude", available: true, models: models([...onClaude, "claude-haiku-5-5"]) };
+  const unready = { id: "kite", available: false, models: models(["kite-model"]) };
+  const codex = { id: "codex", available: true, models: models(["gpt-6"]) };
+  assert.deepEqual(freshSeat(room, "lead", [unready, claude, codex]), {
+    harness: "claude",
+    model: "claude-haiku-5-5",
+    thinking: "high",
+  });
+  const full = { ...claude, models: models(onClaude) };
+  assert.deepEqual(freshSeat(room, "lead", [unready, full, codex])?.harness, "codex");
+  assert.equal(freshSeat(room, "lead", [unready, full]), null);
+  // a seat may keep its own model, and take none another seat of the row is on
+  assert.deepEqual(
+    freeModels(room, "lead", 1, claude).map((model) => model.id),
+    [row[1].model, "claude-haiku-5-5"],
+  );
+
+  const opened = SEAT_ROLES.filter((role) => hasOthers(role));
+  assert.ok(opened.length > 0 && opened.length < SEAT_ROLES.length, opened.join(", "));
+  assert.ok(!opened.includes(ROOM_ROLE!), "the room's own seat, which no role opens, is offered others");
+  for (const role of opened)
+    assert.ok(
+      rolesWhere(() => true).some((parent) => maySpawn(parent, role)),
+      role,
+    );
 });
 
 test("a project's own choices name the roles they change, and a role given back leaves nothing of itself behind", () => {

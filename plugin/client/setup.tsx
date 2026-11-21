@@ -9,6 +9,7 @@ import {
   changedRoles,
   merge,
   sameChoices,
+  otherSeats,
   SEAT_ROLES,
   seatChoice,
   tierChoices,
@@ -241,7 +242,7 @@ function TableFoot(props: { text: string; right?: Inside; colors: Colors }) {
 function Legend(props: { table: Table; harnesses: Harness[]; colors: Colors }) {
   const { table, harnesses, colors: c } = props;
   const used = new Set([
-    ...SEAT_ROLES.map((role) => seatChoice(table, role).harness),
+    ...SEAT_ROLES.flatMap((role) => [seatChoice(table, role), ...otherSeats(table, role)].map((seat) => seat.harness)),
     ...TIER_ROLES.flatMap((role) => tierChoices(table, role).map((tier) => tier.harness)),
   ]);
   return (

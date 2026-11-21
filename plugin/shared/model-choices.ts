@@ -1,4 +1,4 @@
-import { rolesWhere } from "./workflow";
+import { rolesWhere, SPAWN } from "./workflow";
 import { isObject } from "./json";
 
 /** The room's model table as the setup screen edits it: choices are differences laid over it, in its own shape. */
@@ -11,8 +11,14 @@ interface TableTier {
   never?: string;
 }
 
-/** The model table as the setup screen reads it: room/models.json, or that with choices laid over it. */
-export type Table = { seats: Record<string, { provider: string; thinking: string }> } & Record<string, unknown>;
+/** One seat of a role of one model in the table: its `<harness>-<role>/<model>` and its thinking level. */
+interface TableSeat {
+  provider: string;
+  thinking: string;
+}
+
+/** The model table as the setup screen reads it: room/models.json, or that with choices laid over it; a role of one model's row is its first seat and its other seats. */
+export type Table = { seats: Record<string, TableSeat & { alternatives?: TableSeat[] }> } & Record<string, unknown>;
 
 /** A role of several models: its tiers in the table, none when the table has no entry for it. */
 const tiers = (table: Table, role: string): Record<string, TableTier> =>
@@ -60,13 +66,90 @@ function parse(entry: string, thinking: string): ModelChoice {
   };
 }
 
-const entryOf = (role: string, choice: ModelChoice) => `${choice.harness}-${role}/${choice.model}`;
+/** A model chosen for a role as the table writes it, and as its Owner names it. */
+export const entryOf = (role: string, choice: ModelChoice) => `${choice.harness}-${role}/${choice.model}`;
 /** A model without thinking options carries none: "default" tells the prompts to leave it out. */
 const thinkingOf = (choice: ModelChoice) => choice.thinking || "default";
 
 /** What a role of one model runs on. */
 export function seatChoice(table: Table, role: string): ModelChoice {
   return parse(table.seats[role].provider, table.seats[role].thinking);
+}
+
+/** Whether a role of one model is one a role opens, whose Owner may name another of its row's seats: the room starts the others itself, on the first. */
+export const hasOthers = (role: string): boolean => Object.values(SPAWN).some((made) => made.includes(role));
+
+/** A role of one model's seats in the table's order, the first then the others, each with its own level. */
+function rowChoices(table: Table, role: string): ModelChoice[] {
+  const { provider, thinking, alternatives = [] } = table.seats[role];
+  return [{ provider, thinking }, ...alternatives].map((seat) => parse(seat.provider, seat.thinking));
+}
+
+/** A role of one model's other seats, in the table's order. */
+export const otherSeats = (table: Table, role: string): ModelChoice[] => rowChoices(table, role).slice(1);
+
+/** The choices with a role of one model's row written whole, its first seat and the list of its others, which replaces the list under it. */
+function chooseRow(choices: Json, role: string, row: ModelChoice[]): Json {
+  const [first, ...others] = row;
+  const seat = (choice: ModelChoice) => ({ provider: entryOf(role, choice), thinking: thinkingOf(choice) });
+  return merge(choices, { seats: { [role]: { ...seat(first), alternatives: others.map(seat) } } }) as Json;
+}
+
+/** The choices with the `at`th of a role's other seats set. */
+export function chooseOther(choices: Json, table: Table, role: string, at: number, choice: ModelChoice): Json {
+  const row = rowChoices(table, role);
+  row[at + 1] = choice;
+  return chooseRow(choices, role, row);
+}
+
+/** The choices with a seat added after a role's other seats. */
+export const addOther = (choices: Json, table: Table, role: string, choice: ModelChoice): Json =>
+  chooseRow(choices, role, [...rowChoices(table, role), choice]);
+
+/** The choices with the `at`th of a role's other seats taken out. */
+export function dropOther(choices: Json, table: Table, role: string, at: number): Json {
+  const row = rowChoices(table, role);
+  row.splice(at + 1, 1);
+  return chooseRow(choices, role, row);
+}
+
+/** The choices with the `at`th of a role's other seats made its first, the first taking its place among the others. */
+export function makeFirst(choices: Json, table: Table, role: string, at: number): Json {
+  const row = rowChoices(table, role);
+  [row[0], row[at + 1]] = [row[at + 1], row[0]];
+  return chooseRow(choices, role, row);
+}
+
+/** An agent CLI as the screen offers it: whether it is ready here, and its models with the level each starts at. */
+interface Offered {
+  id: string;
+  available: boolean;
+  models: { id: string; defaultThinking: string }[];
+}
+
+/** The models of `harness` the `at`th seat of a role's row may run on (0 the first): those no other seat of the row is on. */
+export function freeModels<M extends { id: string }>(
+  table: Table,
+  role: string,
+  at: number,
+  harness: { id: string; models: M[] },
+): M[] {
+  const taken = new Set(
+    rowChoices(table, role)
+      .filter((_, i) => i !== at)
+      .map((seat) => `${seat.harness}/${seat.model}`),
+  );
+  return harness.models.filter((model) => !taken.has(`${harness.id}/${model.id}`));
+}
+
+/** The seat a role's row is offered to add: the first model of an agent CLI ready here that no seat of the row is on, at its level; null where there is none. */
+export function freshSeat(table: Table, role: string, harnesses: Offered[]): ModelChoice | null {
+  const at = rowChoices(table, role).length;
+  for (const harness of harnesses.filter((one) => one.available)) {
+    const model = freeModels(table, role, at, harness)[0];
+    if (model) return { harness: harness.id, model: model.id, thinking: model.defaultThinking };
+  }
+  return null;
 }
 
 /** The choices with that role's model set: differences from the room's table, in the table's shape. */
@@ -121,11 +204,14 @@ export function tierDiff(now: Table | null, next: Table, role: string): (TierCho
   return [...after, ...[...before.values()].map((tier) => ({ ...tier, change: "removed" as TierChange }))];
 }
 
-/** Whether a role of one model would run on something else after applying. */
+/** Whether a role of one model's row would differ after applying: its first seat, or any of its others or their order. */
 export function seatChanged(now: Table | null, next: Table, role: string): boolean {
   if (!now) return false;
-  const [a, b] = [seatChoice(now, role), seatChoice(next, role)];
-  return a.harness !== b.harness || a.model !== b.model || a.thinking !== b.thinking;
+  const [a, b] = [rowChoices(now, role), rowChoices(next, role)];
+  return (
+    a.length !== b.length ||
+    a.some((seat, i) => seat.harness !== b[i].harness || seat.model !== b[i].model || seat.thinking !== b[i].thinking)
+  );
 }
 
 /** The roles a set of choices changes, in the screen's order. */
