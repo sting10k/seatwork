@@ -231,7 +231,7 @@ function startHook(engine: MailEngine, policy: RuntimePolicy, log: (message: str
 /** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first. */
 function gateRoute(hook: RoomHook, knowledge: Knowledge, engine: MailEngine, log: (message: string) => void): Route {
   return async (body, request) => {
-    const cli = (request.query.get("cli") ?? "claude") as Cli;
+    const cli = (request.query.get("cli") ?? "") as Cli;
     try {
       const seat = request.header("x-seat") || null;
       // what a seat should be told rides on the answer to its next call, inside its turn, taken only by an answer that carries it
