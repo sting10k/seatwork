@@ -193,7 +193,7 @@ export function connect(
     }),
     // a permission answered in Paseo, by anyone, settles the PERMISSION mail that asked for it
     server.addHook("agent.permission.after", async (event) => {
-      room.permissionAnswered(event.agent.id);
+      room.permissionAnswered(event.agent.id, event.requestId);
     }),
   ];
   return () => {

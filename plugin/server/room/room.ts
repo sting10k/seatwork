@@ -133,7 +133,7 @@ export interface Room {
   turnCut(agentId: string, cut: TurnCut): Promise<void>;
   archived(seat: SeatEvent): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
-  permissionAnswered(agentId: string): void;
+  permissionAnswered(agentId: string, requestId: string): void;
   olderSeats(): Promise<string[]>;
   tableChanged(): void;
   ownSeat(): ReturnType<typeof operatorState>;
@@ -688,15 +688,16 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
   }
 }
 
-/** A seat waits for a permission: its Owner is asked to answer, where the route up is open, and given the ids its answer takes. */
+/** A seat waits for a permission: nothing is sent into its turn until the permission is answered or the turn ends, and its Owner is asked to answer, where the route up is open, and given the ids its answer takes. */
 async function permissionAsked(room: RoomContext, agent: SeatEvent, request: unknown): Promise<void> {
   const { engine } = room;
+  const requestId = (request as { id?: unknown } | null)?.id;
+  room.running.asks(agent.id, typeof requestId === "string" ? requestId : "");
   const seat = parseSeat(agent.provider);
   const parentId = engine.parentOf(agent.id) ?? agent.parentId;
   const parent = parentId ? engine.seat(parentId) : undefined;
   // where the route up is off, the parent looks at the room instead of being told
   if (!seat || !parent || !routeOpen(seat.role, parent.role)) return;
-  const requestId = (request as { id?: unknown } | null)?.id;
   const ids = `agentId ${agent.id}${typeof requestId === "string" ? `, requestId ${requestId}` : ""}`;
   await engine.post({
     from: { agentId: agent.id, role: seat.role },
@@ -906,6 +907,8 @@ export function startRoom(input: {
   const finishes = new Finishes(join(ROOM_HOME, "finishes.json"), join(ROOM_HOME, "finishes-at-work.json"));
   engine.runs = (seat) => running.has(seat) || finishes.atWork(seat);
   engine.steers = (seat) => {
+    // the app's send into a turn denies the permission the turn waits on
+    if (running.asking(seat)) return false;
     const parsed = parseSeat(engine.seat(seat)?.provider);
     return parsed !== null && steersIn(capabilitiesOf(cliOf(parsed)));
   };
@@ -1192,7 +1195,8 @@ export function startRoom(input: {
       return seatArchived(room, gc, seat);
     },
     permissionAsked: (agent, request) => permissionAsked(room, agent, request),
-    permissionAnswered(agentId) {
+    permissionAnswered(agentId, requestId) {
+      running.answered(agentId, requestId);
       engine.settlePermission(agentId);
     },
     ownSeat: () =>

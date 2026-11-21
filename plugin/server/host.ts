@@ -101,11 +101,14 @@ export class HandRefused extends Error {
   }
 }
 
+/** A text the app may have taken: it did not answer in time, or it answered that an earlier send under the same id has an outcome it does not know. */
+export class MaybeTaken extends Error {}
+
 export interface Host {
   state(agentId: string): Promise<SeatState>;
   /** Hands text to a seat, to land as `when` says; the same `id` asked again while the first still waits is kept once. Throws HandRefused for a seat gone or a text the app will not hold. */
   deliver(agentId: string, text: string, when: Landing, id: string): Promise<Handed>;
-  /** Hands text into a seat's running turn, as its agent CLI takes a person's message there, under the room's mark on `id`; resolves once the app took it, throws else. */
+  /** Hands text into a seat's running turn, as its agent CLI takes a person's message there, under the room's mark on `id`, which the app keeps once; resolves once the app took it, throws MaybeTaken where it may have, and any other error for one it refused. */
   steer(agentId: string, text: string, id: string): Promise<void>;
   /** Moves the app's own record of a seat's parent. */
   reparent(child: string, parent: string): Promise<void>;

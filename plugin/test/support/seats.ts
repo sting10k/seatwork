@@ -124,15 +124,18 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const waiting = new Map<string, { id: string; text: string }[]>();
   const answered = new Map<string, Map<string, "queued" | "dispatched">>();
   const plugins = new Map<string, string>();
-  /** Each text the room sent a seat by Paseo's own send, as asked; the seats whose send the app refuses; the seats whose send the app answers only once what is set settles; the rows a send into a running turn left in it, as the app records a steer it took. */
+  /** Each text the room sent a seat by Paseo's own send, as asked; the seats whose send the app refuses; the seats whose send fails once its text reached the agent; the seats whose send the app answers only once what is set settles; the rows a send into a running turn left in it, as the app records a steer it took; the app's receipt of each send under an id, by seat and id, and the send under each still going. */
   const sends: {
     agentId: string;
     text: string;
     options: { activeTurnBehavior?: string; messageId?: string; sourceAgentId?: string };
   }[] = [];
   const refusesSend = new Set<string>();
+  const losesSend = new Set<string>();
   const sendWaits = new Map<string, Promise<void>>();
   const steeredRows = new Map<string, object[]>();
+  const receipts = new Map<string, "pending" | "completed">();
+  const sendsGoing = new Map<string, Promise<void>>();
   const background = new Set<string>();
   const holding = new Set<string>();
   const died = new Set<string>();
@@ -222,18 +225,31 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         ids.set(messageId, status);
         return { messageId, status };
       },
+      // the fork's receipts: a send under an id waits for one going under it, then one completed answers at once and sends nothing, and one whose send failed after its text reached the agent is refused as of an outcome the app does not know
       send: async (text: string, options: (typeof sends)[number]["options"] = {}) => {
         sends.push({ agentId: id, text, options });
-        await sendWaits.get(id);
-        if (refusesSend.has(id)) throw new Error(`Agent ${id} did not take the message`);
         const messageId = options.messageId ?? randomUUID();
-        plugins.set(`${id}\n${messageId}`, room.pluginId);
-        if (!busy(id)) inbox.push(text);
-        else
-          steeredRows.set(id, [
-            ...(steeredRows.get(id) ?? []),
-            { type: "user_message", text, clientMessageId: messageId, messageId },
-          ]);
+        const key = `${id}\n${messageId}`;
+        const before = sendsGoing.get(key);
+        const going = (async () => {
+          await before?.catch(() => {});
+          if (receipts.get(key) === "completed") return;
+          if (receipts.get(key) === "pending") throw new Error("agent_request_outcome_unknown");
+          if (refusesSend.has(id)) throw new Error(`Agent ${id} did not take the message`);
+          receipts.set(key, "pending");
+          await sendWaits.get(id);
+          if (losesSend.has(id)) throw new Error(`The provider of ${id} failed after it was handed the message`);
+          plugins.set(key, room.pluginId);
+          if (!busy(id)) inbox.push(text);
+          else
+            steeredRows.set(id, [
+              ...(steeredRows.get(id) ?? []),
+              { type: "user_message", text, clientMessageId: messageId, messageId },
+            ]);
+          receipts.set(key, "completed");
+        })();
+        sendsGoing.set(key, going);
+        return going;
       },
       update: async (options: { name?: string; labels?: Record<string, string> }) => {
         const look = looks.get(id)!;
@@ -636,6 +652,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     agents,
     sends,
     refusesSend,
+    losesSend,
     sendWaits,
     shows,
     reconnect,

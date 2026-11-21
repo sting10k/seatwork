@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import limits from "../../shared/host.json";
 import { dirname, join } from "node:path";
-import { HandRefused, type Host, type LiveSeat } from "../../server/host";
+import { HandRefused, MaybeTaken, type Host, type LiveSeat } from "../../server/host";
 import type { AgentStream } from "../../server/screens";
 import { PASEO_HOME } from "../../server/paths";
 import { deliveryId } from "../../server/paseo/timeline";
@@ -100,13 +100,18 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
     {
-      says: "a send the app refuses, or does not answer in time, fails",
+      says: "a send the app refuses, or one that fails once its text reached the agent, fails as one the app did not take; one it does not answer in time, or one under an id whose earlier send failed so, fails as one it may have taken",
       async run({ host, app }) {
+        const notTaken = (error: unknown) => error instanceof Error && !(error instanceof MaybeTaken);
         app.put({ id: "a", status: "running" }).refuse.add("send");
-        await assert.rejects(host.steer("a", "hello", "s-1"));
+        await assert.rejects(host.steer("a", "hello", "s-1"), notTaken);
         app.refuse.delete("send");
+        app.sendFailsLate = true;
+        await assert.rejects(host.steer("a", "hello", "s-2"), notTaken);
+        app.sendFailsLate = false;
+        await assert.rejects(host.steer("a", "hello", "s-2"), MaybeTaken);
         app.hang.add("send");
-        await assert.rejects(host.steer("a", "hello", "s-2"), /did not answer the text steered into a/);
+        await assert.rejects(host.steer("a", "hello", "s-3"), MaybeTaken);
       },
     },
   ],

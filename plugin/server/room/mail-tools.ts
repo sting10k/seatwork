@@ -612,7 +612,12 @@ function stateOf(
       return `the recipient is in a turn: this was handed into it, and it reads this ${STEERED_WHEN}`;
     if (now && (one.state === "delivered" || one.state === "read"))
       return "delivered: the recipient was at rest, and this mail started its turn";
-    if (now && one.state === "queued" && eng.takesNow(seat) && IN_A_TURN.includes(where.states.get(seat) ?? "")) {
+    if (
+      now &&
+      (one.state === "queued" || one.state === "sending") &&
+      eng.takesNow(seat) &&
+      IN_A_TURN.includes(where.states.get(seat) ?? "")
+    ) {
       const reader = parseSeat(eng.seat(seat)?.provider);
       const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)), now.hooked);
       return when

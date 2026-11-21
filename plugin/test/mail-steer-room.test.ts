@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import mailConfig from "../shared/mail.json";
+import { roomProjectDir } from "../server/orchestration/registry";
 import { deliveryId } from "../server/paseo/timeline";
 import { cardsOf } from "./support/cards";
 import { pluginRoom } from "./support/plugin";
@@ -12,9 +13,8 @@ import { until } from "./support/until";
 
 /** A mail its sender marks for now, to a seat in its turn whose app takes a person's message into a running turn: handed into that turn by Paseo's own send as it is sent, once, and read as the room's mail. */
 
-const { call, client, context, endTurn, refusesSend, restart, seat, sendWaits, sends, turnEnds } = pluginRoom(
-  ["claude-supervisor", "claude-lead", "codex-lead"],
-  {
+const { call, client, context, endTurn, losesSend, refusesSend, restart, seat, sendWaits, sends, turnEnds } =
+  pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "codex-lead", "claude-peer"], {
     // a Lead may sit on Codex too
     before: () => {
       const table = join(ROOM_HOME, "room", "models.json");
@@ -23,8 +23,7 @@ const { call, client, context, endTurn, refusesSend, restart, seat, sendWaits, s
       writeFileSync(table, JSON.stringify(models));
     },
     timers: "minute",
-  },
-);
+  });
 
 const STEERED =
   "the recipient is in a turn: this was handed into it, and it reads this at its next step, or as its next turn's start if that turn ends first";
@@ -34,6 +33,17 @@ const IN_TURN =
 /** A turn of the seat begins, as the app reports one. */
 const startTurn = (who: TestSeat, turnId: string) =>
   call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
+
+/** The seat asks a permission, or it is answered, as the app reports each. */
+const asks = (who: TestSeat, id: string) =>
+  call("agent.permission.before", { agent: who.agent, request: { id, kind: "tool", name: "Bash" } }, context);
+const answered = (who: TestSeat, requestId: string) =>
+  call("agent.permission.after", { agent: who.agent, requestId, resolution: { behavior: "allow" } }, context);
+
+/** The mail block of a delivery that holds `body`, as its reader reads it. */
+const blockOf = (text: string, body: string) => text.split("<mail ").find((block) => block.includes(body)) ?? "";
+
+const SENT_AGAIN = 'repeat="an earlier delivery was cut off; if you handled it, do nothing"';
 
 /** What a hook's answer adds to the seat's context; empty where it adds nothing. */
 const addedBy = (answer: string): string =>
@@ -160,6 +170,8 @@ for (const order of ["before", "after"])
     const stop = lead.inbox.at(-1) ?? "";
     assert.match(stop, /STOP: halt/);
     assert.ok(stop.includes(body), "the mail the stop may have cut away was not handed again");
+    assert.ok(blockOf(stop, body).includes(SENT_AGAIN), "the mail handed again does not say it may have come before");
+    assert.equal(stop.split(SENT_AGAIN).length, 2, "another mail of the stop says it was sent again");
     assert.ok(!stop.includes(earlier), "a mail of an earlier turn was handed again");
     await endTurn(lead, [{ type: "assistant_message", text: "Stopped." }], null, { kind: "canceled" });
   });
@@ -207,4 +219,86 @@ test("a stop after the room started again, once it found the reader in its turn,
   const stop = lead.inbox.find((one) => one.includes("STOP: halt")) ?? "";
   assert.match(stop, /STOP: halt/);
   assert.ok(stop.includes(body), "the mail the stop may have cut away was not handed again");
+});
+
+test("a mail for now to a Peer in its turn that a stop then cuts away comes again with the stop, said to be sent again, in the words a seat told nothing of the room reads", async () => {
+  const { lead } = await lineUp("steer-stop-plain");
+  const peer = await seat(
+    "peer-steer-stop-plain",
+    "claude-peer",
+    lead.agent.id,
+    "[Peer] mesh",
+    join(ROOM_HOME, "..", "steer-stop-plain"),
+  );
+  await startTurn(peer, "steer-stop-plain");
+  const body = "Use the docs port.";
+  await lead.mail({ to: peer.agent.id, now: true, subject: "port", body });
+  assert.equal(sentTo(peer).length, 1);
+  await lead.mail({ to: peer.agent.id, signal: "STOP", subject: "halt", body: "Stop the docs work." });
+  const stop = peer.inbox.at(-1) ?? "";
+  assert.ok(stop.includes("Stop the docs work."), stop);
+  const again = stop.split("\n\n---\n\n").find((one) => one.includes(body)) ?? "";
+  assert.ok(
+    again.startsWith("(sent again: if you handled this already, do nothing)"),
+    "the mail handed again does not say it may have come before",
+  );
+  assert.equal(stop.split("(sent again").length, 2, "the stop itself says it was sent again");
+  await endTurn(peer, [{ type: "assistant_message", text: "Stopped." }], null, { kind: "canceled" });
+});
+
+for (const asker of ["Lead", "Supervisor"])
+  test(`a mail for now to a ${asker} that waits on a permission is not sent into its turn, as the app's send would deny that permission, whether or not its question goes up as mail: it comes at the seat's next tool call; once the permission is answered, a later one goes into the turn`, async () => {
+    const name = `steer-permission-${asker}`;
+    const { supervisor, lead } = await lineUp(name);
+    const hq = await seat(`hq-${name}`, "claude-hq", null, "[HQ] room", roomProjectDir());
+    const reader =
+      asker === "Lead"
+        ? lead
+        : await seat(`sup-${name}`, "claude-supervisor", hq.agent.id, "[Supervisor] asks", join(ROOM_HOME, "..", name));
+    const writer = asker === "Lead" ? supervisor : hq;
+    await startTurn(reader, name);
+    await asks(reader, "perm-1");
+    const body = "Use the docs port.";
+    const sent = JSON.parse(await writer.mail({ to: reader.agent.id, now: true, subject: "port", body }));
+    assert.deepEqual(sentTo(reader), [], "sent into a turn that waits on a permission");
+    assert.equal(sent.state, IN_TURN);
+    await answered(reader, "perm-1");
+    assert.match(addedBy(await reader.hook("Bash", { command: "ls" })), /Use the docs port\./);
+    const later = "Then the printer.";
+    const again = JSON.parse(await writer.mail({ to: reader.agent.id, now: true, subject: "printer", body: later }));
+    assert.equal(again.state, STEERED);
+    assert.equal(sentTo(reader).length, 1);
+    await turnEnds(reader, "Done.");
+  });
+
+test("a permission still open when its seat's turn ends holds back no mail for now of a later turn", async () => {
+  const { supervisor, lead } = await lineUp("steer-permission-end");
+  await startTurn(lead, "steer-permission-end-1");
+  await asks(lead, "perm-2");
+  await endTurn(lead, [{ type: "assistant_message", text: "Stopped." }], null, { kind: "canceled" });
+  await startTurn(lead, "steer-permission-end-2");
+  const sent = JSON.parse(
+    await supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body: "Use the docs port." }),
+  );
+  assert.equal(sent.state, STEERED);
+  assert.equal(sentTo(lead).length, 1);
+  await turnEnds(lead, "Done.");
+});
+
+test("a mail for now whose send the app fails, after a tool call of its reader was answered while that send was open, comes at the reader's next tool call, not only at its turn's end", async () => {
+  const { supervisor, lead } = await lineUp("steer-failed-late");
+  await startTurn(lead, "steer-failed-late");
+  let answer = () => {};
+  sendWaits.set(lead.agent.id, new Promise<void>((resolve) => (answer = resolve)));
+  losesSend.add(lead.agent.id);
+  const body = "Use the docs port.";
+  const sending = supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body });
+  await until("the send asked", () => sentTo(lead).length === 1);
+  assert.equal(addedBy(await lead.hook("Bash", { command: "ls" })), "", "the hook handed it beside the send");
+  answer();
+  await sending;
+  sendWaits.delete(lead.agent.id);
+  losesSend.delete(lead.agent.id);
+  assert.match(addedBy(await lead.hook("Bash", { command: "ls" })), /Use the docs port\./);
+  await turnEnds(lead, "On the docs port.");
 });

@@ -608,7 +608,7 @@ export class MailStore extends Sqlite {
     ).map(toHeld);
   }
 
-  /** Moves deliveries of one seat on in their life, `how` noting why (DRAFT: a replaced draft; TAKEN: a report taken to go out; READ_FIRST: news its reader read where it is kept before the mail came; CANCELED: a WAKE whose wake-up was canceled; REFUSED: a text the app refused, kept until it is delivered; NOW: a mail its sender marked for now, waiting to be handed inside its reader's running turn; IN_TURN: one handed there, inside the reader's running turn); returns how many changed. */
+  /** Moves deliveries of one seat on in their life, `how` noting why (DRAFT: a replaced draft; TAKEN: a report taken to go out; READ_FIRST: news its reader read where it is kept before the mail came; CANCELED: a WAKE whose wake-up was canceled; REFUSED: a text the app refused, kept until it is delivered; NOW: a mail its sender marked for now, waiting to be handed inside its reader's running turn; IN_TURN: one handed there, inside the reader's running turn; STEERED: one the app took into the reader's running turn by its own send; STEERED_CUT: one of those a stop cut away with its turn, to go again with the stop); returns how many changed. */
   mark(seat: string, ids: readonly number[], state: State, how?: string): number {
     if (ids.length === 0) return 0;
     const settled = SETTLED_STATES.includes(state);

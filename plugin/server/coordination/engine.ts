@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import config from "../../shared/mail.json";
 import { PROJECT_FILES, REGISTRY_LOG, ROOM_HOME } from "../paths";
-import { HandRefused, type Handed, type Landing } from "../host";
+import { HandRefused, MaybeTaken, type Handed, type Landing } from "../host";
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
@@ -137,6 +137,15 @@ const telling = (mail: Pick<Mail, "needs" | "answeredAt" | "quiet">) =>
 const heldAt = (mail: { heldUntil?: string | null }, now: number) =>
   !!mail.heldUntil && now < Date.parse(mail.heldUntil);
 
+/** A text handed into a seat's running turn that the app has not answered, or may have taken: its mail, its words, the id it goes again under, how many times it was sent, and whether the turn it was sent into ended meanwhile. */
+interface Steering {
+  ids: number[];
+  text: string;
+  id: string;
+  tries: number;
+  ended?: boolean;
+}
+
 /** What the room remembers of a seat's hand-ins, kept on disk: the ids of the newest few reports that handed work in. */
 interface SeatTasks {
   handIns: number[];
@@ -159,13 +168,14 @@ const HAND_INS_KEPT = 8;
 const WAKES_KEPT = 32;
 const REPLIES_READ = 16;
 const PASSED_MOST = 16;
+const STEER_TRIES = 3;
 const CAME_IN_TURN = "[This mail came while your turn runs: read it, and your turn goes on.]";
 const CAME_IN_TURN_PLAIN = "(This came while you work: read it, and go on.)";
 const sum = (counts: readonly number[]) => counts.reduce((total, count) => total + count, 0);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 
-/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `steers` one whose app takes a text into its running turn, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
+/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `steers` one whose app takes a text into its running turn now, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
 export class MailEngine implements Directory {
   appendix: ((agentId: string) => { text: string; told(): void } | null) | null = null;
   holds: ((agentId: string) => string | null) | null = null;
@@ -193,6 +203,7 @@ export class MailEngine implements Directory {
   private readonly cutIn = new Map<string, number[]>();
   private readonly steeredIn = new Map<string, number[]>();
   private readonly unsteered = new Map<string, number[]>();
+  private readonly steering = new Map<string, Steering>();
   private readonly unsure = new Map<string, Attempt>();
   private readonly listedAt = new Map<string, number>();
   private readonly paused = new Set<string>();
@@ -580,6 +591,8 @@ export class MailEngine implements Directory {
   /** The app said it archived the seat, or has it no more: kept with its record until the app lists it again. */
   archived(agentId: string): void {
     if ([this.forNow, this.cutIn, this.steeredIn].filter((list) => list.delete(agentId)).length > 0) this.keepWakes();
+    // the app opens an archived agent again for a send
+    this.steering.delete(agentId);
     const seat = this.seats.get(agentId);
     if (seat && !seat.archived) this.rememberSeat({ ...seat, archived: this.now().toISOString() });
   }
@@ -636,6 +649,7 @@ export class MailEngine implements Directory {
       for (const held of [this.woke, this.waking, this.released, this.unsure, this.forNow, this.cutIn, this.steeredIn])
         held.delete(id);
       this.unsteered.delete(id);
+      this.steering.delete(id);
       this.keepWakes();
       this.keepTasks(id, null);
       this.paused.delete(id);
@@ -1193,15 +1207,18 @@ export class MailEngine implements Directory {
     return !this.paused.has(agentId) && this.holds?.(agentId) == null && this.waits?.(agentId) !== true;
   }
 
-  /** The mail marked for now that still waits for a seat in its turn, as the seat reads any mail, headed by a line that says it came while the turn runs, and `told` to call once it rode on the answer to the seat's tool call: then it is delivered there, once; null when none waits. Mail a delivery already took is passed over, so it goes once whichever comes first. */
+  /** The mail marked for now that still waits for a seat in its turn, as the seat reads any mail, headed by a line that says it came while the turn runs, and `told` to call once it rode on the answer to the seat's tool call: then it is delivered there, once; null when none waits. Mail a delivery already took is passed over, so it goes once whichever comes first; mail the app is being handed keeps its mark, as it may come back to wait. */
   nowFor(agentId: string): { text: string; told(): void } | null {
     const ids = this.forNow.get(agentId);
     if (!ids || !this.takesNow(agentId)) return null;
     const store = this.storeOf(agentId, false);
-    const waiting = store?.queued(agentId).filter((mail) => mail.state === "queued" && ids.includes(mail.id)) ?? [];
+    const held = store?.queued(agentId).filter((mail) => ids.includes(mail.id)) ?? [];
+    const waiting = held.filter((mail) => mail.state === "queued");
     if (!store || waiting.length === 0) {
-      this.forNow.delete(agentId);
-      this.keepWakes();
+      if (held.length === 0) {
+        this.forNow.delete(agentId);
+        this.keepWakes();
+      }
       return null;
     }
     const plain = unaware(this.seats.get(agentId)?.role);
@@ -1228,6 +1245,8 @@ export class MailEngine implements Directory {
   takeCutIn(agentId: string): number[] {
     const ids = this.cutIn.get(agentId) ?? [];
     this.unsteered.delete(agentId);
+    const open = this.steering.get(agentId);
+    if (open) this.steering.set(agentId, { ...open, ended: true });
     if ([this.cutIn, this.steeredIn].filter((list) => list.delete(agentId)).length > 0) this.keepWakes();
     return ids;
   }
@@ -1407,6 +1426,14 @@ export class MailEngine implements Directory {
     const running = this.runs?.(agentId) === true;
     if (running) this.cutAway(store, agentId);
     const queue = store.queued(agentId);
+    const steering = this.steering.get(agentId);
+    if (steering && !steering.ids.every((id) => queue.some((mail) => mail.id === id && mail.state === "sending")))
+      this.steering.delete(agentId);
+    else if (steering && !held && !waits) {
+      await this.steerOnce(store, agentId, steering, running);
+      if (!this.steering.has(agentId)) this.again.add(agentId);
+      return;
+    }
     const retry = this.unsure.get(agentId);
     if (retry && !retry.ids.every((id) => queue.some((mail) => mail.id === id && mail.state === "sending")))
       this.unsure.delete(agentId);
@@ -1415,7 +1442,7 @@ export class MailEngine implements Directory {
       if (!this.unsure.has(agentId)) this.again.add(agentId);
       return;
     }
-    const doubt = new Set(this.unsure.get(agentId)?.ids ?? []);
+    const doubt = new Set([...(this.unsure.get(agentId)?.ids ?? []), ...(this.steering.get(agentId)?.ids ?? [])]);
     const ready = this.deliverable(
       store,
       agentId,
@@ -1440,7 +1467,7 @@ export class MailEngine implements Directory {
       await this.bounce(store, agentId, alone.mails, "long");
   }
 
-  /** Hands the mail marked for now that waits for a seat into its running turn by the app, as its reader's CLI takes a person's message there, the room adding no line that says it came in the turn: marked sending until the app took it, so the hook passes over it, then delivered; at any other answer back to wait for the hook or the turn's end, not tried again in that turn. What does not fit one delivery goes at the next pass. */
+  /** Hands the mail marked for now that waits for a seat into its running turn by the app, as its reader's CLI takes a person's message there, the room adding no line that says it came in the turn: marked sending until the app answers, so the hook passes over it. What does not fit one delivery goes at the next pass. */
   private async steerIn(store: MailStore, agentId: string, ready: readonly Mail[]): Promise<void> {
     const ids = this.forNow.get(agentId) ?? [];
     const tried = this.unsteered.get(agentId) ?? [];
@@ -1450,32 +1477,54 @@ export class MailEngine implements Directory {
     const taken = send.map((mail) => mail.id);
     const text = this.fit(agentId, send, (mails) => mails);
     store.mark(agentId, taken, "sending");
+    const steering = { ids: taken, text, id: hashOf([agentId, taken, text, STEERED]), tries: 0 };
+    if ((await this.steerOnce(store, agentId, steering, true)) && send.length < now.length) this.again.add(agentId);
+  }
+
+  /** Sends a text into the seat's running turn under its id; whether the app took it. Taken: its mail is delivered, kept as the turn's where the seat was in one and it has not ended since. Maybe taken: it stays sending and goes again as it was, under the same id, at the seat's next pass, `STEER_TRIES` sends in all, as the app answers an id whose earlier send failed after it reached the agent the same way each time. Any other answer, or those sends spent: its mail goes back to wait for the hook or the turn's end, not tried again in that turn. */
+  private async steerOnce(store: MailStore, agentId: string, steering: Steering, inTurn: boolean): Promise<boolean> {
+    this.steering.set(agentId, steering);
     try {
-      await this.host.steer(agentId, text, hashOf([agentId, taken, text, STEERED]));
+      await this.host.steer(agentId, steering.text, steering.id);
     } catch (error) {
-      store.mark(agentId, taken, "queued");
-      this.unsteered.set(agentId, [...tried, ...taken]);
+      const tries = steering.tries + 1;
+      // a seat archived meanwhile is sent nothing again
+      const open = this.steering.get(agentId);
+      if (error instanceof MaybeTaken && open && tries < STEER_TRIES) {
+        this.steering.set(agentId, { ...open, tries });
+        this.log(
+          `mail: the app may have taken the mail for now to ${agentId}; it goes again under its id at the next pass: ${errorText(error)}`,
+        );
+        return false;
+      }
+      this.steering.delete(agentId);
+      store.mark(agentId, steering.ids, "queued");
+      this.unsteered.set(agentId, [...(this.unsteered.get(agentId) ?? []), ...steering.ids]);
       this.log(
         `mail: the mail for now to ${agentId} was not handed into its turn, and waits for its next call or the turn's end: ${errorText(error)}`,
       );
-      return;
+      return false;
     }
+    const turnOver = this.steering.get(agentId)?.ended === true;
+    this.steering.delete(agentId);
     // mail marked for now while the app answered is in the list now, not in the one read before
-    const left = (this.forNow.get(agentId) ?? []).filter((id) => !taken.includes(id));
+    const left = (this.forNow.get(agentId) ?? []).filter((id) => !steering.ids.includes(id));
     if (left.length) this.forNow.set(agentId, left);
     else this.forNow.delete(agentId);
-    this.keep(this.cutIn, agentId, taken);
-    this.keep(this.steeredIn, agentId, taken);
-    store.mark(agentId, taken, "delivered", STEERED);
-    if (send.length < now.length) this.again.add(agentId);
+    if (inTurn && !turnOver) {
+      this.keep(this.cutIn, agentId, steering.ids);
+      this.keep(this.steeredIn, agentId, steering.ids);
+    } else this.keepWakes();
+    store.mark(agentId, steering.ids, "delivered", STEERED);
+    return true;
   }
 
-  /** Where a stop order waits for a seat in its turn, the mail the app took into that turn goes back to wait, to go with the stop: the stop may cut it away before the reader took it, and the room cannot tell whether it did. */
+  /** Where a stop order waits for a seat in its turn, the mail the app took into that turn, or may have taken, goes back to wait, to go with the stop, not sent into the turn again: the stop may cut it away before the reader took it, and the room cannot tell whether it did. */
   private cutAway(store: MailStore, agentId: string): void {
-    const ids = this.steeredIn.get(agentId);
-    if (!ids || !store.queued(agentId).some((mail) => mail.urgent && mail.state === "queued")) return;
-    this.steeredIn.delete(agentId);
-    this.keepWakes();
+    const ids = [...(this.steeredIn.get(agentId) ?? []), ...(this.steering.get(agentId)?.ids ?? [])];
+    if (ids.length === 0 || !store.queued(agentId).some((mail) => mail.urgent && mail.state === "queued")) return;
+    if (this.steeredIn.delete(agentId)) this.keepWakes();
+    this.steering.delete(agentId);
     store.mark(agentId, ids, "queued", STEERED_CUT);
   }
 
