@@ -748,7 +748,7 @@ function RowSeats(props: {
         <Icon name="Plus" size={15} color={c.foregroundMuted} />
         <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "500" }}>Add an alternative</Text>
         <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 12 }}>
-          {fresh ? "then choose its agent CLI and model" : "every ready model is a seat here already"}
+          {fresh ? "then choose its agent CLI and model" : "every ready model is the default or an alternative already"}
         </Text>
       </Pressable>
       <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>

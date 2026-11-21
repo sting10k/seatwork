@@ -64,6 +64,13 @@ interface EndedTurn {
 }
 
 const MAIL = { batch: 500, batches: 5, chars: 32_000 } as const;
+
+/** A mail's subject and body as the record keeps them: up to MAIL.chars, and where cut, a line that says so. */
+const keptOf = (whole: string): string =>
+  whole.length <= MAIL.chars
+    ? whole
+    : `${whole.slice(0, MAIL.chars).trimEnd()}\n[cut by the room at ${MAIL.chars} characters]`;
+
 const SEARCH = {
   pool: 50,
   limit: bounds.search.hits,
@@ -593,7 +600,7 @@ export class Knowledge {
             {
               ordinal: 0,
               kind: "mail",
-              text: redact(`${mail.subject}\n\n${mail.body}`.slice(0, MAIL.chars).normalize("NFC")),
+              text: redact(keptOf(`${mail.subject}\n\n${mail.body}`).normalize("NFC")),
               exitCode: null,
             },
           ],

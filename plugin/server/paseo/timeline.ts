@@ -8,7 +8,11 @@ const TEXT_CHARS = 20_000;
 const STATUSES: readonly ToolStatus[] = ["running", "completed", "failed", "canceled"];
 const MESSAGE_RULE = "\n\n---\n\n";
 
-const text = (value: unknown, most: number): string => (typeof value === "string" ? value.slice(0, most) : "");
+/** A text as the room keeps it of an entry: at most `most` characters, and where it was cut, a line that says so. */
+const text = (value: unknown, most: number): string => {
+  if (typeof value !== "string") return "";
+  return value.length <= most ? value : `${value.slice(0, most).trimEnd()}\n[cut by the room at ${most} characters]`;
+};
 /** The end of an output: where a command says how it went. */
 const tail = (value: unknown): string => (typeof value === "string" ? value.slice(-OUTPUT_CHARS) : "");
 

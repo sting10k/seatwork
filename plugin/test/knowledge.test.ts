@@ -410,7 +410,7 @@ test("mail is read once from where the reader stopped, each mail kept for its se
   knowledge.close();
 });
 
-test("a mail is kept in the record whole up to the owner's 32,000 characters, its subject and body together; past them it is cut", () => {
+test("a mail is kept in the record whole up to the owner's 32,000 characters, its subject and body together; past them it is cut, with a line that says so", () => {
   const most = 32_000;
   const to = ["peer-k"];
   const sized = (id: number, length: number) =>
@@ -426,9 +426,10 @@ test("a mail is kept in the record whole up to the owner's 32,000 characters, it
     kept.map((row) => [row.ref, row.text.length]),
     [
       ["1", most],
-      ["2", most],
+      ["2", most + "\n[cut by the room at 32000 characters]".length],
     ],
   );
+  assert.ok(kept[1].text.endsWith("b\n[cut by the room at 32000 characters]"), kept[1].text.slice(-60));
   knowledge.close();
 });
 
