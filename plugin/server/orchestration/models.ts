@@ -82,6 +82,17 @@ function paramVar(name: string, value: string | number): [string, string] {
 
 /** The placeholder map for role prompts: seats, tiers, the table's own words about a role (reviewThinking is {{review_thinking}}) and the params. */
 export function promptVars(m: Models, params: RoomParams): Record<string, string> {
+  const vars = tableVars(m);
+  for (const [name, value] of Object.entries(params))
+    if (value !== undefined) {
+      const [key, shown] = paramVar(name, value);
+      vars[key] = shown;
+    }
+  return vars;
+}
+
+/** The placeholders a table fills: each role of one model's seat, level and alternatives, each tiered role's table and its words. */
+export function tableVars(m: Models): Record<string, string> {
   const vars: Record<string, string> = {};
   for (const role of rolesWhere((role) => role.models === "one")) {
     const seat = m.seats[role];
@@ -101,11 +112,6 @@ export function promptVars(m: Models, params: RoomParams): Record<string, string
     vars[`${role}_table`] = [tierTable(group.tiers), tableNote(role, models)].filter(Boolean).join("\n\n");
     for (const [word, value] of Object.entries(group)) if (typeof value === "string") vars[snake(word)] = value;
   }
-  for (const [name, value] of Object.entries(params))
-    if (value !== undefined) {
-      const [key, shown] = paramVar(name, value);
-      vars[key] = shown;
-    }
   return vars;
 }
 

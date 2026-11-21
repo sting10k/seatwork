@@ -136,7 +136,7 @@ export async function setupChecks(
       id: "older-seats",
       label: "Seats on an older prompt",
       ok: false,
-      detail: `${olderSeats.length} open seat${many ? "s" : ""} started on a prompt the room has since changed, and ${many ? "keep" : "keeps"} it: ${olderSeats.slice(0, 5).join(", ")}${olderSeats.length > 5 ? ", …" : ""}. Archive a seat and create it again to give it the new one.`,
+      detail: `${olderSeats.length} open seat${many ? "s" : ""} started on a prompt the room has since changed, and ${many ? "keep" : "keeps"} it: ${olderSeats.slice(0, 5).join(", ")}${olderSeats.length > 5 ? ", …" : ""}. The room gives ${many ? "each the new one at its next start, at the price of a cache write each" : "it the new one at its next start, at the price of a cache write"}.`,
     });
   }
   // an agent whose program is here is told of before a seat of it is chosen, failing where the policy names a sign-in way the room does not know, or where it is refused and a seat is chosen on it or the policy asks for the room's link

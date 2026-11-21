@@ -6,7 +6,7 @@ import type { Brief } from "../orchestration/brief";
 
 /** Whom a seat may write to, and which seat a word in `to` names. */
 
-/** A seat the room registered: its parent (its adopter once adopted), role and agent CLI, the title its creator gave it (the app shows its name and task words instead), the folder it works in, the root of the project the room fixed it in when it recorded it (null for none), the mark of the prompt the room gave it (absent where the room kept none), for a role told decisions the marks of the block of them in the prompt last laid for it, at its start or a reload (`laid`), and last given it by a note or its own call (`told`), each absent where none is known, its name (absent for a role that takes none), the spec its create labelled it with (absent for none), the paths its create named it writes, from the project root (absent for none), the prompt its creator asked for, which the room lays after its own (absent for none), the brief the room built for it when it took over a rotated seat's work (absent for none), the names of the MCP servers the app saved with it (`saved`) and of those the room gave it at its last opening (`given`), absent where the room does not know what the app saved, and when the app said it archived or no longer has it (absent while open). */
+/** A seat the room registered: its parent (its adopter once adopted), role and agent CLI, the title its creator gave it (the app shows its name and task words instead), the folder it works in, the root of the project the room fixed it in when it recorded it (null for none), the mark of the prompt the room gave it (absent where the room kept none), for a role told decisions the marks of the block of them in the prompt last laid for it, at its start or a reload (`laid`), and last given it by a note or its own call (`told`), each absent where none is known, the same two marks of the part of its page the model table fills (`table`), its name (absent for a role that takes none), the spec its create labelled it with (absent for none), the paths its create named it writes, from the project root (absent for none), the prompt its creator asked for, which the room lays after its own (absent for none), the brief the room built for it when it took over a rotated seat's work (absent for none), the names of the MCP servers the app saved with it (`saved`) and of those the room gave it at its last opening (`given`), absent where the room does not know what the app saved, and when the app said it archived or no longer has it (absent while open). */
 export interface SeatRecord {
   agentId: string;
   parentAgentId: string | null;
@@ -17,6 +17,7 @@ export interface SeatRecord {
   project: string | null;
   prompt?: string;
   decisions?: { laid?: string; told?: string };
+  table?: { laid?: string; told?: string };
   name?: string;
   spec?: string;
   asked?: string;

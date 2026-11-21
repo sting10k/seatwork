@@ -221,7 +221,9 @@ export function successorSeat(
 interface RotateDeps extends TableInForce {
   host: Host;
   engine: MailEngine;
-  mark(seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">): Pick<SeatRecord, "prompt" | "decisions">;
+  mark(
+    seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
+  ): Pick<SeatRecord, "prompt" | "decisions" | "table">;
   handOver(from: string, to: string): void;
 }
 

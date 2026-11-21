@@ -18,9 +18,10 @@ import type { OwedList } from "./status";
 import type { WorkStores } from "../work/stores";
 import { ROOM_SENDER, seatsNamed, type SeatRecord } from "../coordination/address";
 import { seatLabel } from "../coordination/envelope";
+import type { PromptReloads } from "./reloads";
 import { clip } from "../excerpt";
 
-/** What the parts of a running room share: the districts, the app, the draws of seat names, each seat's turns since its last finish, and per seat its mail up since then, last signal, last usage and brief. */
+/** What the parts of a running room share: the districts, the reloads of changed prompts, the app, the draws of seat names, each seat's turns since its last finish, and per seat its mail up since then, last signal, last usage and brief. */
 export interface RoomContext {
   host: Host;
   policy: RuntimePolicy;
@@ -46,6 +47,7 @@ export interface RoomContext {
   lastSignal: Map<string, string>;
   lastUsage: Map<string, SeatUsage>;
   briefs: Map<string, string>;
+  reloads: PromptReloads;
   addSeats(providers: string[]): Promise<void>;
 }
 

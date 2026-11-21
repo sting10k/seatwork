@@ -305,7 +305,7 @@ export function roomTools(room: RoomContext): ToolCall {
 
   add("seatwork_owner", (args, me) => ownerTool(room, me, args));
 
-  add("seatwork_open", (args, me) => openSeat(room, me, args));
+  add("seatwork_open", async (args, me) => withTable(room, me, await openSeat(room, me, args)));
 
   add("seatwork_seats", async (_args, me) => {
     const spend = room.operations.projectDay(me);
@@ -324,7 +324,11 @@ export function roomTools(room: RoomContext): ToolCall {
     const status = await engine.recipientStatus(target);
     if (status === "gone") throw new Error(`seatwork_rotate refused: ${target} is archived or gone`);
     if (room.rotations.get(target))
-      return `${seat.role} ${target} was already asked for its handoff; the notice comes when it answers.`;
+      return withTable(
+        room,
+        me,
+        `${seat.role} ${target} was already asked for its handoff; the notice comes when it answers.`,
+      );
     // a successor that cannot start would leave a handoff written for nothing
     const named = said(args.provider);
     const cannot = await successorRefusal(
@@ -347,7 +351,11 @@ export function roomTools(room: RoomContext): ToolCall {
       plain: true,
     });
     room.rotations.ask(target, me, asked.id, Date.now(), named);
-    return `asked ${seat.role} ${target} for its handoff${status === "running" ? "; it reads the request when its turn ends" : ""}. When it answers, the room starts its successor, hands its open seats over and archives it. You get one notice with the new seat's id.`;
+    return withTable(
+      room,
+      me,
+      `asked ${seat.role} ${target} for its handoff${status === "running" ? "; it reads the request when its turn ends" : ""}. When it answers, the room starts its successor, hands its open seats over and archives it. You get one notice with the new seat's id.`,
+    );
   });
 
   add("seatwork_adopt", async (args, me) => {
@@ -394,6 +402,7 @@ export function roomTools(room: RoomContext): ToolCall {
     );
     // a project's decisions turned on or off reach its open seats as a recorded decision does
     if (args.decisions !== undefined || args.knowledge !== undefined) room.knowledge.follow.decided(me);
+    if (args.models !== undefined) room.reloads.tableChanged();
     return answer;
   });
   add("seatwork_unregister_project", (args) =>
@@ -432,4 +441,12 @@ export function roomTools(room: RoomContext): ToolCall {
     if (!run) throw new Error(`seatwork: the room serves no tool ${name}`);
     return run(leftOut(name, args), me);
   };
+}
+
+/** The answer of a room tool that uses the model table, with the part of the caller's page the table in force fills where it is owed it, marked told. */
+function withTable(room: RoomContext, me: string, answer: string): string {
+  const owed = room.reloads.tableOwed(me);
+  if (!owed) return answer;
+  owed.told();
+  return `${answer}\n\n${owed.line}`;
 }

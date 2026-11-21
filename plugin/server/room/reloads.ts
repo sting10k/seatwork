@@ -11,14 +11,17 @@ const COLD_MS = settings.cacheColdMinutes * 60_000;
 export interface ReloadDeps {
   host: Pick<Host, "live" | "reload">;
   engine: Pick<MailEngine, "seat" | "rememberSeat" | "allSeats">;
-  prompt(seat: SeatRecord): { mark: string; laid?: string; text(): string } | undefined;
+  prompt(seat: SeatRecord): { mark: string; laid?: string; table?: string; text(): string } | undefined;
   decisions(seat: SeatRecord): { block: string | null; mark: string } | undefined;
+  table(seat: SeatRecord): { text: string; mark: string } | undefined;
+  takesPage(seat: SeatRecord): boolean;
   log(line: string): void;
 }
 
 /** A seat behind on the decisions it reads: `note` while it is owed the block in force, `opened` once a turn of it began after the last change, `reload` while the prompt last laid for it carries another block or is not the one in force, `rest` when its rest began (ms since the epoch; null in a turn, 0 until the app says), `compacted` once a turn of it was compacted while `reload`, `change` the change that last marked it. */
 interface Behind {
   note: boolean;
+  table: boolean;
   opened: boolean;
   reload: boolean;
   rest: number | null;
@@ -28,6 +31,13 @@ interface Behind {
 
 /** The block a seat reads as in force: the last note's, which outranks its prompt for the model, else its prompt's; undefined where unknown. */
 const readBy = (record: SeatRecord): string | undefined => record.decisions?.told ?? record.decisions?.laid;
+
+/** The part of its page the model table fills that a seat reads as in force: the last note's, else its page's. */
+const tableReadBy = (record: SeatRecord): string | undefined => record.table?.told ?? record.table?.laid;
+
+/** The line over the table part in force a seat is told in place of what its page lists. */
+const TABLE_NOW =
+  "The model table of your project changed. What your page lists of it now reads as follows, in place of what it says:";
 
 export class PromptReloads {
   private readonly waiting = new Map<string, "running" | "failed">();
@@ -70,22 +80,25 @@ export class PromptReloads {
     void this.cold();
   }
 
-  /** Marks a seat behind where what it reads, or the prompt last laid for it, holds other decisions than those in force, or that prompt is not the one in force, as where its project's decisions were turned on or off, and forgets one that holds them; `fresh`: a change, so a turn under way began before it. */
+  /** Marks a seat behind where what it reads, or the prompt last laid for it, holds other decisions, or another part of the model table, than those in force, or that prompt is not the one in force, as where its project's decisions were turned on or off, and forgets one that holds them; `fresh`: a change, so a turn under way began before it. */
   private mark(record: SeatRecord, change: number, fresh: boolean): void {
     const id = record.agentId;
     const now = this.deps.decisions(record);
-    if (!now) return;
+    const part = this.deps.table(record);
+    if (!now && !part) return;
     const was = this.behind.get(id);
-    const note = readBy(record) !== now.mark;
+    const note = now !== undefined && readBy(record) !== now.mark;
+    const table = part !== undefined && tableReadBy(record) !== part.mark;
     const laidNow = record.prompt === undefined ? undefined : this.deps.prompt(record)?.mark;
     const moved = laidNow !== undefined && laidNow !== record.prompt;
-    const reload = (record.decisions?.laid !== now.mark || moved) && !this.waiting.has(id);
-    if (!note && !reload) {
+    const reload = ((now !== undefined && record.decisions?.laid !== now.mark) || moved) && !this.waiting.has(id);
+    if (!note && !table && !reload) {
       this.behind.delete(id);
       return;
     }
     this.behind.set(id, {
       note,
+      table,
       opened: fresh ? false : (was?.opened ?? false),
       reload,
       rest: was ? was.rest : 0,
@@ -121,6 +134,39 @@ export class PromptReloads {
     };
   }
 
+  /** The model table of a project changed with no restart of the room: each open seat whose page the table fills, and reads another part of it than the one in force, is marked behind, owed that part and its page laid again. */
+  tableChanged(): void {
+    const { engine, log } = this.deps;
+    const change = (this.changes += 1);
+    try {
+      for (const record of engine.allSeats()) if (!record.archived) this.mark(record, change, false);
+    } catch (error) {
+      log(`the open seats were not marked behind on the model table: ${errorText(error)}`);
+    }
+    void this.cold();
+  }
+
+  /** The part of its page the model table in force fills, under the line that says it stands in place of what its page lists, owed a seat behind on it, with the call that marks it told; null when it is owed none. */
+  tableOwed(agentId: string): { line: string; told(): void } | null {
+    const { engine } = this.deps;
+    const behind = this.behind.get(agentId);
+    if (!behind?.table) return null;
+    const record = engine.seat(agentId);
+    const part = record && this.deps.table(record);
+    if (!record || !part) return null;
+    return {
+      line: `${TABLE_NOW}\n${part.text}`,
+      told: () => {
+        const at = engine.seat(agentId);
+        if (at) engine.rememberSeat({ ...at, table: { ...at.table, told: part.mark } });
+        const still = this.behind.get(agentId);
+        if (still?.change !== behind.change) return;
+        still.table = false;
+        this.drop(agentId);
+      },
+    };
+  }
+
   /** A turn of a seat began: one behind can be told in it, and is not at rest. */
   turnStarted(agentId: string): void {
     const behind = this.behind.get(agentId);
@@ -136,6 +182,18 @@ export class PromptReloads {
 
   /** A seat's context was compacted: one whose prompt carries other decisions than those in force is reloaded at its finish, its context small. */
   compacted(agentId: string): void {
+    const behind = this.behind.get(agentId);
+    if (behind) behind.compacted = behind.reload;
+  }
+
+  /** A seat whose page the model table fills had its context compacted: a note of the table it was told may be gone with what it held, so it reads its page's part again, is owed the note where that part is not the one in force, and one whose prompt is not the one in force is reloaded at its finish. */
+  tableCompacted(agentId: string): void {
+    const { engine } = this.deps;
+    const record = engine.seat(agentId);
+    if (!record?.table) return;
+    const { told, ...table } = record.table;
+    if (told !== undefined) engine.rememberSeat({ ...record, table });
+    this.mark(engine.seat(agentId) ?? record, this.behind.get(agentId)?.change ?? this.changes, false);
     const behind = this.behind.get(agentId);
     if (behind) behind.compacted = behind.reload;
   }
@@ -195,7 +253,7 @@ export class PromptReloads {
   /** Forgets a seat behind once it is owed nothing. */
   private drop(agentId: string): void {
     const behind = this.behind.get(agentId);
-    if (behind && !behind.note && !behind.reload) this.behind.delete(agentId);
+    if (behind && !behind.note && !behind.table && !behind.reload) this.behind.delete(agentId);
   }
 
   /** Gives a seat the prompt in force where it changed, and records its new marks; whether the app reloaded it now. One the app refused or failed is tried again at its finish where `retry`; else one in a turn is no longer at rest. */
@@ -205,7 +263,7 @@ export class PromptReloads {
     const now = record?.prompt ? this.deps.prompt(record) : undefined;
     if (!record || !now || now.mark === record.prompt) {
       this.waiting.delete(agentId);
-      if (record && now) this.laid(record, now.mark, now.laid);
+      if (record && now) this.laid(record, now.mark, now.laid, now.table);
       return false;
     }
     try {
@@ -220,17 +278,25 @@ export class PromptReloads {
       return false;
     }
     this.waiting.delete(agentId);
-    this.laid(engine.seat(agentId) ?? record, now.mark, now.laid);
+    this.laid(engine.seat(agentId) ?? record, now.mark, now.laid, now.table);
     return true;
   }
 
-  /** The prompt in force is the one last laid for a seat, with the decisions block `laid`: its record says so; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
-  private laid(record: SeatRecord, mark: string, laid: string | undefined): void {
+  /** The prompt in force is the one last laid for a seat, with the decisions block `laid` and the table's part `part`: its record says so, the part only where its agent CLI takes a page laid again, as another keeps reading the part it began on; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
+  private laid(record: SeatRecord, mark: string, laid: string | undefined, part: string | undefined): void {
     const decisions = laid === undefined ? record.decisions : { ...record.decisions, laid };
-    const now = { ...record, prompt: mark, ...(decisions ? { decisions } : {}) };
-    if (mark !== record.prompt || JSON.stringify(decisions) !== JSON.stringify(record.decisions))
+    const table =
+      part === undefined || part === record.table?.laid || (record.table && !this.deps.takesPage(record))
+        ? record.table
+        : { ...record.table, laid: part };
+    const now = { ...record, prompt: mark, ...(decisions ? { decisions } : {}), ...(table ? { table } : {}) };
+    if (
+      mark !== record.prompt ||
+      JSON.stringify(decisions) !== JSON.stringify(record.decisions) ||
+      JSON.stringify(table) !== JSON.stringify(record.table)
+    )
       this.deps.engine.rememberSeat(now);
     const behind = this.behind.get(record.agentId);
-    if (behind && laid !== undefined) this.mark(now, behind.change, false);
+    if (behind && (laid !== undefined || part !== undefined)) this.mark(now, behind.change, false);
   }
 }

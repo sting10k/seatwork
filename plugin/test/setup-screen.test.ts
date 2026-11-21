@@ -1217,7 +1217,7 @@ test("a seat the room could not give the prompt its kind has now is named on the
     await until("the open seats on an older prompt named", async () => (detail = await older()) !== "");
     assert.match(
       detail,
-      /^1 open seat started on a prompt the room has since changed, and keeps it: \[Lead\] billing\./,
+      /^1 open seat started on a prompt the room has since changed, and keeps it: \[Lead\] billing\. The room gives it the new one at its next start, at the price of a cache write\.$/,
     );
     daemon.open = [daemon.open[1]];
     assert.equal(await older(), "", "an archived seat is not named");
