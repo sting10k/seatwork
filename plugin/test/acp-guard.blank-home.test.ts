@@ -15,7 +15,7 @@ const { seat } = pluginRoom(["claude-supervisor", "agy-lead"], {
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
     const models = JSON.parse(readFileSync(table, "utf8"));
-    models.seats.lead.alternatives = ["agy-lead/agy-model"];
+    models.seats.lead.alternatives = [{ provider: "agy-lead/agy-model", thinking: "default" }];
     writeFileSync(table, JSON.stringify(models));
     const token = join(ROOM_HOME, "acp", "agy", "antigravity-cli", "antigravity-oauth-token");
     mkdirSync(dirname(token), { recursive: true });

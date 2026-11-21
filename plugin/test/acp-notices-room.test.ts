@@ -30,7 +30,10 @@ const { seat, endTurn, call, context } = pluginRoom(["claude-supervisor", "claud
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
     const models = JSON.parse(readFileSync(table, "utf8"));
-    models.seats.lead.alternatives = ["agy-lead/agy-model", "lark-lead/lark-model"];
+    models.seats.lead.alternatives = [
+      { provider: "agy-lead/agy-model", thinking: "default" },
+      { provider: "lark-lead/lark-model", thinking: "default" },
+    ];
     writeFileSync(table, JSON.stringify(models));
     for (const agent of ["agy", "lark"]) {
       const token = join(ROOM_HOME, "acp", agent, "antigravity-cli", "antigravity-oauth-token");

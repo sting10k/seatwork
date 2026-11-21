@@ -21,6 +21,7 @@ import shippedPolicy from "../paseo/policy.json";
 import { loadPolicy } from "../server/policy";
 import { ensureRuntime, envFor, runtimeDir } from "../server/orchestration/runtimes";
 import { parseToml } from "../server/toml";
+import { seatsOf } from "../server/orchestration/models";
 import { parseSeat, type BuiltIn } from "../server/orchestration/seats";
 import { toolNamesOf } from "../server/room/tool-table";
 import { HARNESSES } from "../server/orchestration/seats";
@@ -236,9 +237,8 @@ test("a role's seat and profile follow the model this machine chose for it", asy
 test("a seat of one model with alternatives lists its own first, as its default, then each alternative, as its harness's catalog names them", async () => {
   const { providers, models } = await plan();
   for (const role of ["supervisor", "lead"]) {
-    const { provider, alternatives = [] } = models.seats[role];
-    const listed = [provider, ...alternatives].map((entry) => entry.split("/"));
-    assert.ok(alternatives.length > 0, `the room's table gives the ${role} no alternative`);
+    const listed = seatsOf(models, role).map((seat) => seat.provider.split("/"));
+    assert.ok(listed.length > 1, `the room's table gives the ${role} no alternative`);
     assert.deepEqual(
       providers[listed[0][0]].models?.map((row) => [row.id, row.label, row.isDefault === true]),
       listed.map(([, model], i) => [

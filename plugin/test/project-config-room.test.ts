@@ -17,7 +17,7 @@ const { call, client, seat } = pluginRoom(
     before: () => {
       const table = join(ROOM_HOME, "room", "models.json");
       const models = JSON.parse(readFileSync(table, "utf8"));
-      models.seats.lead.alternatives = ["codex-lead/gpt-6"];
+      models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
       writeFileSync(table, JSON.stringify(models));
       secondFamily();
     },

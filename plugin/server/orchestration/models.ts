@@ -11,10 +11,15 @@ import { parseJson } from "../persisted";
 
 /** room/models.json: every model id the room uses; role prompts carry {{placeholders}} filled from it. */
 
-interface SeatModel {
+/** One seat of a role of one model: its `<harness>-<role>/<model>` and the thinking level it is created at, "default" for none. */
+export interface RowSeat {
   provider: string;
   thinking: string;
-  alternatives?: string[];
+}
+
+/** A role of one model's row: its first seat, the one a seat opens on, then its other seats. */
+interface SeatModel extends RowSeat {
+  alternatives?: RowSeat[];
 }
 
 /** One of a role's models: what its Owner picks it for, and never for. */
@@ -83,7 +88,11 @@ export function promptVars(m: Models, params: RoomParams): Record<string, string
     if (!seat) continue;
     vars[`${role}_provider`] = seat.provider;
     vars[`${role}_thinking`] = seat.thinking;
-    vars[`${role}_alternatives`] = (seat.alternatives ?? []).map((p) => `\`${p}\``).join(", ") || "none";
+    vars[`${role}_alternatives`] =
+      seatsOf(m, role)
+        .slice(1)
+        .map((one) => `\`${one.provider}\``)
+        .join(", ") || "none";
   }
   for (const role of rolesWhere((role) => role.models === "tiers")) {
     const group = tiersOf(m, role);
@@ -109,22 +118,27 @@ export function render(text: string, vars: Record<string, string>, onMissing?: (
   });
 }
 
+/** A role of one model's seats in the table's order, the first then the others, each with its own level; none where the table has no row for it. */
+export function seatsOf(m: Pick<Models, "seats">, role: string): RowSeat[] {
+  const seat = m.seats?.[role];
+  return seat ? [{ provider: seat.provider, thinking: seat.thinking }, ...(seat.alternatives ?? [])] : [];
+}
+
 /** Every `<harness>-<role>/<model>` a role may run on, as the table names them. */
 export function allowed(m: Models): Record<string, string[]> {
   return Object.fromEntries(
-    rolesWhere(() => true).map((role) => {
-      const seat = m.seats?.[role];
-      return [
-        role,
-        traits(role).models === "one"
-          ? seat
-            ? [seat.provider, ...(seat.alternatives ?? [])]
-            : []
-          : Object.values(tiersOf(m, role)?.tiers ?? {}).flatMap((t) => t.providers ?? []),
-      ];
-    }),
+    rolesWhere(() => true).map((role) => [
+      role,
+      traits(role).models === "one"
+        ? seatsOf(m, role).map((seat) => seat.provider)
+        : Object.values(tiersOf(m, role)?.tiers ?? {}).flatMap((t) => t.providers ?? []),
+    ]),
   );
 }
+
+/** Whether a row's other seat is written as the table writes one: a provider entry and a level, both words. */
+const isRowSeat = (entry: unknown): entry is RowSeat =>
+  isObject(entry) && typeof entry.provider === "string" && typeof entry.thinking === "string";
 
 const providerOf = (entry: string): string => String(entry).split("/")[0];
 
@@ -137,6 +151,15 @@ function laidOver(override: unknown, where: string): Models {
 export function layModels(base: Models, override: unknown, where: string): Models {
   if (!isObject(override)) throw new Error(`${where}: "models" must be an object shaped like ${MODELS_FILE}`);
   const merged = merge(base, override) as Models;
+  for (const role of rolesWhere((role) => role.models === "one")) {
+    const others: unknown = merged.seats?.[role]?.alternatives ?? [];
+    const shape = `{"provider": "<harness>-${role}/<model>", "thinking": "<level or default>"}`;
+    if (!Array.isArray(others))
+      throw new Error(`${where}: the ${role} role's "alternatives" must be a list, each entry ${shape}`);
+    const wrong = others.find((entry) => !isRowSeat(entry));
+    if (wrong !== undefined)
+      throw new Error(`${where}: the ${role} role's alternative ${JSON.stringify(wrong)} must be ${shape}`);
+  }
   for (const [role, entries] of Object.entries(allowed(merged))) {
     if (entries.length === 0) throw new Error(`${where}: "models" leaves the ${role} role without a model`);
     for (const entry of entries) {
@@ -191,18 +214,15 @@ const isModel = (model: string, id: string): boolean => model === id || model.st
 /** What the table in force makes of a seat about to be created. */
 export type SeatFit = { ok: true; model?: string; thinking?: string } | { ok: false; listed: string[] };
 
-/** Holds a new seat to the table in force, whatever model its creator's prompt names; a role of several models asked for by provider alone starts on its first listed model. */
+/** Holds a new seat to the table in force, whatever model its creator's prompt names: a model the row lists stands with its asked level; a role of one model asked for none, or for one its row does not list, starts on the row's first seat on that provider at that seat's level; a role of several models asked for by provider alone starts on its first listed model. */
 export function fitSeat(m: Models, role: string, provider: string, model: string | undefined): SeatFit {
   const listed = allowed(m)[role] ?? [];
   const mine = listed.filter((entry) => split(entry)[0] === provider);
   if (mine.length === 0) return { ok: false, listed };
   if (model && mine.some((entry) => isModel(model, split(entry)[1]))) return { ok: true };
-  const seat = traits(role).models === "one" ? m.seats[role] : null;
-  if (seat) {
-    const [first, id] = split(seat.provider);
-    return first === provider
-      ? { ok: true, model: id, thinking: seat.thinking }
-      : { ok: true, model: split(mine[0])[1] };
+  if (traits(role).models === "one") {
+    const seat = seatsOf(m, role).find((one) => split(one.provider)[0] === provider)!;
+    return { ok: true, model: split(seat.provider)[1], thinking: seat.thinking };
   }
   return model ? { ok: false, listed } : { ok: true, model: split(mine[0])[1] };
 }

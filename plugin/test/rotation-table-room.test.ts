@@ -122,7 +122,12 @@ test("a Lead whose provider the table still lists as an alternative stays on it,
   const lead = await seat("lead-stays", "claude-lead", supervisor.agent.id, "[Lead] stream", project);
   runsOn(lead, "claude-lead", "claude-fable-5-2", project, "high");
   tableIn(project, "lead-stays", {
-    seats: { lead: { ...LEAD_ON_CODEX.seats.lead, alternatives: ["claude-lead/claude-fable-5-2"] } },
+    seats: {
+      lead: {
+        ...LEAD_ON_CODEX.seats.lead,
+        alternatives: [{ provider: "claude-lead/claude-fable-5-2", thinking: "high" }],
+      },
+    },
   });
   const starts = startsSeats();
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });

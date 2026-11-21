@@ -57,7 +57,11 @@ const { call, client, context, seat, turnEnds, fails, endTurn } = pluginRoom(
     before: () => {
       const table = join(ROOM_HOME, "room", "models.json");
       const models = JSON.parse(readFileSync(table, "utf8"));
-      models.seats.lead.alternatives = ["agy-lead/agy-model", "kite-lead/kite-model", "wren-lead/wren-model"];
+      models.seats.lead.alternatives = [
+        { provider: "agy-lead/agy-model", thinking: "default" },
+        { provider: "kite-lead/kite-model", thinking: "default" },
+        { provider: "wren-lead/wren-model", thinking: "default" },
+      ];
       models.peer.tiers.standard.providers.push("agy-peer/agy-model", "kite-peer/kite-model");
       writeFileSync(table, JSON.stringify(models));
     },

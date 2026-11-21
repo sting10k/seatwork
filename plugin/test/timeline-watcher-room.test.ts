@@ -21,7 +21,7 @@ const { agents, call, context, seat, startsSeats, turnEnds } = pluginRoom(
       const models = JSON.parse(readFileSync(table, "utf8"));
       models.seats.supervisor.alternatives = [
         ...(models.seats.supervisor.alternatives ?? []),
-        "codex-supervisor/gpt-6",
+        { provider: "codex-supervisor/gpt-6", thinking: "default" },
       ];
       writeFileSync(table, JSON.stringify(models));
     },

@@ -16,7 +16,7 @@ const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead"
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
     const models = JSON.parse(readFileSync(table, "utf8"));
-    models.seats.lead.alternatives = ["agy-lead/agy-model"];
+    models.seats.lead.alternatives = [{ provider: "agy-lead/agy-model", thinking: "default" }];
     writeFileSync(table, JSON.stringify(models));
     // its home signed in, so only the seam is lacking
     const home = join(ROOM_HOME, "acp", "agy", "antigravity-cli");
