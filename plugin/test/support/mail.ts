@@ -90,10 +90,9 @@ export function engineOver(
   return engine;
 }
 
-/** The app's event that a seat's turn began, as the room passes it to the engine. */
+/** The app's event that a seat's turn began, as the room tells the engine: the seat runs. */
 export function turnBegins(engine: MailEngine, agentId: string): void {
   runningOf.get(engine)!.add(agentId);
-  engine.turnStarted(agentId);
 }
 
 /** The app's event that a seat's turn ended, as the room passes it to the engine. */

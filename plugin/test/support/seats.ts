@@ -62,6 +62,7 @@ export interface StartSteps {
 
 const MESSAGE_RULE = "\n\n---\n\n";
 const DELIVERY_CHARS = 32_000;
+const TURN_PROMPTS = 20;
 
 /** An item as the fork's turn result gives it (plugins/lifecycle/turns.ts normalizeItem): a message without Codex's rule, a failed shell call with the exit code its error names. */
 function normalized(item: any): any {
@@ -387,7 +388,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
   };
 
-  /** A turn's prompts as the fork's result lists them (plugins/lifecycle/turns.ts summarize): a user message is a plugin's where a delivery of that plugin started it under its id, else a person's, and another agent's message is that agent's. */
+  /** A turn's prompts as the fork's result lists them (plugins/lifecycle/turns.ts summarize and addPrompt): the latest TURN_PROMPTS, a user message a plugin's where a delivery of that plugin started it under its id, else a person's, and another agent's message that agent's. */
   const promptsOf = (agentId: string, entries: readonly { item: any; timestamp: string }[]) =>
     entries.flatMap(({ item, timestamp }) => {
       if (item?.type === "user_message") {
@@ -412,7 +413,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       { text?: string } | undefined;
     return {
       finalText: said?.text ?? null,
-      prompts: promptsOf(who.agent.id, entries),
+      prompts: promptsOf(who.agent.id, entries).slice(-TURN_PROMPTS),
       items: entries,
       omittedItems: 0,
       rows: entries.length
@@ -463,6 +464,20 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     await call("agent.finish.after", { agent: who.agent, outcome }, context);
     if (stale.has(who.agent.id)) await reopen(who.agent.id);
     flush(who);
+  };
+
+  /** A person's words begin a turn of the seat, which the app tells once the turn is under way: `meanwhile` runs before it tells the begin, the seat running to any text handed then, as to one the room did not see begin. */
+  const typed = async (who: { agent: { id: string } }, text: string, meanwhile?: () => unknown) => {
+    const id = who.agent.id;
+    openers.set(id, [...(openers.get(id) ?? []), { type: "user_message", text, clientMessageId: randomUUID() }]);
+    beginning.add(id);
+    try {
+      await meanwhile?.();
+    } finally {
+      beginning.delete(id);
+    }
+    const turn = turnOf(`turn-${(made += 1)}`);
+    await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
   };
 
   /** The seat starts work that runs in the background past its turns, as a Claude shell or Monitor does; `settled` ends it, so the turn it wakes is the last. */
@@ -711,6 +726,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     inBackground,
     closes,
     loads,
+    typed,
     holdLost,
     dies,
     stops,

@@ -82,8 +82,14 @@ export type Dropped = "gone" | "left" | "late";
 /** When a text handed to a seat lands: `idle` at the end of the turn it runs, or at once on a seat at rest, never steering; `now` ends the running turn first, as a stop order does. */
 export type Landing = "idle" | "now";
 
-/** What the app did with a text handed to a seat: a turn carries it already, or it waits for the seat's turn to end. */
+/** What the app did with a text handed to a seat: a turn carries it already, or it waits, for the seat's turn to end or for the app to load a seat it has with no runtime. */
 export type Handed = "dispatched" | "queued";
+
+/** A text of the room's that the app reports as a prompt of a seat's turn: the id the room handed it under, and its length where the app reports its whole text, null where it does not; texts that waited for one turn are one prompt, joined by a blank line under the first one's id. */
+export interface RoomPrompt {
+  id: string;
+  chars: number | null;
+}
 
 /** The names of the MCP servers the app saved with a seat at its creation, or why they cannot be known. */
 export type SavedServers = { names: string[] } | { unknown: string };

@@ -424,7 +424,6 @@ test("a mail reaches a seat at rest as one tagged block, and the store remembers
   assert.equal(sent.state, "delivered");
   assert.equal(sent.how, "idle");
   assert.deepEqual(held(engine, id.lead), []);
-  assert.equal(engine.takeWake(id.lead)[0].id, sent.id);
 });
 
 test("a mail says when it was sent, and how long it waited when it reaches its reader late", async () => {
@@ -547,108 +546,6 @@ test("a report left for an Owner gone goes to the seat that adopts its sender in
   assert.match(next.got.at(-1) ?? "", /DONE: the parser/);
   assert.equal(engine.storeOf(id.old)!.deliveries(done.id)[0].state, "withdrawn");
   engine.close();
-});
-
-test("mail the app keeps for the end of a turn the room did not see begin is delivered, and is what starts the seat's turn after its finish", async () => {
-  const id = names("lead");
-  const got: string[] = [];
-  const engine = engineOver({
-    [id.lead]: {
-      ...IDLE,
-      deliver: async (text: string, options: { messageId: string }) => {
-        got.push(text);
-        return { messageId: options.messageId, status: "queued" };
-      },
-    },
-  });
-  engine.rememberSeat(seat(id.lead, "lead"));
-  const sent = await engine.post(mail(id.lead, "hello"));
-  assert.equal(got.length, 1);
-  assert.equal(held(engine, id.lead).length, 0, "the app holds it now");
-  assert.deepEqual(engine.takeWake(id.lead), [], "the turn that ends next is not the one it started");
-  engine.finished(id.lead);
-  engine.turnStarted(id.lead);
-  assert.deepEqual(
-    engine.takeWake(id.lead).map((one) => one.id),
-    [sent.id],
-  );
-});
-
-test("every text the app keeps for the end of a turn the room did not see begin is credited with the turn they start together, a STOP among them", async () => {
-  const id = names("lead");
-  const engine = engineOver({
-    [id.lead]: {
-      ...IDLE,
-      deliver: async (_text: string, options: { messageId: string }) => ({
-        messageId: options.messageId,
-        status: "queued",
-      }),
-    },
-  });
-  engine.rememberSeat(seat(id.lead, "lead"));
-  const stop = await engine.post(mail(id.lead, "STOP: halt the deploy", { urgent: true }));
-  const fyi = await engine.post(mail(id.lead, "the base moved"));
-  engine.finished(id.lead);
-  engine.turnStarted(id.lead);
-  assert.deepEqual(
-    engine
-      .takeWake(id.lead)
-      .map((one) => one.id)
-      .sort(),
-    [stop.id, fyi.id].sort(),
-  );
-});
-
-test("a turn a seat's background work wakes while the app keeps a text for the seat's finish is not credited with it; the turn after the finish is", async () => {
-  const id = names("lead");
-  const engine = engineOver({
-    [id.lead]: {
-      ...IDLE,
-      deliver: async (_text: string, options: { messageId: string }) => ({
-        messageId: options.messageId,
-        status: "queued",
-      }),
-    },
-  });
-  engine.rememberSeat(seat(id.lead, "lead"));
-  const fyi = await engine.post(mail(id.lead, "the base moved"));
-  engine.turnStarted(id.lead);
-  assert.deepEqual(engine.takeWake(id.lead), [], "the wake-up turn took the mail the app still kept");
-  engine.finished(id.lead);
-  engine.turnStarted(id.lead);
-  assert.deepEqual(
-    engine.takeWake(id.lead).map((one) => one.id),
-    [fyi.id],
-  );
-});
-
-test("mail the app keeps for a seat's turn end still starts the seat's turn after its finish when the room restarts before the finish or between the finish and the turn", async () => {
-  // P1 2.1.9 audit, round 2: which mails start a turn was known only in memory, so after a restart the turn they started was credited with none
-  for (const restartsAfter of ["the delivery", "the finish"]) {
-    const id = names("lead");
-    const queued = {
-      ...IDLE,
-      deliver: async (_text: string, options: { messageId: string }) => ({
-        messageId: options.messageId,
-        status: "queued",
-      }),
-    };
-    const first = engineOver({ [id.lead]: queued });
-    first.rememberSeat(seat(id.lead, "lead"));
-    const sent = await first.post(mail(id.lead, "next: miles"));
-    if (restartsAfter === "the finish") first.finished(id.lead);
-    first.close();
-    const next = engineOver({ [id.lead]: queued });
-    next.rememberSeat(seat(id.lead, "lead"));
-    if (restartsAfter === "the delivery") next.finished(id.lead);
-    next.turnStarted(id.lead);
-    assert.deepEqual(
-      next.takeWake(id.lead).map((one) => one.id),
-      [sent.id],
-      `restarted after ${restartsAfter}`,
-    );
-    next.close();
-  }
 });
 
 test("quiet mail waits for the next mail that starts a turn, cut to its opening; the inbox hands it out whole meanwhile", async () => {
@@ -819,7 +716,6 @@ test("a refused delivery keeps the mail for the next attempt, as a first deliver
   engine.rememberSeat(seat(id.lead, "lead"));
   await engine.post(mail(id.lead, "later"));
   assert.equal(held(engine, id.lead)[0].state, "queued");
-  assert.deepEqual(engine.takeWake(id.lead), []);
   refuse = false;
   await engine.sweep();
   assert.equal(got.length, 1);

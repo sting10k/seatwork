@@ -1,4 +1,4 @@
-import type { ToolStatus, TurnEvent } from "../host";
+import type { RoomPrompt, ToolStatus, TurnEvent } from "../host";
 import room from "../../shared/host.json";
 
 /** Paseo's timeline items as the room's turn events: the words, the reasoning, the tool calls, and who gave each prompt. */
@@ -126,4 +126,17 @@ export function otherPlugins(
       messageId && source.kind === "plugin" && source.pluginId !== room.pluginId ? [messageId] : [],
     ),
   );
+}
+
+/** The room's own texts among a turn's prompts, each once: by the id the room handed each under, read from the turn's events and from its result's prompts, which alone hold a prompt's whole text, so its length is known only where they name it. */
+export function roomPrompts(
+  events: readonly TurnEvent[],
+  prompts: readonly { messageId: string | null; text: string }[],
+): RoomPrompt[] {
+  const found = new Map<string, number | null>();
+  for (const { messageId, text } of prompts)
+    if (messageId?.startsWith(deliveryId(""))) found.set(messageId.slice(deliveryId("").length), text.length);
+  for (const event of events)
+    if (event.kind === "prompt" && event.from === "room" && event.id && !found.has(event.id)) found.set(event.id, null);
+  return [...found].map(([id, chars]) => ({ id, chars }));
 }

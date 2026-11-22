@@ -12,7 +12,7 @@ import { SPEC_LABEL } from "../../shared/workflow";
 import type { Room, SeatEvent } from "../room/room";
 import type { Changed } from "../screens";
 import type { PaseoHost } from "./host";
-import { eventsOf, otherPlugins } from "./timeline";
+import { eventsOf, otherPlugins, roomPrompts } from "./timeline";
 
 /** Paseo's hooks and events, told to the room in its own words; the room never sees Paseo's shapes. */
 
@@ -109,22 +109,27 @@ async function stepsOf(host: PaseoHost, agentId: string, result: TurnResult): Pr
   return earlier && eventsOf([...earlier, ...result.items], false, plugins);
 }
 
-/** A seat's turn ended, told to the room with its last words, never the prompt that opened it: a turn the app cut is mended, one it holds nothing of never began, and the steps are read where the result left some out. */
+/** A seat's turn ended, told to the room with its last words, never the prompt that opened it, and the room's texts among its prompts: a turn the app cut is mended, with those its result names, one it holds nothing of never began, and the steps are read where the result left some out. */
 async function turnEnded(room: Room, host: PaseoHost, event: PluginHookEvents["agent.turn.after"]): Promise<void> {
   const outcome = outcomeOf(event.outcome);
-  if (outcome.kind === "canceled" && outcome.cut) return room.turnCut(event.agent.id, outcome.cut);
+  const prompts = event.result?.prompts ?? [];
+  const given = () => eventsOf(event.result?.items ?? [], false, otherPlugins(prompts));
+  if (outcome.kind === "canceled" && outcome.cut)
+    return room.turnCut(event.agent.id, outcome.cut, roomPrompts(given(), prompts));
   const events = await stepsOf(host, event.agent.id, event.result);
   if (!events) console.error(`seatwork: the earlier steps of ${event.agent.id}'s ended turn could not be read`);
+  const steps = events ?? given();
   await room.turnEnded(
     {
       seat: seatOf(event.agent),
       turnId: event.turn.id,
       outcome,
       text: event.result?.finalText ?? "",
-      events: events ?? eventsOf(event.result?.items ?? [], false, otherPlugins(event.result?.prompts ?? [])),
+      events: steps,
     },
     event.turn.startedAt,
     event.result !== null,
+    roomPrompts(steps, prompts),
   );
 }
 
