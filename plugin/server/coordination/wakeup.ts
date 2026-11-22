@@ -1,6 +1,7 @@
 import config from "../../shared/mail.json";
-import { MailError } from "./address";
+import { MailError, ROOM_SENDER } from "./address";
 import { WAKE } from "../signals";
+import type { NewMail } from "./engine";
 import type { Repeat, WakeUp } from "./store";
 
 /** Timed wake-ups: a request read against the settings, and the WAKE mail a wake-up becomes when it falls due. */
@@ -128,6 +129,18 @@ export function noteOf(value: unknown): string {
     throw new MailError("INVALID_ARGUMENT", "give a `note`: what you do when the wake-up comes, in a sentence");
   return note;
 }
+
+/** The room's mail that wakes `seat` with `body` under the note's subject: the one posted when a wake-up falls due, and the one its note is held as when it is set. */
+export const wakeMail = (seat: string, note: string, body: string): NewMail => ({
+  from: ROOM_SENDER,
+  to: seat,
+  priority: "action",
+  signal: WAKE,
+  subject: wakeSubject(note),
+  body,
+  needs: "nothing",
+  plain: true,
+});
 
 /** The subject of a WAKE mail: the first line of its note, cut short. */
 export const wakeSubject = (note: string): string =>

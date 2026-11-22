@@ -1,5 +1,5 @@
 import { delivered } from "./support/mail";
-import { deferred, PROJECT, registerProject, ROOM_HOME, secondFamily, USER_HOME } from "./support/room";
+import { deferred, MAIL_CHARS, PROJECT, registerProject, ROOM_HOME, secondFamily, USER_HOME } from "./support/room";
 import { turnOf } from "./support/seats";
 import { BRIEF, prompt } from "./support/timeline";
 import assert from "node:assert/strict";
@@ -31,7 +31,6 @@ import type { TestSeat } from "./support/seats";
 import { startsNoted } from "./support/start";
 import { tempEnv } from "../server/room/room";
 import { toolsOf } from "../server/room/tool-table";
-import mailConfig from "../shared/mail.json";
 
 const runtimes = join(ROOM_HOME, "runtimes");
 
@@ -1576,10 +1575,10 @@ test("a mail sent with no subject reaches a Peer at rest as its words alone; a s
   assert.ok((await lead.call("seatwork_inbox", { view: "all" })).includes(made));
 });
 
-test("a Peer is handed a long mail whole, naming no path to the room's mail, where other seats' mail lies; one longer than a delivery holds is refused at the call", async () => {
+test("a Peer is handed a long mail whole, naming no path to the room's mail, where other seats' mail lies; one longer than it reads whole is refused at the call", async () => {
   const lead = await seat("lead-whole", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-whole", "claude-peer", lead.agent.id, "[Peer] task");
-  const body = "y".repeat(mailConfig.deliveryChars);
+  const body = "y".repeat(MAIL_CHARS);
   await lead.mail({ to: peer.agent.id, subject: "run them last", body, needs: "nothing" });
   assert.equal(peer.inbox.length, 1);
   assert.ok(peer.inbox[0].includes(body), "the Peer was handed part of its mail");
@@ -1591,7 +1590,7 @@ test("a Peer is handed a long mail whole, naming no path to the room's mail, whe
     .mail({
       to: peer.agent.id,
       subject: "the whole log",
-      body: "z".repeat(mailConfig.deliveryChars + 1),
+      body: "z".repeat(MAIL_CHARS + 1),
       needs: "nothing",
     })
     .then(() => assert.fail("the mail was sent"), refusalOf);

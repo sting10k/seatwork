@@ -8,10 +8,10 @@ import { HandRefused, MaybeTaken, type Handed, type Landing } from "../host";
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
-import { NOT_BY_MAIL, QUIET, verdictOf, WAKE } from "../signals";
+import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
-import { blockBody, digest, plainDigest, seatLabel } from "./envelope";
+import { blockBody, seatLabel, writing, written, type Shown, type Writing } from "./envelope";
 import {
   CANCELED,
   DRAFT,
@@ -36,7 +36,7 @@ import {
   type WakeAdded,
   type WakeUp,
 } from "./store";
-import { dueOf, nextDue, noteOf, repeatLine, repeatOf, wakeBody, wakeSubject, type WakeAsk } from "./wakeup";
+import { dueOf, nextDue, noteOf, repeatLine, repeatOf, wakeBody, wakeMail, type WakeAsk } from "./wakeup";
 
 /** The room's mail: kept per project, checked against the routes, handed to a seat at rest, or inside its turn for a stop or a mail marked for now. */
 
@@ -126,7 +126,6 @@ const DEFAULTS: Omit<MailLimits, "mailChars"> = {
   busyTimeoutMs: 5000,
 };
 const PRIORITY_RANK: Record<Priority, number> = { blocking: 0, action: 1, fyi: 2 };
-const ENVELOPE_CHARS = 200;
 const MORE_CHARS = 100;
 const CUT_LINE_CHARS = 100;
 
@@ -1207,8 +1206,8 @@ export class MailEngine implements Directory {
     return !this.paused.has(agentId) && this.holds?.(agentId) == null && this.waits?.(agentId) !== true;
   }
 
-  /** The mail marked for now that still waits for a seat in its turn, as the seat reads any mail, headed by a line that says it came while the turn runs, and `told` to call once it rode on the answer to the seat's tool call: then it is delivered there, once; null when none waits. Mail a delivery already took is passed over, so it goes once whichever comes first; mail the app is being handed keeps its mark, as it may come back to wait. */
-  nowFor(agentId: string): { text: string; told(): void } | null {
+  /** The mail marked for now that still waits for a seat in its turn, as the seat reads any mail, headed by a line that says it came while the turn runs, within the `most` characters its carrier takes, and `told` to call once it rode on the answer to the seat's tool call: then it is delivered there, once; null when none waits, or when the first, cut as far as its inbox allows or whole for a seat told nothing of the room, does not fit, as it waits for the next carrier. Mail a delivery already took is passed over, so it goes once whichever comes first; mail the app is being handed keeps its mark, as it may come back to wait. */
+  nowFor(agentId: string, most: number = config.deliveryChars): { text: string; told(): void } | null {
     const ids = this.forNow.get(agentId);
     if (!ids || !this.takesNow(agentId)) return null;
     const store = this.storeOf(agentId, false);
@@ -1221,12 +1220,11 @@ export class MailEngine implements Directory {
       }
       return null;
     }
-    const plain = unaware(this.seats.get(agentId)?.role);
-    const head = plain ? CAME_IN_TURN_PLAIN : CAME_IN_TURN;
-    const send = this.fitted(agentId, waiting, head.length);
+    const { send, text } = this.inTurn(agentId, waiting, most);
+    if (text.length > most) return null;
     const taken = send.map((mail) => mail.id);
     return {
-      text: this.fit(agentId, send, (mails) => `${head}\n\n${mails}`),
+      text,
       told: () => {
         const left = ids.filter((id) => !taken.includes(id));
         if (left.length) this.forNow.set(agentId, left);
@@ -1239,6 +1237,19 @@ export class MailEngine implements Directory {
         }
       },
     };
+  }
+
+  /** These mails as a seat reads them come in its turn by a carrier of `most` characters, headed by the line that says so, and those of them the text carries; a text past `most` where the first alone does not fit. */
+  private inTurn(agentId: string, mails: Mail[], most: number): { send: Mail[]; text: string } {
+    const head = unaware(this.seats.get(agentId)?.role) ? CAME_IN_TURN_PLAIN : CAME_IN_TURN;
+    const around = (shown: string) => `${head}\n\n${shown}`;
+    const send = this.fitted(agentId, mails, around("").length, most);
+    return { send, text: this.fit(agentId, send, around, most) };
+  }
+
+  /** Whether this mail alone reaches a seat in its turn by a carrier of `most` characters: cut as far as its inbox allows for a seat of the room, whole for one told nothing of the room. */
+  fitsInTurn(agentId: string, mail: Mail, most: number): boolean {
+    return this.inTurn(agentId, [mail], most).text.length <= most;
   }
 
   /** The mail marked for now that was handed to this seat inside its turns since this was last read, read once at a turn's end: what the app took into that turn can no more be cut away with it. */
@@ -1314,14 +1325,70 @@ export class MailEngine implements Directory {
     return mails;
   }
 
-  /** Whether a mail of this body that is not quiet reaches a seat of the room whole, uncut: within the bound a body is shown to, and within what one delivery leaves beside the mail's own heading and nothing else riding. */
+  /** Whether a mail of the room's own of this body that is not quiet reaches a seat of the room whole, uncut: within the bound a body is shown to, and within what one delivery leaves it beside its heading, its subject at its longest, and nothing else riding. */
   showsWhole(body: string): boolean {
-    const room = config.deliveryChars - config.subjectChars - ENVELOPE_CHARS;
+    const draft = {
+      from: ROOM_SENDER,
+      signal: "",
+      subject: "s".repeat(config.subjectChars),
+      body,
+      needs: "nothing" as const,
+    };
+    const room = config.deliveryChars - this.writtenBesides(draft, "", false, false);
     return blockBody(body).length <= Math.min(this.limits.mailChars, room);
   }
 
+  /** The longest body a mail of these words may carry for `reader` to be handed it alone in one delivery: for a seat told nothing of the room, which reads a mail only whole, the smaller of the bound a body is shown to and what the delivery leaves beside all else it is written of the mail, its files among it; for a seat of the room, whose body is cut where its inbox shows the rest, any while that rest and the line that cuts the body fit. Below zero by as much as what is written of it besides its body passes one delivery. */
+  bodyMost(draft: NewMail, reader: string): number {
+    const plain = unaware(this.seats.get(reader)?.role);
+    const room = config.deliveryChars - MORE_CHARS - this.writtenBesides(draft, reader, plain, !plain);
+    if (room < 0) return room;
+    return plain ? Math.min(this.limits.mailChars, room) : Infinity;
+  }
+
+  /** How much of one delivery a mail of these words alone takes besides its body as `reader` is written it, plain or tagged, each word the room may add when it hands it over at its longest (its id, a copy's mark, the room's note, that it came late or is sent again); `cut`: its body cut to nothing, the line that says so counted. */
+  private writtenBesides(
+    draft: Omit<NewMail, "to" | "priority">,
+    reader: string,
+    plain: boolean,
+    cut: boolean,
+  ): number {
+    const id = Number.MAX_SAFE_INTEGER;
+    const message: Message = {
+      id,
+      at: new Date(0).toISOString(),
+      thread: draft.thread || `m${id}`,
+      replyTo: null,
+      sender: draft.from.agentId,
+      senderRole: draft.from.role,
+      signal: draft.signal,
+      subject: draft.subject,
+      body: draft.body,
+      file: null,
+      files: [...(draft.files ?? [])],
+      needs: draft.needs,
+      why: "n".repeat(config.roomNoteChars),
+      answeredAt: null,
+      answeredBy: null,
+    };
+    const shown: Shown = {
+      message,
+      delivery: { kind: "team", state: "sending", quiet: false, how: null },
+      from: this.label(message.sender, reader),
+      now: this.now().getTime(),
+      ...(cut ? { chars: 0 } : {}),
+    };
+    const text = this.writingOf(plain).one(shown);
+    return cut ? text.length : text.length - (plain ? draft.body.trim() : blockBody(draft.body)).length;
+  }
+
+  /** The way a seat told nothing of the room (`plain`), or a seat of the room, is written mail. */
+  private writingOf(plain: boolean): Writing {
+    return writing(plain, (message) => message.sender === ROOM_SENDER.agentId);
+  }
+
   /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over. */
-  shown(mail: Mail, reader: string, whole = false): Parameters<typeof digest>[0][number] {
+  shown(mail: Mail, reader: string, whole = false): Shown & { rank: number } {
     whole ||= unaware(this.seats.get(reader)?.role);
     return {
       message: mail,
@@ -1458,8 +1525,13 @@ export class MailEngine implements Directory {
       waits && !held ? ready.filter((mail) => mail.urgent) : this.takes(agentId, running, held, stops, ready);
     if (taken.length === 0) return;
     const extra = this.appendix?.(agentId) ?? null;
-    const send = this.fitted(agentId, taken, (extra?.text.length ?? 0) + MORE_CHARS);
-    const first = this.attemptOf(agentId, send, stops, taken.length - send.length, extra);
+    let send = this.fitted(agentId, taken, (extra?.text.length ?? 0) + MORE_CHARS);
+    let first = this.attemptOf(agentId, send, stops, taken.length - send.length, extra);
+    // what another district adds waits for a later text where the first mail, cut as far as it goes, leaves it no room
+    if (first.extra && first.text.length > config.deliveryChars) {
+      send = this.fitted(agentId, taken, MORE_CHARS);
+      first = this.attemptOf(agentId, send, stops, taken.length - send.length, null);
+    }
     if ((await this.handOver(store, agentId, queue, first)) !== "long") return;
     if (send.length === 1 && !first.extra) return this.bounce(store, agentId, send, "long");
     const alone = this.attemptOf(agentId, send.slice(0, 1), stops, taken.length - 1, null);
@@ -1528,15 +1600,15 @@ export class MailEngine implements Directory {
     store.mark(agentId, ids, "queued", STEERED_CUT);
   }
 
-  /** Of the mail a seat takes, what fits one delivery beside the `beside` characters the room adds to it, most urgent first: always one, then each while the shown text stays within `deliveryChars`. */
-  private fitted(agentId: string, taken: Mail[], beside: number): Mail[] {
+  /** Of the mail a seat takes, what fits one delivery of `most` characters beside the `beside` characters the room adds to it, most urgent first: always one, then each while the text its reader is written of them, each mail written once, stays within `most`. */
+  private fitted(agentId: string, taken: Mail[], beside: number, most: number = config.deliveryChars): Mail[] {
+    const way = this.writingOf(unaware(this.seats.get(agentId)?.role));
     const sorted = [...taken].sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.id - b.id);
     const out: Mail[] = [];
     let used = beside;
     for (const mail of sorted) {
-      const chars = this.shown(mail, agentId).chars ?? mail.body.length;
-      const size = Math.min(mail.body.length, chars) + mail.subject.length + ENVELOPE_CHARS;
-      if (out.length > 0 && used + size > config.deliveryChars) break;
+      const size = way.one(this.shown(mail, agentId)).length + (out.length > 0 ? way.between.length : 0);
+      if (out.length > 0 && used + size > most) break;
       out.push(mail);
       used += size;
     }
@@ -1576,20 +1648,25 @@ export class MailEngine implements Directory {
     return { id: hashOf([agentId, ids, text, stops]), ids, text, now: stops, mails: send, extra };
   }
 
-  /** The words of a delivery of these mails, `around` putting what rides with them: each body shown as far as its reader's bound allows, then, while the whole would pass `deliveryChars`, the last in reading order cut further, so nothing the room adds makes a delivery too long to hand over; a seat told nothing of the room, which has no inbox, is shown each whole. */
-  private fit(agentId: string, send: Mail[], around: (mails: string) => string): string {
+  /** The words of a delivery of these mails within `most` characters, `around` putting what rides with them: each body shown as far as its reader's bound allows, then, while the whole would pass `most`, the last in reading order cut further, so nothing the room adds makes a delivery too long to hand over; a seat told nothing of the room, which has no inbox, is shown each whole. */
+  private fit(
+    agentId: string,
+    send: Mail[],
+    around: (mails: string) => string,
+    most: number = config.deliveryChars,
+  ): string {
     const plain = unaware(this.seats.get(agentId)?.role);
+    const way = this.writingOf(plain);
     const shown = send.map((mail) => this.shown(mail, agentId));
-    const render = () =>
-      around(plain ? plainDigest(shown, (message) => message.sender === ROOM_SENDER.agentId) : digest(shown));
+    const render = () => around(written(shown, way));
     let text = render();
     if (plain) return text;
     const last = [...shown].sort((a, b) => b.rank - a.rank || b.message.id - a.message.id);
     for (const one of last) {
-      while (text.length > config.deliveryChars) {
+      while (text.length > most) {
         const at = Math.min(one.chars ?? Infinity, blockBody(one.message.body).length);
         if (at === 0) break;
-        one.chars = Math.max(0, at - (text.length - config.deliveryChars) - CUT_LINE_CHARS);
+        one.chars = Math.max(0, at - (text.length - most) - CUT_LINE_CHARS);
         text = render();
       }
     }
@@ -1802,20 +1879,17 @@ export class MailEngine implements Directory {
       if (turns.length >= config.wake.turnsPerMinute) return true;
       turns.push(this.now().getTime());
       ({ id: mail } = await this.post({
-        from: ROOM_SENDER,
-        to: wake.seat,
-        priority: "action",
-        signal: WAKE,
-        subject: wakeSubject(wake.note),
-        // a seat told nothing of the room reads the note as its Owner's own words
-        body: unaware(this.seats.get(wake.seat)?.role)
-          ? wake.note
-          : repeat
-            ? `${wake.note}\n\n${repeatLine(wake.id, repeat, last)}`
-            : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
-        needs: "nothing",
+        ...wakeMail(
+          wake.seat,
+          wake.note,
+          // a seat told nothing of the room reads the note as its Owner's own words
+          unaware(this.seats.get(wake.seat)?.role)
+            ? wake.note
+            : repeat
+              ? `${wake.note}\n\n${repeatLine(wake.id, repeat, last)}`
+              : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
+        ),
         key,
-        plain: true,
       }));
     }
     const after = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";

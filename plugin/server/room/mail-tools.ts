@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { capabilitiesOf, readsNowWhen, STEERED_WHEN } from "../../shared/harness";
+import { capabilitiesOf, hookNoteChars, readsNowWhen, STEERED_WHEN } from "../../shared/harness";
 import { cliOf, parseSeat } from "../orchestration/seats";
 import mailConfig from "../../shared/mail.json";
 import { isAbsolute, join } from "node:path";
@@ -10,7 +10,7 @@ import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordinati
 import { digest, subjectOf } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
 import { STEERED } from "../coordination/store";
-import { noteText, repeats } from "../coordination/wakeup";
+import { noteText, repeats, wakeMail } from "../coordination/wakeup";
 import { StoreError } from "../sqlite";
 import type { LiveSeat } from "../host";
 import {
@@ -200,14 +200,8 @@ function seenAs(eng: MailEngine, me: string, seat: string): string {
   return as === "owner" ? "owner" : as === "unnamed" ? seat : `${role ?? "seat"} ${seat}`;
 }
 
-/** Refuses a text a mail carries as its body, `what` being the body or a wake-up's note, that is longer than a body may be, or than a seat told nothing of the room among `readers` reads whole: the rest goes in a file it names. */
-function holdBody(
-  eng: MailEngine,
-  sender: string,
-  what: "body" | "note",
-  text: string,
-  readers: readonly string[],
-): void {
+/** Refuses a text a mail carries as its body, `what` being the body or a wake-up's note, that is longer than a body may be: the rest goes in a file it names. */
+function holdBody(what: "body" | "note", text: string): void {
   const where = what === "body" ? "files" : "the note";
   // a body is kept four times over, in the store, its search, its file and its thread: a long one goes in a file
   if (text.length > mailConfig.bodyChars)
@@ -215,13 +209,30 @@ function holdBody(
       "INVALID_ARGUMENT",
       `the ${what} is ${text.length} characters; ${mailConfig.bodyChars} at most: put the rest in a file and name it in ${where}`,
     );
-  // a seat told nothing of the room has no inbox: it reads a mail whole, as one delivery holds it
-  const plain = readers.find((seat) => unaware(eng.seat(seat)?.role));
-  if (plain && text.length > mailConfig.deliveryChars)
-    throw new MailError(
-      "INVALID_ARGUMENT",
-      `the ${what} is ${text.length} characters; ${eng.label(plain, sender)} reads a mail only whole, ${mailConfig.deliveryChars} characters at most: put the rest in a file and name it in ${where}`,
-    );
+}
+
+/** Refuses a mail that one delivery could not hand alone to a seat among `readers`, `what` being its body or a wake-up's note: a seat told nothing of the room reads a mail only whole, so its body is held to what the engine says such a reader takes, and to any seat what is written of the mail besides its body, the files it names among it, must fit. */
+function holdWhole(
+  eng: MailEngine,
+  sender: string,
+  what: "body" | "note",
+  mail: NewMail,
+  readers: readonly string[],
+): void {
+  const where = what === "body" ? "files" : "the note";
+  for (const seat of readers) {
+    const most = eng.bodyMost(mail, seat);
+    if (most < 0)
+      throw new MailError(
+        "INVALID_ARGUMENT",
+        `this mail does not fit one delivery to ${eng.label(seat, sender)}: what it is written besides the ${what}, the files named among it, is ${-most} characters too long: name fewer files, or list them in one file and name that`,
+      );
+    if (mail.body.length > most)
+      throw new MailError(
+        "INVALID_ARGUMENT",
+        `the ${what} is ${mail.body.length} characters; ${eng.label(seat, sender)} reads a mail only whole, ${most} characters at most: put the rest in a file and name it in ${where}`,
+      );
+  }
 }
 
 /** seatwork_mail `wake`, `wakes` and `unwake`: a timed wake-up set for the caller or a seat it may mail, listed, or canceled. */
@@ -286,7 +297,10 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
     if ((await eng.recipientStatus(seat)) === "gone")
       throw new MailError("RECIPIENT_GONE", `${seat} is archived or gone; no wake-up was set`, await seats.whom());
   }
-  holdBody(eng, me, "note", noteText(args.note), [seat]);
+  const note = noteText(args.note);
+  holdBody("note", note);
+  // a seat told nothing of the room reads the note alone as the body of the room's mail that wakes it
+  holdWhole(eng, me, "note", wakeMail(seat, note, note), [seat]);
   const added = eng.setWakeUp(me, seat, ask);
   const { repeat } = added.wake;
   return JSON.stringify({
@@ -373,7 +387,6 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     ...draft,
     priority: stops ? "blocking" : waits ? "fyi" : draft.priority,
     ...(where.team ? { kind: "team" as const } : {}),
-    ...(stops ? { why: "the seat above you stopped this work; the turn you were in was ended to bring you this" } : {}),
     quiet: waits,
     urgent: stops,
     ...(now && !stops ? { now: true } : {}),
@@ -527,7 +540,7 @@ function drafted(
   const stops = signal === STOP;
   if (stops && (to.length !== 1 || team))
     throw new MailError("STOP_GOES_DOWN", `${STOP} goes to one seat you launched or one below it`);
-  holdBody(eng, sender.agentId, "body", body, [...to, ...cc]);
+  holdBody("body", body);
   const said = (["reply", "nothing"].includes(String(args.needs)) ? args.needs : "nothing") as Needs;
   // a decision is asked by its signal, and a word that starts no turn, or reaches no one, asks nothing
   const asked: Needs = DECIDES.has(signal) ? "decision" : QUIET.has(signal) || where.judging ? "nothing" : said;
@@ -556,7 +569,17 @@ function drafted(
     ...(files.length > 0 ? { files } : {}),
     ...(typeof args.key === "string" && args.key.trim() ? { key: args.key.trim().slice(0, 255) } : {}),
   };
+  const why = roomNote(eng, sender.agentId, draft, stops);
+  if (why) draft.why = why;
+  holdWhole(eng, sender.agentId, "body", draft, [...to, ...cc]);
   return { draft, stops, deaf };
+}
+
+/** The room's note on a mail it posts as sent, set before the call holds it: why a stop order ended its reader's turn, or that a report closing the work waited for its turn's end. */
+function roomNote(eng: MailEngine, from: string, draft: NewMail, stops: boolean): string | null {
+  if (stops) return "the seat above you stopped this work; the turn you were in was ended to bring you this";
+  const signal = reportSignal(draft.signal ?? "");
+  return closesUp(eng, from, draft, signal) ? `the seat ended its turn with ${signal}` : null;
 }
 
 /** Whether a report goes to the seat's own parent. */
@@ -576,11 +599,7 @@ function keptUp(room: RoomContext, from: string, draft: NewMail, signal: string 
   room.mailedUp.set(from, (room.mailedUp.get(from) ?? new Set()).add(signal));
   // "my work is finished" is true only once the turn has ended
   if (!closesUp(eng, from, draft, signal)) return null;
-  const kept = eng.keepReport({
-    ...draft,
-    cc: [],
-    why: `the seat ended its turn with ${signal}`,
-  });
+  const kept = eng.keepReport({ ...draft, cc: [] });
   return JSON.stringify({
     kept: kept.id,
     thread: kept.thread,
@@ -596,7 +615,7 @@ function startsNoTurn(eng: MailEngine, from: string, draft: NewMail, signal: str
   return !ask || (!DECIDES.has(ask.signal) && ask.needs !== "decision");
 }
 
-/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`, given whether the room's hook is laid, which carries the room's lines) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), else for its turn's end. */
+/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`, given whether the room's hook is laid, which carries the room's lines) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), passing over the hook's where its note takes less than this mail as its reader reads it, else for its turn's end. */
 function stateOf(
   eng: MailEngine,
   mail: Mail,
@@ -619,7 +638,10 @@ function stateOf(
       IN_A_TURN.includes(where.states.get(seat) ?? "")
     ) {
       const reader = parseSeat(eng.seat(seat)?.provider);
-      const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)), now.hooked);
+      const capabilities = reader && capabilitiesOf(cliOf(reader));
+      // a mail the hook's note cannot carry, as its CLI takes less there than one delivery, is not carried by it
+      const hooked = now.hooked && eng.fitsInTurn(seat, { ...mail, ...one }, hookNoteChars(capabilities));
+      const when = readsNowWhen(capabilities, hooked);
       return when
         ? `the recipient is in a turn: it reads this ${when}, or when that turn ends if it makes none`
         : "the recipient is in a turn: it reads this when that turn ends";

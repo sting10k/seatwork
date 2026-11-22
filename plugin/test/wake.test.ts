@@ -1451,12 +1451,12 @@ test("a wake-up's note is held as a mail's body: a long one is its WAKE's body w
   const note = await r.call(id.lead, { action: "wake", in_minutes: 5, note: over });
   assert.equal(note.code, "INVALID_ARGUMENT");
   assert.equal(note.message, asNote(mail.message), "past a body's length");
-  const whole = "y".repeat(config.deliveryChars + 1);
+  const whole = "y".repeat(MAIL_CHARS + 1);
   const toPeer = await r.call(id.lead, { to: id.peer, subject: "long", body: whole });
   const forPeer = await r.call(id.lead, { action: "wake", to: id.peer, in_minutes: 5, note: whole });
   assert.equal(forPeer.code, "INVALID_ARGUMENT");
   assert.equal(forPeer.message, asNote(toPeer.message), "past what the Peer reads whole");
-  const fits = "z".repeat(config.deliveryChars);
+  const fits = "z".repeat(MAIL_CHARS);
   assert.ok((await r.call(id.lead, { action: "wake", to: id.peer, in_minutes: 5, note: fits })).wake > 0);
   await r.pass(5);
   assert.ok(got(r, id.peer).at(-1)?.includes(fits), "the Peer is handed the note whole");

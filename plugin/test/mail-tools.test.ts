@@ -1,6 +1,6 @@
-import { deferred, shipSql } from "./support/room";
+import { deferred, MAIL_CHARS, PROJECT, shipSql } from "./support/room";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { MailError } from "../server/coordination/address";
@@ -8,7 +8,17 @@ import type { EngineOptions, MailEngine } from "../server/coordination/engine";
 import { Collector, KEEP_LOG_DAYS } from "../server/gc";
 import { sendMail } from "../server/room/mail-tools";
 import mailConfig from "../shared/mail.json";
-import { delivered, engineOver, IDLE, mailRoom, namesOf, openList, seatRecord, turnBegins } from "./support/mail";
+import {
+  atBound,
+  delivered,
+  engineOver,
+  IDLE,
+  mailRoom,
+  namesOf,
+  openList,
+  seatRecord,
+  turnBegins,
+} from "./support/mail";
 import type { LiveSeat } from "../server/host";
 
 shipSql();
@@ -328,4 +338,150 @@ test("a mail posted again for the same id puts its entry in its thread's file on
   assert.ok(existsSync(thread), "the thread has a file");
   const text = readFileSync(thread, "utf8");
   assert.equal(text.split(`## #${kept.id} ·`).length - 1, 1, text);
+});
+
+/** A Lead and its Peer whose app keeps what each is handed. */
+function leadAndPeer(options: Partial<EngineOptions> = {}) {
+  const id = names("lead", "peer", "boss");
+  const got: Record<string, string[]> = { [id.lead]: [], [id.peer]: [] };
+  const keeps = (seat: string) => ({ ...IDLE, deliver: delivered((text) => void got[seat].push(text)) });
+  const { room, engine } = roomOf(
+    { [id.lead]: keeps(id.lead), [id.peer]: keeps(id.peer), [id.boss]: IDLE },
+    [],
+    options,
+  );
+  tree(engine, id, [[id.peer]]);
+  return { id, got, room, engine };
+}
+
+test("a Peer, which reads a mail only whole, takes a body of the room's mailChars and refuses one character more with that number; where mailChars is above what one delivery leaves a body, that smaller bound stands, and a body at it is handed whole in one delivery", async () => {
+  const shown = leadAndPeer();
+  const body = "y".repeat(MAIL_CHARS);
+  await sendMail(shown.room, shown.id.lead, { to: shown.id.peer, subject: "the log", body });
+  assert.ok(shown.got[shown.id.peer].at(-1)?.includes(body), "the Peer was not handed it whole");
+  const over = await refusedWith(
+    sendMail(shown.room, shown.id.lead, { to: shown.id.peer, subject: "the log", body: `${body}y` }),
+  );
+  assert.equal(over.code, "INVALID_ARGUMENT");
+  assert.match(over.message, new RegExp(`reads a mail only whole, ${MAIL_CHARS} characters at most`));
+  shown.engine.close();
+
+  const wide = leadAndPeer({ mailChars: 2 * mailConfig.deliveryChars });
+  const past = await refusedWith(
+    sendMail(wide.room, wide.id.lead, {
+      to: wide.id.peer,
+      subject: "the log",
+      body: "z".repeat(mailConfig.deliveryChars),
+    }),
+  );
+  assert.equal(past.code, "INVALID_ARGUMENT");
+  const most = Number(/reads a mail only whole, (\d+) characters at most/.exec(past.message)?.[1]);
+  assert.ok(most > MAIL_CHARS && most < mailConfig.deliveryChars, past.message);
+  const fits = "z".repeat(most);
+  await sendMail(wide.room, wide.id.lead, { to: wide.id.peer, subject: "the log", body: fits });
+  const handed = wide.got[wide.id.peer].at(-1) ?? "";
+  assert.ok(handed.includes(fits) && handed.length <= mailConfig.deliveryChars, `${handed.length} characters`);
+  wide.engine.close();
+});
+
+test("a mail one delivery could not hand alone is refused at the call: to a Peer, a body that with the files it names passes what one delivery holds; to a Lead, files whose names alone pass it", async (t) => {
+  const dir = mkdtempSync(join(PROJECT, "tools-files-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "&".repeat(250));
+  writeFileSync(file, "");
+  const { id, room, engine } = leadAndPeer({ mailChars: 2 * mailConfig.deliveryChars });
+  const files = Array.from({ length: mailConfig.namedMost }, () => file);
+  const listed = files.join(", ").length;
+  const body = "b".repeat(mailConfig.deliveryChars - listed);
+  const toPeer = await refusedWith(sendMail(room, id.lead, { to: id.peer, subject: "the run", body, files }));
+  assert.equal(toPeer.code, "INVALID_ARGUMENT");
+  assert.match(toPeer.message, /reads a mail only whole, \d+ characters at most: put the rest in a file/);
+  const toLead = await refusedWith(
+    sendMail(room, id.boss, { to: id.lead, subject: "the run", body: "See the files.", files }),
+  );
+  assert.equal(toLead.code, "INVALID_ARGUMENT");
+  assert.match(toLead.message, /does not fit one delivery to .*: name fewer files/);
+  assert.equal(engine.storeOf(id.lead, false)?.received(id.lead, 5, {}).length ?? 0, 0, "the Lead was sent it");
+  engine.close();
+});
+
+/** A handle whose deliveries fail as a cut-off socket does, until `failing.now` is false; what it takes after is kept in `got`. */
+function cutOff() {
+  const failing = { now: true };
+  const got: string[] = [];
+  const handle = {
+    ...IDLE,
+    deliver: delivered((text) => (failing.now ? Promise.reject(new Error("socket hang up")) : void got.push(text))),
+  };
+  return { failing, got, handle };
+}
+
+/** What `reader`, whose first delivery was cut off, is handed by the room's next run, which finds `more` mails waiting behind it. */
+async function handedAgain(engine: MailEngine, reader: ReturnType<typeof cutOff>, readerId: string, more: number) {
+  const from = { agentId: "room", role: "system" };
+  for (let n = 1; n <= more; n += 1)
+    await engine.post({
+      from,
+      to: readerId,
+      priority: "fyi",
+      signal: "",
+      subject: `then ${n}`,
+      body: "then",
+      needs: "nothing",
+    });
+  engine.unpause(readerId);
+  await engine.deliver(readerId);
+  const seats = engine.allSeats();
+  engine.close();
+  reader.failing.now = false;
+  const again = engineOver({ [readerId]: reader.handle });
+  for (const one of seats) again.rememberSeat(one);
+  await again.deliver(readerId);
+  again.close();
+  return reader.got;
+}
+
+test("a stop order the call took at the most one delivery holds, with the room's note on it, its copy's first delivery cut off and handed again with mail behind it, goes in one delivery", async (t) => {
+  const id = names("lead", "other", "boss");
+  const lead = cutOff();
+  const { room, engine } = roomOf({ [id.lead]: lead.handle, [id.other]: IDLE, [id.boss]: IDLE }, []);
+  tree(engine, { ...id, lead: id.other }, []);
+  engine.rememberSeat(seat(id.lead, "lead", id.boss));
+  engine.pause(id.lead);
+  turnBegins(engine, id.lead);
+  await atBound(t, (args) => sendMail(room, id.boss, args), {
+    to: id.other,
+    cc: [id.lead],
+    signal: "STOP",
+    subject: "halt",
+    body: "x".repeat(MAIL_CHARS),
+    thread: "t".repeat(255),
+  });
+  const got = await handedAgain(engine, lead, id.lead, 120);
+  assert.match(got[0] ?? "", /the seat above you stopped this work/, "the stop's copy was not handed");
+  assert.match(got[0], /repeat="/, "the stop's copy was not handed again");
+  for (const text of got) assert.ok(text.length <= mailConfig.deliveryChars, `a delivery of ${text.length} characters`);
+});
+
+test("the call refuses a mail to a seat of the room whose header would fit one delivery alone but not with the room's note at the most a note holds, saying by how much", async (t) => {
+  const id = names("lead", "boss");
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.boss]: IDLE }, []);
+  tree(engine, id, []);
+  const dir = mkdtempSync(join(PROJECT, "tools-note-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // the names written take one delivery but for the more line and half the note's most
+  const each = (mailConfig.deliveryChars - 100 - mailConfig.roomNoteChars / 2 - 600) / mailConfig.namedMost;
+  const file = join(dir, `f${"&".repeat(Math.floor((each - 2 - dir.length - 2) / 5))}`);
+  writeFileSync(file, "");
+  const files = Array.from({ length: mailConfig.namedMost }, () => file);
+  const refused = await refusedWith(
+    sendMail(room, id.boss, { to: id.lead, subject: "the logs", body: "Read them.", files }),
+  );
+  const over = Number(
+    /what it is written besides the body, the files named among it, is (\d+) characters too long/.exec(
+      refused.message,
+    )?.[1],
+  );
+  assert.ok(over > 0 && over <= mailConfig.roomNoteChars, refused.message.slice(0, 300));
+  engine.close();
 });

@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import mailConfig from "../shared/mail.json";
+import { capabilitiesOf, hookNoteChars } from "../shared/harness";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { deliveryId } from "../server/paseo/timeline";
 import { cardsOf } from "./support/cards";
@@ -139,7 +140,8 @@ test("mail for now that waits together, too long to go into a turn as one text, 
   sendWaits.set(lead.agent.id, new Promise<void>((resolve) => (answer = resolve)));
   const first = supervisor.mail({ to: lead.agent.id, now: true, subject: "hold", body: "Hold on." });
   await until("the first send asked", () => sentTo(lead).length === 1);
-  const bodies = ["a", "b"].map((one) => `${one} `.repeat(10_000));
+  // each alone fits one delivery, both together do not
+  const bodies = ["a", "b"].map((one) => `${one} `.repeat(Math.ceil(mailConfig.deliveryChars / 4)));
   for (const body of bodies) await supervisor.mail({ to: lead.agent.id, now: true, subject: "part", body });
   answer();
   await first;
@@ -270,6 +272,41 @@ for (const asker of ["Lead", "Supervisor"])
     assert.equal(sentTo(reader).length, 1);
     await turnEnds(reader, "Done.");
   });
+
+for (const lead of ["claude-lead", "codex-lead"])
+  test(`a mail for now to a Lead on ${lead} in a turn that takes no send rides its next tool call within what its CLI's hook note carries, its body cut with the line naming where it is whole`, async () => {
+    const { supervisor, lead: reader } = await lineUp(`hook-long-${lead}`, lead);
+    const most = hookNoteChars(capabilitiesOf(lead.split("-")[0]));
+    await startTurn(reader, `hook-long-${lead}`);
+    await asks(reader, "perm-long");
+    const body = "h".repeat(2 * most);
+    const sent = JSON.parse(await supervisor.mail({ to: reader.agent.id, now: true, subject: "the log", body }));
+    assert.equal(sent.state, IN_TURN);
+    await answered(reader, "perm-long");
+    const note = addedBy(await reader.hook("Bash", { command: "ls" }));
+    const mail = note.slice(0, note.indexOf("\n</mail>") + "\n</mail>".length);
+    assert.match(
+      mail,
+      new RegExp(`\\[cut at \\d+ of ${body.length} characters; seatwork_inbox \`id: ${sent.sent}\` shows it whole\\]`),
+    );
+    assert.ok(mail.length <= most, `the hook's note carried ${mail.length} characters of mail`);
+    await turnEnds(reader, "Read it.");
+  });
+
+test("a mail for now to a Peer in a turn that takes no send, longer than its next tool call's hook note carries whole, is not cut to ride it: its sender is told it comes when the turn ends, the call carries none of it, and the turn's end hands it whole, once", async () => {
+  const name = "hook-long-peer";
+  const { lead } = await lineUp(name);
+  const peer = await seat(`peer-${name}`, "claude-peer", lead.agent.id, "[Peer] task", join(ROOM_HOME, "..", name));
+  await startTurn(peer, name);
+  await asks(peer, "perm-peer");
+  const body = "q".repeat(hookNoteChars(capabilitiesOf("claude")));
+  const sent = JSON.parse(await lead.mail({ to: peer.agent.id, now: true, subject: "the log", body }));
+  assert.equal(sent.state, "the recipient is in a turn: it reads this when that turn ends");
+  await answered(peer, "perm-peer");
+  assert.equal(addedBy(await peer.hook("Bash", { command: "ls" })), "", "the hook carried part of it");
+  await turnEnds(peer, "Done.");
+  assert.equal(peer.inbox.filter((one) => one.includes(body)).length, 1, "not handed whole once");
+});
 
 test("a permission still open when its seat's turn ends holds back no mail for now of a later turn", async () => {
   const { supervisor, lead } = await lineUp("steer-permission-end");

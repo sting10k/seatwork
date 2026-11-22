@@ -4,6 +4,7 @@ import { SQL_DIR } from "../paths";
 import { readJson, writeJson } from "../persisted";
 import { Sqlite, keptOutOfGit, type Row } from "../sqlite";
 import { noteSettled, type Settled, type SettledLine } from "./archive";
+import { keptNote } from "./header";
 
 /** A project's mail in SQLite: messages, how each recipient stands with them, what happened. */
 
@@ -264,7 +265,7 @@ export class MailStore extends Sqlite {
         input.body,
         JSON.stringify(input.files ?? []),
         input.needs,
-        input.why ?? "",
+        keptNote(input.why ?? ""),
         input.fingerprint,
         input.key ?? null,
       );
@@ -295,7 +296,7 @@ export class MailStore extends Sqlite {
           message.file,
           JSON.stringify(message.files ?? []),
           message.needs,
-          message.why ?? "",
+          keptNote(message.why ?? ""),
           settled.answers.get(message.id)?.at ?? message.answeredAt ?? null,
           settled.answers.get(message.id)?.by ?? message.answeredBy ?? null,
         );
@@ -696,7 +697,7 @@ export class MailStore extends Sqlite {
         this.run("UPDATE messages SET body = ? WHERE id = ?", change.body, id);
         this.run("UPDATE search SET body = ? WHERE rowid = ?", change.body, id);
       }
-      if (change.why !== undefined) this.run("UPDATE messages SET why = ? WHERE id = ?", change.why, id);
+      if (change.why !== undefined) this.run("UPDATE messages SET why = ? WHERE id = ?", keptNote(change.why), id);
       if (change.file !== undefined) this.run("UPDATE messages SET file = ? WHERE id = ?", change.file, id);
     });
   }

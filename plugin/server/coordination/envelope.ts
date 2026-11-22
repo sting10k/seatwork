@@ -1,11 +1,12 @@
 import config from "../../shared/mail.json";
 import { STEERED_CUT, type Delivery, type Message } from "./store";
 import { clip } from "../excerpt";
+import { attribute } from "./header";
 
 /** What a seat reads of a mail: one tagged block per mail, and one line per mail in a list. */
 
 /** `from`: the sender as this reader sees it; `chars`: how much of the body is shown; `now`: when it reaches its reader, in ms, absent for a mail looked up. */
-interface Shown {
+export interface Shown {
   message: Message;
   delivery?: Pick<Delivery, "kind" | "state" | "quiet" | "how">;
   from: string;
@@ -16,15 +17,6 @@ interface Shown {
 /** Whether its reader may have had this mail before: an earlier delivery of it was cut off, or a stop cut away the turn it was handed into. */
 const sentAgain = (delivery: Shown["delivery"]) => delivery?.state === "sending" || delivery?.how === STEERED_CUT;
 
-/** A header value as one line, with what would end the header written as entities. */
-const attribute = (value: string) =>
-  value
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 /** A time as `YYYY-MM-DD HH:MM`. */
 export const clock = (at: string) => at.slice(0, 16).replace("T", " ");
 
@@ -110,24 +102,33 @@ function plainly({ message, delivery, now }: Shown, fromRoom: boolean): string {
   return [...again, heading && !body.startsWith(heading) ? heading : "", body, files].filter(Boolean).join("\n\n");
 }
 
-/** Several mails as one plain prompt, in the order `digest` takes them; `fromRoom`: whether a mail is the room's own. */
-export function plainDigest(
-  mails: readonly (Shown & { rank: number })[],
-  fromRoom: (message: Message) => boolean,
-): string {
-  return [...mails]
-    .sort((a, b) => a.rank - b.rank || a.message.id - b.message.id)
-    .map((mail) => plainly(mail, fromRoom(mail.message)))
-    .join("\n\n---\n\n");
+/** How a reader is written mail: one mail alone, and what stands between two in one prompt; plain for a seat told nothing of the room (`fromRoom`: whether a mail is the room's own), else tagged. */
+export interface Writing {
+  one(mail: Shown): string;
+  between: string;
 }
 
-/** Several mails as one prompt: those that ask the most first, then by age. */
-export function digest(mails: readonly (Shown & { rank: number })[]): string {
+/** The way a seat told nothing of the room (`plain`) or a seat of the room is written mail. */
+export function writing(plain: boolean, fromRoom: (message: Message) => boolean): Writing {
+  return plain
+    ? { one: (mail) => plainly(mail, fromRoom(mail.message)), between: "\n\n---\n\n" }
+    : { one: envelope, between: "\n\n" };
+}
+
+/** Several mails as one prompt in a reader's way: those that ask the most first, then by age. */
+export function written(mails: readonly (Shown & { rank: number })[], way: Writing): string {
   return [...mails]
     .sort((a, b) => a.rank - b.rank || a.message.id - b.message.id)
-    .map(envelope)
-    .join("\n\n");
+    .map((mail) => way.one(mail))
+    .join(way.between);
 }
+
+/** Several mails as one tagged prompt. */
+export const digest = (mails: readonly (Shown & { rank: number })[]): string =>
+  written(
+    mails,
+    writing(false, () => false),
+  );
 
 /** One mail as a line of a list: who, what, and where it stands. */
 export function line(message: Message, from: string, state?: string): string {

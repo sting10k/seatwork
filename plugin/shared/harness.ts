@@ -1,5 +1,6 @@
 import TABLE from "./harnesses.json";
 import ACP from "./acp-agents.json";
+import MAIL from "./mail.json";
 
 /** What the room does by agent CLI, read from shared/harnesses.json and shared/acp-agents.json: code asks a CLI's capability, never its name. */
 
@@ -22,6 +23,7 @@ export type NoteStep = "systemMessage" | "userMessage";
 export interface Hook {
   answer: HookAnswer;
   toolName: string;
+  noteChars?: number;
   file?: string;
   laidBefore?: string[];
   laid?: unknown;
@@ -119,6 +121,11 @@ export function inTurnCarriers(capabilities: Capabilities | null, hooked: boolea
 export function readsNowWhen(capabilities: Capabilities | null, hooked: boolean): string | null {
   const first = inTurnCarriers(capabilities, hooked).find((carrier) => !CARRIERS[carrier].atSend);
   return first ? CARRIERS[first].when : null;
+}
+
+/** The most characters of mail a note of the room's hook carries into a seat's turn on a CLI (shared/harnesses.json, `$comment`): its hook's own where it names one, else one delivery's. */
+export function hookNoteChars(capabilities: Capabilities | null): number {
+  return capabilities?.hook?.noteChars ?? MAIL.deliveryChars;
 }
 
 /** Whether a CLI's seats take mail for now into their running turn by the app as it is sent. */

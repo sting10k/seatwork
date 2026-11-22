@@ -5,7 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { git } from "./support/git";
 import { PASEO_HOME } from "../server/paths";
-import { registerProject, ROOM_HOME } from "./support/room";
+import { MAIL_CHARS, registerProject, ROOM_HOME } from "./support/room";
+import { atBound } from "./support/mail";
+import mailConfig from "../shared/mail.json";
 import { parserRepo, type TestSeat, turnOf as begun } from "./support/seats";
 import { cardsOf } from "./support/cards";
 import { pluginRoom } from "./support/plugin";
@@ -327,13 +329,13 @@ test("a verdict whose reply_to is another seat's hand-in is refused, naming the 
   assert.equal(peer.inbox.length, before, "the refused verdict reached the Peer");
 });
 
-/** Has the app make each worktree as it does, a branch off the project's checkout in a folder of its home; the folders made. */
-function worktreesMade(name: string): string[] {
+/** Has the app make each worktree as it does, a branch off the project's checkout in a folder of its home, each folder's name opening with `folder`; the folders made. */
+function worktreesMade(name: string, folder = ""): string[] {
   const made: string[] = [];
   Object.assign(context.paseo, {
     workspaces: {
       create: async (options: { source: { cwd: string; branchName: string } }) => {
-        const directory = join(PASEO_HOME, "worktrees", name, `${made.length + 1}`);
+        const directory = join(PASEO_HOME, "worktrees", name, `${folder}${made.length + 1}`);
         rmSync(directory, { recursive: true, force: true });
         git(options.source.cwd, "worktree", "add", "-q", "-b", options.source.branchName, directory);
         made.push(directory);
@@ -359,6 +361,31 @@ test("a Lead's successor is told at its DONE of the worktree the Lead it replace
     new RegExp(`worktrees still there at DONE: ${tree.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} \\(store\\)`),
     "the successor's DONE did not name the worktree of its task",
   );
+});
+
+test("a DONE a Lead sent at the most a header may be, under which its turn's end names the worktrees still standing in folders a header writes long, reaches its Supervisor with every line the room added, within one delivery", async (t) => {
+  const name = "worktrees-at-bound";
+  const { sup, lead } = await briefed(name, {}, BRIEF, t);
+  // a "&" is written as five characters in a header, so a short folder makes a long note
+  worktreesMade(name, "&".repeat(20));
+  for (let n = 1; n <= 5; n += 1) await lead.call("seatwork_worktree", { do: "make", name: `store${n}` });
+  await call("agent.turn.before", { agent: lead.agent, turnId: "at-bound", turn: begun("at-bound") }, context);
+  const sent = await atBound(t, (args) => lead.mail(args), {
+    to: "owner",
+    signal: "DONE",
+    subject: "the store",
+    body: "x".repeat(MAIL_CHARS),
+    thread: "t".repeat(255),
+  });
+  assert.ok(sent.kept, "the DONE was not kept for the turn's end");
+  await endTurn(lead, [{ type: "assistant_message", text: "DONE: the store" }], "at-bound");
+  const done = dones(sup).at(-1) ?? "";
+  assert.match(
+    done,
+    /note="the seat ended its turn with DONE; worktrees still there at DONE: [^"]*(&amp;){20}5 \(store5\)/,
+  );
+  for (const text of sup.inbox)
+    assert.ok(text.length <= mailConfig.deliveryChars, `a delivery of ${text.length} characters`);
 });
 
 test("a verdict whose reply_to is the hand-in of the Peer a successor replaced reaches the successor", async () => {
