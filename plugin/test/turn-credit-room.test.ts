@@ -199,6 +199,23 @@ test("the mail of a text the app kept for a seat archived before any turn named 
   assert.match(lead.inbox.join("\n"), new RegExp(`subject="UNDELIVERABLE: #${asked} `));
 });
 
+test("the mail of a text the app said a turn carried is not bounced when its seat is archived before that turn ends: the seat read it", async () => {
+  const { lead, peer } = await pair("archived-in-turn");
+  const seen = receipts(peer);
+  const asked = await mails(lead, peer, "which unit", "reply");
+  assert.deepEqual(seen, ["dispatched"]);
+  const turn = turnOf("archived-in-turn");
+  await call("agent.turn.before", { agent: peer.agent, turnId: turn.id, turn }, context);
+  agents[peer.agent.id] = { ...agents[peer.agent.id], deliver: () => Promise.reject(refusal("agent_archived")) };
+  await call("agent.archive.after", { agent: peer.agent }, context);
+  await mails(lead, peer, "the base moved", "nothing").catch(() => 0);
+  assert.doesNotMatch(
+    lead.inbox.join("\n"),
+    new RegExp(`subject="UNDELIVERABLE: #${asked} `),
+    "the ask the seat's turn carried was bounced as never read",
+  );
+});
+
 test("a turn the app cut takes the texts it names off the seat's record: archived after, the seat bounces none of their mail, and the turn after is credited with its own", async () => {
   const { lead, peer } = await pair("cut");
   closes(peer);
