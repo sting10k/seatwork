@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { capabilitiesOf, readsNowWhen, STEERED_WHEN } from "../../shared/harness";
+import { capabilitiesOf, hookNoteChars, readsNowWhen, STEERED_WHEN } from "../../shared/harness";
 import { cliOf, parseSeat } from "../orchestration/seats";
 import mailConfig from "../../shared/mail.json";
 import { isAbsolute, join } from "node:path";
@@ -620,7 +620,7 @@ function startsNoTurn(eng: MailEngine, from: string, draft: NewMail, signal: str
   return !ask || (!DECIDES.has(ask.signal) && ask.needs !== "decision");
 }
 
-/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`, given whether the room's hook is laid, which carries the room's lines) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), else for its turn's end. */
+/** What the room did with a mail, as its sender is told, from each delivery and the rule that delivers it: delivered, held until a reader can take it, or read with its next mail (a seat at rest a word left so is named as not started); readers told apart where they differ. A mail for now (`now`, given whether the room's hook is laid, which carries the room's lines) says whether it started a seat at rest or waits, for a seat in its turn, for the next call its CLI carries such mail on (shared/harnesses.json), passing over the hook's where its note takes less than this mail as its reader reads it, else for its turn's end. */
 function stateOf(
   eng: MailEngine,
   mail: Mail,
@@ -643,7 +643,10 @@ function stateOf(
       IN_A_TURN.includes(where.states.get(seat) ?? "")
     ) {
       const reader = parseSeat(eng.seat(seat)?.provider);
-      const when = readsNowWhen(reader && capabilitiesOf(cliOf(reader)), now.hooked);
+      const capabilities = reader && capabilitiesOf(cliOf(reader));
+      // a mail the hook's note cannot carry, as its CLI takes less there than one delivery, is not carried by it
+      const hooked = now.hooked && eng.fitsInTurn(seat, { ...mail, ...one }, hookNoteChars(capabilities));
+      const when = readsNowWhen(capabilities, hooked);
       return when
         ? `the recipient is in a turn: it reads this ${when}, or when that turn ends if it makes none`
         : "the recipient is in a turn: it reads this when that turn ends";

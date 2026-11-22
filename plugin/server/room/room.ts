@@ -52,7 +52,7 @@ import {
   trustSeatFolder,
 } from "../orchestration/runtimes";
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
-import { capabilitiesOf, steersIn } from "../../shared/harness";
+import { capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
 import { HOOK_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../paths";
 import { followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
@@ -230,7 +230,7 @@ function startHook(engine: MailEngine, policy: RuntimePolicy, log: (message: str
   return hook;
 }
 
-/** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first. */
+/** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first, within what its CLI's hook carries. */
 function gateRoute(hook: RoomHook, knowledge: Knowledge, engine: MailEngine, log: (message: string) => void): Route {
   return async (body, request) => {
     const cli = (request.query.get("cli") ?? "") as Cli;
@@ -240,7 +240,7 @@ function gateRoute(hook: RoomHook, knowledge: Knowledge, engine: MailEngine, log
       const taken: { mail?: ReturnType<MailEngine["nowFor"]>; notices?: ReturnType<Knowledge["noticesFor"]> } = {};
       const note = () => {
         if (!seat) return undefined;
-        taken.mail = engine.nowFor(seat);
+        taken.mail = engine.nowFor(seat, hookNoteChars(capabilitiesOf(cli)));
         taken.notices = knowledge.noticesFor(seat);
         return [taken.mail?.text, taken.notices?.text].filter(Boolean).join("\n\n") || undefined;
       };

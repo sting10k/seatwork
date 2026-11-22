@@ -1247,6 +1247,11 @@ export class MailEngine implements Directory {
     return { send, text: this.fit(agentId, send, around, most) };
   }
 
+  /** Whether this mail alone reaches a seat in its turn by a carrier of `most` characters: cut as far as its inbox allows for a seat of the room, whole for one told nothing of the room. */
+  fitsInTurn(agentId: string, mail: Mail, most: number): boolean {
+    return this.inTurn(agentId, [mail], most).text.length <= most;
+  }
+
   /** The mail marked for now that was handed to this seat inside its turns since this was last read, read once at a turn's end: what the app took into that turn can no more be cut away with it. */
   takeCutIn(agentId: string): number[] {
     const ids = this.cutIn.get(agentId) ?? [];

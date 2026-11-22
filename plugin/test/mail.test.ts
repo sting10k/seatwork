@@ -8,6 +8,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { MailError } from "../server/coordination/address";
 import { MailEngine, type EngineOptions, type NewMail } from "../server/coordination/engine";
+import { capabilitiesOf, hookNoteChars } from "../shared/harness";
 import { inbox } from "../server/coordination/reader";
 import {
   DAEMON_CHARS,
@@ -119,6 +120,23 @@ test("a mail that opens a turn goes whole while its delivery stays within delive
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
   assert.ok(got[0].includes(`>\n${body}\n</mail>`), `the body of ${longest} was cut`);
   assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+  engine.close();
+});
+
+test("a body of the most a seat is shown, with a full decisions note and a riding digest at the most a hook's note carries under it, is delivered whole in one delivery, nothing refused as long", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const riding = hookNoteChars(capabilitiesOf("claude"));
+  const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n${"r".repeat(riding)}\n</knowledge>`;
+  let told = 0;
+  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  const body = "p".repeat(MAIL_CHARS);
+  const sent = await engine.post(mail(id.lead, "the plan", { body }));
+  assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
+  assert.equal(got.length, 1, "a delivery was refused as long");
+  assert.ok(got[0].includes(`>\n${body}\n</mail>`), "the body was cut");
+  assert.ok(got[0].endsWith(note), "the note did not ride whole");
+  assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+  assert.equal(told, 1);
   engine.close();
 });
 
