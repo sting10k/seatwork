@@ -1,6 +1,6 @@
 import { deferred, MAIL_CHARS, PROJECT, shipSql } from "./support/room";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { MailError } from "../server/coordination/address";
@@ -384,8 +384,9 @@ test("a Peer, which reads a mail only whole, takes a body of the room's mailChar
   wide.engine.close();
 });
 
-test("a mail one delivery could not hand alone is refused at the call: to a Peer, a body that with the files it names passes what one delivery holds; to a Lead, files whose names alone pass it", async () => {
+test("a mail one delivery could not hand alone is refused at the call: to a Peer, a body that with the files it names passes what one delivery holds; to a Lead, files whose names alone pass it", async (t) => {
   const dir = mkdtempSync(join(PROJECT, "tools-files-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "&".repeat(250));
   writeFileSync(file, "");
   const { id, room, engine } = leadAndPeer({ mailChars: 2 * mailConfig.deliveryChars });
@@ -440,7 +441,7 @@ async function handedAgain(engine: MailEngine, reader: ReturnType<typeof cutOff>
   return reader.got;
 }
 
-test("a stop order the call took at the most one delivery holds, with the room's note on it, its copy's first delivery cut off and handed again with mail behind it, goes in one delivery", async () => {
+test("a stop order the call took at the most one delivery holds, with the room's note on it, its copy's first delivery cut off and handed again with mail behind it, goes in one delivery", async (t) => {
   const id = names("lead", "other", "boss");
   const lead = cutOff();
   const { room, engine } = roomOf({ [id.lead]: lead.handle, [id.other]: IDLE, [id.boss]: IDLE }, []);
@@ -448,7 +449,7 @@ test("a stop order the call took at the most one delivery holds, with the room's
   engine.rememberSeat(seat(id.lead, "lead", id.boss));
   engine.pause(id.lead);
   turnBegins(engine, id.lead);
-  await atBound((args) => sendMail(room, id.boss, args), {
+  await atBound(t, (args) => sendMail(room, id.boss, args), {
     to: id.other,
     cc: [id.lead],
     signal: "STOP",
@@ -462,11 +463,12 @@ test("a stop order the call took at the most one delivery holds, with the room's
   for (const text of got) assert.ok(text.length <= mailConfig.deliveryChars, `a delivery of ${text.length} characters`);
 });
 
-test("the call refuses a mail to a seat of the room whose header would fit one delivery alone but not with the room's note at the most a note holds, saying by how much", async () => {
+test("the call refuses a mail to a seat of the room whose header would fit one delivery alone but not with the room's note at the most a note holds, saying by how much", async (t) => {
   const id = names("lead", "boss");
   const { room, engine } = roomOf({ [id.lead]: IDLE, [id.boss]: IDLE }, []);
   tree(engine, id, []);
   const dir = mkdtempSync(join(PROJECT, "tools-note-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   // the names written take one delivery but for the more line and half the note's most
   const each = (mailConfig.deliveryChars - 100 - mailConfig.roomNoteChars / 2 - 600) / mailConfig.namedMost;
   const file = join(dir, `f${"&".repeat(Math.floor((each - 2 - dir.length - 2) / 5))}`);

@@ -363,13 +363,14 @@ test("a Lead's successor is told at its DONE of the worktree the Lead it replace
   );
 });
 
-test("a DONE a Lead sent at the most a header may be, under which its turn's end names the worktrees still standing in long folders, reaches its Supervisor with every line the room added, within one delivery", async (t) => {
+test("a DONE a Lead sent at the most a header may be, under which its turn's end names the worktrees still standing in folders a header writes long, reaches its Supervisor with every line the room added, within one delivery", async (t) => {
   const name = "worktrees-at-bound";
   const { sup, lead } = await briefed(name, {}, BRIEF, t);
-  worktreesMade(name, "w".repeat(200));
+  // a "&" is written as five characters in a header, so a short folder makes a long note
+  worktreesMade(name, "&".repeat(20));
   for (let n = 1; n <= 5; n += 1) await lead.call("seatwork_worktree", { do: "make", name: `store${n}` });
   await call("agent.turn.before", { agent: lead.agent, turnId: "at-bound", turn: begun("at-bound") }, context);
-  const sent = await atBound((args) => lead.mail(args), {
+  const sent = await atBound(t, (args) => lead.mail(args), {
     to: "owner",
     signal: "DONE",
     subject: "the store",
@@ -379,7 +380,10 @@ test("a DONE a Lead sent at the most a header may be, under which its turn's end
   assert.ok(sent.kept, "the DONE was not kept for the turn's end");
   await endTurn(lead, [{ type: "assistant_message", text: "DONE: the store" }], "at-bound");
   const done = dones(sup).at(-1) ?? "";
-  assert.match(done, /note="the seat ended its turn with DONE; worktrees still there at DONE: [^"]*w{200}5 \(store5\)/);
+  assert.match(
+    done,
+    /note="the seat ended its turn with DONE; worktrees still there at DONE: [^"]*(&amp;){20}5 \(store5\)/,
+  );
   for (const text of sup.inbox)
     assert.ok(text.length <= mailConfig.deliveryChars, `a delivery of ${text.length} characters`);
 });

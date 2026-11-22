@@ -1,5 +1,6 @@
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { TestContext } from "node:test";
 import { MailEngine, type EngineOptions, type SeatRecord } from "../../server/coordination/engine";
 import type { LiveSeat } from "../../server/host";
 import type { RoomContext } from "../../server/room/context";
@@ -126,9 +127,14 @@ export function mailRoom(engine: MailEngine, over: Record<string, unknown> = {})
   } as unknown as RoomContext;
 }
 
-/** Has `send`, a seat's mail tool, take a mail of `args` that names files so that the call takes it at the most a header may be: each refusal says by how far the names pass it, and they are shortened by that much. */
-export async function atBound(send: (args: Record<string, unknown>) => Promise<string>, args: Record<string, unknown>) {
+/** Has `send`, a seat's mail tool, take a mail of `args` that names files so that the call takes it at the most a header may be: each refusal says by how far the names pass it, and they are shortened by that much; the files go when `t` ends. */
+export async function atBound(
+  t: TestContext,
+  send: (args: Record<string, unknown>) => Promise<string>,
+  args: Record<string, unknown>,
+) {
   const dir = mkdtempSync(join(PROJECT, "at-bound-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const amps = Array.from({ length: mailConfig.namedMost }, () => 250);
   const plain = Array.from({ length: mailConfig.namedMost }, () => 4);
   for (let tries = 0; tries < 10; tries += 1) {
