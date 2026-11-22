@@ -1114,8 +1114,8 @@ test("a seat on Antigravity is laid with the models it may run and the mode its 
   );
 });
 
-test("a seat on an agent whose role goes in Paseo's system prompt is written with the variable that names its home and the stop reasons that fail its turn, no mode where it names none, and no folder of a hook it does not run; the fork's ACP provider takes those options", async () => {
-  // a made-up agent, unlike Antigravity in each of these: its home named by a variable, its role in Paseo's system prompt, a stop reason that fails its turn, no hook
+test("a seat on an agent whose role goes in Paseo's system prompt is written with the variable that names its home, no session options, no mode where it names none, and no folder of a hook it does not run", async () => {
+  // a made-up agent, unlike Antigravity in each of these: its home named by a variable, its role in Paseo's system prompt, no hook
   const agents = ACP_AGENTS as Record<string, AcpAgent>;
   agents.kite = {
     label: "Kite",
@@ -1123,7 +1123,6 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
     args: ["serve", "--state={home}"],
     homeEnv: "KITE_HOME",
     role: { channel: "system" },
-    failOnStopReasons: ["max_tokens"],
     seams: [],
     hook: null,
     questionTools: [],
@@ -1144,20 +1143,13 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
       {
         command: ["/opt/kite/kite", "serve", `--state=${home}`],
         env: { KITE_HOME: home },
-        options: { failOnStopReasons: ["max_tokens"] },
+        // its role reaches the model in Paseo's system prompt, so the session request carries no option of the room's
+        options: undefined,
         // it names no mode, so it declares none; it lists no models, so none is declared and Paseo asks it
         models: undefined,
         modes: [],
       },
     );
-    // the ACP provider schema of the fork tree the plugin's @getpaseo packages link to, as its daemon is built
-    const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
-    const { ACPProviderOptionsSchema } = require(
-      join(built, "server", "server", "agent", "providers", "acp-options.js"),
-    );
-    for (const key of Object.keys(options as object))
-      assert.ok(key in ACPProviderOptionsSchema.shape, `the fork's ACP provider options know ${key} (S10)`);
-    assert.ok(ACPProviderOptionsSchema.safeParse(options).success);
   } finally {
     delete agents.kite;
   }
