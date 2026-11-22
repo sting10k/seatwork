@@ -1,5 +1,5 @@
 {
-  "$comment": "Every tool Paseo's MCP server can give an agent. Paseo's tool policy only turns tools off, so setup turns off every one of these a role's paseoTools.allow (paseo/policy.json) leaves out: a tool missing here would reach every seat with Paseo tools. A fact about Paseo, not a choice: a Paseo that adds a tool adds it here.",
+  "$comment": "Every tool Paseo's MCP server can give an agent, and any other name of Paseo's tool catalog, the list the room's test checks this one against: Paseo's tool policy only turns tools off by name, so setup turns off every one of these a role's paseoTools.allow (paseo/policy.json) leaves out, and a tool missing here would reach every seat with Paseo tools.",
   "tools": [
     "speak",
     "create_workspace",
@@ -29,6 +29,7 @@
     "create_schedule",
     "subscribe_change_request",
     "unsubscribe_change_request",
+    "change_request_update",
     "create_heartbeat",
     "delete_heartbeat",
     "list_schedules",
