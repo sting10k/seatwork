@@ -971,7 +971,7 @@ test("an episode fitted to one delivery goes within it beside the flags shown at
 });
 
 test("two episodes that fit one delivery together only without the flags go as two prompts, each with the flags", async () => {
-  const r = room({ mode: "on" });
+  const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars });
   for (let n = 1; n <= POLICY.flagsShown; n += 1)
     r.timeline.act("sup-1", {
       do: "flag",
@@ -979,7 +979,7 @@ test("two episodes that fit one delivery together only without the flags go as t
       source: `turn:x#${n}`,
       why: `flag ${n} ${"w".repeat(bounds.flagChars - 10)}`,
     });
-  for (let n = 1; n <= 2; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(14_000)}`]);
+  for (let n = 1; n <= 2; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(mailConfig.deliveryChars / 2 - 1000)}`]);
   await r.fire();
   const first = r.lastPrompt();
   assert.deepEqual(episodesIn(first), [1]);

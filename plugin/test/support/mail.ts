@@ -1,8 +1,10 @@
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { MailEngine, type EngineOptions, type SeatRecord } from "../../server/coordination/engine";
 import type { LiveSeat } from "../../server/host";
 import type { RoomContext } from "../../server/room/context";
 import { RunningTurns } from "../../server/room/running";
-import { hostOf, MAIL_CHARS, MAIL_POLICY } from "./room";
+import { hostOf, MAIL_CHARS, MAIL_POLICY, PLUGIN_DIR } from "./room";
 
 /** The mail tests' stand-ins: the app's handles of seats, the seats the engine keeps, an engine over them, and a room as the mail tools read it. */
 
@@ -13,6 +15,21 @@ export const delivered =
     await take(text);
     return { messageId: options.messageId ?? "m", status: "dispatched" as const };
   };
+
+/** What the daemon takes in one plugin delivery, read from the fork tree the plugin's @getpaseo packages link to, as its daemon is built. */
+export const DAEMON_CHARS: number = require(
+  join(
+    realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")),
+    "..",
+    "server",
+    "dist",
+    "server",
+    "server",
+    "agent",
+    "plugin-delivery",
+    "index.js",
+  ),
+).PLUGIN_DELIVERY_LIMITS.textChars;
 
 /** The fork's refusal of a text, by its code. */
 export const refusal = (code: string) => Object.assign(new Error(`Plugin delivery refused: ${code}`), { code });

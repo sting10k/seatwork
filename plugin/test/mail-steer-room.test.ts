@@ -139,7 +139,8 @@ test("mail for now that waits together, too long to go into a turn as one text, 
   sendWaits.set(lead.agent.id, new Promise<void>((resolve) => (answer = resolve)));
   const first = supervisor.mail({ to: lead.agent.id, now: true, subject: "hold", body: "Hold on." });
   await until("the first send asked", () => sentTo(lead).length === 1);
-  const bodies = ["a", "b"].map((one) => `${one} `.repeat(10_000));
+  // each alone fits one delivery, both together do not
+  const bodies = ["a", "b"].map((one) => `${one} `.repeat(Math.ceil(mailConfig.deliveryChars / 4)));
   for (const body of bodies) await supervisor.mail({ to: lead.agent.id, now: true, subject: "part", body });
   answer();
   await first;

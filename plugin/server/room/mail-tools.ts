@@ -10,7 +10,7 @@ import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordinati
 import { digest, subjectOf } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
 import { STEERED } from "../coordination/store";
-import { noteText, repeats } from "../coordination/wakeup";
+import { noteText, repeats, wakeSubject } from "../coordination/wakeup";
 import { StoreError } from "../sqlite";
 import type { LiveSeat } from "../host";
 import {
@@ -200,14 +200,8 @@ function seenAs(eng: MailEngine, me: string, seat: string): string {
   return as === "owner" ? "owner" : as === "unnamed" ? seat : `${role ?? "seat"} ${seat}`;
 }
 
-/** Refuses a text a mail carries as its body, `what` being the body or a wake-up's note, that is longer than a body may be, or than a seat told nothing of the room among `readers` reads whole: the rest goes in a file it names. */
-function holdBody(
-  eng: MailEngine,
-  sender: string,
-  what: "body" | "note",
-  text: string,
-  readers: readonly string[],
-): void {
+/** Refuses a text a mail carries as its body, `what` being the body or a wake-up's note, that is longer than a body may be: the rest goes in a file it names. */
+function holdBody(what: "body" | "note", text: string): void {
   const where = what === "body" ? "files" : "the note";
   // a body is kept four times over, in the store, its search, its file and its thread: a long one goes in a file
   if (text.length > mailConfig.bodyChars)
@@ -215,13 +209,30 @@ function holdBody(
       "INVALID_ARGUMENT",
       `the ${what} is ${text.length} characters; ${mailConfig.bodyChars} at most: put the rest in a file and name it in ${where}`,
     );
-  // a seat told nothing of the room has no inbox: it reads a mail whole, as one delivery holds it
-  const plain = readers.find((seat) => unaware(eng.seat(seat)?.role));
-  if (plain && text.length > mailConfig.deliveryChars)
-    throw new MailError(
-      "INVALID_ARGUMENT",
-      `the ${what} is ${text.length} characters; ${eng.label(plain, sender)} reads a mail only whole, ${mailConfig.deliveryChars} characters at most: put the rest in a file and name it in ${where}`,
-    );
+}
+
+/** Refuses a mail that one delivery could not hand alone to a seat among `readers`, `what` being its body or a wake-up's note: a seat told nothing of the room reads a mail only whole, so its body is held to what the engine says such a reader takes, and to any seat what is written of the mail besides its body, the files it names among it, must fit. */
+function holdWhole(
+  eng: MailEngine,
+  sender: string,
+  what: "body" | "note",
+  mail: NewMail,
+  readers: readonly string[],
+): void {
+  const where = what === "body" ? "files" : "the note";
+  for (const seat of readers) {
+    const most = eng.bodyMost(mail, seat);
+    if (most < 0)
+      throw new MailError(
+        "INVALID_ARGUMENT",
+        `this mail does not fit one delivery to ${eng.label(seat, sender)}: what it is written besides the ${what}, the files named among it, is ${-most} characters too long: name fewer files, or list them in one file and name that`,
+      );
+    if (mail.body.length > most)
+      throw new MailError(
+        "INVALID_ARGUMENT",
+        `the ${what} is ${mail.body.length} characters; ${eng.label(seat, sender)} reads a mail only whole, ${most} characters at most: put the rest in a file and name it in ${where}`,
+      );
+  }
 }
 
 /** seatwork_mail `wake`, `wakes` and `unwake`: a timed wake-up set for the caller or a seat it may mail, listed, or canceled. */
@@ -286,7 +297,19 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
     if ((await eng.recipientStatus(seat)) === "gone")
       throw new MailError("RECIPIENT_GONE", `${seat} is archived or gone; no wake-up was set`, await seats.whom());
   }
-  holdBody(eng, me, "note", noteText(args.note), [seat]);
+  const note = noteText(args.note);
+  holdBody("note", note);
+  // a seat told nothing of the room reads the note alone as the body of the room's mail that wakes it
+  const wake: NewMail = {
+    from: fromRoom,
+    to: seat,
+    priority: "action",
+    signal: WAKE,
+    subject: wakeSubject(note),
+    body: note,
+    needs: "nothing",
+  };
+  holdWhole(eng, me, "note", wake, [seat]);
   const added = eng.setWakeUp(me, seat, ask);
   const { repeat } = added.wake;
   return JSON.stringify({
@@ -527,7 +550,7 @@ function drafted(
   const stops = signal === STOP;
   if (stops && (to.length !== 1 || team))
     throw new MailError("STOP_GOES_DOWN", `${STOP} goes to one seat you launched or one below it`);
-  holdBody(eng, sender.agentId, "body", body, [...to, ...cc]);
+  holdBody("body", body);
   const said = (["reply", "nothing"].includes(String(args.needs)) ? args.needs : "nothing") as Needs;
   // a decision is asked by its signal, and a word that starts no turn, or reaches no one, asks nothing
   const asked: Needs = DECIDES.has(signal) ? "decision" : QUIET.has(signal) || where.judging ? "nothing" : said;
@@ -556,6 +579,7 @@ function drafted(
     ...(files.length > 0 ? { files } : {}),
     ...(typeof args.key === "string" && args.key.trim() ? { key: args.key.trim().slice(0, 255) } : {}),
   };
+  holdWhole(eng, sender.agentId, "body", draft, [...to, ...cc]);
   return { draft, stops, deaf };
 }
 

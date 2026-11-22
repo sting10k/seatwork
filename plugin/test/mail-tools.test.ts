@@ -1,6 +1,6 @@
-import { deferred, shipSql } from "./support/room";
+import { deferred, MAIL_CHARS, PROJECT, shipSql } from "./support/room";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { MailError } from "../server/coordination/address";
@@ -328,4 +328,68 @@ test("a mail posted again for the same id puts its entry in its thread's file on
   assert.ok(existsSync(thread), "the thread has a file");
   const text = readFileSync(thread, "utf8");
   assert.equal(text.split(`## #${kept.id} ·`).length - 1, 1, text);
+});
+
+/** A Lead and its Peer whose app keeps what each is handed. */
+function leadAndPeer(options: Partial<EngineOptions> = {}) {
+  const id = names("lead", "peer", "boss");
+  const got: Record<string, string[]> = { [id.lead]: [], [id.peer]: [] };
+  const keeps = (seat: string) => ({ ...IDLE, deliver: delivered((text) => void got[seat].push(text)) });
+  const { room, engine } = roomOf(
+    { [id.lead]: keeps(id.lead), [id.peer]: keeps(id.peer), [id.boss]: IDLE },
+    [],
+    options,
+  );
+  tree(engine, id, [[id.peer]]);
+  return { id, got, room, engine };
+}
+
+test("a Peer, which reads a mail only whole, takes a body of the room's mailChars and refuses one character more with that number; where mailChars is above what one delivery leaves a body, that smaller bound stands, and a body at it is handed whole in one delivery", async () => {
+  const shown = leadAndPeer();
+  const body = "y".repeat(MAIL_CHARS);
+  await sendMail(shown.room, shown.id.lead, { to: shown.id.peer, subject: "the log", body });
+  assert.ok(shown.got[shown.id.peer].at(-1)?.includes(body), "the Peer was not handed it whole");
+  const over = await refusedWith(
+    sendMail(shown.room, shown.id.lead, { to: shown.id.peer, subject: "the log", body: `${body}y` }),
+  );
+  assert.equal(over.code, "INVALID_ARGUMENT");
+  assert.match(over.message, new RegExp(`reads a mail only whole, ${MAIL_CHARS} characters at most`));
+  shown.engine.close();
+
+  const wide = leadAndPeer({ mailChars: 2 * mailConfig.deliveryChars });
+  const past = await refusedWith(
+    sendMail(wide.room, wide.id.lead, {
+      to: wide.id.peer,
+      subject: "the log",
+      body: "z".repeat(mailConfig.deliveryChars),
+    }),
+  );
+  assert.equal(past.code, "INVALID_ARGUMENT");
+  const most = Number(/reads a mail only whole, (\d+) characters at most/.exec(past.message)?.[1]);
+  assert.ok(most > MAIL_CHARS && most < mailConfig.deliveryChars, past.message);
+  const fits = "z".repeat(most);
+  await sendMail(wide.room, wide.id.lead, { to: wide.id.peer, subject: "the log", body: fits });
+  const handed = wide.got[wide.id.peer].at(-1) ?? "";
+  assert.ok(handed.includes(fits) && handed.length <= mailConfig.deliveryChars, `${handed.length} characters`);
+  wide.engine.close();
+});
+
+test("a mail one delivery could not hand alone is refused at the call: to a Peer, a body that with the files it names passes what one delivery holds; to a Lead, files whose names alone pass it", async () => {
+  const dir = mkdtempSync(join(PROJECT, "tools-files-"));
+  const file = join(dir, "&".repeat(250));
+  writeFileSync(file, "");
+  const { id, room, engine } = leadAndPeer({ mailChars: 2 * mailConfig.deliveryChars });
+  const files = Array.from({ length: mailConfig.namedMost }, () => file);
+  const listed = files.join(", ").length;
+  const body = "b".repeat(mailConfig.deliveryChars - listed);
+  const toPeer = await refusedWith(sendMail(room, id.lead, { to: id.peer, subject: "the run", body, files }));
+  assert.equal(toPeer.code, "INVALID_ARGUMENT");
+  assert.match(toPeer.message, /reads a mail only whole, \d+ characters at most: put the rest in a file/);
+  const toLead = await refusedWith(
+    sendMail(room, id.boss, { to: id.lead, subject: "the run", body: "See the files.", files }),
+  );
+  assert.equal(toLead.code, "INVALID_ARGUMENT");
+  assert.match(toLead.message, /does not fit one delivery to .*: name fewer files/);
+  assert.equal(engine.storeOf(id.lead, false)?.received(id.lead, 5, {}).length ?? 0, 0, "the Lead was sent it");
+  engine.close();
 });
