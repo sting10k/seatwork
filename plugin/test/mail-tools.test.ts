@@ -393,3 +393,88 @@ test("a mail one delivery could not hand alone is refused at the call: to a Peer
   assert.equal(engine.storeOf(id.lead, false)?.received(id.lead, 5, {}).length ?? 0, 0, "the Lead was sent it");
   engine.close();
 });
+
+/** Calls the mail tool with `args` naming files so that the call takes the mail at the most one delivery holds of what it is written besides its body: each refusal says by how far the names pass it, and they are shortened by that much. */
+async function atBound(room: ReturnType<typeof roomOf>["room"], from: string, args: Record<string, unknown>) {
+  const dir = mkdtempSync(join(PROJECT, "tools-bound-"));
+  const amps = Array.from({ length: mailConfig.namedMost }, () => 250);
+  const plain = Array.from({ length: mailConfig.namedMost }, () => 4);
+  for (let tries = 0; tries < 10; tries += 1) {
+    const files = amps.map((count, n) => join(dir, `f${"&".repeat(count)}${"g".repeat(plain[n])}`));
+    for (const file of files) writeFileSync(file, "");
+    const answer = await sendMail(room, from, { ...args, files }).catch((error: MailError) => error);
+    if (typeof answer === "string") return JSON.parse(answer);
+    let over = Number(/is (\d+) characters too long/.exec(answer.message)?.[1]);
+    if (!over) throw answer;
+    // a "&" is written as five characters in a header, any other as one
+    for (let n = amps.length - 1; n >= 0 && over >= 5; n -= 1) {
+      const cut = Math.min(amps[n], Math.floor(over / 5));
+      amps[n] -= cut;
+      over -= 5 * cut;
+    }
+    for (let n = plain.length - 1; n >= 0 && over > 0; n -= 1) {
+      const cut = Math.min(plain[n], over);
+      plain[n] -= cut;
+      over -= cut;
+    }
+  }
+  throw new Error("the call never took the mail");
+}
+
+/** A handle whose deliveries fail as a cut-off socket does, until `failing.now` is false; what it takes after is kept in `got`. */
+function cutOff() {
+  const failing = { now: true };
+  const got: string[] = [];
+  const handle = {
+    ...IDLE,
+    deliver: delivered((text) => (failing.now ? Promise.reject(new Error("socket hang up")) : void got.push(text))),
+  };
+  return { failing, got, handle };
+}
+
+/** What `reader`, whose first delivery was cut off, is handed by the room's next run, which finds `more` mails waiting behind it. */
+async function handedAgain(engine: MailEngine, reader: ReturnType<typeof cutOff>, readerId: string, more: number) {
+  const from = { agentId: "room", role: "system" };
+  for (let n = 1; n <= more; n += 1)
+    await engine.post({
+      from,
+      to: readerId,
+      priority: "fyi",
+      signal: "",
+      subject: `then ${n}`,
+      body: "then",
+      needs: "nothing",
+    });
+  engine.unpause(readerId);
+  await engine.deliver(readerId);
+  const seats = engine.allSeats();
+  engine.close();
+  reader.failing.now = false;
+  const again = engineOver({ [readerId]: reader.handle });
+  for (const one of seats) again.rememberSeat(one);
+  await again.deliver(readerId);
+  again.close();
+  return reader.got;
+}
+
+test("a stop order the call took at the most one delivery holds, with the room's note on it, its copy's first delivery cut off and handed again with mail behind it, goes in one delivery", async () => {
+  const id = names("lead", "other", "boss");
+  const lead = cutOff();
+  const { room, engine } = roomOf({ [id.lead]: lead.handle, [id.other]: IDLE, [id.boss]: IDLE }, []);
+  tree(engine, { ...id, lead: id.other }, []);
+  engine.rememberSeat(seat(id.lead, "lead", id.boss));
+  engine.pause(id.lead);
+  turnBegins(engine, id.lead);
+  await atBound(room, id.boss, {
+    to: id.other,
+    cc: [id.lead],
+    signal: "STOP",
+    subject: "halt",
+    body: "x".repeat(MAIL_CHARS),
+    thread: "t".repeat(255),
+  });
+  const got = await handedAgain(engine, lead, id.lead, 120);
+  assert.match(got[0] ?? "", /the seat above you stopped this work/, "the stop's copy was not handed");
+  assert.match(got[0], /repeat="/, "the stop's copy was not handed again");
+  for (const text of got) assert.ok(text.length <= mailConfig.deliveryChars, `a delivery of ${text.length} characters`);
+});

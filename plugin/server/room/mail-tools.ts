@@ -10,7 +10,7 @@ import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordinati
 import { digest, subjectOf } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
 import { STEERED } from "../coordination/store";
-import { noteText, repeats, wakeSubject } from "../coordination/wakeup";
+import { noteText, repeats, wakeMail } from "../coordination/wakeup";
 import { StoreError } from "../sqlite";
 import type { LiveSeat } from "../host";
 import {
@@ -300,16 +300,7 @@ async function wakeUps(room: RoomContext, me: string, action: string, args: Reco
   const note = noteText(args.note);
   holdBody("note", note);
   // a seat told nothing of the room reads the note alone as the body of the room's mail that wakes it
-  const wake: NewMail = {
-    from: fromRoom,
-    to: seat,
-    priority: "action",
-    signal: WAKE,
-    subject: wakeSubject(note),
-    body: note,
-    needs: "nothing",
-  };
-  holdWhole(eng, me, "note", wake, [seat]);
+  holdWhole(eng, me, "note", wakeMail(seat, note, note), [seat]);
   const added = eng.setWakeUp(me, seat, ask);
   const { repeat } = added.wake;
   return JSON.stringify({
@@ -396,7 +387,6 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     ...draft,
     priority: stops ? "blocking" : waits ? "fyi" : draft.priority,
     ...(where.team ? { kind: "team" as const } : {}),
-    ...(stops ? { why: "the seat above you stopped this work; the turn you were in was ended to bring you this" } : {}),
     quiet: waits,
     urgent: stops,
     ...(now && !stops ? { now: true } : {}),
@@ -579,8 +569,17 @@ function drafted(
     ...(files.length > 0 ? { files } : {}),
     ...(typeof args.key === "string" && args.key.trim() ? { key: args.key.trim().slice(0, 255) } : {}),
   };
+  const why = roomNote(eng, sender.agentId, draft, stops);
+  if (why) draft.why = why;
   holdWhole(eng, sender.agentId, "body", draft, [...to, ...cc]);
   return { draft, stops, deaf };
+}
+
+/** The room's note on a mail it posts as sent, which the hold measures with it: why a stop order ended its reader's turn, or that a report closing the work waited for its turn's end. */
+function roomNote(eng: MailEngine, from: string, draft: NewMail, stops: boolean): string | null {
+  if (stops) return "the seat above you stopped this work; the turn you were in was ended to bring you this";
+  const signal = reportSignal(draft.signal ?? "");
+  return closesUp(eng, from, draft, signal) ? `the seat ended its turn with ${signal}` : null;
 }
 
 /** Whether a report goes to the seat's own parent. */
@@ -600,11 +599,7 @@ function keptUp(room: RoomContext, from: string, draft: NewMail, signal: string 
   room.mailedUp.set(from, (room.mailedUp.get(from) ?? new Set()).add(signal));
   // "my work is finished" is true only once the turn has ended
   if (!closesUp(eng, from, draft, signal)) return null;
-  const kept = eng.keepReport({
-    ...draft,
-    cc: [],
-    why: `the seat ended its turn with ${signal}`,
-  });
+  const kept = eng.keepReport({ ...draft, cc: [] });
   return JSON.stringify({
     kept: kept.id,
     thread: kept.thread,

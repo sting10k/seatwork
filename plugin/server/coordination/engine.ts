@@ -8,7 +8,7 @@ import { HandRefused, MaybeTaken, type Handed, type Landing } from "../host";
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
-import { NOT_BY_MAIL, QUIET, verdictOf, WAKE } from "../signals";
+import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
 import { blockBody, seatLabel, writing, written, type Shown, type Writing } from "./envelope";
@@ -36,7 +36,7 @@ import {
   type WakeAdded,
   type WakeUp,
 } from "./store";
-import { dueOf, nextDue, noteOf, repeatLine, repeatOf, wakeBody, wakeSubject, type WakeAsk } from "./wakeup";
+import { dueOf, nextDue, noteOf, repeatLine, repeatOf, wakeBody, wakeMail, type WakeAsk } from "./wakeup";
 
 /** The room's mail: kept per project, checked against the routes, handed to a seat at rest, or inside its turn for a stop or a mail marked for now. */
 
@@ -1879,20 +1879,17 @@ export class MailEngine implements Directory {
       if (turns.length >= config.wake.turnsPerMinute) return true;
       turns.push(this.now().getTime());
       ({ id: mail } = await this.post({
-        from: ROOM_SENDER,
-        to: wake.seat,
-        priority: "action",
-        signal: WAKE,
-        subject: wakeSubject(wake.note),
-        // a seat told nothing of the room reads the note as its Owner's own words
-        body: unaware(this.seats.get(wake.seat)?.role)
-          ? wake.note
-          : repeat
-            ? `${wake.note}\n\n${repeatLine(wake.id, repeat, last)}`
-            : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
-        needs: "nothing",
+        ...wakeMail(
+          wake.seat,
+          wake.note,
+          // a seat told nothing of the room reads the note as its Owner's own words
+          unaware(this.seats.get(wake.seat)?.role)
+            ? wake.note
+            : repeat
+              ? `${wake.note}\n\n${repeatLine(wake.id, repeat, last)}`
+              : wakeBody(wake, wake.by === wake.seat ? "you" : this.label(wake.by, wake.seat)),
+        ),
         key,
-        plain: true,
       }));
     }
     const after = repeat ? nextDue(wake.due, repeat.every, this.now()) : "";

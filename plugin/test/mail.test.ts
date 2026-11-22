@@ -1,6 +1,7 @@
 import signals from "../shared/signals.json";
 import config from "../shared/mail.json";
 import settings from "../shared/settings.json";
+import harnesses from "../shared/harnesses.json";
 import { deferred, hostOf, MAIL_CHARS, MAIL_POLICY, ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -177,6 +178,19 @@ for (const size of [config.deliveryChars, config.deliveryChars + 1])
     assert.match(told.text, new RegExp(`of ${size} characters; seatwork_inbox \`id: ${now.id}\` shows it whole\\]`));
     engine.close();
   });
+
+test("at a running turn of a seat whose CLI's row names no note length for its hook, the hook's text for a body past one delivery is cut to fit one delivery", async () => {
+  const rows = Object.entries(harnesses.harnesses) as [string, { hook?: { noteChars?: number } }][];
+  const [cli] = rows.find(([, row]) => row.hook && row.hook.noteChars === undefined)!;
+  const { id, engine } = takesUpTo(DAEMON_CHARS, { mailChars: 2 * config.deliveryChars });
+  turnBegins(engine, id.lead);
+  const size = 2 * config.deliveryChars;
+  const now = await engine.post(mail(id.lead, "for now", { body: "n".repeat(size), now: true }));
+  const told = engine.nowFor(id.lead, hookNoteChars(capabilitiesOf(cli)));
+  assert.ok(told && told.text.length <= config.deliveryChars, `the hook's text on ${cli} was ${told?.text.length}`);
+  assert.match(told.text, new RegExp(`of ${size} characters; seatwork_inbox \`id: ${now.id}\` shows it whole\\]`));
+  engine.close();
+});
 
 /** Paths to name in a mail's `files`, `count` of them, each `chars` long: the engine reads no file a mail names. */
 const paths = (count: number, chars: number) =>
