@@ -1,10 +1,11 @@
-import { realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MailEngine, type EngineOptions, type SeatRecord } from "../../server/coordination/engine";
 import type { LiveSeat } from "../../server/host";
 import type { RoomContext } from "../../server/room/context";
 import { RunningTurns } from "../../server/room/running";
-import { hostOf, MAIL_CHARS, MAIL_POLICY, PLUGIN_DIR } from "./room";
+import mailConfig from "../../shared/mail.json";
+import { hostOf, MAIL_CHARS, MAIL_POLICY, PLUGIN_DIR, PROJECT } from "./room";
 
 /** The mail tests' stand-ins: the app's handles of seats, the seats the engine keeps, an engine over them, and a room as the mail tools read it. */
 
@@ -123,4 +124,31 @@ export function mailRoom(engine: MailEngine, over: Record<string, unknown> = {})
     operations: { cards: { replayed: () => {}, waived: () => {}, verdict: () => {} } },
     ...over,
   } as unknown as RoomContext;
+}
+
+/** Has `send`, a seat's mail tool, take a mail of `args` that names files so that the call takes it at the most a header may be: each refusal says by how far the names pass it, and they are shortened by that much. */
+export async function atBound(send: (args: Record<string, unknown>) => Promise<string>, args: Record<string, unknown>) {
+  const dir = mkdtempSync(join(PROJECT, "at-bound-"));
+  const amps = Array.from({ length: mailConfig.namedMost }, () => 250);
+  const plain = Array.from({ length: mailConfig.namedMost }, () => 4);
+  for (let tries = 0; tries < 10; tries += 1) {
+    const files = amps.map((count, n) => join(dir, `f${"&".repeat(count)}${"g".repeat(plain[n])}`));
+    for (const file of files) writeFileSync(file, "");
+    const answer = await send({ ...args, files }).catch((error: Error) => error);
+    if (typeof answer === "string") return JSON.parse(answer);
+    let over = Number(/is (\d+) characters too long/.exec(answer.message)?.[1]);
+    if (!over) throw answer;
+    // a "&" is written as five characters in a header, any other as one
+    for (let n = amps.length - 1; n >= 0 && over >= 5; n -= 1) {
+      const cut = Math.min(amps[n], Math.floor(over / 5));
+      amps[n] -= cut;
+      over -= 5 * cut;
+    }
+    for (let n = plain.length - 1; n >= 0 && over > 0; n -= 1) {
+      const cut = Math.min(plain[n], over);
+      plain[n] -= cut;
+      over -= cut;
+    }
+  }
+  throw new Error("the call never took the mail");
 }

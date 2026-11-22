@@ -192,6 +192,21 @@ test("at a running turn of a seat whose CLI's row names no note length for its h
   engine.close();
 });
 
+test("a note of the room's past the most a note holds is kept cut with a mark that says so, written within that most, and its mail still goes", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const why = 'the seat ended its turn with DONE; held "for" its round & '.repeat(100);
+  const sent = await engine.post(mail(id.lead, "the store", { why }));
+  assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
+  const note = /note="([^"]*)"/.exec(got[0] ?? "")?.[1] ?? "";
+  assert.ok(note.length <= config.roomNoteChars, `a note written in ${note.length} characters`);
+  assert.ok(
+    note.startsWith("the seat ended its turn with DONE; held &quot;for&quot; its round &amp; the seat"),
+    note.slice(0, 80),
+  );
+  assert.ok(note.endsWith("[the rest of the room's note was cut]"), note.slice(-80));
+  engine.close();
+});
+
 /** Paths to name in a mail's `files`, `count` of them, each `chars` long: the engine reads no file a mail names. */
 const paths = (count: number, chars: number) =>
   Array.from({ length: count }, (_, at) => `/srv/work/${String(at).padStart(3, "0")}-`.padEnd(chars, "f"));

@@ -8,7 +8,17 @@ import type { EngineOptions, MailEngine } from "../server/coordination/engine";
 import { Collector, KEEP_LOG_DAYS } from "../server/gc";
 import { sendMail } from "../server/room/mail-tools";
 import mailConfig from "../shared/mail.json";
-import { delivered, engineOver, IDLE, mailRoom, namesOf, openList, seatRecord, turnBegins } from "./support/mail";
+import {
+  atBound,
+  delivered,
+  engineOver,
+  IDLE,
+  mailRoom,
+  namesOf,
+  openList,
+  seatRecord,
+  turnBegins,
+} from "./support/mail";
 import type { LiveSeat } from "../server/host";
 
 shipSql();
@@ -394,33 +404,6 @@ test("a mail one delivery could not hand alone is refused at the call: to a Peer
   engine.close();
 });
 
-/** Calls the mail tool with `args` naming files so that the call takes the mail at the most one delivery holds of what it is written besides its body: each refusal says by how far the names pass it, and they are shortened by that much. */
-async function atBound(room: ReturnType<typeof roomOf>["room"], from: string, args: Record<string, unknown>) {
-  const dir = mkdtempSync(join(PROJECT, "tools-bound-"));
-  const amps = Array.from({ length: mailConfig.namedMost }, () => 250);
-  const plain = Array.from({ length: mailConfig.namedMost }, () => 4);
-  for (let tries = 0; tries < 10; tries += 1) {
-    const files = amps.map((count, n) => join(dir, `f${"&".repeat(count)}${"g".repeat(plain[n])}`));
-    for (const file of files) writeFileSync(file, "");
-    const answer = await sendMail(room, from, { ...args, files }).catch((error: MailError) => error);
-    if (typeof answer === "string") return JSON.parse(answer);
-    let over = Number(/is (\d+) characters too long/.exec(answer.message)?.[1]);
-    if (!over) throw answer;
-    // a "&" is written as five characters in a header, any other as one
-    for (let n = amps.length - 1; n >= 0 && over >= 5; n -= 1) {
-      const cut = Math.min(amps[n], Math.floor(over / 5));
-      amps[n] -= cut;
-      over -= 5 * cut;
-    }
-    for (let n = plain.length - 1; n >= 0 && over > 0; n -= 1) {
-      const cut = Math.min(plain[n], over);
-      plain[n] -= cut;
-      over -= cut;
-    }
-  }
-  throw new Error("the call never took the mail");
-}
-
 /** A handle whose deliveries fail as a cut-off socket does, until `failing.now` is false; what it takes after is kept in `got`. */
 function cutOff() {
   const failing = { now: true };
@@ -465,7 +448,7 @@ test("a stop order the call took at the most one delivery holds, with the room's
   engine.rememberSeat(seat(id.lead, "lead", id.boss));
   engine.pause(id.lead);
   turnBegins(engine, id.lead);
-  await atBound(room, id.boss, {
+  await atBound((args) => sendMail(room, id.boss, args), {
     to: id.other,
     cc: [id.lead],
     signal: "STOP",
@@ -477,4 +460,26 @@ test("a stop order the call took at the most one delivery holds, with the room's
   assert.match(got[0] ?? "", /the seat above you stopped this work/, "the stop's copy was not handed");
   assert.match(got[0], /repeat="/, "the stop's copy was not handed again");
   for (const text of got) assert.ok(text.length <= mailConfig.deliveryChars, `a delivery of ${text.length} characters`);
+});
+
+test("the call refuses a mail to a seat of the room whose header would fit one delivery alone but not with the room's note at the most a note holds, saying by how much", async () => {
+  const id = names("lead", "boss");
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.boss]: IDLE }, []);
+  tree(engine, id, []);
+  const dir = mkdtempSync(join(PROJECT, "tools-note-"));
+  // the names written take one delivery but for the more line and half the note's most
+  const each = (mailConfig.deliveryChars - 100 - mailConfig.roomNoteChars / 2 - 600) / mailConfig.namedMost;
+  const file = join(dir, `f${"&".repeat(Math.floor((each - 2 - dir.length - 2) / 5))}`);
+  writeFileSync(file, "");
+  const files = Array.from({ length: mailConfig.namedMost }, () => file);
+  const refused = await refusedWith(
+    sendMail(room, id.boss, { to: id.lead, subject: "the logs", body: "Read them.", files }),
+  );
+  const over = Number(
+    /what it is written besides the body, the files named among it, is (\d+) characters too long/.exec(
+      refused.message,
+    )?.[1],
+  );
+  assert.ok(over > 0 && over <= mailConfig.roomNoteChars, refused.message.slice(0, 300));
+  engine.close();
 });

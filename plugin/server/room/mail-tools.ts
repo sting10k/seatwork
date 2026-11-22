@@ -575,7 +575,7 @@ function drafted(
   return { draft, stops, deaf };
 }
 
-/** The room's note on a mail it posts as sent, which the hold measures with it: why a stop order ended its reader's turn, or that a report closing the work waited for its turn's end. */
+/** The room's note on a mail it posts as sent, set before the call holds it: why a stop order ended its reader's turn, or that a report closing the work waited for its turn's end. */
 function roomNote(eng: MailEngine, from: string, draft: NewMail, stops: boolean): string | null {
   if (stops) return "the seat above you stopped this work; the turn you were in was ended to bring you this";
   const signal = reportSignal(draft.signal ?? "");

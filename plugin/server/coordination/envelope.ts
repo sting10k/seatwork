@@ -1,6 +1,7 @@
 import config from "../../shared/mail.json";
 import { STEERED_CUT, type Delivery, type Message } from "./store";
 import { clip } from "../excerpt";
+import { attribute } from "./header";
 
 /** What a seat reads of a mail: one tagged block per mail, and one line per mail in a list. */
 
@@ -16,15 +17,6 @@ export interface Shown {
 /** Whether its reader may have had this mail before: an earlier delivery of it was cut off, or a stop cut away the turn it was handed into. */
 const sentAgain = (delivery: Shown["delivery"]) => delivery?.state === "sending" || delivery?.how === STEERED_CUT;
 
-/** A header value as one line, with what would end the header written as entities. */
-const attribute = (value: string) =>
-  value
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 /** A time as `YYYY-MM-DD HH:MM`. */
 export const clock = (at: string) => at.slice(0, 16).replace("T", " ");
 

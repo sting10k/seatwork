@@ -1346,7 +1346,7 @@ export class MailEngine implements Directory {
     return plain ? Math.min(this.limits.mailChars, room) : Infinity;
   }
 
-  /** How much of one delivery a mail of these words alone takes besides its body as `reader` is written it, plain or tagged, each word the room may add when it hands it over at its longest (its id, a copy's mark, that it came late or is sent again); `cut`: its body cut to nothing, the line that says so counted. */
+  /** How much of one delivery a mail of these words alone takes besides its body as `reader` is written it, plain or tagged, each word the room may add when it hands it over at its longest (its id, a copy's mark, the room's note, that it came late or is sent again); `cut`: its body cut to nothing, the line that says so counted. */
   private writtenBesides(
     draft: Omit<NewMail, "to" | "priority">,
     reader: string,
@@ -1367,7 +1367,7 @@ export class MailEngine implements Directory {
       file: null,
       files: [...(draft.files ?? [])],
       needs: draft.needs,
-      why: draft.why ?? "",
+      why: "n".repeat(config.roomNoteChars),
       answeredAt: null,
       answeredBy: null,
     };
