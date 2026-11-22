@@ -19,21 +19,35 @@
   },
   "$comment_questionTools": "Tools that ask a person a question inside the turn, refused by the room's hook on every CLI, as nobody in the room sees such a question; a CLI's own are added where its row names them.",
   "questionTools": ["request_user_input", "request_user_input_async"],
+  "$comment_harnesses": "Each of Paseo's own providers a seat runs on, in the order the room lists them. label: its name in the providers setup writes; isolation: where its seats run, in those providers' description; color: its mark on the screens. userHome: true where a seat runs on the user's own home of the CLI, so the room lays it no home of its own; absent, the room lays one.",
   "harnesses": {
     "claude": {
+      "label": "Claude",
+      "isolation": "on the user's Claude sign-in with the user's settings file switched off",
+      "color": "#D97757",
+      "userHome": true,
       "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name" },
       "carriers": ["steer", "hookNote", "turnEnd"],
       "pageLaidAgain": true
     },
     "codex": {
+      "label": "Codex",
+      "isolation": "on an isolated Codex runtime (CODEX_HOME per role)",
+      "color": "#6FA8F5",
       "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name" },
       "carriers": ["steer", "hookNote", "turnEnd"]
     },
     "pi": {
+      "label": "Pi",
+      "isolation": "on an isolated Pi runtime (PI_CODING_AGENT_DIR per role)",
+      "color": "#B08CF5",
       "hook": { "answer": "note", "toolName": "tool" },
       "carriers": ["steer", "hookNote", "turnEnd"]
     },
     "opencode": {
+      "label": "OpenCode",
+      "isolation": "on an isolated OpenCode runtime (OPENCODE_CONFIG_DIR per role)",
+      "color": "#E0B84C",
       "hook": { "answer": "note", "toolName": "tool" },
       "carriers": ["steer", "hookNote", "turnEnd"]
     }

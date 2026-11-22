@@ -5,12 +5,13 @@ import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed, type RuntimePolicy } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
 import { acpCommand, acpHome, acpModels, acpRefusal } from "../../orchestration/runtimes";
-import { ACP_AGENTS, acpAgent } from "../../../shared/harness";
+import { ACP_AGENTS, acpAgent, capabilitiesOf, shownOf } from "../../../shared/harness";
 import { claudeRoomPlugins } from "../../orchestration/runtimes";
 import { ownTables } from "../../orchestration/onboard";
 import { toolNamesOf } from "../../room/tool-table";
 import PASEO_TOOLS from "../../../shared/paseo-tools.json";
 import TOOLLESS from "../../../shared/toolless.json";
+import { toollessRow } from "../../../shared/toolless";
 import SECRETS from "../../../shared/secrets.json";
 import { ROLES, toolless, traits } from "../../../shared/workflow";
 import { keptChanges, layOver, putBackRequired } from "./policy-changes";
@@ -91,14 +92,6 @@ export interface RoomPlan {
   shipped: Record<string, any>;
   warnings: string[];
 }
-
-const LABEL: Record<BuiltIn, string> = { claude: "Claude", codex: "Codex", pi: "Pi", opencode: "OpenCode" };
-const ISOLATION: Record<BuiltIn, string> = {
-  claude: "on the user's Claude sign-in with the user's settings file switched off",
-  codex: "on an isolated Codex runtime (CODEX_HOME per role)",
-  pi: "on an isolated Pi runtime (PI_CODING_AGENT_DIR per role)",
-  opencode: "on an isolated OpenCode runtime (OPENCODE_CONFIG_DIR per role)",
-};
 
 /** A JSON file the plugin ships; a missing one is an error. */
 function readJson(file: string): any {
@@ -383,11 +376,12 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     settings?: Record<string, unknown>;
     options?: Record<string, unknown>;
   };
-  const runtime = join(roomHome, "runtimes", harness, role);
+  const runtime = capabilitiesOf(harness)?.userHome ? "" : join(roomHome, "runtimes", harness, role);
+  const shown = shownOf(harness)!;
   const entry: ProviderEntry = {
     extends: harness,
-    label: `${LABEL[harness]} ${traits(role).profile}`,
-    description: `${traits(role).profile} seat ${ISOLATION[harness]}; Paseo tools: ${allow.join(", ") || "none"}`,
+    label: `${shown.label} ${traits(role).profile}`,
+    description: `${traits(role).profile} seat ${shown.isolation}; Paseo tools: ${allow.join(", ") || "none"}`,
     paseoTools: paseoToolsOf(role, tools),
     // the seat's isolation is part of its provider: it holds for a session the plugin did not open
     env: Object.fromEntries(
@@ -414,7 +408,8 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
   if (harness === "opencode" && policy.opencode.runtime.config.permission)
     entry.options = { ...entry.options, permission: policy.opencode.runtime.config.permission };
   // Paseo lays a provider's sandbox over its mode's at each turn; Codex's own tools are off in the seat's home
-  if (harness === "codex" && toolless(role)) entry.options = { ...entry.options, ...TOOLLESS.codex.providerOptions };
+  const sandbox = toolless(role) ? toollessRow(harness)?.providerOptions : undefined;
+  if (sandbox) entry.options = { ...entry.options, ...sandbox };
   // Paseo starts Codex with goals on over the seat's home unless the provider keeps them off
   const featuresOff = [...policy.codex.runtime.featuresOff, ...(toolless(role) ? TOOLLESS.codex.featuresOff : [])];
   if (harness === "codex" && featuresOff.includes("goals"))

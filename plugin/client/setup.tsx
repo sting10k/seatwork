@@ -20,6 +20,7 @@ import {
 import settings from "../shared/settings.json";
 import { ROOM_PROJECT, ROOM_ROLE, traits } from "../shared/workflow";
 import { roomClean } from "../shared/room";
+import { shownOf } from "../shared/harness";
 import {
   ownerPath as short,
   roomSettings,
@@ -36,7 +37,6 @@ import {
   Card,
   CardHead,
   Chip,
-  CLI_COLOR,
   Dot,
   IconTile,
   KeyValue,
@@ -251,7 +251,7 @@ function Legend(props: { table: Table; harnesses: Harness[]; colors: Colors }) {
         .filter((h) => used.has(h.id))
         .map((h) => (
           <View key={h.id} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Dot color={CLI_COLOR[h.id] ?? c.foregroundMuted} />
+            <Dot color={shownOf(h.id)?.color ?? c.foregroundMuted} />
             <Text style={small(c)}>{h.label}</Text>
           </View>
         ))}
@@ -366,7 +366,7 @@ function HostCard(props: { checks: State["checks"]; harnesses: Harness[]; colors
               backgroundColor: c.surface2,
             }}
           >
-            <Dot color={h.available ? (CLI_COLOR[h.id] ?? c.foregroundMuted) : tint(c.foreground, 0.25)} />
+            <Dot color={h.available ? (shownOf(h.id)?.color ?? c.foregroundMuted) : tint(c.foreground, 0.25)} />
             <Text style={{ color: h.available ? c.foreground : c.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
               {h.label}
             </Text>

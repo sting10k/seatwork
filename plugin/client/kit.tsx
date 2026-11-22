@@ -3,8 +3,9 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { shownOf } from "../shared/harness";
 
-/** The screens' parts: cards, chips, buttons, tabs, toggles, and a panel's workspace folder; CLI_COLOR marks each agent CLI, MONO text Paseo leaves in a monospace font. */
+/** The screens' parts: cards, chips, buttons, tabs, toggles, and a panel's workspace folder; MONO text Paseo leaves in a monospace font. */
 
 export type Colors = PluginTheme["colors"];
 /** What a component is given to draw inside itself; React is the host's, typed loosely here. */
@@ -38,13 +39,6 @@ export function tint(color: string, alpha: number): string {
   const [r, g, b] = [0, 2, 4].map((at) => parseInt(full.slice(at, at + 2), 16));
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
-
-export const CLI_COLOR: Record<string, string> = {
-  claude: "#D97757",
-  codex: "#6FA8F5",
-  pi: "#B08CF5",
-  opencode: "#E0B84C",
-};
 
 export const MONO = {
   dataSet: { pmono: "true" },
@@ -181,7 +175,7 @@ export function Chip(props: {
         ...(grow ? { flex: 1 } : width ? { width } : {}),
       }}
     >
-      {cli ? <Dot color={CLI_COLOR[cli] ?? c.foregroundMuted} /> : null}
+      {cli ? <Dot color={shownOf(cli)?.color ?? c.foregroundMuted} /> : null}
       <Text
         numberOfLines={1}
         style={{
