@@ -721,6 +721,28 @@ test("a report kept for a turn end goes out once: as it stands when the turn end
   assert.match(lead.got[1], /subject="DONE: docs"/);
 });
 
+test("a report kept for its turn's end, its note given the room's lines when the turn ends past the most a note holds, goes with its note cut within that most, one mark saying so", async () => {
+  const id = names("lead", "peer");
+  const lead = listener();
+  const engine = engineOver({ [id.lead]: lead.handle, [id.peer]: IDLE });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  engine.rememberSeat(seat(id.peer, "peer", id.lead));
+  engine.keepReport(
+    mail(id.lead, "DONE: store", {
+      from: { agentId: id.peer, role: "peer" },
+      why: "the seat ended its turn with DONE",
+    }),
+  );
+  const draft = engine.takeReport(id.peer)!;
+  const lines = `; worktrees still there at DONE: ${"/w/folder & name ".repeat(config.roomNoteChars / 10)}`;
+  await engine.post({ ...draft, why: `${draft.why}${lines}` });
+  assert.equal(lead.got.length, 1);
+  const note = /note="([^"]*)"/.exec(lead.got[0])?.[1] ?? "";
+  assert.ok(note.length <= config.roomNoteChars, `a note written in ${note.length} characters`);
+  assert.ok(note.startsWith("the seat ended its turn with DONE; worktrees"), note.slice(0, 80));
+  assert.equal(note.split("[the rest of the room's note was cut]").length - 1, 1, note.slice(-80));
+});
+
 test("a report taken at a turn end that cannot go out is kept again for the next pass, never lost", async () => {
   const id = names("lead", "peer");
   const engine = engineOver({ [id.lead]: listener().handle, [id.peer]: IDLE });
