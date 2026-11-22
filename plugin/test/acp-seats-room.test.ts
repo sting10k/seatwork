@@ -17,20 +17,19 @@ import { until } from "./support/until";
 
 /** Seats on ACP agents, each agent a profile of data: Antigravity's as shipped, and a made-up one that differs from it in every capability and that no code names. */
 
-// a made-up agent: its home named by a variable, its role in Paseo's system prompt, a failing stop reason, no seam beyond the room's, no hook, a question tool of its own, mail for now by a carrier the room does not build, else at a turn's end, a mode, other failures, two sign-in files and no credential store, a line kept out of commits, a logs folder
+// a made-up agent: its home named by a variable, its role in Paseo's system prompt, no seam beyond the room's, no hook, a question tool of its own, mail for now by a carrier the room does not build, else at a turn's end, a mode, other failures, two sign-in files and no credential store, a line kept out of commits, a logs folder
 (ACP_AGENTS as Record<string, AcpAgent>).kite = {
   label: "Kite",
   program: "made-up-kite",
   args: ["serve", "--state={home}"],
   homeEnv: "KITE_HOME",
   role: { channel: "system" },
-  failOnStopReasons: ["max_tokens"],
   seams: [],
   hook: null,
   questionTools: ["kite_ask"],
   carriers: ["refusal", "turnEnd"],
   mode: "kite-auto",
-  failures: { codes: { "acp.max_tokens": "service" }, sentences: [{ text: "Kite is out of credit", kind: "limited" }] },
+  failures: { codes: { "-32603": "service" }, sentences: [{ text: "Kite is out of credit", kind: "limited" }] },
   signIn: { files: [["auth/kite.json", "auth/kite.key"]], how: "Sign Kite in at {home} yourself." },
   keepOutOfCommits: ["/.kite/"],
   logs: "logs",
@@ -775,7 +774,7 @@ test("a seat on an ACP agent is read by its profile's failures: a sentence anywh
 
   // Kite's code reads before its words, which here name a quota
   const kite = await peerOf("kite-code", "kite-peer");
-  await fails(kite, "Kite is out of credit, so the turn stopped", "acp.max_tokens");
+  await fails(kite, "Kite is out of credit, so the turn stopped", "-32603");
   assert.ok(keptRetries().includes(kite.agent.id), "a passing fault by its code was not tried again");
   assert.doesNotMatch(await what(kite), /out of quota/);
 

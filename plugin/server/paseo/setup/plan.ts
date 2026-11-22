@@ -50,7 +50,6 @@ interface ProviderEntry {
   env?: Record<string, string>;
   options?: {
     systemPromptMeta?: string;
-    failOnStopReasons?: readonly string[];
     extraArgs?: Record<string, string | null>;
     permission?: Record<string, unknown>;
     sandbox_mode?: string;
@@ -319,14 +318,10 @@ export function acpLaunch(
   const acp = { acp: { agents: policy.acp?.agents ?? {} } };
   const refused = acpRefusal(agent, acp);
   if (refused) return { refused };
-  const options = {
-    ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
-    ...(profile.failOnStopReasons?.length ? { failOnStopReasons: profile.failOnStopReasons } : {}),
-  };
   return {
     command: acpCommand(agent, acp),
     ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
-    ...(Object.keys(options).length ? { options } : {}),
+    ...(profile.role.channel === "meta" ? { options: { systemPromptMeta: profile.role.path } } : {}),
   };
 }
 

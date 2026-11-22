@@ -56,7 +56,6 @@ export interface AcpAgent extends Capabilities {
   args: readonly string[];
   homeEnv?: string;
   role: { channel: "system" | "meta"; path?: string };
-  failOnStopReasons?: readonly string[];
   seams: readonly string[];
   models?: readonly string[];
   mode?: string;
