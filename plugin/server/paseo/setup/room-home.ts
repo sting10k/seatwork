@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { stamp } from "../../gc";
 import { parseJson, readText, renameRetrying } from "../../persisted";
 import { checkSetup, type RoomPlan, type Setup } from "./plan";
+import { capabilitiesOf } from "../../../shared/harness";
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -145,13 +146,13 @@ export function writeRoomHome(input: {
   );
   writePrivate(join(roomHome, "setup.json"), json({ ...setup, version }));
 
-  // runtimes of seats no longer enabled go; Claude seats run on the user's ~/.claude and have none
+  // runtimes of seats no longer enabled go; a seat on the user's own home of its CLI has none
   const runtimes = join(roomHome, "runtimes");
   if (existsSync(runtimes)) {
     for (const harness of readdirSync(runtimes, { withFileTypes: true })) {
       if (!harness.isDirectory()) continue;
       for (const role of readdirSync(join(runtimes, harness.name), { withFileTypes: true })) {
-        const kept = harness.name !== "claude" && `${harness.name}-${role.name}` in plan.providers;
+        const kept = !capabilitiesOf(harness.name)?.userHome && `${harness.name}-${role.name}` in plan.providers;
         if (role.isDirectory() && !kept)
           rmSync(join(runtimes, harness.name, role.name), { recursive: true, force: true });
       }

@@ -16,6 +16,7 @@ import {
 import path, { join } from "node:path";
 import PROJECT_CONFIG from "../../shared/project-config.json";
 import TOOLLESS from "../../shared/toolless.json";
+import { toollessRow } from "../../shared/toolless";
 import { toolless } from "../../shared/workflow";
 import { answerTools } from "../room/tool-table";
 import {
@@ -43,7 +44,7 @@ import {
   openCodePlugin,
   piExtension,
 } from "../hook/hooks";
-import { acpAgent, type AcpAgent } from "../../shared/harness";
+import { acpAgent, capabilitiesOf, type AcpAgent } from "../../shared/harness";
 import { acpHome, signInLink } from "./acp-files";
 
 export { acpHome, signInLink };
@@ -344,18 +345,14 @@ function buildOpenCode(runtime: string, role: string, policy: RuntimePolicy["ope
   for (const name of policy.shareEntries) share(runtime, OPENCODE_CONFIG_HOME, name);
 }
 
-/** Links a role's skills where its harness reads them; a link to a skill the room renamed or dropped is removed. */
-function installRoleSkills(runtime: string, seat: Pick<Seat, "harness" | "role">): void {
-  const role = seat.role;
-  const target = seat.harness === "claude" ? claudeSkillsDir(role) : join(runtime, "skills");
+/** Links a role's skills into the folder its harness reads them from; a link to a skill the room renamed or dropped is removed. */
+function installRoleSkills(target: string, role: string): void {
   ensureDir(target);
   for (const name of readdirSync(target)) {
     const link = join(target, name);
     if (lstatSync(link).isSymbolicLink() && !existsSync(link)) unlinkSync(link);
   }
   for (const [name, dir] of roleSkillDirs(role)) share(target, dir, name);
-  if (seat.harness === "claude")
-    lay(claudeRoleDir(role), join(CLAUDE_ROOM_PLUGIN, SKILLS_LIST), `${skillLines(role).join("\n")}\n`);
 }
 
 /** A role's skills, each with the folder it is linked from: its own first, then the shared ones it is given, then the ones its room seat added; a name already taken keeps its first folder. */
@@ -792,17 +789,17 @@ const linkedTo = (link: string): string =>
 /** Why a seat of `role` may not start on `harness`: the role starts with no tool and shared/toolless.json gives the harness no way to hold it there, or holds it there by refusing every call, its answer's too; null when it may. */
 export function toollessRefusal(role: string, harness: Harness): string | null {
   if (!toolless(role)) return null;
-  if (!Object.hasOwn(TOOLLESS, harness))
-    return `a ${role} seat starts with no tool, and the room knows no way to hold ${harness} to that`;
+  const row = toollessRow(harness);
+  if (!row) return `a ${role} seat starts with no tool, and the room knows no way to hold ${harness} to that`;
   const answers = answerTools(role);
-  if (harness === "pi" && TOOLLESS.pi.refuseCalls && answers.length)
-    return `a ${role} seat answers through ${answers.join(", ")}, and pi refuses every call it makes`;
+  if (row.refuseCalls && answers.length)
+    return `a ${role} seat answers through ${answers.join(", ")}, and ${harness} refuses every call it makes`;
   return null;
 }
 
 /** The Paseo mode a seat of `role` starts in on `harness` when its role starts with no tool; undefined leaves the table's. */
 export function toollessMode(role: string, harness: Harness): string | undefined {
-  return toolless(role) && harness === "codex" ? TOOLLESS.codex.mode : undefined;
+  return toolless(role) ? toollessRow(harness)?.mode : undefined;
 }
 
 /** The Pi extension of a seat that starts with no tool: every call is refused before it runs. */
@@ -858,7 +855,8 @@ export function ensureRuntime(seat: Pick<Seat, "harness" | "role" | "agent">, po
   if (seat.agent) return layAcpHome(seat.agent, policy);
   if (seat.harness === "claude") {
     layClaudePlugins(seat.role, policy.hook.mode !== "off");
-    installRoleSkills("", seat);
+    installRoleSkills(claudeSkillsDir(seat.role), seat.role);
+    lay(claudeRoleDir(seat.role), join(CLAUDE_ROOM_PLUGIN, SKILLS_LIST), `${skillLines(seat.role).join("\n")}\n`);
     return null;
   }
   const dir = runtimeDir(seat);
@@ -876,7 +874,7 @@ export function ensureRuntime(seat: Pick<Seat, "harness" | "role" | "agent">, po
       builtAt: new Date().toISOString(),
     });
   }
-  installRoleSkills(dir, seat);
+  installRoleSkills(join(dir, "skills"), seat.role);
   return dir;
 }
 
@@ -890,10 +888,10 @@ export interface HomesLaid {
 export function layHomes(seats: readonly Seat[], policy: RuntimePolicy): HomesLaid {
   const laid: HomesLaid = { made: [], failed: [] };
   for (const seat of seats) {
-    const fresh = seat.harness !== "claude" && !existsSync(runtimeDir(seat));
+    const fresh = !existsSync(runtimeDir(seat));
     try {
-      ensureRuntime(seat, policy);
-      if (fresh) laid.made.push(seat.provider);
+      const home = ensureRuntime(seat, policy);
+      if (fresh && home) laid.made.push(seat.provider);
     } catch (error) {
       laid.failed.push(`${seat.provider}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -908,7 +906,7 @@ export function envFor(seat: Pick<Seat, "harness" | "role" | "agent">, policy: R
     return homeEnv ? { [homeEnv]: acpHome(seat.agent) } : {};
   }
   const harness = seat.harness as BuiltIn;
-  const home = harness === "claude" ? "" : runtimeDir(seat);
+  const home = capabilitiesOf(harness)?.userHome ? "" : runtimeDir(seat);
   return Object.fromEntries(
     Object.entries(policy.launch[harness].env).map(([name, value]) => [name, value.replaceAll("{runtime}", home)]),
   );
