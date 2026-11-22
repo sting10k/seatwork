@@ -11,7 +11,7 @@ import { PROJECT, registerProject } from "./room";
 import { parseSeat } from "../../server/orchestration/seats";
 import { SPEC_LABEL } from "../../shared/workflow";
 import { agentCreate, serialized, type AgentTool, type fakeServer } from "./server";
-import { StartsByKey } from "./stand-in-app";
+import { deliveredRow, StartsByKey } from "./stand-in-app";
 import { AgentStreams } from "./agent-streams";
 
 /** A seat made through the plugin's hooks: its inbox and the system prompt it runs on now, a caller of the tools its opening attached, as Paseo calls them for it, the tools it is listed by name and as it is shown them, what seatwork_inbox hands it, and its hook's question to the room, as Claude asks it unless `cli` names another agent CLI. */
@@ -79,7 +79,7 @@ export function turnOf(providerTurnId: string) {
   return { id: `${providerTurnId}@${startedAt}`, startedAt };
 }
 
-/** The seats of a room served through a stand-in Paseo: the app's handles of them, the context the hooks are given, and the verbs a test needs; a handle's reload, as the fork's, never cuts a turn under way, a pending permission included, and its refusal carries its code. As the fork's S6, a seat whose turn ends with work still running in the background stays running, its idle texts kept, until a turn ends with none or a person stops it; then it finishes once. */
+/** The seats of a room served through a stand-in Paseo: the app's handles of them, the context the hooks are given, and the verbs a test needs; a handle's reload, as the fork's, never cuts a turn under way, a pending permission included, and its refusal carries its code. As the fork's S6, a seat whose turn ends with work still running in the background stays running, its idle texts kept, until a turn ends with none or a person stops it; then it finishes once. As the fork's S1 and S3, a text of the room's that opens a turn heads that turn's result as its prompt under the delivery's id, waiting texts open one turn joined by a blank line under the first one's id, and a seat the app has with no runtime answers its texts queued and begins a turn on them once loaded, with no finish before it. */
 export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeServer>, "call" | "client" | "turns">) {
   const agents: Record<string, object> = {};
   const histories = new Map<string, History>();
@@ -119,9 +119,10 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const context = { paseo: client };
   /** What the app shows of each seat: its title and labels, as the room's updates leave them. */
   const looks = new Map<string, { title: string; labels: Record<string, string> }>();
-  /** The texts each seat was handed, the texts the app keeps for its turn end, the answer it gave each id it took, and the plugin of each prompt a delivery started, by seat and id. */
+  /** The texts each seat was handed, the texts the app keeps for its turn end, the rows of the texts its next turn opens with, the answer it gave each id it took, and the plugin of each prompt a delivery started, by seat and id. */
   const inboxes = new Map<string, string[]>();
   const waiting = new Map<string, { id: string; text: string }[]>();
+  const openers = new Map<string, object[]>();
   const answered = new Map<string, Map<string, "queued" | "dispatched">>();
   const plugins = new Map<string, string>();
   /** Each text the room sent a seat by Paseo's own send, as asked; the seats whose send the app refuses; the seats whose send fails once its text reached the agent; the seats whose send the app answers only once what is set settles; the rows a send into a running turn left in it, as the app records a steer it took; the app's receipt of each send under an id, by seat and id, and the send under each still going. */
@@ -139,12 +140,21 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const background = new Set<string>();
   const holding = new Set<string>();
   const died = new Set<string>();
+  /** The seats the app has with no runtime, and those whose turn it began on its waiting texts before it told the begin. */
+  const closed = new Set<string>();
+  const beginning = new Set<string>();
   /** Each seat's opening as Paseo keeps it to open the seat again, and where its new tools go; the seats a plugin start left on a stopped instance's tools. */
   const openings = new Map<string, { request: Record<string, unknown>; attach(tools: AgentTool[]): void }>();
   const stale = new Set<string>();
   let made = 0;
-  /** Whether the app shows the seat running: in a turn, or held by its work. */
-  const busy = (id: string) => turns.has(id) || holding.has(id);
+  /** Whether the app shows the seat running: in a turn, begun or told, or held by its work. */
+  const busy = (id: string) => turns.has(id) || beginning.has(id) || holding.has(id);
+  /** A text a turn of the seat opens with, as the fork's timeline shows it (`deliveredRow`): it heads the result of the seat's next turn. */
+  const opens = (id: string, messageId: string, text: string) => {
+    plugins.set(`${id}\n${messageId}`, room.pluginId);
+    openers.set(id, [...(openers.get(id) ?? []), deliveredRow(messageId, text)]);
+    inboxes.get(id)?.push(text);
+  };
 
   /** A seat made and opened through the plugin's hooks, and the app's word that it was created, as one. */
   async function seat(
@@ -198,12 +208,14 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     openings.set(id, { request: opening, attach: (tools) => void (attached = tools) });
     const inbox: string[] = [];
     inboxes.set(id, inbox);
+    openers.delete(id);
+    closed.delete(id);
     let systemPrompt = made.config.systemPrompt;
     looks.set(id, { title, labels: {} });
     agents[id] = {
       refresh: async () => {},
       current: () => ({
-        status: busy(id) ? "running" : died.has(id) ? "error" : "idle",
+        status: busy(id) ? "running" : died.has(id) ? "error" : closed.has(id) ? "closed" : "idle",
         activeTurn: turns.has(id) ? { turnId: turns.get(id)!.id, startedAt: turns.get(id)!.startedAt } : undefined,
         provider,
         cwd,
@@ -216,11 +228,11 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         answered.set(id, ids);
         const first = ids.get(messageId);
         if (first) return { messageId, status: first };
-        const status = options.when !== "now" && busy(id) ? "queued" : "dispatched";
+        const status = options.when !== "now" && (busy(id) || closed.has(id)) ? "queued" : "dispatched";
         if (status === "queued") waiting.set(id, [...(waiting.get(id) ?? []), { id: messageId, text }]);
         else {
-          plugins.set(`${id}\n${messageId}`, room.pluginId);
-          inbox.push(text);
+          closed.delete(id);
+          opens(id, messageId, text);
         }
         ids.set(messageId, status);
         return { messageId, status };
@@ -334,23 +346,45 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     };
   }
 
-  /** The texts the app kept for a seat's turn end go once it ends, as the fork's flush sends them: in turns of as many as fit its length, each joined by a blank line. */
+  /** The texts the app kept for a seat's turn end go once it ends, as the fork's flush sends them (plugin-delivery/index.ts dispatchIdle): as many as fit its length open the next turn, one prompt of their texts joined by a blank line under the first one's id, and the rest wait for that turn's end. */
   const flush = (who: { agent: { id: string } }) => {
-    const kept = waiting.get(who.agent.id) ?? [];
-    waiting.delete(who.agent.id);
-    const send = (batch: { id: string; text: string }[]) => {
-      plugins.set(`${who.agent.id}\n${batch[0].id}`, room.pluginId);
-      inboxes.get(who.agent.id)?.push(batch.map((one) => one.text).join("\n\n"));
-    };
-    let batch: { id: string; text: string }[] = [];
+    const [first, ...rest] = batches(waiting.get(who.agent.id) ?? []);
+    if (rest.length) waiting.set(who.agent.id, rest.flat());
+    else waiting.delete(who.agent.id);
+    if (first) opens(who.agent.id, first[0].id, first.map((one) => one.text).join("\n\n"));
+  };
+
+  /** Waiting texts as the fork's `fitted` takes them into turns: the first, then each while their texts together stay within its length. */
+  const batches = (kept: readonly { id: string; text: string }[]) => {
+    const out: { id: string; text: string }[][] = [];
     for (const one of kept) {
-      if (batch.length > 0 && [...batch, one].map((each) => each.text).join("").length > DELIVERY_CHARS) {
-        send(batch);
-        batch = [];
-      }
-      batch.push(one);
+      const batch = out.at(-1);
+      if (batch && [...batch, one].map((each) => each.text).join("").length <= DELIVERY_CHARS) batch.push(one);
+      else out.push([one]);
     }
-    if (batch.length > 0) send(batch);
+    return out;
+  };
+
+  /** The app has the seat with no runtime, as after its daemon restarted: a text handed to it waits, answered queued, while the app loads it (`loads`). */
+  const closes = (who: { agent: { id: string } }) => void closed.add(who.agent.id);
+
+  /** The app has loaded a seat with no runtime and begins a turn on the texts that waited, as the fork's flush does for a closed agent (plugin-delivery/index.ts deliver and dispatchIdle): with no finish before it, its first batch one prompt joined by a blank line under the first text's id, the rest kept for that turn's end; `meanwhile` runs once the turn is under way, before the app tells its begin, the seat running to any text handed then. */
+  const loads = async (who: { agent: { id: string } }, meanwhile?: () => unknown) => {
+    const id = who.agent.id;
+    closed.delete(id);
+    const [first, ...rest] = batches(waiting.get(id) ?? []);
+    if (!first) return;
+    if (rest.length) waiting.set(id, rest.flat());
+    else waiting.delete(id);
+    opens(id, first[0].id, first.map((one) => one.text).join("\n\n"));
+    beginning.add(id);
+    try {
+      await meanwhile?.();
+    } finally {
+      beginning.delete(id);
+    }
+    const turn = turnOf(`turn-${(made += 1)}`);
+    await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
   };
 
   /** A turn's prompts as the fork's result lists them (plugins/lifecycle/turns.ts summarize): a user message is a plugin's where a delivery of that plugin started it under its id, else a person's, and another agent's message is that agent's. */
@@ -368,7 +402,8 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
 
   /** A turn's result as the fork's S1 gives it at the end of a live turn, whatever its outcome: its items go into the seat's history. */
   const resultOf = (who: { agent: { id: string } }, given: object[], turnId: string) => {
-    const items = [...(steeredRows.get(who.agent.id) ?? []), ...given];
+    const items = [...(openers.get(who.agent.id) ?? []), ...(steeredRows.get(who.agent.id) ?? []), ...given];
+    openers.delete(who.agent.id);
     steeredRows.delete(who.agent.id);
     const kept = history(who.agent.id).append(items, turnId);
     const page = kept.read({ limit: Math.max(items.length, 1) });
@@ -499,6 +534,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       context,
     );
     holding.delete(who.agent.id);
+    openers.delete(who.agent.id);
     if (cause === "agent_reloaded") await finish(who, { kind: "stopped" });
     else flush(who);
   };
@@ -673,6 +709,8 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     shownAs,
     restarted,
     inBackground,
+    closes,
+    loads,
     holdLost,
     dies,
     stops,

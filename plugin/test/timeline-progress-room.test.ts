@@ -180,14 +180,24 @@ test("a turn of another of the room's texts the standing narrator ends while the
   await narrated("a streaming parser");
   const narrator = scribe()!;
   const seen = narrator.inbox.length;
+  const handle = agents[narrator.agent.id] as { deliver: (...args: unknown[]) => Promise<unknown> };
+  const deliver = handle.deliver;
+  let handed = 0;
+  handle.deliver = (...args) => deliver(...args).finally(() => void (handed += 1));
+  await startTurn(narrator, "resumed");
   mock.timers.tick(1000);
   await progressTurn(lead, "r2", "The streaming parser reads the first file.");
-  await settle(() => narrator.inbox.length > seen);
+  await settle(() => handed > 0);
+  assert.equal(narrator.inbox.length, seen, "the prompt waits for the resumed turn's end");
+  await endTurn(
+    narrator,
+    [
+      deliveredRow(deliveryId("4711"), "RESUME: your last turn was cut off when its session closed"),
+      { type: "assistant_message", text: "Resumed." },
+    ],
+    "resumed",
+  );
   assert.ok(narrator.inbox.length > seen, "the prompt went to the narrator that stands");
-  await endTurn(narrator, [
-    deliveredRow(deliveryId("4711"), "RESUME: your last turn was cut off when its session closed"),
-    { type: "assistant_message", text: "Resumed." },
-  ]);
   await narrator.call("seatwork_narrate", { lines: [], courses: [] });
   await turnEnds(narrator, "Narrated.");
   assert.equal(scribe(), narrator, "the narrator was let go");
