@@ -1,6 +1,6 @@
-import { PROJECT, registerProject } from "./support/room";
+import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -10,16 +10,25 @@ import { agentCreate } from "./support/server";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { ensureRuntime, runtimeDir, toollessRefusal } from "../server/orchestration/runtimes";
 import { loadPolicy } from "../server/policy";
+import { loginStoreOn } from "./support/acp";
 
 /** The narrator and the timeline in a running room: where the narrator may start, what it reads, and what its turns and a Lead's report set going. */
 
 let home = "";
 const { agents, call, context, seat, turnEnds } = pluginRoom(
-  ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
+  ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe", "agy-scribe"],
   {
-    policy: (policy) => (policy.timeline.mode = "on"),
+    policy: (policy) => {
+      policy.timeline.mode = "on";
+      policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" };
+    },
+    // the Scribe may also sit on Antigravity, so a start there meets only the room's hold on a seat with no tool
     before: () => {
       home = registerProject(PROJECT, "demo");
+      const table = join(ROOM_HOME, "room", "models.json");
+      const models = JSON.parse(readFileSync(table, "utf8"));
+      models.seats.scribe.alternatives = [{ provider: "agy-scribe/agy-model", thinking: "default" }];
+      writeFileSync(table, JSON.stringify(models));
     },
   },
 );
@@ -118,6 +127,13 @@ test("a narrator starts with no tool but its answer: on Codex in a mode short of
   assert.match(toollessRefusal("scribe", "pi") ?? "", /answers through seatwork_narrate, and pi refuses every call/);
   assert.equal(toollessRefusal("scribe", "codex"), null);
   assert.notEqual(toollessRefusal("scribe", "opencode"), null);
+});
+
+test("a narrator's seat on an ACP agent, signed in and set up, is refused at its start: the room knows no way to hold an ACP agent to no tool", async (t) => {
+  loginStoreOn(t, [process.platform]);
+  const folder = join(home, "timeline");
+  mkdirSync(folder, { recursive: true });
+  await assert.rejects(start("agy-scribe", folder), /agy-scribe refused: a scribe seat starts with no tool/);
 });
 
 test("HQ sees each project's Scribe among its seats, and a project leaving the registry takes its Scribe with it", async () => {
