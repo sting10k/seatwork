@@ -206,6 +206,38 @@ for (const role of ["lead", "peer"])
       engine.close();
     });
 
+test("the words between a Peer's mails and the line that says more waits count against one delivery: mails that fit it only without them are not handed together", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS, {}, "peer");
+  const each = (config.deliveryChars - 100) / 10;
+  engine.pause(id.lead);
+  for (let n = 1; n <= 10; n += 1) await engine.post(mail(id.lead, `part ${n}`, { body: `${n}`.padEnd(each, "x") }));
+  await engine.post(mail(id.lead, "the rest", { body: "r".repeat(MAIL_CHARS) }));
+  engine.unpause(id.lead);
+  await engine.deliver(id.lead);
+  assert.equal(got.length, 1);
+  assert.ok(got[0].length <= config.deliveryChars, `a delivery of ${got[0].length} characters`);
+  engine.close();
+});
+
+test("a Peer's mails for now ride a hook's note whole and in order, the line that heads them counted: the next that would pass the note waits", async () => {
+  const id = names("lead", "peer");
+  const engine = engineOver({ [id.lead]: IDLE, [id.peer]: IDLE });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  engine.rememberSeat(seat(id.peer, "peer", id.lead));
+  const most = hookNoteChars(capabilitiesOf("claude"));
+  turnBegins(engine, id.peer);
+  const from = { agentId: id.lead, role: "lead" };
+  const first = "a".repeat(most / 2);
+  const second = "b".repeat(most - first.length - "\n\n---\n\n".length - 20);
+  await engine.post(mail(id.peer, "first", { from, body: first, now: true }));
+  await engine.post(mail(id.peer, "second", { from, body: second, now: true }));
+  const told = engine.nowFor(id.peer, most);
+  assert.ok(told, "the hook carried nothing");
+  assert.ok(told.text.includes(first) && !told.text.includes(second), "not the first alone");
+  assert.ok(told.text.length <= most, `${told.text.length} characters`);
+  engine.close();
+});
+
 test("mail for now that names many files, sent into a running turn by the app, goes in sends none longer than one delivery holds", async () => {
   const id = names("lead");
   const sent: string[] = [];
