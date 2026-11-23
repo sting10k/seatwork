@@ -180,3 +180,33 @@ test("the runner stops a program whose output passes its bound, a line with no e
   );
   assert.deepEqual(handed, []);
 });
+
+test("a stopped run settles though its program does not end at the stop", async () => {
+  const stubborn = `process.on("SIGTERM", () => {}); ${prints([REJECTED], LATER_MS)}`;
+  const { took, alive } = await stopped(stubborn, (text) => text === REJECTED);
+  assert.ok(took < SOON_MS, `the run settled only after ${took} ms, when the program ended by itself`);
+  assert.equal(alive, true, "the program ended at the stop: this case proves nothing");
+});
+
+test("a stopped run lets go of its output: a program still writing to it is not held by the daemon", async () => {
+  const writer = `setInterval(() => process.stdout.write("{}\\n"), 50); setTimeout(() => {}, ${LATER_MS})`;
+  const wrapper = `
+    const held = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { stdio: ["ignore", "inherit", "ignore"] });
+    process.stdout.write(JSON.stringify({ pid: held.pid }) + "\\n" + ${JSON.stringify(REJECTED)} + "\\n");
+    setTimeout(() => {}, ${LATER_MS});`;
+  let held = 0;
+  try {
+    await spawnProbe(
+      child(wrapper),
+      (text) => {
+        held ||= (JSON.parse(text) as { pid?: number }).pid ?? 0;
+        return text === REJECTED;
+      },
+      new AbortController().signal,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(running(held), false, "a program writing to the output was still held a second after the run settled");
+  } finally {
+    if (running(held)) process.kill(held);
+  }
+});
