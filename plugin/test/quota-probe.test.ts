@@ -74,31 +74,70 @@ test("the runner starts nothing on a signal already aborted", async () => {
   assert.equal(existsSync(marker), false, "a program started on a signal already aborted");
 });
 
-/** How long a run took to settle, in ms. */
-async function settles(run: Run, line: (text: string) => boolean, signal = new AbortController().signal) {
-  const from = performance.now();
-  await spawnProbe(run, line, signal);
-  return performance.now() - from;
-}
-
 const LATER_MS = 15_000;
 const SOON_MS = 8_000;
 
+/** Whether a process is there. */
+const running = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** A run of `script`, its program first printing its own pid, which no `line` is handed: how long it took to settle in ms, and whether the program was still there then; one left running is ended after. */
+async function stopped(
+  script: string,
+  line: (text: string) => boolean,
+  seconds = 60,
+  signal = new AbortController().signal,
+) {
+  let pid = 0;
+  const from = performance.now();
+  await spawnProbe(
+    child(`process.stdout.write(JSON.stringify({ pid: process.pid }) + "\\n"); ${script}`, seconds),
+    (text) => {
+      if (pid) return line(text);
+      pid = (JSON.parse(text) as { pid: number }).pid;
+      return false;
+    },
+    signal,
+  );
+  const took = performance.now() - from;
+  const alive = pid > 0 && running(pid);
+  if (alive) process.kill(pid);
+  return { took: Math.round(took), alive };
+}
+
 test("the runner stops its program at the first decisive line, before the program would end by itself", async () => {
-  const took = await settles(child(prints([REJECTED, ASSISTANT], LATER_MS)), (text) => text === REJECTED);
-  assert.ok(took < SOON_MS, `the run settled only after ${Math.round(took)} ms`);
+  const { took, alive } = await stopped(prints([REJECTED, ASSISTANT], LATER_MS), (text) => text === REJECTED);
+  assert.deepEqual(
+    [took < SOON_MS, alive],
+    [true, false],
+    `settled after ${took} ms, the program left running: ${alive}`,
+  );
 });
 
 test("the runner stops its program at the run's time bound", async () => {
-  const took = await settles(child(prints([ASSISTANT], LATER_MS), 1), () => false);
-  assert.ok(took < SOON_MS, `the run settled only after ${Math.round(took)} ms`);
+  const { took, alive } = await stopped(prints([ASSISTANT], LATER_MS), () => false, 1);
+  assert.deepEqual(
+    [took < SOON_MS, alive],
+    [true, false],
+    `settled after ${took} ms, the program left running: ${alive}`,
+  );
 });
 
 test("the runner stops its program when its signal aborts", async () => {
   const stopping = new AbortController();
   setTimeout(() => stopping.abort(), 300);
-  const took = await settles(child(prints([ASSISTANT], LATER_MS)), () => false, stopping.signal);
-  assert.ok(took < SOON_MS, `the run settled only after ${Math.round(took)} ms`);
+  const { took, alive } = await stopped(prints([ASSISTANT], LATER_MS), () => false, 60, stopping.signal);
+  assert.deepEqual(
+    [took < SOON_MS, alive],
+    [true, false],
+    `settled after ${took} ms, the program left running: ${alive}`,
+  );
 });
 
 test("a stopped run settles though a program its program started still holds the output open", async () => {
@@ -109,10 +148,16 @@ test("a stopped run settles though a program its program started still holds the
     setTimeout(() => {}, ${LATER_MS});`;
   let held = 0;
   try {
-    const took = await settles(child(wrapper), (text) => {
-      held ||= (JSON.parse(text) as { pid?: number }).pid ?? 0;
-      return text === REJECTED;
-    });
+    const from = performance.now();
+    await spawnProbe(
+      child(wrapper),
+      (text) => {
+        held ||= (JSON.parse(text) as { pid?: number }).pid ?? 0;
+        return text === REJECTED;
+      },
+      new AbortController().signal,
+    );
+    const took = performance.now() - from;
     assert.ok(took < SOON_MS, `the run settled only after ${Math.round(took)} ms, when the held output closed`);
   } finally {
     if (held) process.kill(held);
@@ -122,7 +167,11 @@ test("a stopped run settles though a program its program started still holds the
 test("the runner stops a program whose output passes its bound, a line with no end included, and hands that line over to no one", async () => {
   const handed: string[] = [];
   const flood = `process.stdout.write("x".repeat(${4 * 1024 * 1024})); setTimeout(() => {}, ${LATER_MS});`;
-  const took = await settles(child(flood), (text) => (handed.push(text), false));
-  assert.ok(took < SOON_MS, `the run settled only after ${Math.round(took)} ms`);
+  const { took, alive } = await stopped(flood, (text) => (handed.push(text), false));
+  assert.deepEqual(
+    [took < SOON_MS, alive],
+    [true, false],
+    `settled after ${took} ms, the program left running: ${alive}`,
+  );
   assert.deepEqual(handed, []);
 });
