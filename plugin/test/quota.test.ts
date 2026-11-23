@@ -42,6 +42,8 @@ test("the usage report reads a full window as not back, with the latest reset am
   assert.deepEqual(usageReading(full, "codex", T0), { reading: { state: "open" }, dead: false });
   const spent = reply([entry("codex", [{ id: "primary", label: "5h", remainingPct: 0 }])]);
   assert.equal(usageReading(spent, "codex", T0).reading.state, "shut");
+  const short = reply([entry("codex", [{ id: "primary", label: "5h", usedPct: 99 }])]);
+  assert.equal(usageReading(short, "codex", T0).reading.state, "open", "a window one point short of full");
 });
 
 test("the usage report is believed only when fetched after the failure, of one available entry of the source, with a window that gives a number", () => {
@@ -116,6 +118,12 @@ test("the probe's printed lines read back on an allowed limit event with no wind
     reading: { state: "shut", resetsAt: T0 + 600_000, by: "the CLI's own limit report" },
     decided: true,
   });
+  const used = (utilization: number) =>
+    rateLimitEvents([
+      limitLine({ status: "allowed", unifiedWindows: { five_hour: window(utilization, T0 + 3_600_000) } }),
+    ]).reading;
+  assert.deepEqual([used(1).state, (used(1) as { resetsAt?: number }).resetsAt], ["shut", T0 + 3_600_000]);
+  assert.equal(used(0.99).state, "open", "a window just short of full");
   assert.deepEqual(rateLimitEvents([limitLine({ unifiedWindows: { five_hour: { status: "rejected" } } })]).reading, {
     state: "shut",
     by: "the CLI's own limit report",

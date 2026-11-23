@@ -225,6 +225,51 @@ test("a seat that is read is read at its marks whatever reset past the outage's 
   assert.equal(recovery.holding("p2"), false);
 });
 
+test("a seat nothing reads, its failure naming the outage's very end, is given up at once; one naming a minute before it is resumed then", async () => {
+  const recovery = new Recovery(fresh(), POLICY);
+  const { mail, sent } = engineFor("pi-peer");
+  const end = POLICY.limitedMaxHours * 60;
+  assert.deepEqual(recovery.failed("p1", "pi-peer", `rate limit reached, try again in ${end}m`, T0), {
+    gaveUpAfter: 0,
+    kind: "limited",
+  });
+  const before = recovery.failed("p2", "pi-peer", `rate limit reached, try again in ${end - 1}m`, T0);
+  assert.equal("retry" in before && before.retry.at, T0 + (end - 1) * MIN);
+  await resumeDue(recovery, mail, T0 + (end - 1) * MIN, () => {}, marks());
+  assert.deepEqual(sent, ["p2"]);
+});
+
+test("an outage counts from its first failure: a seat whose resume fails again on the quota is given up at the end of the outage that failure began", async () => {
+  const recovery = new Recovery(fresh(), POLICY);
+  const { mail, sent } = engineFor();
+  const told: string[] = [];
+  recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
+  await resumeDue(recovery, mail, T0 + 3 * MIN, () => {}, marks([{ state: "open" }]));
+  assert.deepEqual(sent, ["p1"]);
+  recovery.failed("p1", SEAT, CODEX_LIMIT, T0 + 4 * MIN);
+  for (let minute = 5; minute <= POLICY.limitedMaxHours * 60; minute += 1)
+    await resumeDue(recovery, mail, T0 + minute * MIN, () => {}, marks([], told));
+  assert.equal(told.at(-1), `gave up p1: its quota was not back after ${POLICY.limitedMaxHours} h`);
+  assert.equal(recovery.holding("p1"), false);
+});
+
+test("a quota's mark that finds its seat's state unknown to the daemon comes again later, not lost", async () => {
+  const recovery = new Recovery(fresh(), POLICY);
+  const status: Record<string, "idle" | "unknown"> = { p1: "unknown" };
+  const { mail } = engineFor(SEAT, status);
+  const told: string[] = [];
+  recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
+  await resumeDue(recovery, mail, T0 + 3 * MIN, () => {}, marks([], told));
+  assert.equal(told.length, 0, "a seat the daemon cannot place was read");
+  status.p1 = "idle";
+  await resumeDue(recovery, mail, T0 + 5 * MIN, () => {}, marks([], told));
+  assert.deepEqual(
+    told.filter((line) => line.startsWith("read")),
+    ["read p1"],
+    "a mark that found its seat's state unknown never came again",
+  );
+});
+
 test("a read in flight loses to a turn that worked meanwhile, and a mark that comes while the seat is in a turn is left to that turn", async () => {
   const recovery = new Recovery(fresh(), POLICY);
   const { mail, sent } = engineFor(SEAT, { p2: "running" });
