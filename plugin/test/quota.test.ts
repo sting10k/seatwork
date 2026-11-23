@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { QuotaReading, QuotaSeat } from "../server/orchestration/recovery";
+import { join } from "node:path";
+import { Recovery, resumeDue, type QuotaReading, type QuotaSeat, type Resumes } from "../server/orchestration/recovery";
 import type { PaseoApi } from "../server/paseo/api";
 import { PaseoQuota } from "../server/paseo/quota";
+import { ROOM_HOME } from "../server/paths";
 import TABLE from "../shared/harnesses.json";
 import { limitLine as recorded } from "./support/limit-event";
 
@@ -298,4 +300,40 @@ test("one probe turn answers, for its row's keptSeconds, every seat of the row w
   t.mock.timers.tick(keep * 1000);
   await reader.read(seatOn("claude-lead"));
   assert.equal(runs.length, 3, "a probe's reading answered past its row's keptSeconds");
+});
+
+test("a kept reading does not outlive the reset it names: the mark a minute past that reset probes again, and the seat is resumed there", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: T0 });
+  const MIN = 60_000;
+  const at: number[] = [];
+  const seconds = (when: number) => Math.floor(when / 1000);
+  const run: Runner = async (_probe, line) => {
+    at.push((Date.now() - T0) / MIN);
+    line(
+      at.length === 1
+        ? limitLine(
+            { status: "rejected", resetsAt: seconds(T0 + 5 * MIN), rateLimitType: "five_hour" },
+            { five_hour: { status: "rejected", utilization: 1, resetsAt: seconds(T0 + 5 * MIN) } },
+          )
+        : limitLine(),
+    );
+  };
+  const reader = new PaseoQuota(app(() => new Error("off")).paseo, run, () => {});
+  const recovery = new Recovery(join(ROOM_HOME, "kept-reset.json"), {
+    delaysSeconds: [30, 60, 120],
+    readMinutes: [3, 10, 20, 30, 60],
+    limitedMaxHours: 6,
+  });
+  recovery.failed("p1", "claude-peer", "You've hit your usage limit", T0);
+  const resumed: number[] = [];
+  const mail: Resumes = {
+    recipientStatus: async () => "idle",
+    seat: () => ({ role: "peer", provider: "claude-peer" }),
+    post: async () => void resumed.push((Date.now() - T0) / MIN),
+  };
+  for (let minute = 1; minute <= 30; minute += 1) {
+    t.mock.timers.tick(MIN);
+    await resumeDue(recovery, mail, Date.now(), () => {}, { quota: reader, gaveUp: async () => {}, noted: () => {} });
+  }
+  assert.deepEqual([at, resumed], [[3, 6], [6]]);
 });

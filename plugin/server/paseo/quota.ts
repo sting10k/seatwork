@@ -175,6 +175,17 @@ export const spawnProbe: ProbeRunner = (run, line, signal) =>
     });
   });
 
+/** Whether a kept probe reading answers a seat's read at `now`: within the row's `keptSeconds` of its reading, for a seat whose failure came before the probe began, and not past a reset it names, which the time alone has shown it may no longer tell. */
+function answers(
+  kept: { reading: QuotaReading; startedAt: number; at: number },
+  seat: QuotaSeat,
+  keptSeconds: number,
+  now: number,
+): boolean {
+  const outlived = kept.reading.state === "shut" && kept.reading.resetsAt !== undefined && now >= kept.reading.resetsAt;
+  return seat.failedAt < kept.startedAt && now - kept.at < keptSeconds * 1000 && !outlived;
+}
+
 /** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage report, believed as `usageReading` says, kept dead for the row from an unavailable entry while a seat of the row has waited since; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs and kept in memory for the row's `keptSeconds`, for each seat whose failure came before it began. Every failure reads `unknown`. */
 export class PaseoQuota implements QuotaReader {
   private readonly dead = new Map<string, number>();
@@ -204,8 +215,7 @@ export class PaseoQuota implements QuotaReader {
     // a close that came while the report was asked starts no probe
     if (!quota.probe || this.closing.signal.aborted) return UNKNOWN;
     const last = this.kept.get(row);
-    if (last && seat.failedAt < last.startedAt && Date.now() - last.at < quota.probe.keptSeconds * 1000)
-      return last.reading;
+    if (last && answers(last, seat, quota.probe.keptSeconds, Date.now())) return last.reading;
     const running = this.probing.get(row);
     if (running) return running;
     const startedAt = Date.now();
