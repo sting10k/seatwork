@@ -127,7 +127,7 @@ interface ProviderEntry {
   env?: Record<string, string>;
 }
 
-/** Starts a probe's program as an attached child of the daemon, its output read line by line; it is killed at the first decisive line, at its time bound, or when the signal aborts. */
+/** Starts a probe's program as an attached child of the daemon, its output read line by line; it is killed at the first decisive line, at its time bound, or when the signal aborts, and no line is handed over after it is stopped. */
 export const spawnProbe: ProbeRunner = (run, line, signal) =>
   new Promise<void>((resolve, reject) => {
     const child = spawn(run.file, run.args, {
@@ -136,7 +136,11 @@ export const spawnProbe: ProbeRunner = (run, line, signal) =>
       env: run.env,
       stdio: ["ignore", "pipe", "ignore"],
     });
+    const lines = createInterface({ input: child.stdout! });
+    let stopped = false;
     const stop = () => {
+      stopped = true;
+      lines.close();
       if (child.exitCode === null && child.signalCode === null) child.kill();
     };
     const bound = setTimeout(stop, run.seconds * 1000);
@@ -149,8 +153,9 @@ export const spawnProbe: ProbeRunner = (run, line, signal) =>
     };
     child.once("error", finish);
     child.once("close", () => finish());
-    createInterface({ input: child.stdout! }).on("line", (text) => {
-      if (line(text)) stop();
+    // readline goes on with the lines of a chunk it has begun, closed or not
+    lines.on("line", (text) => {
+      if (!stopped && line(text)) stop();
     });
   });
 
@@ -219,9 +224,9 @@ export class PaseoQuota implements QuotaReader {
           cwd,
           seconds: probe.seconds,
         },
-        // the reader takes the first decisive line, so each is read once, as it comes
+        // the first decided reading stands: a line after it, which a runner may still hand over, changes nothing
         (text) => {
-          verdict = reader([text]);
+          if (!verdict.decided) verdict = reader([text]);
           return verdict.decided;
         },
         this.closing.signal,

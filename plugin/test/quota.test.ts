@@ -238,3 +238,12 @@ test("reads of one row that come while its probe runs share it, and closing the 
   assert.deepEqual(await reader.read(seatOn("claude-peer")), { state: "unknown" });
   assert.equal(runs.length, 1, "a probe started after the reader closed");
 });
+
+test("a line the probe prints after its decisive one never changes the reading, whatever the runner still hands over", async () => {
+  const rejected = limitLine({ status: "rejected", resetsAt: (T0 + 600_000) / 1000 });
+  assert.deepEqual(await byProbe([rejected, "{}", JSON.stringify({ type: "result" })]), {
+    state: "shut",
+    resetsAt: T0 + 600_000,
+  });
+  assert.deepEqual(await byProbe([ALLOWED, rejected]), { state: "open" });
+});
