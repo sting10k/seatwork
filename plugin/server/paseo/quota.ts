@@ -36,6 +36,8 @@ const UNKNOWN: QuotaReading = { state: "unknown" };
 const BY_REPORT = "the service's usage report";
 const BY_CLI = "the CLI's own limit report";
 const PROBE_FOLDER = "quota-probe";
+const SETTLE_MS = 2_000;
+const OUTPUT_BYTES = 1_048_576;
 
 /** The usage report's reading for one source: believed only when fetched after the failure, of exactly one entry of the source that is available, with at least one window giving a number; `shut` when a window is full, its reset the latest among the full ones. `dead`: an entry of the source said unavailable. */
 function usageReading(reply: UsageReply, source: string, failedAt: number): { reading: QuotaReading; dead: boolean } {
@@ -127,7 +129,7 @@ interface ProviderEntry {
   env?: Record<string, string>;
 }
 
-/** Starts a probe's program as an attached child of the daemon, its output read line by line, none on a signal already aborted; it is killed at the first decisive line, at its time bound, or when the signal aborts, and no line is handed over after it is stopped. */
+/** Starts a probe's program as an attached child of the daemon, its output read line by line, none on a signal already aborted. It is stopped at the first decisive line, at its time bound, when the signal aborts, or once its output passes OUTPUT_BYTES, and no line is handed over after that; a stopped run lets go of the output and settles when the program closes or SETTLE_MS later, whichever comes first, so a program the stopped one started, still holding the output, holds no read. */
 export const spawnProbe: ProbeRunner = (run, line, signal) =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) return resolve();
@@ -137,23 +139,37 @@ export const spawnProbe: ProbeRunner = (run, line, signal) =>
       env: run.env,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    const lines = createInterface({ input: child.stdout! });
+    const output = child.stdout!;
+    const lines = createInterface({ input: output });
     let stopped = false;
-    const stop = () => {
-      stopped = true;
-      lines.close();
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-    };
-    const bound = setTimeout(stop, run.seconds * 1000);
-    signal.addEventListener("abort", stop, { once: true });
+    let settled = false;
+    let printed = 0;
+    let grace: ReturnType<typeof setTimeout> | undefined;
     const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(bound);
+      clearTimeout(grace);
       signal.removeEventListener("abort", stop);
       if (error) reject(error);
       else resolve();
     };
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      lines.close();
+      output.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      grace = setTimeout(() => finish(), SETTLE_MS);
+    };
+    const bound = setTimeout(stop, run.seconds * 1000);
+    signal.addEventListener("abort", stop, { once: true });
     child.once("error", finish);
     child.once("close", () => finish());
+    output.on("data", (chunk: Buffer) => {
+      printed += chunk.length;
+      if (printed > OUTPUT_BYTES) stop();
+    });
     // readline goes on with the lines of a chunk it has begun, closed or not
     lines.on("line", (text) => {
       if (!stopped && line(text)) stop();
