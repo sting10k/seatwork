@@ -223,8 +223,8 @@ test("a report an entry of which said unavailable is not asked again while a sea
   assert.deepEqual(calls, ["usage", "usage"]);
 });
 
-test("reads of one row that come while its probe runs share it, and closing the reader stops a probe and starts none", async () => {
-  const { paseo } = app(() => new Error("off"));
+test("reads of one row that come while its probe runs share it, and closing the reader stops a probe, and asks the app nothing and starts no probe after", async () => {
+  const { paseo, calls } = app(() => new Error("off"));
   let release = () => {};
   const { run, runs } = runner([ALLOWED], new Promise<void>((resolve) => (release = resolve)));
   const reader = new PaseoQuota(paseo, run, () => {});
@@ -235,7 +235,9 @@ test("reads of one row that come while its probe runs share it, and closing the 
   assert.equal(runs[0].signal.aborted, true, "closing left the probe running");
   release();
   await both;
+  const asked = calls.length;
   assert.deepEqual(await reader.read(seatOn("claude-peer")), { state: "unknown" });
+  assert.equal(calls.length, asked, "a closed reader asked the app's usage report");
   assert.equal(runs.length, 1, "a probe started after the reader closed");
 });
 
@@ -248,8 +250,9 @@ test("a line the probe prints after its decisive one never changes the reading, 
   assert.deepEqual(await byProbe([ALLOWED, rejected]), { state: "open" });
 });
 
-test("a reader closed while it waits on the app's usage report or configuration starts no probe", async () => {
+test("a reader closed while it waits on the app's usage report or configuration asks the app nothing more and starts no probe", async () => {
   for (const waits of ["usage", "config"] as const) {
+    let configs = 0;
     let answer = () => {};
     const gate = new Promise<void>((resolve) => (answer = resolve));
     const paseo = {
@@ -261,6 +264,7 @@ test("a reader closed while it waits on the app's usage report or configuration 
       },
       config: {
         get: async () => {
+          configs += 1;
           if (waits === "config") await gate;
           return { config: { providers: {} } };
         },
@@ -274,6 +278,7 @@ test("a reader closed while it waits on the app's usage report or configuration 
     answer();
     assert.deepEqual(await reading, { state: "unknown" });
     assert.equal(runs.length, 0, `a probe started after a close that came while the reader waited on its ${waits}`);
+    assert.equal(configs, waits === "config" ? 1 : 0, "the app's configuration was asked after the close");
   }
 });
 
