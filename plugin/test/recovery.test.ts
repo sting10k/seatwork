@@ -242,6 +242,20 @@ test("a read in flight loses to a turn that worked meanwhile, and a mark that co
   assert.deepEqual(told, ["read p1"], "a seat in a turn was read");
   assert.deepEqual(sent, [], "a resume went to a seat whose turn worked while its quota was read");
   assert.equal(recovery.holding("p2"), true);
+
+  // a turn of it failed again while its quota was read: the plan of that failure stands
+  recovery.failed("p3", SEAT, CODEX_LIMIT, T0);
+  const failing: QuotaMarks = {
+    ...marks(),
+    quota: {
+      read: async (seat) => {
+        recovery.failed(seat.agentId, SEAT, "rate_limit_error: try again in 2m", T0 + 4 * MIN);
+        return { state: "shut", resetsAt: T0 + 50 * MIN };
+      },
+    },
+  };
+  await resumeDue(recovery, mail, T0 + 3 * MIN, () => {}, failing);
+  assert.equal(recovery.pending("p3")?.at, T0 + 6 * MIN, "a read in flight overwrote the plan of a later failure");
 });
 
 test("a seat's outage and the marks read so far survive a restart of the plugin", async () => {

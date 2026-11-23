@@ -11,7 +11,7 @@ import { turnOf, type TestSeat } from "./support/seats";
 import { until } from "./support/until";
 import type { UsageReply } from "../server/paseo/quota";
 
-const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, agents } = pluginRoom(
+const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, agents, shows } = pluginRoom(
   ["claude-lead", "claude-peer", "codex-peer", "pi-peer"],
   {
     // a cut-off turn is resumed at the next minute's sweep; an outage holds any clock time a quota names
@@ -187,11 +187,17 @@ test("a seat's completed turn resumes the seats waiting on a quota of the same C
   await fails(waits, LIMITS[0][1], LIMITS[0][2]);
   await fails(other, LIMITS[0][1], LIMITS[0][2]);
   await fails(foreign, LIMITS[1][1]);
-  const kept = (...who: TestSeat[]) =>
+  // a seat not resumed still holds its planned mark in the room's record of failed turns
+  const kept = (...who: TestSeat[]) => {
+    const planned = JSON.parse(readFileSync(join(ROOM_HOME, "recovery.json"), "utf8")) as Record<
+      string,
+      { retry?: object }
+    >;
     assert.deepEqual(
-      who.filter((one) => !keptRetries().includes(one.agent.id)).map((one) => one.agent.id),
+      who.filter((one) => !planned[one.agent.id]?.retry).map((one) => one.agent.id),
       [],
     );
+  };
 
   minutes(1);
   await turnEnds(works, "First.");
@@ -207,6 +213,7 @@ test("a seat's completed turn resumes the seats waiting on a quota of the same C
     const handle = agents[one.agent.id] as { current: () => object };
     const shown = handle.current;
     handle.current = () => ({ ...shown(), model });
+    shows(one.agent.id);
   }
   await endTurn(works, [{ type: "assistant_message", text: "Stopped." }], null, {
     kind: "canceled",
