@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { QuotaSeat } from "../server/orchestration/recovery";
+import type { QuotaReading, QuotaSeat } from "../server/orchestration/recovery";
 import type { PaseoApi } from "../server/paseo/api";
-import { PaseoQuota, rateLimitEvents, usageReading, type ProbeRun, type UsageReply } from "../server/paseo/quota";
+import { PaseoQuota } from "../server/paseo/quota";
 import TABLE from "../shared/harnesses.json";
 
 const T0 = Date.parse("2026-11-23T08:00:00Z");
 const iso = (at: number) => new Date(at).toISOString();
+type UsageReply = Awaited<ReturnType<PaseoApi["providers"]["listUsage"]>>;
 type Entry = UsageReply["providers"][number];
+type Runner = ConstructorParameters<typeof PaseoQuota>[1];
+type Run = Parameters<Runner>[0];
 
 /** An entry of the app's usage report for `providerId`, available with `windows` unless `rest` says otherwise. */
 const entry = (providerId: string, windows: Entry["windows"], rest: Partial<Entry> = {}): Entry => ({
@@ -26,7 +29,58 @@ const reply = (providers: Entry[], fetchedAt = T0 + 60_000): UsageReply => ({
   providers,
 });
 
-test("the usage report reads a full window as not back, with the latest reset among the full ones, and room in every window as back", () => {
+/** The app as the reader asks it: its usage report by `usage` (a throw for an Error), its configuration's providers; the calls made. */
+function app(usage: () => UsageReply | Error | Promise<UsageReply>, providers: Record<string, object> = {}) {
+  const calls: string[] = [];
+  const paseo = {
+    providers: {
+      listUsage: async () => {
+        calls.push("usage");
+        const answer = await usage();
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    },
+    config: { get: async () => ({ config: { providers } }) },
+  } as unknown as PaseoApi;
+  return { paseo, calls };
+}
+
+/** A probe runner that hands over every line of `lines`, as a program prints them, keeping each run it was asked for; `gate`, where given, holds each run until it settles. */
+function runner(lines: string[], gate?: Promise<void>) {
+  const runs: { run: Run; signal: AbortSignal }[] = [];
+  const run: Runner = async (probe, line, signal) => {
+    runs.push({ run: probe, signal });
+    await gate;
+    for (const text of lines) line(text);
+  };
+  return { run, runs };
+}
+
+const seatOn = (provider: string, rowSince = T0, failedAt = T0): QuotaSeat => ({
+  agentId: "a1",
+  provider,
+  failedAt,
+  rowSince,
+});
+
+/** A reading as a test compares it: its state and the reset it names, the words of who named it left to the room's line. */
+const seen = (reading: QuotaReading) =>
+  reading.state === "shut"
+    ? { state: "shut", ...(reading.resetsAt !== undefined ? { resetsAt: reading.resetsAt } : {}) }
+    : reading;
+
+/** What a Codex seat's read makes of the app's usage report `answer`, its failure at T0. */
+const byReport = async (answer: UsageReply, provider = "codex-peer") =>
+  seen(await new PaseoQuota(app(() => answer).paseo, runner([]).run, () => {}).read(seatOn(provider)));
+
+/** What a Claude seat's read makes of the lines its probe prints, the usage report telling nothing. */
+const byProbe = async (lines: string[]) =>
+  seen(
+    await new PaseoQuota(app(() => new Error("off")).paseo, runner(lines).run, () => {}).read(seatOn("claude-peer")),
+  );
+
+test("the usage report reads a full window as not back, with the latest reset among the full ones, and room in every window as back", async () => {
   const full = reply([
     entry("claude", [
       { id: "session", label: "Session", usedPct: 100, resetsAt: iso(T0 + 3_600_000) },
@@ -35,54 +89,31 @@ test("the usage report reads a full window as not back, with the latest reset am
     ]),
     entry("codex", [{ id: "primary", label: "5h", usedPct: 10 }]),
   ]);
-  assert.deepEqual(usageReading(full, "claude", T0), {
-    reading: { state: "shut", resetsAt: T0 + 7_200_000, by: "the service's usage report" },
-    dead: false,
-  });
-  assert.deepEqual(usageReading(full, "codex", T0), { reading: { state: "open" }, dead: false });
+  assert.deepEqual(await byReport(full, "claude-peer"), { state: "shut", resetsAt: T0 + 7_200_000 });
+  assert.deepEqual(await byReport(full), { state: "open" });
   const spent = reply([entry("codex", [{ id: "primary", label: "5h", remainingPct: 0 }])]);
-  assert.equal(usageReading(spent, "codex", T0).reading.state, "shut");
+  assert.equal((await byReport(spent)).state, "shut");
   const short = reply([entry("codex", [{ id: "primary", label: "5h", usedPct: 99 }])]);
-  assert.equal(usageReading(short, "codex", T0).reading.state, "open", "a window one point short of full");
+  assert.equal((await byReport(short)).state, "open", "a window one point short of full");
 });
 
-test("the usage report is believed only when fetched after the failure, of one available entry of the source, with a window that gives a number", () => {
+test("the usage report is believed only when fetched after the failure, of one available entry of the source, with a window that gives a number", async () => {
   const room = [{ id: "primary", label: "5h", usedPct: 10 }];
-  const unknown = { reading: { state: "unknown" }, dead: false };
+  const unknown = { state: "unknown" };
+  assert.deepEqual(await byReport(reply([entry("codex", room)], T0 - 1)), unknown, "a report from before the failure");
+  assert.deepEqual(await byReport(reply([entry("codex", room)], T0)), unknown, "a report of the failure's own instant");
+  assert.deepEqual(await byReport(reply([entry("codex", room), entry("codex", room)])), unknown, "two entries");
+  assert.deepEqual(await byReport(reply([entry("claude", room)])), unknown, "no entry of the source");
+  assert.deepEqual(await byReport(reply([entry("codex", [])])), unknown, "no window");
   assert.deepEqual(
-    usageReading(reply([entry("codex", room)], T0 - 1), "codex", T0),
-    unknown,
-    "a report from before the failure",
-  );
-  assert.deepEqual(
-    usageReading(reply([entry("codex", room)], T0), "codex", T0),
-    unknown,
-    "a report of the failure's own instant",
-  );
-  assert.deepEqual(
-    usageReading(reply([entry("codex", room), entry("codex", room)]), "codex", T0),
-    unknown,
-    "two entries",
-  );
-  assert.deepEqual(usageReading(reply([entry("claude", room)]), "codex", T0), unknown, "no entry of the source");
-  assert.deepEqual(usageReading(reply([entry("codex", [])]), "codex", T0), unknown, "no window");
-  assert.deepEqual(
-    usageReading(
-      reply([entry("codex", [{ id: "primary", label: "5h", usedPct: null, remainingPct: null }])]),
-      "codex",
-      T0,
-    ),
+    await byReport(reply([entry("codex", [{ id: "primary", label: "5h", usedPct: null, remainingPct: null }])])),
     unknown,
     "no window with a number",
   );
+  assert.deepEqual(await byReport(reply([entry("codex", [], { status: "error", error: "429" })])), unknown, "an error");
   assert.deepEqual(
-    usageReading(reply([entry("codex", [], { status: "error", error: "429" })]), "codex", T0),
+    await byReport(reply([entry("codex", [], { status: "unavailable", error: "refused" })])),
     unknown,
-    "an error",
-  );
-  assert.deepEqual(
-    usageReading(reply([entry("codex", [], { status: "unavailable", error: "refused" })]), "codex", T0),
-    { reading: { state: "unknown" }, dead: true },
     "an unavailable entry",
   );
 });
@@ -96,12 +127,12 @@ const window = (utilization: number, resetsAt: number, status = "allowed") => ({
   status,
 });
 
-test("the probe's printed lines read back on an allowed limit event with no window full, and not back on a rejected one or a full window, its reset the latest among those", () => {
+test("the probe's printed lines read back on an allowed limit event with no window full, and not back on a rejected one or a full window, its reset the latest among those", async () => {
   const allowed = limitLine({
     status: "allowed_warning",
     unifiedWindows: { five_hour: window(0.95, T0 + 3_600_000), seven_day: window(0.5, T0 + 86_400_000) },
   });
-  assert.deepEqual(rateLimitEvents(["not json", allowed]), { reading: { state: "open" }, decided: true });
+  assert.deepEqual(await byProbe(["not json", allowed]), { state: "open" });
   const full = limitLine({
     status: "allowed",
     unifiedWindows: {
@@ -109,73 +140,35 @@ test("the probe's printed lines read back on an allowed limit event with no wind
       seven_day: window(1, T0 + 86_400_000, "rejected"),
     },
   });
-  assert.deepEqual(rateLimitEvents([full]).reading, {
+  assert.deepEqual(await byProbe([full]), { state: "shut", resetsAt: T0 + 86_400_000 });
+  assert.deepEqual(await byProbe([limitLine({ status: "rejected", resetsAt: (T0 + 600_000) / 1000 })]), {
     state: "shut",
-    resetsAt: T0 + 86_400_000,
-    by: "the CLI's own limit report",
-  });
-  assert.deepEqual(rateLimitEvents([limitLine({ status: "rejected", resetsAt: (T0 + 600_000) / 1000 })]), {
-    reading: { state: "shut", resetsAt: T0 + 600_000, by: "the CLI's own limit report" },
-    decided: true,
+    resetsAt: T0 + 600_000,
   });
   const used = (utilization: number) =>
-    rateLimitEvents([
-      limitLine({ status: "allowed", unifiedWindows: { five_hour: window(utilization, T0 + 3_600_000) } }),
-    ]).reading;
-  assert.deepEqual([used(1).state, (used(1) as { resetsAt?: number }).resetsAt], ["shut", T0 + 3_600_000]);
-  assert.equal(used(0.99).state, "open", "a window just short of full");
-  assert.deepEqual(rateLimitEvents([limitLine({ unifiedWindows: { five_hour: { status: "rejected" } } })]).reading, {
+    byProbe([limitLine({ status: "allowed", unifiedWindows: { five_hour: window(utilization, T0 + 3_600_000) } })]);
+  assert.deepEqual(await used(1), { state: "shut", resetsAt: T0 + 3_600_000 });
+  assert.deepEqual(await used(0.99), { state: "open" }, "a window just short of full");
+  assert.deepEqual(await byProbe([limitLine({ unifiedWindows: { five_hour: { status: "rejected" } } })]), {
     state: "shut",
-    by: "the CLI's own limit report",
   });
 });
 
-test("the probe's printed lines tell nothing of an event with no status the reader knows, and read a refused retry with status 429 as not back", () => {
-  const undecided = { reading: { state: "unknown" }, decided: false };
-  assert.deepEqual(rateLimitEvents([limitLine({})]), undecided, "an event with no status");
-  assert.deepEqual(rateLimitEvents([limitLine({ status: "pending" })]), undecided, "a status the reader does not know");
-  assert.deepEqual(rateLimitEvents([JSON.stringify({ type: "rate_limit_event" })]), undecided);
-  assert.deepEqual(rateLimitEvents([JSON.stringify({ type: "result", subtype: "success" })]), undecided);
+test("the probe's printed lines tell nothing of an event with no status the reader knows, and read a refused retry with status 429 as not back", async () => {
+  const unknown = { state: "unknown" };
+  assert.deepEqual(await byProbe([limitLine({})]), unknown, "an event with no status");
+  assert.deepEqual(await byProbe([limitLine({ status: "pending" })]), unknown, "a status the reader does not know");
+  assert.deepEqual(await byProbe([JSON.stringify({ type: "rate_limit_event" })]), unknown);
+  assert.deepEqual(await byProbe([JSON.stringify({ type: "result", subtype: "success" })]), unknown);
   assert.deepEqual(
-    rateLimitEvents([JSON.stringify({ type: "system", subtype: "api_retry", error_status: 401 })]),
-    undecided,
+    await byProbe([JSON.stringify({ type: "system", subtype: "api_retry", error_status: 401 })]),
+    unknown,
   );
-  assert.deepEqual(rateLimitEvents([JSON.stringify({ type: "system", subtype: "api_retry", error_status: 429 })]), {
-    reading: { state: "shut", by: "the CLI's own limit report" },
-    decided: true,
+  assert.deepEqual(await byProbe([JSON.stringify({ type: "system", subtype: "api_retry", error_status: 429 })]), {
+    state: "shut",
   });
 });
 
-/** The app as the reader asks it: its usage report by `usage` (a throw for an Error), its configuration's providers; the calls made. */
-function app(usage: () => UsageReply | Error, providers: Record<string, object> = {}) {
-  const calls: string[] = [];
-  const paseo = {
-    providers: {
-      listUsage: async () => {
-        calls.push("usage");
-        const answer = usage();
-        if (answer instanceof Error) throw answer;
-        return answer;
-      },
-    },
-    config: { get: async () => ({ config: { providers } }) },
-  } as unknown as PaseoApi;
-  return { paseo, calls };
-}
-
-/** A probe runner that prints `lines` one after another until one is decisive, keeping each run it was asked for and whether it was stopped by a decisive line; `gate`, where given, holds each run until it settles. */
-function runner(lines: string[], gate?: Promise<void>) {
-  const runs: { run: ProbeRun; stopped: boolean; signal: AbortSignal }[] = [];
-  const run = async (probe: ProbeRun, line: (text: string) => boolean, signal: AbortSignal) => {
-    const kept = { run: probe, stopped: false, signal };
-    runs.push(kept);
-    await gate;
-    for (const text of lines) if (line(text)) return void (kept.stopped = true);
-  };
-  return { run, runs };
-}
-
-const seatOn = (provider: string, rowSince = T0): QuotaSeat => ({ agentId: "a1", provider, failedAt: T0, rowSince });
 const ALLOWED = limitLine({ status: "allowed", unifiedWindows: { five_hour: window(0.2, T0 + 3_600_000) } });
 const PROBE = TABLE.harnesses.claude.quota.probe;
 
@@ -203,20 +196,19 @@ test("the reader asks the app's usage report first, and runs the probe only wher
   assert.deepEqual(none.calls, [], "the report was asked for a row with no read");
 });
 
-test("the probe runs the app's command for the seat's provider over its row's, with the row's arguments and model, the app's environment for it and the probe's own, and is stopped at its first decisive line", async () => {
+test("the probe runs the app's command for the seat's provider over its row's, with the row's arguments and model, the app's environment for it and the probe's own", async () => {
   const { paseo } = app(() => new Error("off"), {
     claude: { command: ["/opt/wrap/claude-wrap", "--flag"], env: { BASE: "1", BOTH: "base" } },
     "claude-peer": { env: { BOTH: "seat" } },
   });
-  const { run, runs } = runner(["{}", ALLOWED, "never read"]);
+  const { run, runs } = runner([ALLOWED]);
   assert.deepEqual(await new PaseoQuota(paseo, run, () => {}).read(seatOn("claude-peer")), { state: "open" });
   assert.equal(runs.length, 1);
-  const [{ run: probe, stopped }] = runs;
+  const [{ run: probe }] = runs;
   assert.equal(probe.file, "/opt/wrap/claude-wrap");
   assert.deepEqual(probe.args, ["--flag", ...PROBE.args.map((arg) => arg.replaceAll("{model}", PROBE.model))]);
   assert.deepEqual([probe.env.BASE, probe.env.BOTH, probe.env.MAX_THINKING_TOKENS], ["1", "seat", "0"]);
   assert.equal(probe.seconds, PROBE.seconds);
-  assert.equal(stopped, true, "the probe ran on past its decisive line");
 });
 
 test("a report an entry of which said unavailable is not asked again while a seat of the row has waited since; a later outage asks it again", async () => {

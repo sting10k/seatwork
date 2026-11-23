@@ -3,13 +3,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import type { PaseoApi } from "../server/paseo/api";
 import { toolNamesOf } from "../server/room/tool-table";
 import { ROLES } from "../shared/workflow";
 import { pluginRoom } from "./support/plugin";
 import { keptRetries, ROOM_HOME } from "./support/room";
 import { turnOf, type TestSeat } from "./support/seats";
 import { until } from "./support/until";
-import type { UsageReply } from "../server/paseo/quota";
 
 const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, agents, shows } = pluginRoom(
   ["claude-lead", "claude-peer", "codex-peer", "pi-peer"],
@@ -31,7 +31,7 @@ const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, a
 const usage: Record<string, "full" | "room" | { full: number }> = {};
 let usageReads = 0;
 client.providers = {
-  listUsage: async (): Promise<UsageReply> => {
+  listUsage: async (): ReturnType<PaseoApi["providers"]["listUsage"]> => {
     usageReads += 1;
     const now = new Date().toISOString();
     return {

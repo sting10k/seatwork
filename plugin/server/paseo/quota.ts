@@ -11,10 +11,10 @@ import type { PaseoApi } from "./api";
 /** Reads whether a seat's sign-in serves again: the app's usage report first, then, for a CLI whose row asks for one, one turn of that CLI outside every seat. */
 
 /** The app's usage report as a plugin gets it. */
-export type UsageReply = Awaited<ReturnType<PaseoApi["providers"]["listUsage"]>>;
+type UsageReply = Awaited<ReturnType<PaseoApi["providers"]["listUsage"]>>;
 
 /** A probe's program as it is started: the file, its arguments, its environment, its folder, and how long it may run in seconds. */
-export interface ProbeRun {
+interface ProbeRun {
   file: string;
   args: string[];
   env: NodeJS.ProcessEnv;
@@ -27,7 +27,7 @@ export interface ProbeRun {
 export type ProbeRunner = (run: ProbeRun, line: (text: string) => boolean, signal: AbortSignal) => Promise<void>;
 
 /** What a reader of a probe's printed lines made of them: the reading, and whether it is decided, so the program can stop. */
-export interface ProbeVerdict {
+interface ProbeVerdict {
   reading: QuotaReading;
   decided: boolean;
 }
@@ -38,11 +38,7 @@ const BY_CLI = "the CLI's own limit report";
 const PROBE_FOLDER = "quota-probe";
 
 /** The usage report's reading for one source: believed only when fetched after the failure, of exactly one entry of the source that is available, with at least one window giving a number; `shut` when a window is full, its reset the latest among the full ones. `dead`: an entry of the source said unavailable. */
-export function usageReading(
-  reply: UsageReply,
-  source: string,
-  failedAt: number,
-): { reading: QuotaReading; dead: boolean } {
+function usageReading(reply: UsageReply, source: string, failedAt: number): { reading: QuotaReading; dead: boolean } {
   const entries = reply.providers.filter((one) => one.providerId === source);
   const dead = entries.some((one) => one.status === "unavailable");
   const fresh = Date.parse(reply.fetchedAt) > failedAt;
@@ -103,7 +99,7 @@ function limitEvent(event: Record<string, unknown>): ProbeVerdict {
 }
 
 /** The reader of a CLI's stream of JSON lines that carries its limit events: the first decisive limit event, or a retry the service refused with status 429 as `shut`; anything else, as lines that are no JSON, tells nothing. */
-export function rateLimitEvents(lines: readonly string[]): ProbeVerdict {
+function rateLimitEvents(lines: readonly string[]): ProbeVerdict {
   for (const line of lines) {
     let event: unknown;
     try {
