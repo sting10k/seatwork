@@ -1976,11 +1976,11 @@ test("a turn that fails on the model service is not reported: the room resumes t
   );
 
   // a quota is waited out; an account the service refuses is the Owner's at once
-  await fails(other, "You've hit your session limit · try again in 2h");
+  await fails(other, "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)");
   assert.equal(lead.inbox.length, 1);
   assert.match(
     await lead.call("seatwork_seats", {}),
-    /peer-recover-b · out of quota; the room looks at its quota again at \d\d:\d\d; its failure named \d\d:\d\d/,
+    /peer-recover-b · out of quota; the room (?:looks at its quota again|resumes it) at \d\d:\d\d; its failure named (?:\w{3} \d\d )?\d\d:\d\d/,
   );
   await fails(other, "Invalid API key");
   assert.equal(lead.inbox.length, 2);

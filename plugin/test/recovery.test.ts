@@ -49,7 +49,7 @@ test("a failure is read by what the service said: a quota with the time it lifts
 
 test("a plan's limit is a quota in the words each harness sends: Claude Code's, lifting at the time it names in the zone it names, and Codex's, in the host's own", () => {
   // an outage long enough that no time named lies past its end
-  const recovery = new Recovery(fresh(), { ...POLICY, limitedMaxHours: 30 * 24 });
+  const recovery = new Recovery(fresh(), POLICY);
   let seats = 0;
   const read = (message: string, now: number): [string, string?] => {
     const outcome = recovery.failed(`q${(seats += 1)}`, SEAT, message, now);
@@ -192,7 +192,7 @@ test("a resume that fails again on the quota is followed by the next only past t
   assert.equal(recovery.wake("p1", T0 + 13 * MIN), true);
 });
 
-test("a seat that waits on a quota is given up at the outage's end, with no read at that mark, or at once when its reset lies past the end", async () => {
+test("a seat that waits on a quota is given up at the outage's end, with no read at that mark", async () => {
   const recovery = new Recovery(fresh(), POLICY);
   const { mail, sent } = engineFor();
   const told: string[] = [];
@@ -204,22 +204,25 @@ test("a seat that waits on a quota is given up at the outage's end, with no read
   assert.equal(told.filter((line) => line.startsWith("read")).length, 8);
   assert.deepEqual(told.at(-1), "gave up p1: its quota was not back after 6 h");
   assert.equal(recovery.holding("p1"), false);
+});
 
-  assert.deepEqual(recovery.failed("p2", SEAT, "rate_limit_error: try again in 7h", T0), {
+test("a seat that is read is read at its marks whatever reset past the outage's end its failure or a read names, and resumed once a read says it serves; one nothing reads, its failure naming such a time, is given up at once", async () => {
+  const recovery = new Recovery(fresh(), POLICY);
+  const { mail, sent } = engineFor();
+  const told: string[] = [];
+  const outcome = recovery.failed("p1", SEAT, "rate_limit_error: try again in 70h", T0);
+  assert.equal("retry" in outcome && outcome.retry.at, T0 + 3 * MIN, "a reset days ahead gave the seat up");
+  const readings: QuotaReading[] = [{ state: "shut", resetsAt: T0 + 7 * 3_600_000 }, { state: "open" }];
+  for (let minute = 1; minute <= 13; minute += 1)
+    await resumeDue(recovery, mail, T0 + minute * MIN, () => {}, marks(readings, told));
+  assert.deepEqual(told, ["read p1", `noted p1 ${T0 + 13 * MIN}`, "read p1"]);
+  assert.deepEqual(sent, ["p1"]);
+
+  assert.deepEqual(recovery.failed("p2", "pi-peer", "rate limit reached, try again in 7h", T0), {
     gaveUpAfter: 0,
     kind: "limited",
   });
-  recovery.failed("p3", SEAT, CODEX_LIMIT, T0);
-  const late: string[] = [];
-  await resumeDue(
-    recovery,
-    mail,
-    T0 + 3 * MIN,
-    () => {},
-    marks([{ state: "shut", resetsAt: T0 + 7 * 3_600_000 }], late),
-  );
-  assert.match(late.at(-1) ?? "", /^gave up p3: its quota comes back only at /);
-  assert.equal(recovery.holding("p3"), false);
+  assert.equal(recovery.holding("p2"), false);
 });
 
 test("a read in flight loses to a turn that worked meanwhile, and a mark that comes while the seat is in a turn is left to that turn", async () => {

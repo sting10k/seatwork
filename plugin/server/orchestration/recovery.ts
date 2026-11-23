@@ -209,7 +209,7 @@ export class Recovery {
       this.seats.set(agentId, state);
   }
 
-  /** A turn of a seat on `provider` failed with `message` and, where its harness names one, the kind of error `code`, read by its ACP agent's profile where it runs on one: the retry the room plans, or after how many tries it gives the seat up. A quota is planned a mark: a read of the quota, or a resume at the time its failure names where nothing reads it; a seat nothing can bring back within the outage is given up at once. */
+  /** A turn of a seat on `provider` failed with `message` and, where its harness names one, the kind of error `code`, read by its ACP agent's profile where it runs on one: the retry the room plans, or after how many tries it gives the seat up. A quota is planned a mark: a read of the quota, or a resume at the time its failure names where nothing reads it; a seat whose quota nothing reads and whose failure names no time within the outage is given up at once. */
   failed(agentId: string, provider: string, message: string, now: number, code?: string): Outcome {
     const state = this.seats.get(agentId) ?? { attempts: 0 };
     const { kind, liftsAt: lifts } = classify(message, now, code, failureWords(provider));
@@ -264,12 +264,11 @@ export class Recovery {
     return (state.limitedSince ?? 0) + this.policy.limitedMaxHours * 3_600_000;
   }
 
-  /** The next mark of a seat on a quota: the list's next wait, or sooner a minute after the latest reset a reading named, or the time its failure names; never before its floor, nor past the outage's end; null when nothing can bring it back within the outage: no read and no time named, or a reset past the end. */
+  /** The next mark of a seat on a quota: the list's next wait, or sooner a minute after the latest reset a reading named, or the time its failure names; never before its floor, nor past the outage's end; null at the end, or where nothing reads the seat's quota and its failure names no time within the outage. A seat that is read is read at its marks whatever reset is named, another sign-in or a person able to bring its quota back sooner. */
   private mark(state: SeatState, now: number, lifts: number | undefined, reads: boolean): number | null {
     const end = this.end(state);
     const reset = state.reset !== undefined && state.reset > now ? state.reset : undefined;
-    if (now >= end || (!reads && lifts === undefined)) return null;
-    if (Math.max(lifts ?? 0, reset ?? 0) >= end) return null;
+    if (now >= end || (!reads && (lifts === undefined || lifts >= end))) return null;
     const at = reads
       ? Math.min(now + this.wait(state), lifts ?? Infinity, reset === undefined ? Infinity : reset + 60_000)
       : lifts!;
@@ -314,7 +313,7 @@ export class Recovery {
       : `its quota was not back after ${hours} h`;
   }
 
-  /** A read at a mark said the quota is not back, or told nothing: the next mark, or null where the seat is given up (a reset past the outage's end), or nothing where the outage is no longer the one the mark was for. */
+  /** A read at a mark said the quota is not back, or told nothing: the next mark, or why the seat is given up (the outage's end), or nothing where the outage is no longer the one the mark was for. */
   read(retry: Retry, reading: QuotaReading, now: number): { retry: Retry } | { why: string } | null {
     const state = this.same(retry);
     if (!state) return null;

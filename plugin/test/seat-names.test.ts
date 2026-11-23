@@ -64,7 +64,7 @@ async function onScreens(id: string) {
 test("the room's screens show a named seat as the app's own list does, its name before its task, and a seat with no name by its title", async () => {
   const supervisor = await seat("sup-screens", "claude-supervisor", null, "[Supervisor] screens");
   const lead = await seat("lead-screens", "claude-lead", supervisor.agent.id, "[Lead] Draw the room screen");
-  await fails(lead, "You've hit your session limit · resets in 2h", "rate_limit");
+  await fails(lead, "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit");
   await supervisor.call("seatwork_owner", { do: "ask", question: "Ship the screen today?" });
 
   const named = shown("lead-screens").title;

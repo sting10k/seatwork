@@ -221,7 +221,7 @@ test("a mail for now the app may have taken into a turn that then failed out of 
   sendWaits.delete(lead.agent.id);
   await settled(answers);
   const asked = sentTo(lead).length;
-  await fails(lead, "You've hit your session limit · resets in 2h", "rate_limit");
+  await fails(lead, "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit");
   await supervisor.mail({ to: lead.agent.id, signal: "STOP", subject: "halt", body: "Stop the docs work." });
   await settled(answers);
   assert.equal(sentTo(lead).length, asked, "sent into a seat that waits for a turn that works");
