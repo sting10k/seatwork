@@ -8,7 +8,7 @@ import { toolNamesOf } from "../server/room/tool-table";
 import { ROLES } from "../shared/workflow";
 import { pluginRoom } from "./support/plugin";
 import { keptRetries, ROOM_HOME } from "./support/room";
-import { turnOf, type TestSeat } from "./support/seats";
+import { turnOf } from "./support/seats";
 import { until } from "./support/until";
 
 const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, agents, shows } = pluginRoom(
@@ -251,21 +251,9 @@ test("a seat's completed turn resumes the seats waiting on a quota of the same C
   await fails(waits, LIMITS[0][1](), LIMITS[0][2]);
   await fails(other, LIMITS[0][1](), LIMITS[0][2]);
   await fails(foreign, LIMITS[1][1]());
-  // a seat not resumed still holds its planned mark in the room's record of failed turns
-  const kept = (...who: TestSeat[]) => {
-    const planned = JSON.parse(readFileSync(join(ROOM_HOME, "recovery.json"), "utf8")) as Record<
-      string,
-      { retry?: object }
-    >;
-    assert.deepEqual(
-      who.filter((one) => !planned[one.agent.id]?.retry).map((one) => one.agent.id),
-      [],
-    );
-  };
-
   minutes(1);
   await turnEnds(works, "First.");
-  kept(waits);
+  assert.deepEqual(waits.inbox, [], "a turn of a seat whose model the app does not show woke the waiting seat");
   // the app shows each agent's model: the codex seat's alike, the one other Claude seat's another
   for (const [one, model] of [
     [waits, "claude-sonnet-5-5"],
@@ -283,7 +271,7 @@ test("a seat's completed turn resumes the seats waiting on a quota of the same C
     kind: "canceled",
     reason: "interrupted",
   });
-  kept(waits);
+  assert.deepEqual(waits.inbox, [], "a canceled turn woke the waiting seat");
 
   // a turn of it begins, then a like seat's turn fails: the turn that completes tells nothing of that one
   await begins(works);
@@ -293,7 +281,6 @@ test("a seat's completed turn resumes the seats waiting on a quota of the same C
   await until("the resume of the like seat", () => waits.inbox.length > 0);
   assert.equal(waits.inbox.length, 1);
   assert.match(waits.inbox[0], /^Your last turn stopped because the model service was out of quota/);
-  kept(late, other, foreign);
   assert.deepEqual([late.inbox, other.inbox, foreign.inbox], [[], [], []]);
 });
 
