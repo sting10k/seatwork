@@ -256,13 +256,11 @@ async function readsOf(reader: TestSeat, old: TestSeat, task: string, word: stri
   return { searched: found.hits.length, packed: packed.items.length };
 }
 
-/** The lines a mail gives of `old`'s record, as the room's own successor is given them: where its task `task` is packed and its turns searched. */
-const recordLines = (old: TestSeat, task = old.agent.id) =>
-  new RegExp(
-    `## The old seat's record\\nIts turns and the mail it was in are kept in the room's record: seatwork_knowledge do=pack task=${task} packs the evidence of the task, and do=search agent=${old.agent.id} q=<words> searches the old seat's own turns[^\\n]*\\n\\nYou read it from your seat; a seat you brief yourself does not`,
-  );
+/** The lines of an old seat's record a text gives, from their heading to the blank line after them; null for none. */
+const recordBlock = (text: string): string | null =>
+  /## The old seat's record\n(?:[^\n]+\n?)*/.exec(text)?.[0].trimEnd() ?? null;
 
-test("each mail by which the room says it did not replace a seat gives the asker the lines the room's own successor is given of the old seat's record, which the asker reads and a seat it briefs itself does not; none where a successor is given none", async () => {
+test("each mail by which the room says it did not replace a seat gives the asker the lines a successor the room starts for it is given of the old seat's record, which the asker reads and a seat it briefs itself does not; none where a successor is given none", async () => {
   const project = projectFolder("keys-unreplaced");
   const supervisor = await seat("sup-unreplaced", "claude-supervisor", null, "[Supervisor] unreplaced", project);
   const failed = await seat("lead-failed", "claude-lead", supervisor.agent.id, "[Lead] failed", project);
@@ -279,14 +277,11 @@ test("each mail by which the room says it did not replace a seat gives the asker
 
   await supervisor.call("seatwork_rotate", { agent_id: failed.agent.id });
   await endTurn(failed, [], null, { kind: "failed", error: { message: "socket hang up" } });
-  assert.match(told(/ROTATION FAILED: lead \[Lead\] failed stays as it is/), recordLines(failed));
+  const failedMail = told(/ROTATION FAILED: lead \[Lead\] failed stays as it is/);
 
   await supervisor.call("seatwork_rotate", { agent_id: empty.agent.id });
   await endTurn(empty, [{ type: "assistant_message", text: "" }], null);
-  assert.match(
-    told(/ROTATION FAILED: lead \[Lead\] empty stays as it is[\s\S]*its reply was empty/),
-    recordLines(empty),
-  );
+  const emptyMail = told(/ROTATION FAILED: lead \[Lead\] empty stays as it is[\s\S]*its reply was empty/);
 
   // a seat that is itself the room's successor holds its chain's task, also once it is archived
   const first = await seat("lead-gone", "claude-lead", supervisor.agent.id, "[Lead] gone", project);
@@ -295,10 +290,8 @@ test("each mail by which the room says it did not replace a seat gives the asker
   await worked(gone, "ERR_GONE_STEP");
   await supervisor.call("seatwork_rotate", { agent_id: gone.agent.id });
   await call("agent.archive.after", { agent: gone.agent }, context);
-  assert.match(
-    told(/ROTATION FAILED: \[Lead\] gone \(2\) was archived before its handoff/),
-    recordLines(gone, first.agent.id),
-  );
+  const goneLines = recordBlock(told(/ROTATION FAILED: \[Lead\] gone \(2\) was archived before its handoff/)) ?? "";
+  assert.ok(goneLines.includes(`task=${first.agent.id}`) && goneLines.includes(`agent=${gone.agent.id}`), goneLines);
 
   // the asker reads each record; a seat it opens itself reads none of it
   const byHand = await seat("lead-by-hand", "claude-lead", supervisor.agent.id, "[Lead] by hand", project);
@@ -317,7 +310,19 @@ test("each mail by which the room says it did not replace a seat gives the asker
   const peerFailed =
     empty.inbox.find((mail) => /ROTATION FAILED: peer/.test(mail)) ?? assert.fail("no mail to the Lead");
   assert.match(peerFailed, /brief a new seat yourself and archive this one\./);
-  assert.doesNotMatch(peerFailed, /The old seat's record/);
+  assert.equal(recordBlock(peerFailed), null);
+
+  // the lines are those a successor the room starts for the same seat is given
+  for (const [old, mail] of [
+    [failed, failedMail],
+    [empty, emptyMail],
+  ] as const) {
+    // a seat whose turn failed works again before it is asked anew
+    await endTurn(old, [{ type: "assistant_message", text: "Back at it." }], null);
+    const { prompt } = await rotated(supervisor, old, project, HANDOFF);
+    assert.ok(recordBlock(prompt), `the successor of ${old.agent.id} is given its record`);
+    assert.equal(recordBlock(mail), recordBlock(prompt));
+  }
 });
 
 test("the rejections a task has met go with it to the seat that takes the seat over", async () => {

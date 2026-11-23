@@ -7,6 +7,7 @@ import { contextFell } from "../orchestration/compaction";
 import { retryNote } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
+import { KEEP_LOG_DAYS } from "../gc";
 import { familyOf } from "../orchestration/models";
 import { skillsLoaded } from "../orchestration/runtimes";
 import { ownerNote } from "../orchestration/rounds";
@@ -358,12 +359,12 @@ async function answerRotation(
 const successorLines = (room: RoomContext, seat: SeatRecord): string[] | null =>
   room.knowledge.forSuccessor(seat.agentId, unaware(seat.role));
 
-/** The end of a mail that tells an asker the room did not replace `seat`: the lines the room's own successor would be given of its record, and who reads them; empty where it would be given none. */
+/** The end of a mail that tells an asker the room did not replace `seat`: the lines the room's own successor would be given of its record, and who reads them for how long, as the asker reads a seat under it until the room's sweep forgets that seat once archived; empty where a successor would be given none. */
 export function recordNote(room: RoomContext, seat: SeatRecord | undefined): string {
   const lines = seat && successorLines(room, seat);
-  return lines
-    ? `\n\n${lines.join("\n")}\n\nYou read it from your seat; a seat you brief yourself does not, so its brief carries what it needs of it.`
-    : "";
+  if (!lines) return "";
+  const until = `${seat.archived ? "" : "while it stands and "}for about ${KEEP_LOG_DAYS} days from its archive`;
+  return `\n\n${lines.join("\n")}\n\nYou read it from your seat ${until}; a seat you brief yourself does not, so its brief carries what it needs of it.`;
 }
 
 /** The asker of a rotation hears that it did not happen, and why, with where the seat's record is read. */
