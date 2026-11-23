@@ -283,6 +283,17 @@ test("a turn the app cut reporting nothing of it may have carried the texts the 
   );
 });
 
+test("a text kept behind a turn the app cut reporting nothing of it is credited to the turn it opens after the cut", async () => {
+  const { lead, peer } = await pair("cut-unreported-behind");
+  closes(peer);
+  await mails(lead, peer, "the base moved", "nothing");
+  let behind = 0;
+  await loads(peer, async () => void (behind = await mails(lead, peer, "which scale", "reply")));
+  await cutTurn(peer, "daemon_restarted");
+  await turnEnds(peer, "Linear.");
+  assert.equal(answers(lead), behind, "the text kept behind the cut turn was not credited to the turn it opened");
+});
+
 test("a text handed before the room started again is credited to the turn it opens after the restart", async () => {
   const { lead, peer } = await pair("restart");
   closes(peer);
