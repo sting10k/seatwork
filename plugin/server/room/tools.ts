@@ -8,6 +8,7 @@ import { realOrSelf } from "../orchestration/registry";
 import { samePath } from "../files";
 import { retryNote } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
+import { appTitle } from "../orchestration/names";
 import { describeSeats, type SeatRow } from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
 import { leftOut, TOOL_NAMES } from "./tool-table";
@@ -195,7 +196,7 @@ function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>)
     return JSON.stringify({ settled: id, open: open() });
   }
   try {
-    const asked = room.owed.ask(me, room.engine.seat(me)?.title ?? null, String(args.question ?? ""));
+    const asked = room.owed.ask(me, appTitle(room.engine.seat(me)), String(args.question ?? ""));
     return JSON.stringify({ asked, open: open() });
   } catch (error) {
     if (error instanceof OwnerAskRefused)

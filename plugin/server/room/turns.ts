@@ -6,6 +6,7 @@ import { contextFell } from "../orchestration/compaction";
 
 import { retryNote } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
+import { appTitle } from "../orchestration/names";
 import { familyOf } from "../orchestration/models";
 import { skillsLoaded } from "../orchestration/runtimes";
 import { ownerNote } from "../orchestration/rounds";
@@ -702,7 +703,7 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
     room.owed.set({
       key: `${id}:quota:${failure.retry.since ?? 0}`,
       agentId: id,
-      title: end.seat.title,
+      title: appTitle(room.engine.seat(id)),
       what: retryNote(failure.retry),
       at: new Date().toISOString(),
     });
@@ -717,7 +718,7 @@ function oweOwner(room: RoomContext, turn: Gathered): void {
   room.owed.set({
     key: `${id}:${Date.now()}`,
     agentId: id,
-    title: end.seat.title,
+    title: appTitle(room.engine.seat(id)),
     what: "FAILED",
     at: new Date().toISOString(),
   });
