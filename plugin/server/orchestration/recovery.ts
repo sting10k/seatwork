@@ -491,6 +491,7 @@ async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: num
   const provider = mail.seat(id)?.provider ?? "";
   const come = retry.lifts !== undefined && now >= retry.lifts;
   if (!retry.like && !come) {
+    // nothing reads this row's quota and the time its failure named has not come: the mark has nothing to do
     if (!readable(provider)) return giveUp();
     const outage = recovery.outages().find((one) => one.agentId === id);
     const row = rowOf(provider);

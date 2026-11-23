@@ -320,7 +320,7 @@ test("a seat's outage and the marks read so far survive a restart of the plugin"
   assert.equal(again.pending("p1")?.at, T0 + 51 * MIN, "the reset a read named was lost");
 });
 
-test("a seat a room left waiting on a quota with no mark kept is read at its planned time; one on a CLI nothing reads, its failure naming no time, is given up there", async () => {
+test("a mark that comes due for a seat waiting on a quota is a read where its row has one; where nothing reads its row and the time its failure named has not come, the seat is given up there", async () => {
   const file = fresh();
   const waiting = (agentId: string) => ({
     attempts: 0,

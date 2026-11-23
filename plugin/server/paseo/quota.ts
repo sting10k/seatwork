@@ -124,7 +124,7 @@ interface ProviderEntry {
   env?: Record<string, string>;
 }
 
-/** Starts a probe's program as an attached child of the daemon, its output read line by line, none on a signal already aborted. It is stopped at the first decisive line, at its time bound, when the signal aborts, or once its output passes OUTPUT_BYTES, and no line is handed over after that; a stopped run lets go of the output and settles when the program closes or SETTLE_MS later, whichever comes first, so a program the stopped one started, still holding the output, holds no read. */
+/** Starts a probe's program as an attached child of the daemon, its output read line by line, none on a signal already aborted. It is stopped at the first decisive line, at its time bound, when the signal aborts, or once its output passes OUTPUT_BYTES, and no line is handed over after that; a stopped run lets go of the output and settles when the program closes or SETTLE_MS later, whichever comes first, so a program the stopped one started, still holding the output, holds no read; a program still there at SETTLE_MS is killed for good. */
 export const spawnProbe: ProbeRunner = (run, line, signal) =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) return resolve();
@@ -155,7 +155,11 @@ export const spawnProbe: ProbeRunner = (run, line, signal) =>
       lines.close();
       output.destroy();
       if (child.exitCode === null && child.signalCode === null) child.kill();
-      grace = setTimeout(() => finish(), SETTLE_MS);
+      grace = setTimeout(() => {
+        // a program the stop did not end would outlive its run on a daemon that runs for days
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        finish();
+      }, SETTLE_MS);
     };
     const bound = setTimeout(stop, run.seconds * 1000);
     signal.addEventListener("abort", stop, { once: true });
