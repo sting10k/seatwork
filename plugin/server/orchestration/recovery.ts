@@ -46,7 +46,7 @@ const readable = (provider: string | undefined): boolean => {
   return row !== null && !!capabilitiesOf(row)?.quota;
 };
 
-/** A resume planned for a seat: when, which try of how many, and the failure it answers; `cut` is a turn its closing session took; for a quota, `at` is its next mark, `since` when the outage began, `lifts` when its last failure's message says it lifts, `reads` whether its quota is read at the mark, `reset` and `by` the latest reset a reading named and who named it, and `like` that a like seat's working turn stands for a reading. */
+/** A resume planned for a seat: when, which try of how many, and the failure it answers; `cut` is a turn its closing session took; for a quota, `at` is its next mark, `since` when the outage began and `ends` when the room gives it up, `lifts` when its last failure's message says it lifts, `reads` whether its quota is read at the mark, `reset` and `by` the latest reset a reading named and who named it, and `like` that a like seat's working turn stands for a reading. */
 export interface Retry {
   agentId: string;
   at: number;
@@ -56,6 +56,7 @@ export interface Retry {
   message: string;
   misses?: number;
   since?: number;
+  ends?: number;
   lifts?: number;
   reads?: boolean;
   reset?: number;
@@ -247,6 +248,7 @@ export class Recovery {
   private quotaFields(state: SeatState, lifts: number | undefined, reads: boolean): Partial<Retry> {
     return {
       since: state.limitedSince,
+      ends: this.end(state),
       ...(lifts !== undefined ? { lifts } : {}),
       reads,
       ...(state.reset !== undefined ? { reset: state.reset, ...(state.by ? { by: state.by } : {}) } : {}),
@@ -562,7 +564,7 @@ function resumeText(retry: Retry, plain: boolean): string {
   return `${cause}. Nothing you did is lost${owed}. Look at the tree and at your last step first, then continue where you stopped.${count}`;
 }
 
-/** How a waiting retry reads in the Owner's view of its seats and the person's list: for a quota, when the room looks next or resumes it, and the reset time with who named it, or that none is named. */
+/** How a waiting retry reads in the Owner's view of its seats and the person's list: for a quota, when the room looks next or resumes it, or, where that is the outage's end, until when it waits, and the reset time with who named it, or that none is named. */
 export function retryNote(retry: Retry): string {
   if (retry.kind === "limited") {
     const resumes = !retry.reads || retry.like || (retry.lifts !== undefined && retry.at >= retry.lifts);
@@ -572,7 +574,13 @@ export function retryNote(retry: Retry): string {
         : retry.lifts !== undefined
           ? `its failure named ${stamp(retry.lifts)}`
           : "no reset time is named";
-    return `out of quota; the room ${resumes ? "resumes it" : "looks at its quota again"} at ${clock(retry.at)}; ${named}`;
+    // at the outage's end the room gives the seat up without a read
+    const next = resumes
+      ? "resumes it at"
+      : retry.at >= (retry.ends ?? Infinity)
+        ? "waits for its quota until"
+        : "looks at its quota again at";
+    return `out of quota; the room ${next} ${clock(retry.at)}; ${named}`;
   }
   return retry.kind === "cut"
     ? `its last turn was cut off when its session closed; the room resumes it at ${clock(retry.at)}, try ${retry.attempt} of ${retry.of}`

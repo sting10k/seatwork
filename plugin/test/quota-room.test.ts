@@ -181,6 +181,7 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
   const peer = await seat("peer-quota-end", "codex-peer", lead.agent.id, "[Peer] store");
   usage.codex = "full";
   await fails(peer, "You\u2019ve hit your usage limit. Try again later.");
+  const ends = new Date(Date.now() + 6 * 3_600_000).toTimeString().slice(0, 5);
   const reads = usageReads;
   const marks = [3, 13, 33, 63, 123, 183, 243, 303];
   for (let minute = 1; minute < 6 * 60; minute += 1) {
@@ -189,6 +190,12 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
     if (due > 0) await until(`the read at minute ${minute}`, () => usageReads === reads + due);
   }
   assert.deepEqual(lead.inbox, []);
+  // after its last read, the next thing due is the outage's end, where no read is made
+  await until("the line of the last read", async () => (await lineOf(peer.agent.id)).includes(ends));
+  assert.match(
+    await lineOf(peer.agent.id),
+    new RegExp(`^out of quota; the room waits for its quota until ${ends}; the service's usage report names `),
+  );
   minutes(1);
   await until("the word to the seat above", () => lead.inbox.length > 0);
   assert.equal(lead.inbox.length, 1);
