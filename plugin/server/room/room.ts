@@ -87,7 +87,16 @@ import {
 } from "./launch";
 import { PromptReloads } from "./reloads";
 import { mailHealth, roomTools, type ToolCall } from "./tools";
-import { handOver, rotationFailed, turnEnded, type SeatEvent, type TurnEnd, seatFinished, type Finish } from "./turns";
+import {
+  handOver,
+  recordNote,
+  rotationFailed,
+  turnEnded,
+  type SeatEvent,
+  type TurnEnd,
+  seatFinished,
+  type Finish,
+} from "./turns";
 import { startTimeline } from "./timeline";
 import { finishWorktrees } from "./worktrees";
 
@@ -674,7 +683,7 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
         signal: "ROTATION FAILED",
         about: id,
         subject: `ROTATION FAILED: ${seat.title ?? id} was archived before its handoff`,
-        body: "The seat you asked to replace was archived before it wrote its handoff. Nothing was started for it; brief a new seat if its work still matters.",
+        body: `The seat you asked to replace was archived before it wrote its handoff. Nothing was started for it; brief a new seat if its work still matters.${recordNote(room, engine.seat(id))}`,
         needs: "nothing",
       })
       .catch((error) => room.log(`the notice of a failed rotation was not sent: ${String(error)}`));

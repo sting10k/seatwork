@@ -295,7 +295,7 @@ async function answerRotation(
     room.rotations.starting(id);
     eng.pause(id);
     let next: Awaited<ReturnType<typeof rotate>> | undefined;
-    const given = room.knowledge.forSuccessor(id, unaware(record.role));
+    const given = successorLines(room, record);
     try {
       next = await rotate(
         {
@@ -354,7 +354,19 @@ async function answerRotation(
   return false;
 }
 
-/** The asker of a rotation hears that it did not happen, and why. */
+/** What a seat that takes `seat`'s place is told of the old seat's record; null for none. */
+const successorLines = (room: RoomContext, seat: SeatRecord): string[] | null =>
+  room.knowledge.forSuccessor(seat.agentId, unaware(seat.role));
+
+/** The end of a mail that tells an asker the room did not replace `seat`: the lines the room's own successor would be given of its record, and who reads them; empty where it would be given none. */
+export function recordNote(room: RoomContext, seat: SeatRecord | undefined): string {
+  const lines = seat && successorLines(room, seat);
+  return lines
+    ? `\n\n${lines.join("\n")}\n\nYou read it from your seat; a seat you brief yourself does not, so its brief carries what it needs of it.`
+    : "";
+}
+
+/** The asker of a rotation hears that it did not happen, and why, with where the seat's record is read. */
 export async function rotationFailed(room: RoomContext, by: string, seat: SeatRecord, problem: string): Promise<void> {
   if (!room.engine.seat(by)) return;
   await room.engine.post({
@@ -364,7 +376,7 @@ export async function rotationFailed(room: RoomContext, by: string, seat: SeatRe
     signal: "ROTATION FAILED",
     about: seat.agentId,
     subject: `ROTATION FAILED: ${seat.role} ${seat.title ?? seat.agentId} stays as it is`,
-    body: `The room did not replace this seat: ${problem}. Ask again with seatwork_rotate, or brief a new seat yourself and archive this one.`,
+    body: `The room did not replace this seat: ${problem}. Ask again with seatwork_rotate, or brief a new seat yourself and archive this one.${recordNote(room, seat)}`,
     needs: "nothing",
   });
 }
