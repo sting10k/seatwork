@@ -6,7 +6,7 @@ import type { Draws } from "../orchestration/names";
 import type { Knowledge } from "../knowledge/index";
 
 import type { Operations } from "../operations/index";
-import type { Recovery } from "../orchestration/recovery";
+import type { QuotaReader, Recovery } from "../orchestration/recovery";
 import type { ReviewGate } from "../orchestration/review-gate";
 import type { Rotations } from "../orchestration/rotation";
 import type { Rounds } from "../orchestration/rounds";
@@ -33,6 +33,7 @@ export interface RoomContext {
   taskKeys: TaskKeys;
   gate: ReviewGate;
   recovery: Recovery;
+  quota: QuotaReader;
   running: RunningTurns;
   finishes: Finishes;
   rotations: Rotations;

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
+import "./no-probe";
 
 export type Hook = (input: never, context: never) => unknown;
 

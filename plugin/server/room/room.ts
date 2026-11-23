@@ -34,7 +34,7 @@ import {
 } from "../orchestration/registry";
 import { findingLine, ProjectConfig, scanProjectConfig } from "../orchestration/project-config";
 import PROJECT_CONFIG from "../../shared/project-config.json";
-import { Recovery, resumeDue } from "../orchestration/recovery";
+import { Recovery, resumeDue, rowOf, type QuotaReader } from "../orchestration/recovery";
 import { ReviewGate } from "../orchestration/review-gate";
 import { nextTitle, Rotations } from "../orchestration/rotation";
 import { Draws, drawName, shownTitle } from "../orchestration/names";
@@ -89,6 +89,8 @@ import { PromptReloads } from "./reloads";
 import { mailHealth, roomTools, type ToolCall } from "./tools";
 import {
   handOver,
+  quotaGaveUp,
+  quotaShown,
   recordNote,
   rotationFailed,
   turnEnded,
@@ -359,6 +361,38 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
   });
 }
 
+/** Starts again the failed seats whose retry has come due, a quota's mark reading the seat's quota first. */
+async function resumeFailed(room: RoomContext): Promise<void> {
+  await resumeDue(room.recovery, room.engine, Date.now(), room.log, {
+    quota: room.quota,
+    gaveUp: (agentId, why) => quotaGaveUp(room, agentId, why),
+    noted: (retry) => quotaShown(room, retry),
+  }).catch((error) => room.log(`resuming a failed seat did not work: ${String(error)}`));
+}
+
+/** A seat's turn completed on a sign-in: each seat waiting on a quota on the same CLI or ACP agent and model, whose turn failed before this one began, is resumed, the sign-in being shared. */
+async function likeTurnWorked(room: RoomContext, end: TurnEnd, startedAt: string): Promise<void> {
+  if (end.outcome.kind !== "completed") return;
+  const row = rowOf(end.seat.provider);
+  const began = Date.parse(startedAt);
+  if (row === null || Number.isNaN(began)) return;
+  const waiting = room.recovery
+    .outages()
+    .filter(
+      (one) =>
+        one.agentId !== end.seat.id && one.failedAt < began && rowOf(room.engine.seat(one.agentId)?.provider) === row,
+    );
+  if (waiting.length === 0) return;
+  const live = await room.host.live();
+  const model = live.get(end.seat.id)?.model ?? null;
+  if (model === null) return;
+  const now = Date.now();
+  const woken = waiting.filter((one) => live.get(one.agentId)?.model === model && room.recovery.wake(one.agentId, now));
+  if (woken.length === 0) return;
+  room.log(`a turn of ${end.seat.id} worked on its sign-in: ${woken.map((one) => one.agentId).join(", ")} resumed`);
+  await resumeFailed(room);
+}
+
 /** How the seat `reader` looks at a seat under it gone silent: its activity, where its role has Paseo's reader of it, else its line in seatwork_seats. */
 function lookAt(room: RoomContext, reader: string): string {
   const role = room.engine.seat(reader)?.role ?? "";
@@ -472,9 +506,7 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
       log(`knowledge: the minute's pass failed: ${(error as Error).message}`);
     }
     void room.timeline.tick().catch((error) => log(`timeline: the minute's pass failed: ${String(error)}`));
-    void resumeDue(room.recovery, engine, Date.now(), log).catch((error) =>
-      log(`resuming a failed seat did not work: ${String(error)}`),
-    );
+    void resumeFailed(room);
     if (!found)
       void findRunning(room).then(
         () => (found = true),
@@ -844,6 +876,7 @@ export function tempEnv(dir: string, platform: NodeJS.Platform = process.platfor
 /** Starts the room on this machine's files, which are this version's, on a daemon that advertises `seams`: its districts, its loopback server and its timers; `addSeats` sets up seats the room lacks, as the app's own setup does, and `reread` has the app read again the seats whose home the room laid anew, which it may have read without one; `changed` hears each change of what the app's open screens show. */
 export function startRoom(input: {
   host: Host;
+  quota: QuotaReader;
   version: string;
   seams: readonly string[];
   addSeats(providers: string[]): Promise<void>;
@@ -957,6 +990,7 @@ export function startRoom(input: {
     taskKeys: new TaskKeys(join(ROOM_HOME, "task-keys.json"), log),
     gate: new ReviewGate(),
     recovery: new Recovery(join(ROOM_HOME, "recovery.json"), policy.room.recovery),
+    quota: input.quota,
     running,
     finishes,
     rotations: new Rotations(join(ROOM_HOME, "rotations.json")),
@@ -1177,6 +1211,9 @@ export function startRoom(input: {
       running.ended(end.seat.id);
       if (!begun) return;
       await turnEnded(room, end, startedAt, prompts);
+      await likeTurnWorked(room, end, startedAt).catch((error) =>
+        log(`the seats waiting on the sign-in of ${end.seat.id} were not looked at: ${String(error)}`),
+      );
     },
     /** A seat finished: one that waits for its changed prompt is reloaded before mail can start another turn, and its turns since the last finish are reported once. */
     async finished(seat, finish) {

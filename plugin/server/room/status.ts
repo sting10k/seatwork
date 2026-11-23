@@ -56,6 +56,11 @@ export class OwedList {
     if (this.turns.delete(agentId)) this.save();
   }
 
+  /** A seat's last turn's entry was answered elsewhere: it goes, and its questions stay. */
+  turnSettled(agentId: string): void {
+    if (this.turns.delete(agentId)) this.save();
+  }
+
   /** The questions a seat has open, oldest first. */
   asked(agentId: string): Owed[] {
     return [...this.questions.values()].filter((item) => item.agentId === agentId);

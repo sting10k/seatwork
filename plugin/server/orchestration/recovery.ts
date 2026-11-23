@@ -2,24 +2,52 @@ import type { SeatState as Liveness, TurnCut } from "../host";
 import { readJson, writeJson } from "../persisted";
 import { ROOM_SENDER } from "../coordination/address";
 import { unaware } from "../../shared/workflow";
-import { acpAgent, type AcpAgent, type FailureKind } from "../../shared/harness";
-import { parseSeat } from "./seats";
+import { acpAgent, capabilitiesOf, type AcpAgent, type FailureKind } from "../../shared/harness";
+import { cliOf, parseSeat } from "./seats";
 
-/** A failed turn: a quota is waited out, a service error tried again, the rest told to the Owner. */
+/** A failed turn: a quota is waited out by reads of the seat's sign-in, a service error tried again, the rest told to the Owner. */
 
 /** What an ACP agent's profile tells of its failures (shared/acp-agents.json, `failures`). */
 export type FailureWords = AcpAgent["failures"];
 
-/** How a failed turn is mended; `silentMinutes` absent or 0: a seat gone silent in its turn is named to nobody. */
+/** How a failed turn is mended: `readMinutes` the waits between two marks of a quota, the last repeating; `silentMinutes` absent or 0: a seat gone silent in its turn is named to nobody. */
 export interface RecoveryPolicy {
   delaysSeconds: number[];
-  limitedMinutes: number;
+  readMinutes: number[];
   limitedMaxHours: number;
   silentMinutes?: number;
 }
 
-/** A resume planned for a seat: when, which try of how many, and the failure it answers; `cut` is a turn its closing session took; `since` and `lifts`, for a quota: when it began, and when its message says it lifts. */
-interface Retry {
+/** What a read of a seat's quota learned: `open` its sign-in serves now; `shut` it does not, `resetsAt` (ms) when the source says, `by` who said it, in words for a person; `unknown` nothing was learned. */
+export type QuotaReading = { state: "open" } | { state: "shut"; resetsAt?: number; by?: string } | { state: "unknown" };
+
+/** A seat whose quota is read: its provider, when its last turn failed (ms), and since when (ms) a seat on its CLI or ACP agent has waited without a break. */
+export interface QuotaSeat {
+  agentId: string;
+  provider: string;
+  failedAt: number;
+  rowSince: number;
+}
+
+/** Reads whether a seat's sign-in serves again; implemented outside the room, by the app's own sources. */
+export interface QuotaReader {
+  read(seat: QuotaSeat): Promise<QuotaReading>;
+}
+
+/** The CLI row or ACP agent a seat runs on, which seats of one sign-in share; null for a provider that is no seat. */
+export function rowOf(provider: string | undefined): string | null {
+  const seat = parseSeat(provider);
+  return seat ? cliOf(seat) : null;
+}
+
+/** Whether a seat's quota can be read: its row's data names a source. */
+const readable = (provider: string | undefined): boolean => {
+  const row = rowOf(provider);
+  return row !== null && !!capabilitiesOf(row)?.quota;
+};
+
+/** A resume planned for a seat: when, which try of how many, and the failure it answers; `cut` is a turn its closing session took; for a quota, `at` is its next mark, `since` when the outage began, `lifts` when its last failure's message says it lifts, `reads` whether its quota is read at the mark, `reset` and `by` the latest reset a reading named and who named it, and `like` that a like seat's working turn stands for a reading. */
+export interface Retry {
   agentId: string;
   at: number;
   attempt: number;
@@ -29,6 +57,10 @@ interface Retry {
   misses?: number;
   since?: number;
   lifts?: number;
+  reads?: boolean;
+  reset?: number;
+  by?: string;
+  like?: boolean;
 }
 
 type Outcome = { retry: Retry } | { gaveUpAfter: number; kind: FailureKind | "cut" };
@@ -124,7 +156,7 @@ function byProfile(words: FailureWords, message: string, code?: string): Failure
 }
 
 /** The failure words of the ACP agent a provider's seat runs on; undefined for a seat of any other harness. */
-export function failureWords(provider: string): FailureWords | undefined {
+function failureWords(provider: string): FailureWords | undefined {
   const agent = parseSeat(provider)?.agent;
   return agent ? acpAgent(agent)?.failures : undefined;
 }
@@ -143,12 +175,24 @@ function classify(
   return kind === "limited" ? { kind, liftsAt: liftsAt(message, now) } : { kind };
 }
 
-/** `resuming`: its resume went out and no turn has worked since. */
+/** `resuming`: its resume went out, or its quota is being read, and no turn has worked since; for a quota, `failedAt` when its last turn failed on it, `step` how many marks of the list have passed, `floor` the earliest its next resume may go, `reset` and `by` the latest reset a reading named and who named it; each absent, as at the outage's start. */
 interface SeatState {
   attempts: number;
   limitedSince?: number;
   retry?: Retry;
   resuming?: boolean;
+  failedAt?: number;
+  step?: number;
+  floor?: number;
+  reset?: number;
+  by?: string;
+}
+
+/** A seat that waits on a quota: since when, and when its last turn failed on it (ms). */
+export interface Outage {
+  agentId: string;
+  since: number;
+  failedAt: number;
 }
 
 const STOPS: ReadonlySet<TurnCut> = new Set(["closed", "restarted", "reloaded"]);
@@ -165,19 +209,17 @@ export class Recovery {
       this.seats.set(agentId, state);
   }
 
-  /** A turn failed with `message` and, where its harness names one, the kind of error `code`, read by an ACP agent's profile's `words` where the seat is one: the retry the room plans, or after how many tries it gives the seat up. */
-  failed(agentId: string, message: string, now: number, code?: string, words?: FailureWords): Outcome {
+  /** A turn of a seat on `provider` failed with `message` and, where its harness names one, the kind of error `code`, read by its ACP agent's profile where it runs on one: the retry the room plans, or after how many tries it gives the seat up. A quota is planned a mark: a read of the quota, or a resume at the time its failure names where nothing reads it; a seat nothing can bring back within the outage is given up at once. */
+  failed(agentId: string, provider: string, message: string, now: number, code?: string): Outcome {
     const state = this.seats.get(agentId) ?? { attempts: 0 };
-    const { kind, liftsAt: lifts } = classify(message, now, code, words);
+    const { kind, liftsAt: lifts } = classify(message, now, code, failureWords(provider));
     const of = this.policy.delaysSeconds.length;
     let at: number | null = null;
     state.resuming = false;
     if (kind === "limited") {
       state.limitedSince ??= now;
-      const last = state.limitedSince + this.policy.limitedMaxHours * 3_600_000;
-      // knocked on every few minutes, not only at the time named: a quota restored by hand is found
-      const wanted = Math.min(lifts ?? Infinity, now + this.policy.limitedMinutes * 60_000);
-      if (now < last) at = Math.min(Math.max(wanted, now + 60_000), last);
+      state.failedAt = now;
+      at = this.mark(state, now, lifts, readable(provider));
     } else if (kind === "service" && state.attempts < of) {
       state.attempts += 1;
       at = now + this.policy.delaysSeconds[state.attempts - 1] * 1000;
@@ -194,11 +236,123 @@ export class Recovery {
       of,
       kind,
       message: message.slice(0, 300),
-      ...(kind === "limited" ? { since: state.limitedSince, ...(lifts ? { lifts } : {}) } : {}),
+      ...(kind === "limited" ? this.quotaFields(state, lifts, readable(provider)) : {}),
     };
     this.seats.set(agentId, state);
     this.save();
     return { retry: state.retry };
+  }
+
+  /** What a quota's planned mark carries for the note that shows it. */
+  private quotaFields(state: SeatState, lifts: number | undefined, reads: boolean): Partial<Retry> {
+    return {
+      since: state.limitedSince,
+      ...(lifts !== undefined ? { lifts } : {}),
+      reads,
+      ...(state.reset !== undefined ? { reset: state.reset, ...(state.by ? { by: state.by } : {}) } : {}),
+    };
+  }
+
+  /** The wait of the list at the seat's step, the last one repeating (ms). */
+  private wait(state: SeatState): number {
+    const list = this.policy.readMinutes;
+    return list[Math.min(state.step ?? 0, list.length - 1)] * 60_000;
+  }
+
+  /** When the outage ends and the seat is given up (ms). */
+  private end(state: SeatState): number {
+    return (state.limitedSince ?? 0) + this.policy.limitedMaxHours * 3_600_000;
+  }
+
+  /** The next mark of a seat on a quota: the list's next wait, or sooner a minute after the latest reset a reading named, or the time its failure names; never before its floor, nor past the outage's end; null when nothing can bring it back within the outage: no read and no time named, or a reset past the end. */
+  private mark(state: SeatState, now: number, lifts: number | undefined, reads: boolean): number | null {
+    const end = this.end(state);
+    const reset = state.reset !== undefined && state.reset > now ? state.reset : undefined;
+    if (now >= end || (!reads && lifts === undefined)) return null;
+    if (Math.max(lifts ?? 0, reset ?? 0) >= end) return null;
+    const at = reads
+      ? Math.min(now + this.wait(state), lifts ?? Infinity, reset === undefined ? Infinity : reset + 60_000)
+      : lifts!;
+    return Math.min(Math.max(at, now + 60_000, state.floor ?? 0), end);
+  }
+
+  /** The seat's outage as a mark handed out found it, while it is still that one and nothing was planned since: no turn worked, no other failure came. */
+  private same(retry: Retry): SeatState | undefined {
+    const state = this.seats.get(retry.agentId);
+    return state && state.resuming && !state.retry && state.limitedSince === retry.since ? state : undefined;
+  }
+
+  /** Whether the outage a mark was handed out for still waits as the mark left it. */
+  waitsAsLeft(retry: Retry): boolean {
+    return this.same(retry) !== undefined;
+  }
+
+  /** The seats waiting on a quota. */
+  outages(): Outage[] {
+    const out: Outage[] = [];
+    for (const [agentId, state] of this.seats)
+      if (state.limitedSince !== undefined)
+        out.push({ agentId, since: state.limitedSince, failedAt: state.failedAt ?? state.limitedSince });
+    return out;
+  }
+
+  /** Whether a mark came at or past the end of its outage. */
+  ended(retry: Retry, now: number): boolean {
+    const state = this.seats.get(retry.agentId);
+    return !!state && now >= this.end(state);
+  }
+
+  /** The seat is given up on its quota: nothing is kept for it; why, in words for the seat above, or null where the mark's outage is no longer the one waiting. */
+  giveUp(retry: Retry, now: number): string | null {
+    const state = this.same(retry);
+    if (!state) return null;
+    this.seats.delete(retry.agentId);
+    this.save();
+    const hours = Math.round((now - (state.limitedSince ?? now)) / 360_000) / 10;
+    return state.reset !== undefined && state.reset > now
+      ? `its quota comes back only at ${stamp(state.reset)}, past the ${this.policy.limitedMaxHours} h the room waits`
+      : `its quota was not back after ${hours} h`;
+  }
+
+  /** A read at a mark said the quota is not back, or told nothing: the next mark, or null where the seat is given up (a reset past the outage's end), or nothing where the outage is no longer the one the mark was for. */
+  read(retry: Retry, reading: QuotaReading, now: number): { retry: Retry } | { why: string } | null {
+    const state = this.same(retry);
+    if (!state) return null;
+    state.step = (state.step ?? 0) + 1;
+    if (reading.state === "shut" && reading.resetsAt !== undefined) {
+      state.reset = reading.resetsAt;
+      if (reading.by) state.by = reading.by;
+      else delete state.by;
+    }
+    const at = this.mark(state, now, retry.lifts, true);
+    if (at === null) {
+      const why = this.giveUp(retry, now);
+      return why === null ? null : { why };
+    }
+    state.retry = { ...retry, at, ...this.quotaFields(state, retry.lifts, true) };
+    delete state.retry.misses;
+    delete state.retry.like;
+    state.resuming = false;
+    this.save();
+    return { retry: state.retry };
+  }
+
+  /** A resume went out at a mark: the next one goes no sooner than the list's next wait. */
+  resumed(retry: Retry, now: number): void {
+    const state = this.same(retry);
+    if (!state) return;
+    state.step = (state.step ?? 0) + 1;
+    state.floor = now + this.wait(state);
+    this.save();
+  }
+
+  /** A like seat's turn worked: a seat waiting on the same quota is resumed at the next sweep, unless its floor holds it; whether it is. */
+  wake(agentId: string, now: number): boolean {
+    const state = this.seats.get(agentId);
+    if (!state?.retry || state.retry.kind !== "limited" || now < (state.floor ?? 0)) return false;
+    state.retry = { ...state.retry, at: now, like: true };
+    this.save();
+    return true;
   }
 
   /** The app cut a turn of the seat: one that stopped its work (its session closed under the turn, the app restarted, or a reloaded session took it) is resumed like a passing fault, or given up after the tries; null for a cut that left it working, a turn another superseded going on in that one. */
@@ -279,7 +433,7 @@ export class Recovery {
 /** The part of the mail engine a resume needs. */
 export interface Resumes {
   recipientStatus(agentId: string): Promise<Liveness>;
-  seat?(agentId: string): { role: string } | undefined;
+  seat?(agentId: string): { role: string; provider: string } | undefined;
   post(mail: {
     from: { agentId: string; role: "system" };
     to: string;
@@ -293,23 +447,70 @@ export interface Resumes {
   }): Promise<unknown>;
 }
 
+/** What the room gives the marks of a quota: the reader of a seat's quota, the word to the seat above or the person when a seat is given up on it (`why` in words for them), and the note a planned mark now reads as. */
+export interface QuotaMarks {
+  quota: QuotaReader;
+  gaveUp(agentId: string, why: string): Promise<void>;
+  noted(retry: Retry): void;
+}
+
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Starts again the seats whose retry has come due, when they still are as the failure left them. */
+/** Starts again the seats whose retry has come due, when they still are as the failure left them; a quota's mark reads the quota first where its seat's row has a read. */
 export async function resumeDue(
   recovery: Recovery,
   mail: Resumes,
   now: number,
-  log: (line: string) => void = () => {},
+  log: (line: string) => void,
+  marks: QuotaMarks,
 ): Promise<void> {
   for (const retry of recovery.due(now)) {
     try {
-      await resumeOne(recovery, mail, retry, now);
+      if (retry.kind === "limited") await markDue(recovery, mail, retry, now, marks);
+      else await resumeOne(recovery, mail, retry, now);
     } catch (error) {
       log(`resuming ${retry.agentId} did not work, it is tried again later: ${errorText(error)}`);
       recovery.postpone(retry, now);
     }
   }
+}
+
+/** A quota's mark for a seat at rest: past the outage's end it is given up; else it is resumed where a like seat's turn worked, its failure's time has come or nothing reads its quota, and otherwise only on a reading that its sign-in serves again, the seat still at rest in the same outage; a reading that says no plans the next mark. A seat in a turn is left to that turn's end. */
+async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: number, marks: QuotaMarks): Promise<void> {
+  const id = retry.agentId;
+  const status = await mail.recipientStatus(id);
+  if (status === "unknown") return recovery.postpone(retry, now);
+  if (status === "gone") return recovery.forget(id);
+  if (status !== "idle") return;
+  const giveUp = async () => {
+    const why = recovery.giveUp(retry, now);
+    if (why !== null) await marks.gaveUp(id, why);
+  };
+  if (recovery.ended(retry, now)) return giveUp();
+  const provider = mail.seat?.(id)?.provider ?? "";
+  const come = retry.lifts !== undefined && now >= retry.lifts;
+  if (!retry.like && !come) {
+    if (!readable(provider)) return giveUp();
+    const outage = recovery.outages().find((one) => one.agentId === id);
+    const row = rowOf(provider);
+    const rowSince = Math.min(
+      ...recovery
+        .outages()
+        .filter((one) => rowOf(mail.seat?.(one.agentId)?.provider) === row)
+        .map((one) => one.since),
+    );
+    const reading = await marks.quota.read({ agentId: id, provider, failedAt: outage?.failedAt ?? now, rowSince });
+    if (reading.state !== "open") {
+      const next = recovery.read(retry, reading, now);
+      if (next && "retry" in next) marks.noted(next.retry);
+      else if (next) await marks.gaveUp(id, next.why);
+      return;
+    }
+    // the read took time: a turn that worked meanwhile, an archive or a rotation wins
+    if (!recovery.waitsAsLeft(retry) || (await mail.recipientStatus(id)) !== "idle") return;
+  }
+  recovery.resumed(retry, now);
+  await post(mail, retry);
 }
 
 /** Posts the resume to one seat that is at rest; a seat that is gone or at work again needs none. */
@@ -319,8 +520,12 @@ async function resumeOne(recovery: Recovery, mail: Resumes, retry: Retry, now: n
   // a seat that is gone needs no resume, and nothing is kept for it
   if (status === "gone") recovery.forget(retry.agentId);
   if (status !== "idle") return;
+  await post(mail, retry);
+}
+
+/** The resume itself: it goes alone, past the mail held for the seat, so if the service still refuses nothing more is spent on a turn that fails. */
+async function post(mail: Resumes, retry: Retry): Promise<void> {
   const plain = unaware(mail.seat?.(retry.agentId)?.role);
-  // it goes alone, past the mail held for the seat: if the service still refuses, nothing more is spent on a turn that fails
   await mail.post({
     from: ROOM_SENDER,
     to: retry.agentId,
@@ -339,6 +544,12 @@ async function resumeOne(recovery: Recovery, mail: Resumes, retry: Retry, now: n
 
 const clock = (at: number) => new Date(at).toTimeString().slice(0, 5);
 
+/** A time a person reads: its clock, with its day where it is not today. */
+function stamp(at: number): string {
+  const day = new Date(at).toDateString();
+  return day === new Date().toDateString() ? clock(at) : `${day.slice(4, 10)} ${clock(at)}`;
+}
+
 /** What the seat reads when the room starts it again; `plain` for a seat told nothing of the room. */
 function resumeText(retry: Retry, plain: boolean): string {
   const cause =
@@ -352,10 +563,18 @@ function resumeText(retry: Retry, plain: boolean): string {
   return `${cause}. Nothing you did is lost${owed}. Look at the tree and at your last step first, then continue where you stopped.${count}`;
 }
 
-/** How a waiting retry reads in the Owner's view of its seats. */
+/** How a waiting retry reads in the Owner's view of its seats and the person's list: for a quota, when the room looks next or resumes it, and the reset time with who named it, or that none is named. */
 export function retryNote(retry: Retry): string {
-  if (retry.kind === "limited")
-    return `out of quota; the room tries it again at ${clock(retry.at)}${retry.lifts ? `, the service names ${clock(retry.lifts)}` : ""}`;
+  if (retry.kind === "limited") {
+    const resumes = !retry.reads || retry.like || (retry.lifts !== undefined && retry.at >= retry.lifts);
+    const named =
+      retry.reset !== undefined
+        ? `${retry.by ?? "a read of its quota"} names ${stamp(retry.reset)} for its reset`
+        : retry.lifts !== undefined
+          ? `its failure named ${stamp(retry.lifts)}`
+          : "no reset time is named";
+    return `out of quota; the room ${resumes ? "resumes it" : "looks at its quota again"} at ${clock(retry.at)}; ${named}`;
+  }
   return retry.kind === "cut"
     ? `its last turn was cut off when its session closed; the room resumes it at ${clock(retry.at)}, try ${retry.attempt} of ${retry.of}`
     : `its last turn failed on a service error; the room resumes it at ${clock(retry.at)}, try ${retry.attempt} of ${retry.of}`;

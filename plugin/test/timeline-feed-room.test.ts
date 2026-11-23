@@ -9,7 +9,7 @@ import { until } from "./support/until";
 
 /** What the narrator is given of a Lead's work, through the room's turn end and its minute's pass, with episodes gathered for batchSeconds: a Lead's turns as it comes to rest, whatever their outcome, and a report from below as it comes. */
 
-const LIMIT = "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)";
+const LIMIT = "You've hit your session limit · resets in 2h";
 
 const { call, context, endTurn, fails, inBackground, interrupted, restart, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],

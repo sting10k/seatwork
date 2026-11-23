@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
@@ -7,17 +7,57 @@ import { toolNamesOf } from "../server/room/tool-table";
 import { ROLES } from "../shared/workflow";
 import { pluginRoom } from "./support/plugin";
 import { keptRetries, ROOM_HOME } from "./support/room";
-import { turnOf } from "./support/seats";
+import { turnOf, type TestSeat } from "./support/seats";
 import { until } from "./support/until";
+import type { UsageReply } from "../server/paseo/quota";
 
-const { call, context, seat, cutTurn, turnEnds, fails, moves } = pluginRoom(
-  ["claude-lead", "claude-peer", "codex-peer"],
+const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, agents } = pluginRoom(
+  ["claude-lead", "claude-peer", "codex-peer", "pi-peer"],
   {
-    // a cut-off turn is resumed at the next minute's sweep
-    policy: (policy) => void (policy.room.recovery.delaysSeconds = [0, 0, 0]),
+    // a cut-off turn is resumed at the next minute's sweep; an outage holds any clock time a quota names
+    policy: (policy) => {
+      policy.room.recovery.delaysSeconds = [0, 0, 0];
+      policy.room.recovery.limitedMaxHours = 25;
+    },
+    // a Peer on a CLI whose quota nothing reads, whatever the shipped table holds
+    before: () => {
+      const table = join(ROOM_HOME, "room", "models.json");
+      const models = JSON.parse(readFileSync(table, "utf8"));
+      models.peer.tiers.second = { providers: ["pi-peer/pi-small"], thinking: "default", use: "tests", never: "-" };
+      writeFileSync(table, JSON.stringify(models));
+    },
     timers: "clock",
   },
 );
+
+/** What the app's usage report says of each source, read at each call: a window full, one with room, or the source's entry missing. */
+const usage: Record<string, "full" | "room" | { full: number }> = {};
+let usageReads = 0;
+client.providers = {
+  listUsage: async (): Promise<UsageReply> => {
+    usageReads += 1;
+    const now = new Date().toISOString();
+    return {
+      requestId: "r",
+      fetchedAt: now,
+      providers: Object.entries(usage).map(([providerId, state]) => ({
+        providerId,
+        displayName: providerId,
+        status: "available",
+        planLabel: null,
+        fetchedAt: now,
+        windows: [
+          {
+            id: "session",
+            label: "Session",
+            usedPct: state === "room" ? 40 : 100,
+            resetsAt: new Date(Date.now() + (typeof state === "object" ? state.full : 2 * 3_600_000)).toISOString(),
+          },
+        ],
+      })),
+    };
+  },
+};
 
 /** The room's minute passes `count` times on its clock. */
 const minutes = (count: number) => {
@@ -25,26 +65,29 @@ const minutes = (count: number) => {
 };
 const waiting = async () =>
   ((await call("rpc room.waiting", {}, context)) as { waiting: { agentId: string; what: string }[] }).waiting;
+const lineOf = async (id: string) => (await waiting()).find((item) => item.agentId === id)?.what ?? "";
 
-/** What each harness ends a turn with when its plan's limit is spent, as the fork hands it over: a failed turn whose error is the harness's own words, and Claude's kind of error as its code. */
+/** What each harness ends a turn with when its plan's limit is spent, as the fork hands it over: a failed turn whose error is the harness's own words, and Claude's kind of error as its code; the id of its usage source. */
 const LIMITS = [
-  ["claude-peer", "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit"],
+  ["claude-peer", "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit", "claude"],
   [
     "codex-peer",
     "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:59 PM.",
     undefined,
+    "codex",
   ],
 ] as const;
 
-for (const [provider, limit, code] of LIMITS)
-  test(`a ${provider} seat out of quota takes no mail until a turn of it works: the room knocks alone every few minutes, the person sees it wait, and the mail follows the first turn that works`, async () => {
+for (const [provider, limit, code, source] of LIMITS)
+  test(`a ${provider} seat out of quota is sent nothing until the app's usage report says its quota is back, then one resume; the person sees it wait, and the mail follows the first turn that works`, async () => {
     const lead = await seat(`lead-quota-${provider}`, "claude-lead", null, "[Lead] stream");
     const peer = await seat(`peer-quota-${provider}`, provider, lead.agent.id, "[Peer] store");
+    usage[source] = "full";
 
     await fails(peer, limit, code);
     assert.match(
-      (await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "",
-      /^out of quota; the room tries it again at \d\d:\d\d, the service names \d\d:\d\d$/,
+      await lineOf(peer.agent.id),
+      /^out of quota; the room looks at its quota again at \d\d:\d\d; its failure named \d\d:\d\d$/,
     );
     await lead.mail({
       to: peer.agent.id,
@@ -55,46 +98,132 @@ for (const [provider, limit, code] of LIMITS)
     assert.deepEqual(peer.inbox, [], "mail went to a seat whose turn would fail and spend it");
     assert.deepEqual(lead.inbox, [], "the seat above was told of a quota the room waits out");
 
-    // still out of quota at the first knock: only the knock is spent
+    // the report says the quota is still out: nothing is sent, and the person reads who named its reset
+    const before = usageReads;
+    minutes(3);
+    await until("the first read of the quota", async () =>
+      /the service's usage report names/.test(await lineOf(peer.agent.id)),
+    );
+    assert.ok(usageReads > before);
+    assert.deepEqual(peer.inbox, [], "the room sent the seat a prompt while its quota read as out");
+
+    // the quota is back at the next mark: one resume, and the mail follows the turn that works
+    usage[source] = "room";
     minutes(10);
-    await until("the room's knock", () => peer.inbox.length > 0);
+    await until("the resume", () => peer.inbox.length > 0);
     assert.equal(peer.inbox.length, 1);
     assert.match(peer.inbox[0], /^Your last turn stopped because the model service was out of quota/);
     assert.doesNotMatch(peer.inbox[0], /Seconds/);
-    await fails(peer, limit, code);
-    assert.equal(peer.inbox.length, 1);
-
-    // the person restored the quota by hand: the next knock works, and the mail follows that turn
-    minutes(10);
-    await until("the room's next knock", () => peer.inbox.length > 1);
-    assert.equal(peer.inbox.length, 2);
-    assert.doesNotMatch(peer.inbox[1], /Seconds/);
     await turnEnds(peer, "Back on it.");
-    await until("the mail after the turn that worked", () => peer.inbox.length > 2);
-    assert.equal(peer.inbox.length, 3);
-    assert.match(peer.inbox[2], /Seconds, please\./);
-    // the seat above reads only the turn that worked: a word of the failed ones would have come before its report
+    await until("the mail after the turn that worked", () => peer.inbox.length > 1);
+    assert.equal(peer.inbox.length, 2);
+    assert.match(peer.inbox[1], /Seconds, please\./);
+    // the seat above reads only the turn that worked
     await until("the report of the turn that worked", () => lead.inbox.length > 0);
     assert.equal(lead.inbox.length, 1);
     assert.match(lead.inbox[0], /^<mail [^>]*needs="reply"[^>]*>\nBack on it\.\n<\/mail>/);
+    delete usage[source];
   });
 
-test("a seat out of quota reads no mail for now at a tool call in the room's knock: it takes it as any mail once a turn of it works", async () => {
+test("a seat out of quota reads no mail for now at a tool call in the room's resume: it takes it as any mail once a turn of it works", async () => {
   const lead = await seat("lead-quota-now", "claude-lead", null, "[Lead] stream");
-  const peer = await seat("peer-quota-now", "claude-peer", lead.agent.id, "[Peer] store");
-  await fails(peer, LIMITS[0][1], LIMITS[0][2]);
+  const peer = await seat("peer-quota-now", "codex-peer", lead.agent.id, "[Peer] store");
+  usage.codex = "room";
+  await fails(peer, LIMITS[1][1]);
   const sent = JSON.parse(
     await lead.mail({ to: peer.agent.id, now: true, subject: "port", body: "Use port 9876.", needs: "nothing" }),
   );
   assert.equal(sent.state, "held until the recipient can take it");
-  minutes(10);
-  await until("the room's knock", () => peer.inbox.length > 0);
-  assert.equal(peer.inbox.length, 1, "the room's knock");
-  assert.equal(await peer.hook("Bash", { command: "ls" }), "", "a seat out of quota read the mail inside the knock");
+  minutes(3);
+  await until("the room's resume", () => peer.inbox.length > 0);
+  assert.equal(peer.inbox.length, 1, "the room's resume");
+  assert.equal(await peer.hook("Bash", { command: "ls" }), "", "a seat out of quota read the mail inside the resume");
   await turnEnds(peer, "Back on it.");
   await until("the mail after the turn that worked", () => peer.inbox.length > 1);
   assert.equal(peer.inbox.length, 2);
   assert.match(peer.inbox[1], /Use port 9876\./);
+  delete usage.codex;
+});
+
+test("a seat whose quota the report says comes back only past the outage's end is given up at that mark: FAILED to the seat above, its line gone from the person's list", async () => {
+  const lead = await seat("lead-quota-end", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-quota-end", "codex-peer", lead.agent.id, "[Peer] store");
+  usage.codex = { full: 30 * 3_600_000 };
+  await fails(peer, "You\u2019ve hit your usage limit. Try again later.");
+  assert.match(await lineOf(peer.agent.id), /^out of quota/);
+  minutes(3);
+  await until("the word to the seat above", () => lead.inbox.length > 0);
+  assert.equal(lead.inbox.length, 1);
+  assert.match(lead.inbox[0], /subject="FAILED: [^"]*out of quota, its quota comes back only at /);
+  assert.equal(await lineOf(peer.agent.id), "", "the person's line of a seat given up stayed");
+  assert.deepEqual(peer.inbox, []);
+  delete usage.codex;
+});
+
+test("a seat on a CLI whose quota nothing reads is resumed at the time its failure names; with none named it is given up at once, its mail no longer held", async () => {
+  const lead = await seat("lead-quota-pi", "claude-lead", null, "[Lead] stream");
+  const timed = await seat("peer-quota-pi", "pi-peer", lead.agent.id, "[Peer] store");
+  const untimed = await seat("peer-quota-pi-2", "pi-peer", lead.agent.id, "[Peer] search");
+  await fails(timed, "429 Too Many Requests: rate limit reached, try again in 30m");
+  assert.match(await lineOf(timed.agent.id), /^out of quota; the room resumes it at \d\d:\d\d; its failure named /);
+  minutes(30);
+  await until("the resume at the time named", () => timed.inbox.length > 0);
+  assert.equal(timed.inbox.length, 1);
+
+  await fails(untimed, "429 Too Many Requests: rate limit reached");
+  await until("the word to the seat above", () => lead.inbox.length > 0);
+  assert.match(lead.inbox[0], /FAILED: 429 Too Many Requests/);
+  await lead.mail({ to: untimed.agent.id, subject: "again", body: "Go on, please.", needs: "nothing" });
+  await until("the mail to the seat given up", () => untimed.inbox.length > 0);
+});
+
+test("a seat's completed turn resumes the seats waiting on a quota of the same CLI and model whose turn failed before it began; not one of another model or CLI, and not on a canceled turn or one whose model the app does not show", async () => {
+  const lead = await seat("lead-quota-like", "claude-lead", null, "[Lead] stream");
+  const waits = await seat("peer-quota-like", "claude-peer", lead.agent.id, "[Peer] store");
+  const works = await seat("peer-quota-like-2", "claude-peer", lead.agent.id, "[Peer] search");
+  const other = await seat("peer-quota-like-3", "claude-peer", lead.agent.id, "[Peer] other");
+  const late = await seat("peer-quota-like-4", "claude-peer", lead.agent.id, "[Peer] late");
+  const foreign = await seat("peer-quota-like-5", "codex-peer", lead.agent.id, "[Peer] foreign");
+  await fails(waits, LIMITS[0][1], LIMITS[0][2]);
+  await fails(other, LIMITS[0][1], LIMITS[0][2]);
+  await fails(foreign, LIMITS[1][1]);
+  const kept = (...who: TestSeat[]) =>
+    assert.deepEqual(
+      who.filter((one) => !keptRetries().includes(one.agent.id)).map((one) => one.agent.id),
+      [],
+    );
+
+  minutes(1);
+  await turnEnds(works, "First.");
+  kept(waits);
+  // the app shows each agent's model: the codex seat's alike, the one other Claude seat's another
+  for (const [one, model] of [
+    [waits, "claude-sonnet-5-5"],
+    [works, "claude-sonnet-5-5"],
+    [late, "claude-sonnet-5-5"],
+    [foreign, "claude-sonnet-5-5"],
+    [other, "claude-opus-5-5"],
+  ] as const) {
+    const handle = agents[one.agent.id] as { current: () => object };
+    const shown = handle.current;
+    handle.current = () => ({ ...shown(), model });
+  }
+  await endTurn(works, [{ type: "assistant_message", text: "Stopped." }], null, {
+    kind: "canceled",
+    reason: "interrupted",
+  });
+  kept(waits);
+
+  // a turn of it begins, then a like seat's turn fails: the turn that completes tells nothing of that one
+  await begins(works);
+  minutes(1);
+  await fails(late, LIMITS[0][1], LIMITS[0][2]);
+  await turnEnds(works, "Done here.");
+  await until("the resume of the like seat", () => waits.inbox.length > 0);
+  assert.equal(waits.inbox.length, 1);
+  assert.match(waits.inbox[0], /^Your last turn stopped because the model service was out of quota/);
+  kept(late, other, foreign);
+  assert.deepEqual([late.inbox, other.inbox, foreign.inbox], [[], [], []]);
 });
 
 test("a Claude seat's failed turn is read by the kind of error Claude Code names, its words only for when a quota lifts: a model it may not use is given up at once", async () => {
@@ -273,7 +402,7 @@ test("a failed turn's code that is no kind the room knows, as upstream's own (th
     await fails(peer, LIMITS[0][1], code);
     assert.match(
       (await waiting()).find((item) => item.agentId === peer.agent.id)?.what ?? "",
-      /^out of quota; the room tries it again at \d\d:\d\d, the service names \d\d:\d\d$/,
+      /^out of quota; the room looks at its quota again at \d\d:\d\d; its failure named \d\d:\d\d$/,
       `a quota in words with the code ${code} was not read by its words`,
     );
   }

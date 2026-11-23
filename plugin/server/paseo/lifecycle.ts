@@ -21,6 +21,7 @@ import { AgentTools } from "./agent-tools";
 import type { PaseoApi } from "./api";
 import { connect, seatRequest } from "./hooks";
 import { PaseoHost } from "./host";
+import { PaseoQuota, spawnProbe } from "./quota";
 import { ensureRoomProject } from "./room-project";
 import { catalogFrom, harnessStates } from "./setup/catalog";
 import { setupChecks } from "./setup/checks";
@@ -86,6 +87,7 @@ function decisionsIn(room: Room | null, cwd: string): boolean {
 /** The room on this daemon, from the plugin's start to its stop. */
 export class Lifecycle {
   readonly host: PaseoHost;
+  private readonly quota: PaseoQuota;
   private room: Room | null = null;
   private projectRetry: ReturnType<typeof setTimeout> | null = null;
   private startRetry: ReturnType<typeof setTimeout> | null = null;
@@ -103,6 +105,7 @@ export class Lifecycle {
     private readonly changed: Changed,
   ) {
     this.host = new PaseoHost(server.paseo);
+    this.quota = new PaseoQuota(server.paseo, spawnProbe, (line) => console.log(`seatwork: ${line}`));
     this.missing = missingSeams(server.seams);
     if (this.missing.length) console.error(`seatwork ${version}: ${forkLine(this.missing)}`);
     else if (!isSetUp(ROOM_HOME))
@@ -351,10 +354,11 @@ export class Lifecycle {
     });
   }
 
-  /** The plugin stops: the sweep ends, work under way finishes and no start is begun after it, the room stops, and an uninstall leaves Paseo as it was. */
+  /** The plugin stops: the sweep ends, a probe of a quota still running is stopped, work under way finishes and no start is begun after it, the room stops, and an uninstall leaves Paseo as it was. */
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.fileSweep);
+    this.quota.close();
     await this.busy;
     if (this.startRetry) clearTimeout(this.startRetry);
     this.startRetry = null;
@@ -371,6 +375,7 @@ export class Lifecycle {
   private start(): Room {
     const started = startRoom({
       host: this.host,
+      quota: this.quota,
       version: this.version,
       seams: this.server.seams,
       addSeats: (providers) => this.addSeats(providers),

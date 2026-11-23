@@ -259,10 +259,10 @@
     "rotation": {
       "answerMinutes": 120
     },
-    "$comment_recovery": "A failed turn, before anyone is told. A service error (anything but a quota, an account problem or a refused prompt), or a turn cut off when its session closed, is retried after delaysSeconds, once per entry: the seat gets a short note and continues. A quota is tried again every limitedMinutes, sooner when its message names an earlier time, limitedMaxHours at most, so a quota restored by hand is found; those tries use up none, and the person sees the seat waiting. While a seat waits, mail for it is held: the note goes alone, and the mail follows the first turn that works. An account, a refused prompt, and a seat out of tries go to its Owner as FAILED. silentMinutes: a seat whose running turn has brought no tool call, message or thought for this long is named to the seat above, once a silence, however long the turn; 0 is never.",
+    "$comment_recovery": "A failed turn, before anyone is told. A service error (anything but a quota, an account problem or a refused prompt), or a turn cut off when its session closed, is retried after delaysSeconds, once per entry: the seat gets a short note and continues. A quota is not tried by a prompt: the room reads the seat's sign-in at marks, readMinutes apart (the last repeating), sooner a minute after a reset time it learned, by its CLI's quota data in shared/harnesses.json, and sends one note when a read says it serves again, when the time its failure named comes, or when a turn of a seat on the same CLI and model works; two notes of one outage are at least the list's next wait apart. A seat whose CLI has no read and whose failure names no time, or whose reset lies past limitedMaxHours, is given up at once; any other after limitedMaxHours. The person sees the seat waiting, with when the room looks next. While a seat waits, mail for it is held: the note goes alone, and the mail follows the first turn that works. An account, a refused prompt, a seat given up and a seat out of tries go to its Owner as FAILED. silentMinutes: a seat whose running turn has brought no tool call, message or thought for this long is named to the seat above, once a silence, however long the turn; 0 is never.",
     "recovery": {
       "delaysSeconds": [30, 60, 120],
-      "limitedMinutes": 10,
+      "readMinutes": [3, 10, 20, 30, 60],
       "limitedMaxHours": 6,
       "silentMinutes": 20
     }

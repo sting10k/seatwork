@@ -1,0 +1,239 @@
+import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { capabilitiesOf, type QuotaProbe } from "../../shared/harness";
+import { rowOf, type QuotaReader, type QuotaReading, type QuotaSeat } from "../orchestration/recovery";
+import { ROOM_HOME } from "../paths";
+import { launchOf, programFile } from "../programs";
+import type { PaseoApi } from "./api";
+
+/** Reads whether a seat's sign-in serves again: the app's usage report first, then, for a CLI whose row asks for one, one turn of that CLI outside every seat. */
+
+/** The app's usage report as a plugin gets it. */
+export type UsageReply = Awaited<ReturnType<PaseoApi["providers"]["listUsage"]>>;
+
+/** A probe's program as it is started: the file, its arguments, its environment, its folder, and how long it may run in seconds. */
+export interface ProbeRun {
+  file: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  seconds: number;
+  options: object;
+}
+
+/** Runs a probe's program, handing each line it prints to `line`, and stops it when `line` returns true, at its time bound, or when `signal` aborts; settles once it is gone. */
+export type ProbeRunner = (run: ProbeRun, line: (text: string) => boolean, signal: AbortSignal) => Promise<void>;
+
+/** What a reader of a probe's printed lines made of them: the reading, and whether it is decided, so the program can stop. */
+export interface ProbeVerdict {
+  reading: QuotaReading;
+  decided: boolean;
+}
+
+const UNKNOWN: QuotaReading = { state: "unknown" };
+const BY_REPORT = "the service's usage report";
+const BY_CLI = "the CLI's own limit report";
+const PROBE_FOLDER = "quota-probe";
+
+/** The usage report's reading for one source: believed only when fetched after the failure, of exactly one entry of the source that is available, with at least one window giving a number; `shut` when a window is full, its reset the latest among the full ones. `dead`: an entry of the source said unavailable. */
+export function usageReading(
+  reply: UsageReply,
+  source: string,
+  failedAt: number,
+): { reading: QuotaReading; dead: boolean } {
+  const entries = reply.providers.filter((one) => one.providerId === source);
+  const dead = entries.some((one) => one.status === "unavailable");
+  const fresh = Date.parse(reply.fetchedAt) > failedAt;
+  if (!fresh || entries.length !== 1 || entries[0].status !== "available") return { reading: UNKNOWN, dead };
+  const counted = entries[0].windows.filter(
+    (window) => typeof window.usedPct === "number" || typeof window.remainingPct === "number",
+  );
+  const full = counted.filter(
+    (window) =>
+      (typeof window.usedPct === "number" && window.usedPct >= 100) ||
+      (typeof window.remainingPct === "number" && window.remainingPct <= 0),
+  );
+  if (full.length > 0) {
+    const resets = full.map((window) => Date.parse(window.resetsAt ?? "")).filter((at) => !Number.isNaN(at));
+    return {
+      reading: { state: "shut", ...(resets.length > 0 ? { resetsAt: Math.max(...resets) } : {}), by: BY_REPORT },
+      dead,
+    };
+  }
+  return { reading: counted.length > 0 ? { state: "open" } : UNKNOWN, dead };
+}
+
+/** An object's field as an object; undefined for anything else. */
+const objectAt = (value: unknown, key: string): Record<string, unknown> | undefined => {
+  const field = typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+  return typeof field === "object" && field !== null && !Array.isArray(field)
+    ? (field as Record<string, unknown>)
+    : undefined;
+};
+
+/** A reset time as a printed event gives it, in seconds or milliseconds since the epoch, as milliseconds; undefined for none. */
+const resetOf = (value: unknown): number | undefined =>
+  typeof value === "number" && value > 0 ? (value < 1e12 ? value * 1000 : value) : undefined;
+
+/** One printed limit event's reading: `shut` when its status is rejected or a window of it is full or rejected, its reset the latest among those; `open` when its status allows and no window is full; undecided otherwise. Every field may be absent. */
+function limitEvent(event: Record<string, unknown>): ProbeVerdict {
+  const info = objectAt(event, "rate_limit_info") ?? {};
+  const windows = Object.values(objectAt(info, "unifiedWindows") ?? objectAt(event, "unifiedWindows") ?? {}).filter(
+    (window): window is Record<string, unknown> => typeof window === "object" && window !== null,
+  );
+  const full = windows.filter(
+    (window) => (typeof window.utilization === "number" && window.utilization >= 1) || window.status === "rejected",
+  );
+  const rejected = info.status === "rejected";
+  if (rejected || full.length > 0) {
+    const resets = [
+      ...(rejected ? [resetOf(info.resetsAt)] : []),
+      ...full.map((window) => resetOf(window.resetsAt)),
+    ].filter((at): at is number => at !== undefined);
+    return {
+      reading: { state: "shut", ...(resets.length > 0 ? { resetsAt: Math.max(...resets) } : {}), by: BY_CLI },
+      decided: true,
+    };
+  }
+  if (info.status === "allowed" || info.status === "allowed_warning")
+    return { reading: { state: "open" }, decided: true };
+  return { reading: UNKNOWN, decided: false };
+}
+
+/** The reader of a CLI's stream of JSON lines that carries its limit events: the first decisive limit event, or a retry the service refused with status 429 as `shut`; anything else, as lines that are no JSON, tells nothing. */
+export function rateLimitEvents(lines: readonly string[]): ProbeVerdict {
+  for (const line of lines) {
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof event !== "object" || event === null) continue;
+    const fields = event as Record<string, unknown>;
+    if (fields.type === "rate_limit_event") {
+      const verdict = limitEvent(fields);
+      if (verdict.decided) return verdict;
+    } else if (fields.type === "system" && fields.subtype === "api_retry" && fields.error_status === 429)
+      return { reading: { state: "shut", by: BY_CLI }, decided: true };
+  }
+  return { reading: UNKNOWN, decided: false };
+}
+
+/** The readers of a probe's printed lines, by the kind a row's data names. */
+const READERS: Readonly<Record<string, (lines: readonly string[]) => ProbeVerdict>> = { rateLimitEvents };
+
+/** A provider's entry in the app's configuration, as far as the probe reads it. */
+interface ProviderEntry {
+  command?: string[];
+  env?: Record<string, string>;
+}
+
+/** Starts a probe's program as an attached child of the daemon, its output read line by line; it is killed at the first decisive line, at its time bound, or when the signal aborts. */
+export const spawnProbe: ProbeRunner = (run, line, signal) =>
+  new Promise<void>((resolve, reject) => {
+    const child = spawn(run.file, run.args, {
+      ...run.options,
+      cwd: run.cwd,
+      env: run.env,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const stop = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    };
+    const bound = setTimeout(stop, run.seconds * 1000);
+    signal.addEventListener("abort", stop, { once: true });
+    const finish = (error?: Error) => {
+      clearTimeout(bound);
+      signal.removeEventListener("abort", stop);
+      if (error) reject(error);
+      else resolve();
+    };
+    child.once("error", finish);
+    child.once("close", () => finish());
+    createInterface({ input: child.stdout! }).on("line", (text) => {
+      if (line(text)) stop();
+    });
+  });
+
+/** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage report, believed as `usageReading` says, kept dead for the row from an unavailable entry while a seat of the row has waited since; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs. Every failure reads `unknown`. */
+export class PaseoQuota implements QuotaReader {
+  private readonly dead = new Map<string, number>();
+  private readonly probing = new Map<string, Promise<QuotaReading>>();
+  private readonly closing = new AbortController();
+
+  constructor(
+    private readonly paseo: PaseoApi,
+    private readonly run: ProbeRunner,
+    private readonly log: (line: string) => void,
+  ) {}
+
+  async read(seat: QuotaSeat): Promise<QuotaReading> {
+    const row = rowOf(seat.provider);
+    const quota = row === null ? undefined : capabilitiesOf(row)?.quota;
+    if (row === null || !quota || this.closing.signal.aborted) return UNKNOWN;
+    if ((this.dead.get(row) ?? -Infinity) < seat.rowSince) {
+      try {
+        const { reading, dead } = usageReading(await this.paseo.providers.listUsage(), quota.usage, seat.failedAt);
+        if (dead) this.dead.set(row, Date.now());
+        if (reading.state !== "unknown") return reading;
+      } catch (error) {
+        this.log(`the usage report for ${seat.agentId} was not read: ${String(error)}`);
+      }
+    }
+    if (!quota.probe) return UNKNOWN;
+    const running = this.probing.get(row);
+    if (running) return running;
+    const probe = this.probe(row, seat.provider, quota.probe).finally(() => this.probing.delete(row));
+    this.probing.set(row, probe);
+    return probe;
+  }
+
+  /** Every probe still running is stopped, and none starts again. */
+  close(): void {
+    this.closing.abort();
+  }
+
+  /** One probe turn of a row's CLI, as the app runs it for the seat's provider: its command and environment from the app's configuration (the seat's provider over its row's), else the row's own program; the reading of its printed lines. */
+  private async probe(row: string, provider: string, probe: QuotaProbe): Promise<QuotaReading> {
+    const reader = Object.hasOwn(READERS, probe.reader) ? READERS[probe.reader] : undefined;
+    if (!reader) return UNKNOWN;
+    try {
+      const { config } = await this.paseo.config.get();
+      const entries = (config.providers ?? {}) as Record<string, ProviderEntry | undefined>;
+      const own = entries[provider];
+      const base = entries[row];
+      const argv = own?.command ?? base?.command ?? [row];
+      const file = /[\\/]/.test(argv[0]) ? argv[0] : programFile(argv[0]);
+      const launch = launchOf(file, [
+        ...argv.slice(1),
+        ...probe.args.map((arg) => arg.replaceAll("{model}", probe.model)),
+      ]);
+      const cwd = join(ROOM_HOME, PROBE_FOLDER);
+      mkdirSync(cwd, { recursive: true });
+      let verdict: ProbeVerdict = { reading: UNKNOWN, decided: false };
+      await this.run(
+        {
+          file: launch.file,
+          args: launch.args,
+          options: launch.options,
+          env: { ...process.env, ...base?.env, ...own?.env, ...probe.env },
+          cwd,
+          seconds: probe.seconds,
+        },
+        // the reader takes the first decisive line, so each is read once, as it comes
+        (text) => {
+          verdict = reader([text]);
+          return verdict.decided;
+        },
+        this.closing.signal,
+      );
+      return verdict.reading;
+    } catch (error) {
+      this.log(`the probe of ${row}'s quota did not run: ${String(error)}`);
+      return UNKNOWN;
+    }
+  }
+}
