@@ -256,6 +256,10 @@ async function readsOf(reader: TestSeat, old: TestSeat, task: string, word: stri
   return { searched: found.hits.length, packed: packed.items.length };
 }
 
+/** The days a mail says its asker reads the old seat's record, after the record's lines; undefined for none. */
+const daysIn = (mail: string): string | undefined =>
+  /(\d+) days/.exec(mail.split("## The old seat's record")[1] ?? "")?.[1];
+
 /** The lines of an old seat's record a text gives, from their heading to the blank line after them; null for none. */
 const recordBlock = (text: string): string | null =>
   /## The old seat's record\n(?:[^\n]+\n?)*/.exec(text)?.[0].trimEnd() ?? null;
@@ -290,7 +294,8 @@ test("each mail by which the room says it did not replace a seat gives the asker
   await worked(gone, "ERR_GONE_STEP");
   await supervisor.call("seatwork_rotate", { agent_id: gone.agent.id });
   await call("agent.archive.after", { agent: gone.agent }, context);
-  const goneLines = recordBlock(told(/ROTATION FAILED: \[Lead\] gone \(2\) was archived before its handoff/)) ?? "";
+  const goneMail = told(/ROTATION FAILED: \[Lead\] gone \(2\) was archived before its handoff/);
+  const goneLines = recordBlock(goneMail) ?? "";
   assert.ok(goneLines.includes(`task=${first.agent.id}`) && goneLines.includes(`agent=${gone.agent.id}`), goneLines);
 
   // the asker reads each record; a seat it opens itself reads none of it
@@ -322,6 +327,9 @@ test("each mail by which the room says it did not replace a seat gives the asker
     const { prompt } = await rotated(supervisor, old, project, HANDOFF);
     assert.ok(recordBlock(prompt), `the successor of ${old.agent.id} is given its record`);
     assert.equal(recordBlock(mail), recordBlock(prompt));
+    // the asker of a seat still open reads it for the days the mail for an archived one names (rotation-record-room)
+    assert.ok(daysIn(mail), `the mail about ${old.agent.id} names its days`);
+    assert.equal(daysIn(mail), daysIn(goneMail));
   }
 });
 
