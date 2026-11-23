@@ -6,6 +6,7 @@ import { mock, test } from "node:test";
 import {
   Recovery,
   resumeDue,
+  retryNote,
   type QuotaMarks,
   type QuotaReading,
   type Resumes,
@@ -537,4 +538,16 @@ test("a seat that waits on a service retry, not on a quota, is not woken by a li
     [],
     "a like seat's turn brought a service retry forward",
   );
+});
+
+test("where the next thing due for a seat on a quota falls at its outage's end, its line says the room waits for its quota until then, whatever the plan would else have said", async () => {
+  const recovery = new Recovery(fresh(), POLICY);
+  const { mail, sent } = engineFor();
+  recovery.failed("p1", SEAT, "You've hit your usage limit · resets in 340m", T0);
+  for (let minute = 1; minute <= 341; minute += 1)
+    await resumeDue(recovery, mail, T0 + minute * MIN, () => {}, marks());
+  assert.deepEqual(sent, ["p1"], "the time the first failure named came with no resume");
+  const again = recovery.failed("p1", SEAT, "You've hit your usage limit · resets in 5m", T0 + 341 * MIN);
+  assert.ok("retry" in again && again.retry.at === T0 + 6 * 60 * MIN, "the next thing due is not the outage's end");
+  assert.match(retryNote(again.retry), /^out of quota; the room waits for its quota until \d\d:\d\d; /);
 });

@@ -575,12 +575,13 @@ export function retryNote(retry: Retry): string {
         : retry.lifts !== undefined
           ? `its failure named ${stamp(retry.lifts)}`
           : "no reset time is named";
-    // at the outage's end the room gives the seat up without a read
-    const next = resumes
-      ? "resumes it at"
-      : retry.at >= (retry.ends ?? Infinity)
+    // at the outage's end the room gives the seat up, with no read and no resume
+    const next =
+      retry.at >= (retry.ends ?? Infinity)
         ? "waits for its quota until"
-        : "looks at its quota again at";
+        : resumes
+          ? "resumes it at"
+          : "looks at its quota again at";
     return `out of quota; the room ${next} ${clock(retry.at)}; ${named}`;
   }
   return retry.kind === "cut"
