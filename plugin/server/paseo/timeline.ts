@@ -1,4 +1,4 @@
-import type { ToolStatus, TurnEvent } from "../host";
+import type { RoomPrompt, ToolStatus, TurnEvent } from "../host";
 import room from "../../shared/host.json";
 
 /** Paseo's timeline items as the room's turn events: the words, the reasoning, the tool calls, and who gave each prompt. */
@@ -51,10 +51,19 @@ export function agentMessageOf(item: unknown): { text: string; event: string } |
 /** The id the room hands a text under, which the seat's timeline keeps as its user message's own: the room's mark before the engine's id, so the room knows its own texts in any read, after a restart too. */
 export const deliveryId = (id: string): string => `${room.pluginId}:${id}`;
 
-/** Who gave a user message, by its id: the room by its mark, with the id it handed the text under, a plugin where the turn's result names one (`plugins`, the ids another plugin delivered), else a person; none for a first prompt given at a seat's start. */
-function promptFrom(id: unknown, plugins: ReadonlySet<string>): { from?: "person" | "room"; id?: string } {
+/** Who gave a user message, by its id: the room by its mark, with the id it handed the text under and that text's whole length, a plugin where the turn's result names one (`plugins`, the ids another plugin delivered), else a person; none for a first prompt given at a seat's start. */
+function promptFrom(
+  id: unknown,
+  words: unknown,
+  plugins: ReadonlySet<string>,
+): { from?: "person" | "room"; id?: string; chars?: number } {
   if (typeof id !== "string" || id === "") return {};
-  if (id.startsWith(deliveryId(""))) return { from: "room", id: id.slice(deliveryId("").length) };
+  if (id.startsWith(deliveryId("")))
+    return {
+      from: "room",
+      id: id.slice(deliveryId("").length),
+      ...(typeof words === "string" ? { chars: words.length } : {}),
+    };
   return plugins.has(id) ? {} : { from: "person" };
 }
 
@@ -67,7 +76,7 @@ export function eventOf(item: unknown, at?: string, plugins: ReadonlySet<string>
     return {
       kind: "prompt",
       text: text(entry.text, TEXT_CHARS),
-      ...promptFrom(entry.clientMessageId, plugins),
+      ...promptFrom(entry.clientMessageId, entry.text, plugins),
       ...dated,
     };
   if (entry.type === "assistant_message") return { kind: "say", text: text(words(entry.text), TEXT_CHARS), ...dated };
@@ -126,4 +135,18 @@ export function otherPlugins(
       messageId && source.kind === "plugin" && source.pluginId !== room.pluginId ? [messageId] : [],
     ),
   );
+}
+
+/** The room's own texts among a turn's prompts, each once: by the id the room handed each under, with its whole text's length, read from the turn's result's prompts and from its events, which keep the prompts the result's drop. */
+export function roomPrompts(
+  events: readonly TurnEvent[],
+  prompts: readonly { messageId: string | null; text: string }[],
+): RoomPrompt[] {
+  const found = new Map<string, number | null>();
+  for (const { messageId, text } of prompts)
+    if (messageId?.startsWith(deliveryId(""))) found.set(messageId.slice(deliveryId("").length), text.length);
+  for (const event of events)
+    if (event.kind === "prompt" && event.from === "room" && event.id && !found.has(event.id))
+      found.set(event.id, event.chars ?? null);
+  return [...found].map(([id, chars]) => ({ id, chars }));
 }

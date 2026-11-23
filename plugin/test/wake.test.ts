@@ -145,7 +145,6 @@ test("a wake-up fires on the first pass after its time, as one WAKE mail that st
   await r.pass(5);
   assert.equal(got(r, id.lead).length, 1, "fired once");
   assert.equal((await r.call(id.lead, { action: "wakes" })).wakes.length, 0);
-  assert.equal(r.engine.takeWake(id.lead).length, 1, "the WAKE mail is what started the turn");
 });
 
 test("a pending wake-up is not read with other mail, not taken by the inbox, and not counted as held mail", async () => {

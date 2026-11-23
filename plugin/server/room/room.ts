@@ -18,7 +18,7 @@ import {
 import { MailEngine, ROOM_MAIL, type SeatRecord } from "../coordination/engine";
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
 import { toolNamesOf } from "./tool-table";
-import { lastTurnFailed, type Host, type TurnCut } from "../host";
+import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut } from "../host";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
 import { RouteServer, serverToken, type Route } from "../http-routes";
 import {
@@ -128,9 +128,9 @@ export interface Room {
   callTool: ToolCall;
   created(seat: SeatEvent): Promise<void>;
   turnStarted(seat: SeatEvent, turn: { id: string; startedAt: string }): void;
-  turnEnded(end: TurnEnd, startedAt: string, begun: boolean): Promise<void>;
+  turnEnded(end: TurnEnd, startedAt: string, begun: boolean, prompts: RoomPrompt[]): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
-  turnCut(agentId: string, cut: TurnCut): Promise<void>;
+  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null): Promise<void>;
   archived(seat: SeatEvent): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
@@ -1151,7 +1151,6 @@ export function startRoom(input: {
       if (!running.started(seat.id, turn)) return;
       const opens = finishes.began(seat.id);
       finishes.handOver(seat.id, (records) => handOver(room, seat.id, records, turn.startedAt));
-      engine.turnStarted(seat.id);
       reloads.turnStarted(seat.id);
       const narrator = narrates(parseSeat(seat.provider)?.role);
       if (!narrator) knowledge.turnStarted(seat.id);
@@ -1164,25 +1163,26 @@ export function startRoom(input: {
       room.gate.turnStarted(seat.id);
       acceptance.turnStarted(seat.id);
     },
-    /** A turn of a seat ended; one that never began, as when its process died between turns, is kept toward no finish: a seat at rest hears none, and a held seat's finish reports the turns it ran. */
-    async turnEnded(end, startedAt, begun) {
+    /** A turn of a seat ended, with the room's texts the app reports among its prompts; one that never began, as when its process died between turns, is kept toward no finish: a seat at rest hears none, and a held seat's finish reports the turns it ran. */
+    async turnEnded(end, startedAt, begun, prompts) {
       running.ended(end.seat.id);
       if (!begun) return;
-      await turnEnded(room, end, startedAt);
+      await turnEnded(room, end, startedAt, prompts);
     },
-    /** A seat finished: mail the app kept for it is let go, before any wait, as the turn it starts may follow at once; one that waits for its changed prompt is reloaded before that mail can start another, and its turns since the last finish are reported once. */
+    /** A seat finished: one that waits for its changed prompt is reloaded before mail can start another turn, and its turns since the last finish are reported once. */
     async finished(seat, finish) {
-      engine.finished(seat.id);
       running.ended(seat.id);
       await reloads
         .finished(seat.id)
         .catch((error) => log(`the changed prompt of ${seat.id} was not reloaded: ${String(error)}`));
       await seatFinished(room, seat, finish);
     },
-    async turnCut(agentId, cut) {
+    /** The app cut a seat's turn: the mail of the room's texts its result names is dropped with the turn, with no result (`prompts` null) the seat's texts are marked as maybe read in it, and the turn is mended. */
+    async turnCut(agentId, cut, prompts) {
       running.ended(agentId);
       room.mailedUp.delete(agentId);
-      engine.takeWake(agentId);
+      if (prompts) engine.takeWake(agentId, prompts);
+      else engine.maybeRead(agentId);
       engine.takeCutIn(agentId);
       knowledge.turnLost(agentId);
       await turnCut(room, agentId, cut).catch((error) =>

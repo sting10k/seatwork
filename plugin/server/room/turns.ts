@@ -1,7 +1,7 @@
 import { handsIn, narrates, reviews, REVIEW_STALL, routeOpen, traits, unaware } from "../../shared/workflow";
 import { failureWords } from "../orchestration/recovery";
 import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination/engine";
-import type { SeatUsage, TurnEvent, TurnOutcome } from "../host";
+import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
 import { retryNote } from "../orchestration/recovery";
@@ -428,11 +428,16 @@ async function familySpread(room: RoomContext, members: readonly string[]): Prom
     .join(", ");
 }
 
-/** A turn of a seat ended: what each turn owes is done now, its spend counted and, for a seat that is no narrator, its record kept and the skills it loaded counted; the turn, the task its seat holds and the mail that started it, read before any wait, as a delivery in that gap would be taken for this turn's, are kept toward the seat's finish. */
-export async function turnEnded(room: RoomContext, end: TurnEnd, startedAt: string): Promise<void> {
+/** A turn of a seat ended: what each turn owes is done now, its spend counted and, for a seat that is no narrator, its record kept and the skills it loaded counted; the turn, the task its seat holds and the mail of the room's texts the app reports among its `prompts` are kept toward the seat's finish. */
+export async function turnEnded(
+  room: RoomContext,
+  end: TurnEnd,
+  startedAt: string,
+  prompts: RoomPrompt[],
+): Promise<void> {
   const id = end.seat.id;
   const role = parseSeat(end.seat.provider)?.role;
-  const wake = room.engine.takeWake(id);
+  const wake = room.engine.takeWake(id, prompts);
   let record: TurnRecord | null = null;
   let task = "";
   if (role && narrates(role)) {

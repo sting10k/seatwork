@@ -4,7 +4,7 @@ import { join } from "node:path";
 import callLimits from "../../shared/host.json";
 import config from "../../shared/mail.json";
 import { PROJECT_FILES, REGISTRY_LOG, ROOM_HOME } from "../paths";
-import { HandRefused, MaybeTaken, type Handed, type Landing } from "../host";
+import { HandRefused, MaybeTaken, type Handed, type Landing, type RoomPrompt } from "../host";
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
@@ -117,6 +117,15 @@ interface Attempt {
   extra: { text: string; told(): void } | null;
 }
 
+/** A text the room handed a seat that no turn of it has named yet: its id, its mails, its length, the app's receipt once it came, absent before, and `maybeRead` true once a turn of the seat the app cut, reporting nothing of it, may have carried it. */
+interface Handing {
+  id: string;
+  ids: number[];
+  chars: number;
+  receipt?: Handed;
+  maybeRead?: true;
+}
+
 export const ROOM_MAIL = join(ROOM_HOME, "mail");
 const ADOPTIONS_FILE = join(ROOM_MAIL, "adoptions.json");
 const TASKS_FILE = join(ROOM_MAIL, "tasks.json");
@@ -159,6 +168,18 @@ const isIds = (value: unknown): value is number[] =>
 const names = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((name) => typeof name === "string");
 
+/** Whether a value read from the file is a text handed and not yet named. */
+const isHanding = (value: unknown): value is Handing => {
+  const one = value as Partial<Handing> | null;
+  return (
+    typeof one?.id === "string" &&
+    isIds(one.ids) &&
+    typeof one.chars === "number" &&
+    (one.receipt === undefined || one.receipt === "dispatched" || one.receipt === "queued") &&
+    (one.maybeRead === undefined || one.maybeRead === true)
+  );
+};
+
 /** The marks of a seat's decisions as its logged record holds them, each kept where it is a string. */
 const marksOf = (held: Record<string, unknown>): NonNullable<SeatRecord["decisions"]> =>
   Object.fromEntries(
@@ -166,6 +187,7 @@ const marksOf = (held: Record<string, unknown>): NonNullable<SeatRecord["decisio
   );
 const HAND_INS_KEPT = 8;
 const WAKES_KEPT = 32;
+const JOINED_BY = "\n\n";
 const REPLIES_READ = 16;
 const PASSED_MOST = 16;
 const CAME_IN_TURN = "[This mail came while your turn runs: read it, and your turn goes on.]";
@@ -195,9 +217,7 @@ export class MailEngine implements Directory {
   private looked = false;
   private readonly wakeTurns = new Map<MailStore, number[]>();
   private readonly unsettled = new Map<string, number>();
-  private readonly woke = new Map<string, number[]>();
-  private readonly waking = new Map<string, number[]>();
-  private readonly released = new Map<string, number[]>();
+  private readonly handing = new Map<string, Handing[]>();
   private readonly forNow = new Map<string, number[]>();
   private readonly cutIn = new Map<string, number[]>();
   private readonly steeredIn = new Map<string, number[]>();
@@ -456,32 +476,31 @@ export class MailEngine implements Directory {
       if (isIds(kept?.handIns)) this.tasks.set(seat, { handIns: kept.handIns });
   }
 
-  /** Which mails the seats' turns take, by id, as the file keeps them: those that started a running turn, those the app keeps for a seat's finish, those its finish let go to its next turn, those their senders marked for now that wait to be handed inside its running turn, those handed there inside its running turn, and of these those the app took into it as its own message. */
+  /** Which mails the seats' turns take, by id, as the file keeps them beside the texts handed and not yet named: those their senders marked for now that wait to be handed inside its running turn, those handed there inside its running turn, and of these those the app took into it as its own message. */
   private wakeLists(): [string, Map<string, number[]>][] {
     return [
-      ["woke", this.woke],
-      ["waking", this.waking],
-      ["released", this.released],
       ["forNow", this.forNow],
       ["cutIn", this.cutIn],
       ["steeredIn", this.steeredIn],
     ];
   }
 
-  /** Reads which mails the seats' turns take from their file, so a restart in a turn keeps them; one it cannot read leaves none. */
+  /** Reads which mails the seats' turns take, and the texts handed and not yet named, from their file, so a restart between a hand and its turn's end keeps them; one it cannot read leaves none. */
   private loadWakes(): void {
     const kept = readJson<Record<string, Record<string, unknown> | null> | null>(WAKES_FILE, {}) ?? {};
     for (const [name, held] of this.wakeLists())
       for (const [seat, ids] of Object.entries(kept[name] ?? {})) if (isIds(ids)) held.set(seat, ids);
+    for (const [seat, texts] of Object.entries(kept.handing ?? {}))
+      if (Array.isArray(texts) && texts.every(isHanding)) this.handing.set(seat, texts);
   }
 
-  /** Keeps which mails the seats' turns take on disk, the newest few of each seat's. */
+  /** Keeps which mails the seats' turns take, and the texts handed and not yet named, on disk, the newest few of each seat's. */
   private keepWakes(): void {
     try {
-      writeJson(
-        WAKES_FILE,
-        Object.fromEntries(this.wakeLists().map(([name, held]) => [name, Object.fromEntries(held)])),
-      );
+      writeJson(WAKES_FILE, {
+        ...Object.fromEntries(this.wakeLists().map(([name, held]) => [name, Object.fromEntries(held)])),
+        handing: Object.fromEntries(this.handing),
+      });
     } catch (error) {
       this.log(
         `mail: ${WAKES_FILE} was not written; a restart before the turn ends forgets its mail: ${errorText(error)}`,
@@ -645,8 +664,7 @@ export class MailEngine implements Directory {
     for (const id of gone) {
       this.seats.delete(id);
       this.listedAt.delete(id);
-      for (const held of [this.woke, this.waking, this.released, this.unsure, this.forNow, this.cutIn, this.steeredIn])
-        held.delete(id);
+      for (const held of [this.handing, this.unsure, this.forNow, this.cutIn, this.steeredIn]) held.delete(id);
       this.unsteered.delete(id);
       this.steering.delete(id);
       this.keepWakes();
@@ -757,7 +775,7 @@ export class MailEngine implements Directory {
     return { ok: true, previous, linkMoved, handed };
   }
 
-  /** What `child`, and the seats it replaced, sent `from`, its Owner before `to`, that `from` never read waits for `to`: the most telling first, at most `PASSED_MOST`; where `from` is `gone`, what it was kept for its turn end is unread too, and the rest is bounced, as `from` will never read it. The ids now waiting for `to`, oldest first. */
+  /** What `child`, and the seats it replaced, sent `from`, its Owner before `to`, that `from` never read waits for `to`: the most telling first, at most `PASSED_MOST`; where `from` is `gone`, what the app kept for it and no turn of it named is unread too, and the rest is bounced, as `from` will never read it. The ids now waiting for `to`, oldest first. */
   private passUp(child: string, from: string, to: string, gone: boolean): number[] {
     const source = this.open(this.folderOf(from), false);
     if (!source) return [];
@@ -811,10 +829,12 @@ export class MailEngine implements Directory {
     return handed.sort((a, b) => a - b);
   }
 
-  /** The mail the app kept for the turn end of `agentId`, a seat now gone, that no turn of it read: bounced, as the rest of its mail; the mails. */
+  /** The mail of the texts the app kept, answering queued, for `agentId`, a seat now gone, that no turn of it named or may have carried: bounced, as the rest of its mail; the mails. A text it said a turn carried is not. */
   private unreached(store: MailStore, agentId: string): Mail[] {
-    const ids = [...(this.waking.get(agentId) ?? []), ...(this.released.get(agentId) ?? [])];
-    for (const held of [this.waking, this.released]) held.delete(agentId);
+    const ids = (this.handing.get(agentId) ?? []).flatMap((one) =>
+      one.receipt === "queued" && !one.maybeRead ? one.ids : [],
+    );
+    this.handing.delete(agentId);
     this.keepWakes();
     const mails = ids.flatMap((id) => {
       const mail = this.heldBy(store, id, agentId);
@@ -1177,28 +1197,25 @@ export class MailEngine implements Directory {
     await this.deliver(to);
   }
 
-  /** The app reports the seat finished: the mail it kept for that, handed while the seat was at work unseen, goes to the seat now. */
-  finished(agentId: string): void {
-    const ids = this.waking.get(agentId);
-    if (!ids) return;
-    this.waking.delete(agentId);
-    this.released.set(agentId, [...(this.released.get(agentId) ?? []), ...ids].slice(-WAKES_KEPT));
-    this.keepWakes();
-  }
-
-  /** A turn of the seat began: mail the app kept for the seat's finish started it once that finish is past; a turn its background work woke before the finish did not. */
-  turnStarted(agentId: string): void {
-    const ids = this.released.get(agentId);
-    if (!ids) return;
-    this.released.delete(agentId);
-    this.woke.set(agentId, ids);
-    this.keepWakes();
-  }
-
   /** Adds mail ids to a seat's list in `lists`, the newest few kept on disk. */
   private keep(lists: Map<string, number[]>, agentId: string, ids: readonly number[]): void {
     lists.set(agentId, [...(lists.get(agentId) ?? []), ...ids].slice(-WAKES_KEPT));
     this.keepWakes();
+  }
+
+  /** Puts a text handed to a seat on its record, in the order handed, the newest few kept on disk; one sent again under its id is already there. */
+  private hands(agentId: string, text: Handing): void {
+    const record = this.handing.get(agentId) ?? [];
+    if (record.some((one) => one.id === text.id)) return;
+    this.handing.set(agentId, [...record, text].slice(-WAKES_KEPT));
+    this.keepWakes();
+  }
+
+  /** Takes a text the app refused off the seat's record. */
+  private unhand(agentId: string, id: string): void {
+    const left = (this.handing.get(agentId) ?? []).filter((one) => one.id !== id);
+    if (left.length) this.handing.set(agentId, left);
+    else this.handing.delete(agentId);
   }
 
   /** Whether a seat takes mail its sender marked for now inside its running turn: not one paused, held or waiting, which takes only what is urgent. */
@@ -1262,13 +1279,35 @@ export class MailEngine implements Directory {
     return ids;
   }
 
-  /** The mail that started this seat's current turn, as its store holds it now; empty when something else did. Read once. */
-  takeWake(agentId: string): Mail[] {
-    const ids = this.woke.get(agentId);
-    if (!ids) return [];
-    this.woke.delete(agentId);
+  /** Marks the texts on a seat's record as maybe read: a turn of it the app cut, reporting nothing of it, may have carried any of them; a later turn that names one is still credited with it. */
+  maybeRead(agentId: string): void {
+    const record = this.handing.get(agentId) ?? [];
+    if (record.every((one) => one.maybeRead)) return;
+    for (const one of record) one.maybeRead = true;
+    this.keepWakes();
+  }
+
+  /** The mail a turn of this seat that the app ended or cut was opened by, as its store holds it now: that of each text of the room's the app reports among the turn's `prompts`, and with it, where the prompt's length is that text's and, for each, a blank line and its own, that of the seat's texts handed after it that the app joined into that prompt; these are taken off the seat's record. Empty for a turn no text of the room's opened. */
+  takeWake(agentId: string, prompts: readonly RoomPrompt[]): Mail[] {
+    const record = this.handing.get(agentId) ?? [];
+    const taken = new Set<number>();
+    for (const prompt of prompts) {
+      const at = record.findIndex((one) => one.id === prompt.id);
+      if (at < 0) continue;
+      taken.add(at);
+      let chars = record[at].chars;
+      for (let next = at + 1; prompt.chars !== null && chars < prompt.chars && next < record.length; next += 1) {
+        chars += JOINED_BY.length + record[next].chars;
+        if (chars === prompt.chars) for (let joined = at + 1; joined <= next; joined += 1) taken.add(joined);
+      }
+    }
+    if (taken.size === 0) return [];
+    const left = record.filter((_, at) => !taken.has(at));
+    if (left.length) this.handing.set(agentId, left);
+    else this.handing.delete(agentId);
     this.keepWakes();
     const store = this.storeOf(agentId, false);
+    const ids = record.flatMap((one, at) => (taken.has(at) ? one.ids : []));
     return store ? ids.flatMap((id) => this.heldBy(store, id, agentId) ?? []) : [];
   }
 
@@ -1400,7 +1439,7 @@ export class MailEngine implements Directory {
     };
   }
 
-  /** Mail the app will never take is bounced: all of a seat's that is gone, the mail the app kept for a turn end of it that never came among it, where a seat's mail to an Owner it was adopted from goes to its Owner now, and each other sender that waited on an answer is told; or one mail too long to hand over, whose sender is told whatever it asked, since the seat never read it. */
+  /** Mail the app will never take is bounced: all of a seat's that is gone, the mail of the texts the app kept for it that no turn of it named among it, where a seat's mail to an Owner it was adopted from goes to its Owner now, and each other sender that waited on an answer is told; or one mail too long to hand over, whose sender is told whatever it asked, since the seat never read it. */
   private async bounce(store: MailStore, agentId: string, queue: readonly Mail[], why: "gone" | "long"): Promise<void> {
     const mails = [...queue];
     if (why === "gone") {
@@ -1678,7 +1717,7 @@ export class MailEngine implements Directory {
     return ids.every((id) => store.deliveries(id).find((one) => one.seat === agentId)?.how === REFUSED);
   }
 
-  /** Hands a text to the seat, marked sending in the store until the app has it, so a process that dies there loses nothing: mail for a seat the app refuses as gone is bounced, mail it refused waits for the next pass, and a text it may have had is kept to go again as it was, its mail marked sending, so a seat the room restarted for knows it may repeat. A text the app keeps for the turn end of a seat the room did not see running starts the turn after it. Returns a refusal the pass still has to settle: `long`. */
+  /** Hands a text to the seat, marked sending in the store until the app has it, so a process that dies there loses nothing: mail for a seat the app refuses as gone is bounced, mail it refused waits for the next pass, and a text it may have had is kept to go again as it was, its mail marked sending, so a seat the room restarted for knows it may repeat. The text is on the seat's record, on disk, before the app is called, as its turn may end before the app answers, and comes off it where the app refuses it; a receipt that the app kept it is on disk when it comes, as a seat gone after a restart bounces its mail; the turn the app reports it a prompt of is credited with its mail, whatever the receipt said. Returns a refusal the pass still has to settle: `long`. */
   private async handOver(
     store: MailStore,
     agentId: string,
@@ -1687,12 +1726,15 @@ export class MailEngine implements Directory {
   ): Promise<"long" | undefined> {
     const { id, ids, text, now, extra } = attempt;
     store.mark(agentId, ids, "sending");
+    this.hands(agentId, { id, ids, chars: text.length });
     let handed: Handed;
     try {
       handed = await this.host.deliver(agentId, text, now ? "now" : "idle", id);
     } catch (error) {
       if (error instanceof HandRefused) this.unsure.delete(agentId);
       else this.unsure.set(agentId, attempt);
+      // the file keeps it until its next write, where no turn ever names it
+      if (error instanceof HandRefused) this.unhand(agentId, id);
       if (error instanceof HandRefused && !this.refusedBefore(store, agentId, ids))
         this.refused?.(agentId, error.reason);
       if (error instanceof HandRefused && error.reason === "gone") {
@@ -1704,9 +1746,9 @@ export class MailEngine implements Directory {
       return error instanceof HandRefused && error.reason === "long" ? "long" : undefined;
     }
     this.unsure.delete(agentId);
-    if (handed === "dispatched") this.woke.set(agentId, ids.slice(-WAKES_KEPT));
-    else this.waking.set(agentId, [...(this.waking.get(agentId) ?? []), ...ids].slice(-WAKES_KEPT));
-    this.keepWakes();
+    const record = this.handing.get(agentId)?.find((one) => one.id === id);
+    if (record) record.receipt = handed;
+    if (record && handed === "queued") this.keepWakes();
     store.mark(agentId, ids, "delivered", now ? "interrupt" : "idle");
     try {
       extra?.told();

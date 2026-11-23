@@ -51,9 +51,9 @@ export interface NewSeat {
 /** How a tool call ended, as the app records it. */
 export type ToolStatus = "running" | "completed" | "failed" | "canceled";
 
-/** One step of a seat's turn, as the app reports it; `at` where the app dates it, a prompt's `from` whether the room sent it, a person typed it, or another agent sent it through the app, absent for another plugin's, and `id` what the room handed one of its own under; a tool's `command` the shell line it started to run in the background, whose exit no step shows. */
+/** One step of a seat's turn, as the app reports it; `at` where the app dates it, a prompt's `from` whether the room sent it, a person typed it, or another agent sent it through the app, absent for another plugin's, `id` what the room handed one of its own under and `chars` that text's whole length, before the room cuts it; a tool's `command` the shell line it started to run in the background, whose exit no step shows. */
 export type TurnEvent =
-  | { kind: "prompt"; text: string; at?: string; from?: "room" | "person" | "agent"; id?: string }
+  | { kind: "prompt"; text: string; at?: string; from?: "room" | "person" | "agent"; id?: string; chars?: number }
   | { kind: "say"; text: string; at?: string }
   | { kind: "think"; text: string; at?: string }
   | {
@@ -82,8 +82,14 @@ export type Dropped = "gone" | "left" | "late";
 /** When a text handed to a seat lands: `idle` at the end of the turn it runs, or at once on a seat at rest, never steering; `now` ends the running turn first, as a stop order does. */
 export type Landing = "idle" | "now";
 
-/** What the app did with a text handed to a seat: a turn carries it already, or it waits for the seat's turn to end. */
+/** What the app did with a text handed to a seat: a turn carries it already, or it waits, for the seat's turn to end or for the app to load a seat it has with no runtime. */
 export type Handed = "dispatched" | "queued";
+
+/** A text of the room's that the app reports as a prompt of a seat's turn: the id the room handed it under, and its length where the app reports its whole text, null where it does not; texts that waited for one turn are one prompt, joined by a blank line under the first one's id. */
+export interface RoomPrompt {
+  id: string;
+  chars: number | null;
+}
 
 /** The names of the MCP servers the app saved with a seat at its creation, or why they cannot be known. */
 export type SavedServers = { names: string[] } | { unknown: string };
