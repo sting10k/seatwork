@@ -4,6 +4,7 @@ import type { QuotaReading, QuotaSeat } from "../server/orchestration/recovery";
 import type { PaseoApi } from "../server/paseo/api";
 import { PaseoQuota } from "../server/paseo/quota";
 import TABLE from "../shared/harnesses.json";
+import { limitLine as recorded } from "./support/limit-event";
 
 const T0 = Date.parse("2026-11-23T08:00:00Z");
 const iso = (at: number) => new Date(at).toISOString();
@@ -118,45 +119,46 @@ test("the usage report is believed only when fetched after the failure, of one a
   );
 });
 
-/** A limit event as the CLI prints it, with the windows read in the owner's own records: `utilization` a fraction, `resetsAt` in seconds, each window's own `status`. */
-const limitLine = (info: object) =>
-  JSON.stringify({ type: "rate_limit_event", rate_limit_info: info, uuid: "u", session_id: "s" });
-const window = (utilization: number, resetsAt: number, status = "allowed") => ({
-  utilization,
-  resetsAt: resetsAt / 1000,
-  status,
-});
+const HOUR = 3_600_000;
+const limitLine = (info: Record<string, unknown> = {}, windows: Parameters<typeof recorded>[2] = {}) =>
+  recorded(T0, info, windows);
 
 test("the probe's printed lines read back on an allowed limit event with no window full, and not back on a rejected one or a full window, its reset the latest among those", async () => {
-  const allowed = limitLine({
-    status: "allowed_warning",
-    unifiedWindows: { five_hour: window(0.95, T0 + 3_600_000), seven_day: window(0.5, T0 + 86_400_000) },
+  assert.deepEqual(await byProbe(["not json", limitLine()]), { state: "open" });
+  assert.deepEqual(await byProbe([limitLine({}, { seven_day: { utilization: 1, status: "rejected" } })]), {
+    state: "shut",
+    resetsAt: T0 + 7 * HOUR,
   });
-  assert.deepEqual(await byProbe(["not json", allowed]), { state: "open" });
-  const full = limitLine({
-    status: "allowed",
-    unifiedWindows: {
-      five_hour: window(0.4, T0 + 3_600_000),
-      seven_day: window(1, T0 + 86_400_000, "rejected"),
-    },
-  });
-  assert.deepEqual(await byProbe([full]), { state: "shut", resetsAt: T0 + 86_400_000 });
   assert.deepEqual(await byProbe([limitLine({ status: "rejected", resetsAt: (T0 + 600_000) / 1000 })]), {
     state: "shut",
     resetsAt: T0 + 600_000,
   });
-  const used = (utilization: number) =>
-    byProbe([limitLine({ status: "allowed", unifiedWindows: { five_hour: window(utilization, T0 + 3_600_000) } })]);
-  assert.deepEqual(await used(1), { state: "shut", resetsAt: T0 + 3_600_000 });
+  const used = (utilization: number) => byProbe([limitLine({}, { five_hour: { utilization } })]);
+  assert.deepEqual(await used(1), { state: "shut", resetsAt: T0 + 2 * HOUR });
   assert.deepEqual(await used(0.99), { state: "open" }, "a window just short of full");
-  assert.deepEqual(await byProbe([limitLine({ unifiedWindows: { five_hour: { status: "rejected" } } })]), {
+  assert.deepEqual(await byProbe([limitLine({}, { five_hour: { status: "rejected", resetsAt: undefined } })]), {
     state: "shut",
   });
 });
 
+test("an overage the service says is rejected, on a quota that is open, reads back", async () => {
+  assert.deepEqual(await byProbe([limitLine({ overageStatus: "rejected", isUsingOverage: false })]), {
+    state: "open",
+  });
+});
+
+test("a reset an event gives as anything but seconds since the epoch is no reset: the reading stands without a time", async () => {
+  for (const resetsAt of [T0 + 600_000, 99_999_999_999, -1, 0, null, "2026-11-23T08:10:00Z"])
+    assert.deepEqual(
+      await byProbe([limitLine({ status: "rejected", resetsAt }, { seven_day: { utilization: 1, resetsAt } })]),
+      { state: "shut" },
+      `the reset ${String(resetsAt)} was read as a time`,
+    );
+});
+
 test("the probe's printed lines tell nothing of an event with no status the reader knows, and read a refused retry with status 429 as not back", async () => {
   const unknown = { state: "unknown" };
-  assert.deepEqual(await byProbe([limitLine({})]), unknown, "an event with no status");
+  assert.deepEqual(await byProbe([limitLine({ status: undefined })]), unknown, "an event with no status");
   assert.deepEqual(await byProbe([limitLine({ status: "pending" })]), unknown, "a status the reader does not know");
   assert.deepEqual(await byProbe([JSON.stringify({ type: "rate_limit_event" })]), unknown);
   assert.deepEqual(await byProbe([JSON.stringify({ type: "result", subtype: "success" })]), unknown);
@@ -169,7 +171,7 @@ test("the probe's printed lines tell nothing of an event with no status the read
   });
 });
 
-const ALLOWED = limitLine({ status: "allowed", unifiedWindows: { five_hour: window(0.2, T0 + 3_600_000) } });
+const ALLOWED = limitLine();
 const PROBE = TABLE.harnesses.claude.quota.probe;
 
 test("the reader asks the app's usage report first, and runs the probe only where the report tells nothing and the CLI's row asks for one", async () => {

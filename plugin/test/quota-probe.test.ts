@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { PaseoApi } from "../server/paseo/api";
 import { PaseoQuota, spawnProbe } from "../server/paseo/quota";
 import { ROOM_HOME } from "../server/paths";
+import { limitLine } from "./support/limit-event";
 
 /** The probe's runner as the daemon runs it, its child `node` itself printing what a script says: input to the runner, no agent program. */
 
@@ -20,10 +21,9 @@ const child = (script: string, seconds = 60): Run => ({
   options: {},
 });
 
-const REJECTED = JSON.stringify({
-  type: "rate_limit_event",
-  rate_limit_info: { status: "rejected", resetsAt: 1_800_000_000 },
-});
+const NOW = Date.now();
+const REJECTED = limitLine(NOW, { status: "rejected" });
+const ALLOWED = limitLine(NOW);
 const ASSISTANT = JSON.stringify({ type: "assistant", message: { content: [] } });
 const RESULT = JSON.stringify({ type: "result", subtype: "success" });
 
@@ -65,8 +65,28 @@ test("a probe whose limit line comes in one write with the lines after it reads 
     rowSince: 0,
   });
   const took = Math.round(performance.now() - from);
-  assert.deepEqual(reading.state === "shut" && reading.resetsAt, 1_800_000_000_000);
+  assert.deepEqual(reading.state === "shut" && reading.resetsAt, Math.floor((NOW + 7 * 3_600_000) / 1000) * 1000);
   assert.ok(took < SOON_MS, `the read settled only after ${took} ms, the probe run on past its limit line`);
+});
+
+test("a probe whose limit line comes, as the CLI prints it, at the turn's end with the result in a later write, the CLI finishing its turn through the stop, reads as that line says", async () => {
+  const paced = `process.on("SIGTERM", () => {});
+    const lines = ${JSON.stringify([ASSISTANT, ALLOWED, RESULT])}; let next = 0;
+    const write = () => { if (next < lines.length) { process.stdout.write(lines[next++] + "\\n"); setTimeout(write, 12); } else setTimeout(() => process.exit(0), 800); };
+    write();`;
+  const paseo = {
+    providers: { listUsage: async () => Promise.reject(new Error("off")) },
+    config: {
+      get: async () => ({ config: { providers: { claude: { command: [process.execPath, "-e", paced, "--"] } } } }),
+    },
+  } as unknown as PaseoApi;
+  const reading = await new PaseoQuota(paseo, spawnProbe, () => {}).read({
+    agentId: "a1",
+    provider: "claude-peer",
+    failedAt: 0,
+    rowSince: 0,
+  });
+  assert.deepEqual(reading, { state: "open" });
 });
 
 test("the runner starts nothing on a signal already aborted", async () => {

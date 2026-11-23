@@ -71,14 +71,14 @@ const objectAt = (value: unknown, key: string): Record<string, unknown> | undefi
     : undefined;
 };
 
-/** A reset time as a printed event gives it, in seconds or milliseconds since the epoch, as milliseconds; undefined for none. */
+/** A reset time as a printed event gives it, a number of seconds since the epoch of ten digits, as milliseconds; undefined for anything else. */
 const resetOf = (value: unknown): number | undefined =>
-  typeof value === "number" && value > 0 ? (value < 1e12 ? value * 1000 : value) : undefined;
+  typeof value === "number" && value >= 1e9 && value < 1e10 ? value * 1000 : undefined;
 
-/** One printed limit event's reading: `shut` when its status is rejected or a window of it is full or rejected, its reset the latest among those; `open` when its status allows and no window is full; undecided otherwise. Every field may be absent. */
+/** One printed limit event's reading, from its `rate_limit_info` and the windows under it: `shut` when its status is rejected or a window is full or rejected, its reset the latest among those; `open` when its status allows and no window is full; undecided otherwise. Every field may be absent; overage fields are not read. */
 function limitEvent(event: Record<string, unknown>): ProbeVerdict {
   const info = objectAt(event, "rate_limit_info") ?? {};
-  const windows = Object.values(objectAt(info, "unifiedWindows") ?? objectAt(event, "unifiedWindows") ?? {}).filter(
+  const windows = Object.values(objectAt(info, "unifiedWindows") ?? {}).filter(
     (window): window is Record<string, unknown> => typeof window === "object" && window !== null,
   );
   const full = windows.filter(
