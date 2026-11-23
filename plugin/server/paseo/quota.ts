@@ -100,28 +100,23 @@ function limitEvent(event: Record<string, unknown>): ProbeVerdict {
   return { reading: UNKNOWN, decided: false };
 }
 
-/** The reader of a CLI's stream of JSON lines that carries its limit events: the first decisive limit event, or a retry the service refused with status 429 as `shut`; anything else, as lines that are no JSON, tells nothing. */
-function rateLimitEvents(lines: readonly string[]): ProbeVerdict {
-  for (const line of lines) {
-    let event: unknown;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (typeof event !== "object" || event === null) continue;
-    const fields = event as Record<string, unknown>;
-    if (fields.type === "rate_limit_event") {
-      const verdict = limitEvent(fields);
-      if (verdict.decided) return verdict;
-    } else if (fields.type === "system" && fields.subtype === "api_retry" && fields.error_status === 429)
-      return { reading: { state: "shut", by: BY_CLI }, decided: true };
+/** The reader of one line of a CLI's stream of JSON lines that carries its limit events: a decisive limit event, or a retry the service refused with status 429 as `shut`; anything else, as a line that is no JSON, tells nothing. */
+function rateLimitEvents(line: string): ProbeVerdict {
+  let event: unknown;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return { reading: UNKNOWN, decided: false };
   }
+  const fields = typeof event === "object" && event !== null ? (event as Record<string, unknown>) : {};
+  if (fields.type === "rate_limit_event") return limitEvent(fields);
+  if (fields.type === "system" && fields.subtype === "api_retry" && fields.error_status === 429)
+    return { reading: { state: "shut", by: BY_CLI }, decided: true };
   return { reading: UNKNOWN, decided: false };
 }
 
-/** The readers of a probe's printed lines, by the kind a row's data names. */
-const READERS: Readonly<Record<string, (lines: readonly string[]) => ProbeVerdict>> = { rateLimitEvents };
+/** The readers of a probe's printed lines, one line at a time, by the kind a row's data names. */
+const READERS: Readonly<Record<string, (line: string) => ProbeVerdict>> = { rateLimitEvents };
 
 /** A provider's entry in the app's configuration, as far as the probe reads it. */
 interface ProviderEntry {
@@ -256,7 +251,7 @@ export class PaseoQuota implements QuotaReader {
         },
         // the first decided reading stands: a line after it, which a runner may still hand over, changes nothing
         (text) => {
-          if (!verdict.decided) verdict = reader([text]);
+          if (!verdict.decided) verdict = reader(text);
           return verdict.decided;
         },
         this.closing.signal,
