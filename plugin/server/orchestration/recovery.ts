@@ -432,7 +432,7 @@ export class Recovery {
 /** The part of the mail engine a resume needs. */
 export interface Resumes {
   recipientStatus(agentId: string): Promise<Liveness>;
-  seat?(agentId: string): { role: string; provider: string } | undefined;
+  seat(agentId: string): { role: string; provider: string } | undefined;
   post(mail: {
     from: { agentId: string; role: "system" };
     to: string;
@@ -486,7 +486,7 @@ async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: num
     if (why !== null) await marks.gaveUp(id, why);
   };
   if (recovery.ended(retry, now)) return giveUp();
-  const provider = mail.seat?.(id)?.provider ?? "";
+  const provider = mail.seat(id)?.provider ?? "";
   const come = retry.lifts !== undefined && now >= retry.lifts;
   if (!retry.like && !come) {
     if (!readable(provider)) return giveUp();
@@ -495,7 +495,7 @@ async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: num
     const rowSince = Math.min(
       ...recovery
         .outages()
-        .filter((one) => rowOf(mail.seat?.(one.agentId)?.provider) === row)
+        .filter((one) => rowOf(mail.seat(one.agentId)?.provider) === row)
         .map((one) => one.since),
     );
     const reading = await marks.quota.read({ agentId: id, provider, failedAt: outage?.failedAt ?? now, rowSince });
@@ -524,7 +524,7 @@ async function resumeOne(recovery: Recovery, mail: Resumes, retry: Retry, now: n
 
 /** The resume itself: it goes alone, past the mail held for the seat, so if the service still refuses nothing more is spent on a turn that fails. */
 async function post(mail: Resumes, retry: Retry): Promise<void> {
-  const plain = unaware(mail.seat?.(retry.agentId)?.role);
+  const plain = unaware(mail.seat(retry.agentId)?.role);
   await mail.post({
     from: ROOM_SENDER,
     to: retry.agentId,

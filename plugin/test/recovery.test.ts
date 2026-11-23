@@ -343,7 +343,11 @@ test("a seat gone when its resume comes is forgotten: nothing is held or kept fo
   const file = fresh();
   const recovery = new Recovery(file, POLICY);
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
-  const mail: Resumes = { recipientStatus: async () => "gone", post: async () => {} };
+  const mail: Resumes = {
+    recipientStatus: async () => "gone",
+    seat: () => ({ role: "peer", provider: SEAT }),
+    post: async () => {},
+  };
   await resumeDue(recovery, mail, T0 + 600_000, () => {}, marks());
   assert.equal(recovery.holding("p1"), false);
   assert.equal(new Recovery(file, POLICY).holding("p1"), false, "the file kept the gone seat");
@@ -409,6 +413,7 @@ test("a retry that has come due starts the seat again once, and only a seat stil
   const state: Record<string, "idle" | "running" | "unknown"> = { p1: "idle", p2: "running", p3: "unknown" };
   const mail: Resumes = {
     recipientStatus: async (id) => state[id],
+    seat: () => ({ role: "peer", provider: SEAT }),
     post: async (posted) => void sent.push({ to: posted.to, body: posted.body }),
   };
   await resumeDue(recovery, mail, T0 + 10_000, () => {}, marks());
@@ -435,6 +440,7 @@ test("a retry whose post fails is tried again later; the ones after it are not l
   const sent: string[] = [];
   const mail: Resumes = {
     recipientStatus: async () => "idle",
+    seat: () => ({ role: "peer", provider: SEAT }),
     post: async (input) => {
       if (input.to === "p1") throw new Error("store busy");
       sent.push(input.to);
@@ -472,6 +478,7 @@ async function waitsAfter(mail: Resumes, misses: number) {
 test("a retry that cannot be carried out waits twice as long each time, up to a ceiling, and is logged each time", async () => {
   const busy: Resumes = {
     recipientStatus: async () => "idle",
+    seat: () => ({ role: "peer", provider: SEAT }),
     post: async () => {
       throw new Error("store busy");
     },
@@ -483,7 +490,10 @@ test("a retry that cannot be carried out waits twice as long each time, up to a 
 });
 
 test("a seat the daemon cannot place is asked about again at growing intervals", async () => {
-  const { waits } = await waitsAfter({ recipientStatus: async () => "unknown", post: async () => {} }, 3);
+  const { waits } = await waitsAfter(
+    { recipientStatus: async () => "unknown", seat: () => ({ role: "peer", provider: SEAT }), post: async () => {} },
+    3,
+  );
   assert.deepEqual(waits, [60, 120, 240]);
 });
 
