@@ -27,6 +27,9 @@ const REJECTED = JSON.stringify({
 const ASSISTANT = JSON.stringify({ type: "assistant", message: { content: [] } });
 const RESULT = JSON.stringify({ type: "result", subtype: "success" });
 
+const LATER_MS = 15_000;
+const SOON_MS = 8_000;
+
 /** A script that prints `lines` in one write, then waits `ms` before it ends. */
 const prints = (lines: string[], ms = 0) =>
   `process.stdout.write(${JSON.stringify(lines.map((line) => `${line}\n`).join(""))}); setTimeout(() => {}, ${ms});`;
@@ -41,24 +44,29 @@ test("the runner hands over no line after the one it was stopped at, though the 
   assert.deepEqual(handed, [REJECTED]);
 });
 
-test("a probe whose limit line comes in one write with the lines after it reads as that line says", async () => {
+test("a probe whose limit line comes in one write with the lines after it reads as that line says, and is stopped there", async () => {
   const paseo = {
     providers: { listUsage: async () => Promise.reject(new Error("off")) },
     config: {
       get: async () => ({
         config: {
-          providers: { claude: { command: [process.execPath, "-e", prints([REJECTED, ASSISTANT, RESULT]), "--"] } },
+          providers: {
+            claude: { command: [process.execPath, "-e", prints([REJECTED, ASSISTANT, RESULT], LATER_MS), "--"] },
+          },
         },
       }),
     },
   } as unknown as PaseoApi;
+  const from = performance.now();
   const reading = await new PaseoQuota(paseo, spawnProbe, () => {}).read({
     agentId: "a1",
     provider: "claude-peer",
     failedAt: 0,
     rowSince: 0,
   });
+  const took = Math.round(performance.now() - from);
   assert.deepEqual(reading.state === "shut" && reading.resetsAt, 1_800_000_000_000);
+  assert.ok(took < SOON_MS, `the read settled only after ${took} ms, the probe run on past its limit line`);
 });
 
 test("the runner starts nothing on a signal already aborted", async () => {
@@ -73,9 +81,6 @@ test("the runner starts nothing on a signal already aborted", async () => {
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(existsSync(marker), false, "a program started on a signal already aborted");
 });
-
-const LATER_MS = 15_000;
-const SOON_MS = 8_000;
 
 /** Whether a process is there. */
 const running = (pid: number) => {
