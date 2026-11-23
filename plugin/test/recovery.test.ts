@@ -517,3 +517,24 @@ test("the rounds of a task nobody finished age out with the other records; a tas
     mock.timers.reset();
   }
 });
+
+test("a seat whose quota fails it again once its outage has run limitedMaxHours is given up at once, as its turn's failure, not planned a mark", () => {
+  const recovery = new Recovery(fresh(), POLICY);
+  recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
+  assert.deepEqual(recovery.failed("p1", SEAT, CODEX_LIMIT, T0 + 6 * 60 * MIN + MIN), {
+    gaveUpAfter: 0,
+    kind: "limited",
+  });
+  assert.equal(recovery.holding("p1"), false);
+});
+
+test("a seat that waits on a service retry, not on a quota, is not woken by a like seat's turn", () => {
+  const recovery = new Recovery(fresh(), POLICY);
+  recovery.failed("p1", SEAT, "529 Overloaded", T0);
+  assert.equal(recovery.wake("p1", T0 + 1_000), false);
+  assert.deepEqual(
+    recovery.due(T0 + 1_000).map((retry) => retry.agentId),
+    [],
+    "a like seat's turn brought a service retry forward",
+  );
+});
