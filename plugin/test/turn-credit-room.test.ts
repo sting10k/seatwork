@@ -199,6 +199,23 @@ test("the mail of a text the app kept for a seat archived before any turn named 
   assert.match(lead.inbox.join("\n"), new RegExp(`subject="UNDELIVERABLE: #${asked} `));
 });
 
+test("the mail of a text the app kept for a seat is bounced at its archive after the room started again before anything else was kept, and its sender, which asked a reply, is told", async () => {
+  const { lead, peer } = await pair("archived-restart");
+  closes(peer);
+  const seen = receipts(peer);
+  const asked = await mails(lead, peer, "which unit", "reply");
+  assert.deepEqual(seen, ["queued"]);
+  await restart();
+  agents[peer.agent.id] = { ...agents[peer.agent.id], deliver: () => Promise.reject(refusal("agent_archived")) };
+  await call("agent.archive.after", { agent: peer.agent }, context);
+  await mails(lead, peer, "the base moved", "nothing").catch(() => 0);
+  assert.match(
+    lead.inbox.join("\n"),
+    new RegExp(`subject="UNDELIVERABLE: #${asked} `),
+    "the sender of a text the app kept was not told after a restart",
+  );
+});
+
 test("the mail of a text the app said a turn carried is not bounced when its seat is archived before that turn ends: the seat read it", async () => {
   const { lead, peer } = await pair("archived-in-turn");
   const seen = receipts(peer);
@@ -236,6 +253,36 @@ test("a turn the app cut takes the texts it names off the seat's record: archive
   );
 });
 
+test("a turn the app cut reporting nothing of it may have carried the texts the seat was kept: archived later, the seat bounces none of their mail, but bounces that of a text kept for it after", async () => {
+  const { lead, peer } = await pair("cut-unreported");
+  closes(peer);
+  const asked = await mails(lead, peer, "which unit", "reply");
+  await loads(peer);
+  await cutTurn(peer, "daemon_restarted");
+  await turnEnds(peer, "Resumed.");
+  const told = await mails(lead, peer, "the base moved", "nothing");
+  await turnEnds(peer, "Rebased.");
+  assert.equal(answers(lead), told);
+  closes(peer);
+  const seen = receipts(peer);
+  const unread = await mails(lead, peer, "which scale", "reply");
+  assert.deepEqual(seen, ["queued"]);
+  agents[peer.agent.id] = { ...agents[peer.agent.id], deliver: () => Promise.reject(refusal("agent_archived")) };
+  await call("agent.archive.after", { agent: peer.agent }, context);
+  await mails(lead, peer, "the scale", "nothing").catch(() => 0);
+  const inbox = lead.inbox.join("\n");
+  assert.doesNotMatch(
+    inbox,
+    new RegExp(`subject="UNDELIVERABLE: #${asked} `),
+    "the ask a turn cut with nothing reported may have carried was bounced as never read",
+  );
+  assert.match(
+    inbox,
+    new RegExp(`subject="UNDELIVERABLE: #${unread} `),
+    "the ask kept for the seat after the cut was not bounced",
+  );
+});
+
 test("a text handed before the room started again is credited to the turn it opens after the restart", async () => {
   const { lead, peer } = await pair("restart");
   closes(peer);
@@ -256,6 +303,30 @@ test("a turn the room's text opened, with more prompts typed into it than the ap
   }));
   await endTurn(peer, [...typedIn, { type: "assistant_message", text: "Seconds." }]);
   assert.equal(answers(lead), asked);
+});
+
+test("texts the app joined into a turn with more prompts typed into it than its result lists are each credited to it, read with their length from the turn's steps: archived after, the seat bounces none of their mail", async () => {
+  const { lead, peer } = await pair("long-joined");
+  closes(peer);
+  await mails(lead, peer, "the base moved", "nothing");
+  const asked = await mails(lead, peer, "which unit", "reply");
+  await loads(peer);
+  assert.match(peer.inbox.at(-1)!, /the base moved[\s\S]*which unit/, "the app joined the two texts");
+  const typedIn = Array.from({ length: 21 }, (_, n) => ({
+    type: "user_message",
+    text: `And this, ${n}.`,
+    clientMessageId: `typed-${n}`,
+  }));
+  await endTurn(peer, [...typedIn, { type: "assistant_message", text: "Seconds." }]);
+  assert.equal(answers(lead), asked, "the joined ask was not credited to the turn it opened");
+  agents[peer.agent.id] = { ...agents[peer.agent.id], deliver: () => Promise.reject(refusal("agent_archived")) };
+  await call("agent.archive.after", { agent: peer.agent }, context);
+  await mails(lead, peer, "the scale", "nothing").catch(() => 0);
+  assert.doesNotMatch(
+    lead.inbox.join("\n"),
+    new RegExp(`subject="UNDELIVERABLE: #${asked} `),
+    "the joined ask the turn carried was bounced as never read",
+  );
 });
 
 test("a turn a person typed, which no text of the room's opened, is credited with no mail", async () => {

@@ -130,7 +130,7 @@ export interface Room {
   turnStarted(seat: SeatEvent, turn: { id: string; startedAt: string }): void;
   turnEnded(end: TurnEnd, startedAt: string, begun: boolean, prompts: RoomPrompt[]): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
-  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[]): Promise<void>;
+  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null): Promise<void>;
   archived(seat: SeatEvent): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
@@ -1177,11 +1177,12 @@ export function startRoom(input: {
         .catch((error) => log(`the changed prompt of ${seat.id} was not reloaded: ${String(error)}`));
       await seatFinished(room, seat, finish);
     },
-    /** The app cut a seat's turn: the mail of the room's texts its result names is dropped with the turn, and the turn is mended. */
+    /** The app cut a seat's turn: the mail of the room's texts its result names is dropped with the turn, with no result (`prompts` null) the seat's texts are marked as maybe read in it, and the turn is mended. */
     async turnCut(agentId, cut, prompts) {
       running.ended(agentId);
       room.mailedUp.delete(agentId);
-      engine.takeWake(agentId, prompts);
+      if (prompts) engine.takeWake(agentId, prompts);
+      else engine.maybeRead(agentId);
       engine.takeCutIn(agentId);
       knowledge.turnLost(agentId);
       await turnCut(room, agentId, cut).catch((error) =>

@@ -117,12 +117,13 @@ interface Attempt {
   extra: { text: string; told(): void } | null;
 }
 
-/** A text the room handed a seat that no turn of it has named yet: its id, its mails, its length, and the app's receipt once it came, absent before. */
+/** A text the room handed a seat that no turn of it has named yet: its id, its mails, its length, the app's receipt once it came, absent before, and `maybeRead` true once a turn of the seat the app cut, reporting nothing of it, may have carried it. */
 interface Handing {
   id: string;
   ids: number[];
   chars: number;
   receipt?: Handed;
+  maybeRead?: true;
 }
 
 export const ROOM_MAIL = join(ROOM_HOME, "mail");
@@ -174,7 +175,8 @@ const isHanding = (value: unknown): value is Handing => {
     typeof one?.id === "string" &&
     isIds(one.ids) &&
     typeof one.chars === "number" &&
-    (one.receipt === undefined || one.receipt === "dispatched" || one.receipt === "queued")
+    (one.receipt === undefined || one.receipt === "dispatched" || one.receipt === "queued") &&
+    (one.maybeRead === undefined || one.maybeRead === true)
   );
 };
 
@@ -827,9 +829,11 @@ export class MailEngine implements Directory {
     return handed.sort((a, b) => a - b);
   }
 
-  /** The mail of the texts the app kept, answering queued, for `agentId`, a seat now gone, that no turn of it named: bounced, as the rest of its mail; the mails. A text it said a turn carried is not. */
+  /** The mail of the texts the app kept, answering queued, for `agentId`, a seat now gone, that no turn of it named or may have carried: bounced, as the rest of its mail; the mails. A text it said a turn carried is not. */
   private unreached(store: MailStore, agentId: string): Mail[] {
-    const ids = (this.handing.get(agentId) ?? []).flatMap((one) => (one.receipt === "queued" ? one.ids : []));
+    const ids = (this.handing.get(agentId) ?? []).flatMap((one) =>
+      one.receipt === "queued" && !one.maybeRead ? one.ids : [],
+    );
     this.handing.delete(agentId);
     this.keepWakes();
     const mails = ids.flatMap((id) => {
@@ -1275,6 +1279,14 @@ export class MailEngine implements Directory {
     return ids;
   }
 
+  /** Marks the texts on a seat's record as maybe read: a turn of it the app cut, reporting nothing of it, may have carried any of them; a later turn that names one is still credited with it. */
+  maybeRead(agentId: string): void {
+    const record = this.handing.get(agentId) ?? [];
+    if (record.every((one) => one.maybeRead)) return;
+    for (const one of record) one.maybeRead = true;
+    this.keepWakes();
+  }
+
   /** The mail a turn of this seat that the app ended or cut was opened by, as its store holds it now: that of each text of the room's the app reports among the turn's `prompts`, and with it, where the prompt's length is that text's and, for each, a blank line and its own, that of the seat's texts handed after it that the app joined into that prompt; these are taken off the seat's record. Empty for a turn no text of the room's opened. */
   takeWake(agentId: string, prompts: readonly RoomPrompt[]): Mail[] {
     const record = this.handing.get(agentId) ?? [];
@@ -1705,7 +1717,7 @@ export class MailEngine implements Directory {
     return ids.every((id) => store.deliveries(id).find((one) => one.seat === agentId)?.how === REFUSED);
   }
 
-  /** Hands a text to the seat, marked sending in the store until the app has it, so a process that dies there loses nothing: mail for a seat the app refuses as gone is bounced, mail it refused waits for the next pass, and a text it may have had is kept to go again as it was, its mail marked sending, so a seat the room restarted for knows it may repeat. The text is on the seat's record, on disk, before the app is called, as its turn may end before the app answers, and comes off it where the app refuses it; the turn the app reports it a prompt of is credited with its mail, whatever the receipt said. Returns a refusal the pass still has to settle: `long`. */
+  /** Hands a text to the seat, marked sending in the store until the app has it, so a process that dies there loses nothing: mail for a seat the app refuses as gone is bounced, mail it refused waits for the next pass, and a text it may have had is kept to go again as it was, its mail marked sending, so a seat the room restarted for knows it may repeat. The text is on the seat's record, on disk, before the app is called, as its turn may end before the app answers, and comes off it where the app refuses it; a receipt that the app kept it is on disk when it comes, as a seat gone after a restart bounces its mail; the turn the app reports it a prompt of is credited with its mail, whatever the receipt said. Returns a refusal the pass still has to settle: `long`. */
   private async handOver(
     store: MailStore,
     agentId: string,
@@ -1735,8 +1747,8 @@ export class MailEngine implements Directory {
     }
     this.unsure.delete(agentId);
     const record = this.handing.get(agentId)?.find((one) => one.id === id);
-    // on disk at the record's next write
     if (record) record.receipt = handed;
+    if (record && handed === "queued") this.keepWakes();
     store.mark(agentId, ids, "delivered", now ? "interrupt" : "idle");
     try {
       extra?.told();
