@@ -160,10 +160,11 @@ export const spawnProbe: ProbeRunner = (run, line, signal) =>
     });
   });
 
-/** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage report, believed as `usageReading` says, kept dead for the row from an unavailable entry while a seat of the row has waited since; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs. Every failure reads `unknown`. */
+/** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage report, believed as `usageReading` says, kept dead for the row from an unavailable entry while a seat of the row has waited since; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs and kept in memory for the row's `keptSeconds`, for each seat whose failure came before it began. Every failure reads `unknown`. */
 export class PaseoQuota implements QuotaReader {
   private readonly dead = new Map<string, number>();
   private readonly probing = new Map<string, Promise<QuotaReading>>();
+  private readonly kept = new Map<string, { reading: QuotaReading; startedAt: number; at: number }>();
   private readonly closing = new AbortController();
 
   constructor(
@@ -187,9 +188,18 @@ export class PaseoQuota implements QuotaReader {
     }
     // a close that came while the report was asked starts no probe
     if (!quota.probe || this.closing.signal.aborted) return UNKNOWN;
+    const last = this.kept.get(row);
+    if (last && seat.failedAt < last.startedAt && Date.now() - last.at < quota.probe.keptSeconds * 1000)
+      return last.reading;
     const running = this.probing.get(row);
     if (running) return running;
-    const probe = this.probe(row, seat.provider, quota.probe).finally(() => this.probing.delete(row));
+    const startedAt = Date.now();
+    const probe = this.probe(row, seat.provider, quota.probe)
+      .then((reading) => {
+        if (!this.closing.signal.aborted) this.kept.set(row, { reading, startedAt, at: Date.now() });
+        return reading;
+      })
+      .finally(() => this.probing.delete(row));
     this.probing.set(row, probe);
     return probe;
   }
@@ -197,6 +207,7 @@ export class PaseoQuota implements QuotaReader {
   /** Every probe still running is stopped, and none starts again. */
   close(): void {
     this.closing.abort();
+    this.kept.clear();
   }
 
   /** One probe turn of a row's CLI, as the app runs it for the seat's provider: its command and environment from the app's configuration (the seat's provider over its row's), else the row's own program; the reading of its printed lines. */

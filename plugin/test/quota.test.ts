@@ -276,3 +276,19 @@ test("a reader closed while it waits on the app's usage report or configuration 
     assert.equal(runs.length, 0, `a probe started after a close that came while the reader waited on its ${waits}`);
   }
 });
+
+test("one probe turn answers, for its row's keptSeconds, every seat of the row whose failure came before it began, whatever it read; past that time, or for a seat that failed since it began, a new one runs", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: T0 + 600_000 });
+  const keep = PROBE.keptSeconds;
+  const { run, runs } = runner(["{}"]);
+  const reader = new PaseoQuota(app(() => new Error("off")).paseo, run, () => {});
+  assert.deepEqual(await reader.read(seatOn("claude-peer")), { state: "unknown" });
+  t.mock.timers.tick(keep * 1000 - 1);
+  assert.deepEqual(await reader.read(seatOn("claude-lead")), { state: "unknown" });
+  assert.equal(runs.length, 1, "a second seat of the row, due later, started its own probe");
+  await reader.read(seatOn("claude-peer", T0, Date.now()));
+  assert.equal(runs.length, 2, "a seat that failed after the probe began was answered by it");
+  t.mock.timers.tick(keep * 1000);
+  await reader.read(seatOn("claude-lead"));
+  assert.equal(runs.length, 3, "a probe's reading answered past its row's keptSeconds");
+});

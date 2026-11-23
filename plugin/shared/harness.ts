@@ -48,13 +48,14 @@ export interface Quota {
   probe?: QuotaProbe;
 }
 
-/** The probe's turn: its arguments, `{model}` standing for `model`; what its environment adds; the reader of its printed lines by kind; how long it may run, in seconds. */
+/** The probe's turn: its arguments, `{model}` standing for `model`; what its environment adds; the reader of its printed lines by kind; how long it may run, in seconds; how long its reading answers the row's other seats, in seconds. */
 export interface QuotaProbe {
   args: readonly string[];
   model: string;
   env: Readonly<Record<string, string>>;
   reader: string;
   seconds: number;
+  keptSeconds: number;
 }
 
 /** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person; whether a page laid again for an open seat reaches its model (absent: it does not); whether its seats run on the user's own home of it, the room laying them none (absent: the room lays one); how its quota is read (absent: it is not). */
