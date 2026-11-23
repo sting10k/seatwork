@@ -247,3 +247,32 @@ test("a line the probe prints after its decisive one never changes the reading, 
   });
   assert.deepEqual(await byProbe([ALLOWED, rejected]), { state: "open" });
 });
+
+test("a reader closed while it waits on the app's usage report or configuration starts no probe", async () => {
+  for (const waits of ["usage", "config"] as const) {
+    let answer = () => {};
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    const paseo = {
+      providers: {
+        listUsage: async () => {
+          if (waits === "usage") await gate;
+          throw new Error("off");
+        },
+      },
+      config: {
+        get: async () => {
+          if (waits === "config") await gate;
+          return { config: { providers: {} } };
+        },
+      },
+    } as unknown as PaseoApi;
+    const { run, runs } = runner([ALLOWED]);
+    const reader = new PaseoQuota(paseo, run, () => {});
+    const reading = reader.read(seatOn("claude-peer"));
+    await new Promise((resolve) => setImmediate(resolve));
+    reader.close();
+    answer();
+    assert.deepEqual(await reading, { state: "unknown" });
+    assert.equal(runs.length, 0, `a probe started after a close that came while the reader waited on its ${waits}`);
+  }
+});

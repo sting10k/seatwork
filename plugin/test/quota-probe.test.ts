@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { PaseoApi } from "../server/paseo/api";
 import { PaseoQuota, spawnProbe } from "../server/paseo/quota";
@@ -57,4 +59,17 @@ test("a probe whose limit line comes in one write with the lines after it reads 
     rowSince: 0,
   });
   assert.deepEqual(reading.state === "shut" && reading.resetsAt, 1_800_000_000_000);
+});
+
+test("the runner starts nothing on a signal already aborted", async () => {
+  const marker = join(ROOM_HOME, `probe-started-${process.pid}`);
+  const closed = new AbortController();
+  closed.abort();
+  await spawnProbe(
+    child(`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`),
+    () => false,
+    closed.signal,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(existsSync(marker), false, "a program started on a signal already aborted");
 });

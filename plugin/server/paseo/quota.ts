@@ -127,9 +127,10 @@ interface ProviderEntry {
   env?: Record<string, string>;
 }
 
-/** Starts a probe's program as an attached child of the daemon, its output read line by line; it is killed at the first decisive line, at its time bound, or when the signal aborts, and no line is handed over after it is stopped. */
+/** Starts a probe's program as an attached child of the daemon, its output read line by line, none on a signal already aborted; it is killed at the first decisive line, at its time bound, or when the signal aborts, and no line is handed over after it is stopped. */
 export const spawnProbe: ProbeRunner = (run, line, signal) =>
   new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return resolve();
     const child = spawn(run.file, run.args, {
       ...run.options,
       cwd: run.cwd,
@@ -184,7 +185,8 @@ export class PaseoQuota implements QuotaReader {
         this.log(`the usage report for ${seat.agentId} was not read: ${String(error)}`);
       }
     }
-    if (!quota.probe) return UNKNOWN;
+    // a close that came while the report was asked starts no probe
+    if (!quota.probe || this.closing.signal.aborted) return UNKNOWN;
     const running = this.probing.get(row);
     if (running) return running;
     const probe = this.probe(row, seat.provider, quota.probe).finally(() => this.probing.delete(row));
@@ -203,6 +205,7 @@ export class PaseoQuota implements QuotaReader {
     if (!reader) return UNKNOWN;
     try {
       const { config } = await this.paseo.config.get();
+      if (this.closing.signal.aborted) return UNKNOWN;
       const entries = (config.providers ?? {}) as Record<string, ProviderEntry | undefined>;
       const own = entries[provider];
       const base = entries[row];
