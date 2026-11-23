@@ -185,7 +185,7 @@ test("a stopped run settles though a program its program started still holds the
     const took = performance.now() - from;
     assert.ok(took < SOON_MS, `the run settled only after ${Math.round(took)} ms, when the held output closed`);
   } finally {
-    if (held) process.kill(held);
+    if (held && running(held)) process.kill(held);
   }
 });
 
