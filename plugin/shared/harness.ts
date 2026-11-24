@@ -58,13 +58,14 @@ export interface QuotaProbe {
   keptSeconds: number;
 }
 
-/** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person; whether a page laid again for an open seat reaches its model (absent: it does not); whether its seats run on the user's own home of it, the room laying them none (absent: the room lays one); how its quota is read (absent: it is not). */
+/** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person; whether a page laid again for an open seat reaches its model (absent: it does not); whether its seats run on the user's own home of it, the room laying them none (absent: the room lays one); whether its seats' providers ask the app to hold a seat at work while a command it left running runs (absent: they do not); how its quota is read (absent: it is not). */
 export interface Capabilities {
   hook: Hook | null;
   carriers: readonly Carrier[];
   questionTools: readonly string[];
   pageLaidAgain?: boolean;
   userHome?: boolean;
+  holdBackgroundCommands?: boolean;
   quota?: Quota;
 }
 
@@ -76,6 +77,7 @@ export interface AcpAgent extends Capabilities {
   homeEnv?: string;
   role: { channel: "system" | "meta"; path?: string };
   seams: readonly string[];
+  holdRunningTools?: boolean;
   models?: readonly string[];
   mode?: string;
   failures: {
