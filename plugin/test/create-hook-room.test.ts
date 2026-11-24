@@ -1,7 +1,6 @@
-import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
+import { fetchablePort, PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { roomProjectDir } from "../server/orchestration/registry";
@@ -15,17 +14,6 @@ import { agentCreate } from "./support/server";
 import { parserRepo, type TestSeat } from "./support/seats";
 
 /** Paseo's agent.create.before hook knows the new agent's id and creator: the room refuses there what a seat may not create, and takes over the finish notice where it reports the finish itself; its agent.open.before hook names the env Paseo keeps with a seat and gives it the room's tools. */
-
-/** A port free on this machine now: the room listens on the policy's fixed port, as on a user's machine, so its address holds across a reload. */
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
 
 const { call, restart, seat, turnEnds } = pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"]);
 
@@ -180,7 +168,7 @@ test("Paseo keeps a seat's own homes and the room's hook address with it, so one
       },
     })) as { env: Record<string, string>; persistEnv?: string[] };
 
-  const port = await freePort();
+  const port = await fetchablePort();
   editPolicy((policy) => (policy.mail.port = port));
   await restart();
   await seat("kept-peer", "claude-peer", null, "[Peer] kept");

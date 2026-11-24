@@ -1,8 +1,8 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, mock } from "node:test";
 import contribute from "../../index.server";
-import { installRoom, ROOM_HOME } from "./room";
+import { fetchablePort, installRoom, ROOM_HOME } from "./room";
 import { roomSeats } from "./seats";
 import { fakeServer } from "./server";
 
@@ -14,6 +14,15 @@ export function editPolicy(change: (policy: Record<string, any>) => void): void 
   const policy = JSON.parse(readFileSync(file, "utf8"));
   change(policy);
   writeFileSync(file, JSON.stringify(policy));
+}
+
+/** Gives a room home's policy that asks for any free port one Node's fetch reaches, so that a seat's hook and a test can call the room's server. */
+export async function fetchableRoomPort(): Promise<void> {
+  if (!existsSync(join(ROOM_HOME, "policy.json"))) return;
+  const port = await fetchablePort();
+  editPolicy((policy) => {
+    if (policy.mail?.port === 0) policy.mail.port = port;
+  });
 }
 
 /** Turns the room's decisions on in its policy, as its owner does. */
@@ -36,10 +45,11 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
   const paseo = fakeServer(around.seams);
   const output = { log: console.log, error: console.error };
   let dispose = async () => {};
-  before(() => {
+  before(async () => {
     if (providers) installRoom(providers);
     if (around.policy) editPolicy(around.policy);
     around.before?.();
+    await fetchableRoomPort();
     if (around.client) Object.assign(paseo.client, around.client);
     console.log = console.error = () => {};
     if (around.timers === "minute") mock.timers.enable({ apis: ["setInterval"] });
