@@ -46,7 +46,7 @@ test("the runner hands over no line after the one it was stopped at, though the 
 
 test("a probe whose limit line comes in one write with the lines after it reads as that line says, and is stopped there", async () => {
   const paseo = {
-    providers: { listUsage: async () => Promise.reject(new Error("off")) },
+    providers: { listUsageReports: async () => Promise.reject(new Error("off")) },
     config: {
       get: async () => ({
         config: {
@@ -75,7 +75,7 @@ test("a probe whose limit line comes, as the CLI prints it, at the turn's end wi
     const write = () => { if (next < lines.length) { process.stdout.write(lines[next++] + "\\n"); setTimeout(write, 12); } else setTimeout(() => process.exit(0), 800); };
     write();`;
   const paseo = {
-    providers: { listUsage: async () => Promise.reject(new Error("off")) },
+    providers: { listUsageReports: async () => Promise.reject(new Error("off")) },
     config: {
       get: async () => ({ config: { providers: { claude: { command: [process.execPath, "-e", paced, "--"] } } } }),
     },

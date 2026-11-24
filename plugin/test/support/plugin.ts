@@ -21,9 +21,10 @@ export const decisionsOn = (policy: Record<string, any>): void => {
   policy.knowledge.decisions = "on";
 };
 
-/** What a file sets around the plugin's start: a change to the policy, mock timers (the minute's intervals, the clock as well, from now, or the clock and every timeout too), and its own steps before the start and after the stop. */
+/** What a file sets around the plugin's start: a change to the policy, the stand-in client's parts it fills in before the plugin gets it, mock timers (the minute's intervals, the clock as well, from now, or the clock and every timeout too), and its own steps before the start and after the stop. */
 interface Around {
   policy?: (policy: Record<string, any>) => void;
+  client?: Record<string, unknown>;
   seams?: readonly string[];
   timers?: "minute" | "clock" | "timeouts";
   before?: () => void;
@@ -39,6 +40,7 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
     if (providers) installRoom(providers);
     if (around.policy) editPolicy(around.policy);
     around.before?.();
+    if (around.client) Object.assign(paseo.client, around.client);
     console.log = console.error = () => {};
     if (around.timers === "minute") mock.timers.enable({ apis: ["setInterval"] });
     if (around.timers === "clock") mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });

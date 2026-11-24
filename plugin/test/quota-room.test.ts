@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mock, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import type { PaseoApi } from "../server/paseo/api";
 import { toolNamesOf } from "../server/room/tool-table";
@@ -23,38 +23,58 @@ const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, a
       models.peer.tiers.second = { providers: ["pi-peer/pi-small"], thinking: "default", use: "tests", never: "-" };
       writeFileSync(table, JSON.stringify(models));
     },
+    client: { providers: { listUsageReports: usageReports } },
     timers: "clock",
   },
 );
 
-/** What the app's usage report says of each source, read at each call: a window full, one with room, or the source's entry missing. */
+/** What the app's usage report says of each source, read at each call: a window full, one with room, or the source's report missing. */
 const usage: Record<string, "full" | "room" | { full: number }> = {};
 let usageReads = 0;
-client.providers = {
-  listUsage: async (): ReturnType<PaseoApi["providers"]["listUsage"]> => {
-    usageReads += 1;
-    const now = new Date().toISOString();
-    return {
-      requestId: "r",
-      fetchedAt: now,
-      providers: Object.entries(usage).map(([providerId, state]) => ({
-        providerId,
-        displayName: providerId,
-        status: "available",
-        planLabel: null,
+/** What the room asked of the app's usage reports that it must never ask: a call that names no agent the app holds, or names reports. */
+const misused: string[] = [];
+afterEach(() =>
+  assert.deepEqual(misused.splice(0), [], "the room asked usage reports otherwise than by a seat's agent"),
+);
+
+/** The app's usage reports for one agent's session, as the daemon answers them: the report of the source of the agent's own CLI, if any; an agent it does not hold refused. */
+async function usageReports(ask?: {
+  agentId?: string;
+  reportIds?: string[];
+}): ReturnType<PaseoApi["providers"]["listUsageReports"]> {
+  usageReads += 1;
+  const held =
+    ask?.agentId === undefined ? undefined : (agents[ask.agentId] as { current(): { provider: string } } | undefined);
+  if (!held || ask?.reportIds !== undefined) {
+    misused.push(JSON.stringify(ask ?? null));
+    throw new Error(`Unknown agent: ${String(ask?.agentId)}`);
+  }
+  const cli = held.current().provider.split("-")[0];
+  const now = new Date().toISOString();
+  return {
+    requestId: "r",
+    reports: Object.entries(usage)
+      .filter(([sourceId]) => sourceId === cli)
+      .map(([sourceId, state]) => ({
+        id: `${sourceId}:made-up`,
+        account: {},
         fetchedAt: now,
-        windows: [
-          {
-            id: "session",
-            label: "Session",
-            usedPct: state === "room" ? 40 : 100,
-            resetsAt: new Date(Date.now() + (typeof state === "object" ? state.full : 2 * 3_600_000)).toISOString(),
-          },
-        ],
+        sourceId,
+        sourceLabel: sourceId,
+        report: {
+          status: "available" as const,
+          windows: [
+            {
+              id: "session",
+              label: "Session",
+              usedPct: state === "room" ? 40 : 100,
+              resetsAt: new Date(Date.now() + (typeof state === "object" ? state.full : 2 * 3_600_000)).toISOString(),
+            },
+          ],
+        },
       })),
-    };
-  },
-};
+  };
+}
 
 /** The room's minute passes `count` times on its clock. */
 const minutes = (count: number) => {

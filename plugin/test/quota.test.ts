@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { join } from "node:path";
 import { Recovery, resumeDue, type QuotaReading, type QuotaSeat, type Resumes } from "../server/orchestration/recovery";
 import type { PaseoApi } from "../server/paseo/api";
@@ -10,44 +10,72 @@ import { limitLine as recorded } from "./support/limit-event";
 
 const T0 = Date.parse("2026-11-23T08:00:00Z");
 const iso = (at: number) => new Date(at).toISOString();
-type UsageReply = Awaited<ReturnType<PaseoApi["providers"]["listUsage"]>>;
-type Entry = UsageReply["providers"][number];
+type Report = Awaited<ReturnType<PaseoApi["providers"]["listUsageReports"]>>["reports"][number];
+type Windows = Extract<Report["report"], { status: "available" }>["windows"];
 type Runner = ConstructorParameters<typeof PaseoQuota>[1];
 type Run = Parameters<Runner>[0];
 
-/** An entry of the app's usage report for `providerId`, available with `windows` unless `rest` says otherwise. */
-const entry = (providerId: string, windows: Entry["windows"], rest: Partial<Entry> = {}): Entry => ({
-  providerId,
-  displayName: providerId,
-  status: "available",
-  planLabel: null,
-  windows,
+/** What a test's fakes of the app were asked that the reader must never ask: a usage call that does not name the seat's agent, or that names reports. */
+const misuse: string[] = [];
+afterEach(() => {
+  const seen = misuse.splice(0);
+  assert.deepEqual(seen, [], "the reader asked the app's usage reports otherwise than by the seat's agent");
+});
+
+const AGENT = "a1";
+const LABEL = "someone@example.invalid";
+const REPORT_ID = "codex:made-up-account-0001";
+const REPORT_ERROR = "made-up report error 0001";
+
+/** One of the app's usage reports, of `sourceId`, fetched at `fetchedAt`, available with `windows` unless `rest` says otherwise; its account and id made up. */
+const report = (sourceId: string, windows: Windows, fetchedAt = T0 + 60_000, rest: Partial<Report> = {}): Report => ({
+  id: REPORT_ID,
+  account: { label: LABEL },
+  fetchedAt: iso(fetchedAt),
+  sourceId,
+  sourceLabel: sourceId,
+  report: { status: "available", windows },
   ...rest,
 });
 
-/** The app's usage report, fetched at `fetchedAt`. */
-const reply = (providers: Entry[], fetchedAt = T0 + 60_000): UsageReply => ({
-  requestId: "r1",
-  fetchedAt: iso(fetchedAt),
-  providers,
-});
+/** A report of `sourceId` whose sign-in could not be read: `problem` its kind, fetched at `fetchedAt`. */
+const unread = (sourceId: string, problem: "rejected" | "expired", fetchedAt = T0 + 60_000): Report =>
+  report(sourceId, [], fetchedAt, {
+    report: {
+      status: "unavailable",
+      problem:
+        problem === "rejected" ? { kind: "rejected", status: 401 } : { kind: "expired", expiresAt: iso(T0 - 60_000) },
+    },
+  });
 
-/** The app as the reader asks it: its usage report by `usage` (a throw for an Error), its configuration's providers; the calls made. */
-function app(usage: () => UsageReply | Error | Promise<UsageReply>, providers: Record<string, object> = {}) {
+const ROOM: Windows = [{ id: "primary", label: "5h", usedPct: 10 }];
+
+/** The app as the reader asks it of the seat `agent`: each call of its usage reports answered by `usage` (a throw for an Error), told whether it was forced past the cache; its configuration's providers; the calls made, `usage` or `forced`. */
+function app(
+  usage: (forced: boolean) => Report[] | Error | Promise<Report[] | Error>,
+  providers: Record<string, object> = {},
+  agent = AGENT,
+) {
   const calls: string[] = [];
   const paseo = {
     providers: {
-      listUsage: async () => {
-        calls.push("usage");
-        const answer = await usage();
+      listUsageReports: async (ask?: { agentId?: string; reportIds?: string[]; forceRefresh?: boolean }) => {
+        if (ask?.agentId !== agent) misuse.push(`a call for ${String(ask?.agentId)}`);
+        if (ask?.reportIds !== undefined) misuse.push("a call with report ids");
+        const forced = ask?.forceRefresh === true;
+        calls.push(forced ? "forced" : "usage");
+        const answer = await usage(forced);
         if (answer instanceof Error) throw answer;
-        return answer;
+        return { requestId: "r1", reports: answer };
       },
     },
     config: { get: async () => ({ config: { providers } }) },
   } as unknown as PaseoApi;
   return { paseo, calls };
 }
+
+/** The app answering a seat's usage reports with `first`, and with `forced` where it is asked past its cache. */
+const answering = (first: Report[], forced: Report[] = first) => app((force) => (force ? forced : first));
 
 /** A probe runner that hands over every line of `lines`, as a program prints them, keeping each run it was asked for; `gate`, where given, holds each run until it settles. */
 function runner(lines: string[], gate?: Promise<void>) {
@@ -61,7 +89,7 @@ function runner(lines: string[], gate?: Promise<void>) {
 }
 
 const seatOn = (provider: string, rowSince = T0, failedAt = T0): QuotaSeat => ({
-  agentId: "a1",
+  agentId: AGENT,
   provider,
   failedAt,
   rowSince,
@@ -73,9 +101,9 @@ const seen = (reading: QuotaReading) =>
     ? { state: "shut", ...(reading.resetsAt !== undefined ? { resetsAt: reading.resetsAt } : {}) }
     : reading;
 
-/** What a Codex seat's read makes of the app's usage report `answer`, its failure at T0. */
-const byReport = async (answer: UsageReply, provider = "codex-peer") =>
-  seen(await new PaseoQuota(app(() => answer).paseo, runner([]).run, () => {}).read(seatOn(provider)));
+/** What a Codex seat's read makes of the app's usage reports `answer`, its failure at T0. */
+const byReport = async (answer: Report[], provider = "codex-peer") =>
+  seen(await new PaseoQuota(answering(answer).paseo, runner([]).run, () => {}).read(seatOn(provider)));
 
 /** What a Claude seat's read makes of the lines its probe prints, the usage report telling nothing. */
 const byProbe = async (lines: string[]) =>
@@ -84,41 +112,94 @@ const byProbe = async (lines: string[]) =>
   );
 
 test("the usage report reads a full window as not back, with the latest reset among the full ones, and room in every window as back", async () => {
-  const full = reply([
-    entry("claude", [
+  const full = [
+    report("claude", [
       { id: "session", label: "Session", usedPct: 100, resetsAt: iso(T0 + 3_600_000) },
       { id: "weekly", label: "Weekly", usedPct: 100, resetsAt: iso(T0 + 7_200_000) },
       { id: "weekly-model", label: "Weekly · model", usedPct: 20, resetsAt: iso(T0 + 9_000_000) },
     ]),
-    entry("codex", [{ id: "primary", label: "5h", usedPct: 10 }]),
-  ]);
+    report("codex", [{ id: "primary", label: "5h", usedPct: 10 }]),
+  ];
   assert.deepEqual(await byReport(full, "claude-peer"), { state: "shut", resetsAt: T0 + 7_200_000 });
   assert.deepEqual(await byReport(full), { state: "open" });
-  const spent = reply([entry("codex", [{ id: "primary", label: "5h", remainingPct: 0 }])]);
+  const spent = [report("codex", [{ id: "primary", label: "5h", remainingPct: 0 }])];
   assert.equal((await byReport(spent)).state, "shut");
-  const short = reply([entry("codex", [{ id: "primary", label: "5h", usedPct: 99 }])]);
+  const short = [report("codex", [{ id: "primary", label: "5h", usedPct: 99 }])];
   assert.equal((await byReport(short)).state, "open", "a window one point short of full");
 });
 
-test("the usage report is believed only when fetched after the failure, of one available entry of the source, with a window that gives a number", async () => {
-  const room = [{ id: "primary", label: "5h", usedPct: 10 }];
+test("a seat's usage reading comes from the one report of its row's source that is available, with a window that gives a number; anything else tells nothing", async () => {
   const unknown = { state: "unknown" };
-  assert.deepEqual(await byReport(reply([entry("codex", room)], T0 - 1)), unknown, "a report from before the failure");
-  assert.deepEqual(await byReport(reply([entry("codex", room)], T0)), unknown, "a report of the failure's own instant");
-  assert.deepEqual(await byReport(reply([entry("codex", room), entry("codex", room)])), unknown, "two entries");
-  assert.deepEqual(await byReport(reply([entry("claude", room)])), unknown, "no entry of the source");
-  assert.deepEqual(await byReport(reply([entry("codex", [])])), unknown, "no window");
+  assert.deepEqual(await byReport([report("claude", ROOM)]), unknown, "no report of the source");
+  assert.deepEqual(await byReport([report("codex", [])]), unknown, "no window");
   assert.deepEqual(
-    await byReport(reply([entry("codex", [{ id: "primary", label: "5h", usedPct: null, remainingPct: null }])])),
+    await byReport([report("codex", [{ id: "primary", label: "5h", usedPct: null, remainingPct: null }])]),
     unknown,
     "no window with a number",
   );
-  assert.deepEqual(await byReport(reply([entry("codex", [], { status: "error", error: "429" })])), unknown, "an error");
   assert.deepEqual(
-    await byReport(reply([entry("codex", [], { status: "unavailable", error: "refused" })])),
+    await byReport([report("codex", [], undefined, { report: { status: "error", error: REPORT_ERROR } })]),
     unknown,
-    "an unavailable entry",
+    "an error",
   );
+  assert.deepEqual(await byReport([unread("codex", "expired")]), unknown, "an expired sign-in");
+  assert.deepEqual(await byReport([unread("codex", "rejected")]), unknown, "a refused sign-in");
+  assert.deepEqual(
+    await byReport([
+      report("codex", [], undefined, {
+        report: { status: "unavailable", problem: { kind: "no_quota", detail: "none" } },
+      }),
+    ]),
+    unknown,
+    "no quota to read",
+  );
+  assert.deepEqual(
+    await byReport([
+      report("codex", [], undefined, {
+        report: { status: "error", error: REPORT_ERROR },
+        lastSuccessful: { fetchedAt: iso(T0 + 30_000), report: { status: "available", windows: ROOM } },
+      }),
+    ]),
+    unknown,
+    "the last report that worked, under one that did not",
+  );
+});
+
+test("a report fetched before the failure is asked once more past the app's cache and believed when newer; one still older tells nothing, with no third call; one fetched after it is asked once", async () => {
+  const read = async (first: Report[], forced: Report[]) => {
+    const { paseo, calls } = answering(first, forced);
+    return { reading: seen(await new PaseoQuota(paseo, runner([]).run, () => {}).read(seatOn("codex-peer"))), calls };
+  };
+  assert.deepEqual(await read([report("codex", [], T0 - 1)], [report("codex", ROOM, T0 + 1)]), {
+    reading: { state: "open" },
+    calls: ["usage", "forced"],
+  });
+  assert.deepEqual(await read([report("codex", [], T0)], [report("codex", ROOM, T0 + 1)]), {
+    reading: { state: "open" },
+    calls: ["usage", "forced"],
+  });
+  assert.deepEqual(await read([report("codex", ROOM, T0 - 1)], [report("codex", ROOM, T0)]), {
+    reading: { state: "unknown" },
+    calls: ["usage", "forced"],
+  });
+  assert.deepEqual(await read([report("codex", ROOM, T0 + 1)], []), {
+    reading: { state: "open" },
+    calls: ["usage"],
+  });
+});
+
+test("two seats of a row a minute apart: the second believes, unforced, the report the first one's forced read left, being newer than its own failure", async () => {
+  const full: Windows = [{ id: "primary", label: "5h", usedPct: 100 }];
+  const answers = [
+    [report("codex", ROOM, T0 - 120_000)],
+    [report("codex", full, T0 + 180_000)],
+    [report("codex", full, T0 + 180_000)],
+  ];
+  const { paseo, calls } = app(() => answers.shift() ?? new Error("asked once too often"));
+  const reader = new PaseoQuota(paseo, runner([]).run, () => {});
+  assert.equal((await reader.read(seatOn("codex-peer", T0, T0))).state, "shut");
+  assert.equal((await reader.read(seatOn("codex-lead", T0, T0 + 60_000))).state, "shut");
+  assert.deepEqual(calls, ["usage", "forced", "usage"]);
 });
 
 const HOUR = 3_600_000;
@@ -177,9 +258,7 @@ const ALLOWED = limitLine();
 const PROBE = TABLE.harnesses.claude.quota.probe;
 
 test("the reader asks the app's usage report first, and runs the probe only where the report tells nothing and the CLI's row asks for one", async () => {
-  const { paseo, calls } = app(() =>
-    reply([entry("claude", [{ id: "s", label: "S", usedPct: 10 }])], Date.now() + 60_000),
-  );
+  const { paseo, calls } = answering([report("claude", ROOM)]);
   const { run, runs } = runner([ALLOWED]);
   const reader = new PaseoQuota(paseo, run, () => {});
   assert.deepEqual(await reader.read(seatOn("claude-peer")), { state: "open" });
@@ -200,6 +279,26 @@ test("the reader asks the app's usage report first, and runs the probe only wher
   assert.deepEqual(none.calls, [], "the report was asked for a row with no read");
 });
 
+test("an empty answer for a seat, or an error of the call, tells nothing and asks usage nothing more: the probe runs where the row has one; only the error is a failure the room logs", async () => {
+  const cases: [Report[] | Error, number][] = [
+    [[], 0],
+    [new Error(`Unknown agent: ${AGENT}`), 1],
+  ];
+  for (const [answer, logged] of cases) {
+    const lines: string[] = [];
+    const claude = app(() => answer);
+    const { run, runs } = runner([ALLOWED]);
+    const reader = new PaseoQuota(claude.paseo, run, (line) => void lines.push(line));
+    assert.deepEqual(await reader.read(seatOn("claude-peer")), { state: "open" });
+    assert.deepEqual([claude.calls, runs.length, lines.length], [["usage"], 1, logged]);
+    const codex = app(() => answer);
+    assert.deepEqual(await new PaseoQuota(codex.paseo, runner([]).run, () => {}).read(seatOn("codex-peer")), {
+      state: "unknown",
+    });
+    assert.deepEqual(codex.calls, ["usage"]);
+  }
+});
+
 test("the probe runs the app's command for the seat's provider over its row's, with the row's arguments and model, the app's environment for it and the probe's own", async () => {
   const { paseo } = app(() => new Error("off"), {
     claude: { command: ["/opt/wrap/claude-wrap", "--flag"], env: { BASE: "1", BOTH: "base" } },
@@ -215,16 +314,33 @@ test("the probe runs the app's command for the seat's provider over its row's, w
   assert.equal(probe.seconds, PROBE.seconds);
 });
 
-test("a report an entry of which said unavailable is not asked again while a seat of the row has waited since; a later outage asks it again", async () => {
-  const { paseo, calls } = app(() =>
-    reply([entry("claude", [], { status: "unavailable", error: "refused" })], Date.now() + 60_000),
-  );
-  const reader = new PaseoQuota(paseo, runner([ALLOWED]).run, () => {});
-  await reader.read(seatOn("claude-peer", T0));
-  await reader.read(seatOn("claude-peer", T0));
-  assert.deepEqual(calls, ["usage"], "the dead report was asked again in the same outage");
-  await reader.read(seatOn("claude-peer", Date.now() + 1));
+test("a refused sign-in, in a report fetched after the failure, is not asked again while a seat of the row has waited since, its reads going to the probe; a later outage asks it again", async () => {
+  const { paseo, calls } = app(() => [unread("claude", "rejected", Date.now() + 60_000)]);
+  const { run, runs } = runner([ALLOWED]);
+  const reader = new PaseoQuota(paseo, run, () => {});
+  assert.deepEqual(await reader.read(seatOn("claude-peer", T0)), { state: "open" });
+  await reader.read(seatOn("claude-peer", T0, Date.now() + 1));
+  assert.deepEqual(calls, ["usage"], "the refused report was asked again in the same outage");
+  assert.equal(runs.length, 2, "a read of the refused row did not go to the probe");
+  await reader.read(seatOn("claude-peer", Date.now() + 1, Date.now() + 1));
   assert.deepEqual(calls, ["usage", "usage"]);
+});
+
+test("a refusal fetched before the failure, and an expired sign-in, mark nothing: the next read asks the usage report again", async () => {
+  const before = answering([unread("claude", "rejected", T0 - 1)], [unread("claude", "rejected", T0 - 1)]);
+  const probing = new PaseoQuota(before.paseo, runner(["{}"]).run, () => {});
+  await probing.read(seatOn("claude-peer"));
+  await probing.read(seatOn("claude-peer"));
+  assert.deepEqual(
+    before.calls,
+    ["usage", "forced", "usage", "forced"],
+    "a refusal from before the failure marked the row",
+  );
+  const expired = answering([unread("codex", "expired")]);
+  const codex = new PaseoQuota(expired.paseo, runner([]).run, () => {});
+  assert.deepEqual(await codex.read(seatOn("codex-peer")), { state: "unknown" });
+  await codex.read(seatOn("codex-peer"));
+  assert.deepEqual(expired.calls, ["usage", "usage"], "an expired sign-in marked the row");
 });
 
 test("reads of one row that come while its probe runs share it, and closing the reader stops a probe, and asks the app nothing and starts no probe after", async () => {
@@ -254,16 +370,19 @@ test("a line the probe prints after its decisive one never changes the reading, 
   assert.deepEqual(await byProbe([ALLOWED, rejected]), { state: "open" });
 });
 
-test("a reader closed while it waits on the app's usage report or configuration asks the app nothing more and starts no probe", async () => {
+test("a reader closed while it waits on the app's usage report or configuration asks the app nothing more, past its cache or otherwise, and starts no probe", async () => {
   for (const waits of ["usage", "config"] as const) {
     let configs = 0;
+    const calls: string[] = [];
     let answer = () => {};
     const gate = new Promise<void>((resolve) => (answer = resolve));
     const paseo = {
       providers: {
-        listUsage: async () => {
-          if (waits === "usage") await gate;
-          throw new Error("off");
+        listUsageReports: async (ask: { agentId?: string; forceRefresh?: boolean }) => {
+          calls.push(ask.forceRefresh ? "forced" : "usage");
+          if (waits !== "usage") throw new Error("off");
+          await gate;
+          return { requestId: "r1", reports: [report("claude", ROOM, T0 - 1)] };
         },
       },
       config: {
@@ -283,7 +402,48 @@ test("a reader closed while it waits on the app's usage report or configuration 
     assert.deepEqual(await reading, { state: "unknown" });
     assert.equal(runs.length, 0, `a probe started after a close that came while the reader waited on its ${waits}`);
     assert.equal(configs, waits === "config" ? 1 : 0, "the app's configuration was asked after the close");
+    assert.deepEqual(calls, ["usage"], "the usage report was asked again after the close");
   }
+});
+
+test("nothing of the account reaches the room's log: not its label, its report's id or its report's error text, on any path of a read", async () => {
+  const lines: string[] = [];
+  const refusal = {
+    report: { status: "error" as const, error: REPORT_ERROR },
+    loginErrors: [{ harness: "Codex", report: { status: "error" as const, error: REPORT_ERROR } }],
+  };
+  const paths: [Report[] | Error, Report[]][] = [
+    [[report("codex", ROOM)], []],
+    [[report("codex", [], undefined, refusal)], []],
+    [[report("codex", ROOM, T0 - 1)], [report("codex", [], T0 - 1, refusal)]],
+    [[report("codex", [], T0 - 1, refusal)], [report("codex", ROOM)]],
+    [[unread("codex", "rejected")], []],
+    [[unread("codex", "expired")], []],
+    [new Error(`Unknown agent: ${AGENT}`), []],
+  ];
+  for (const [first, forced] of paths) {
+    const { paseo } = app((force) => (force ? forced : first));
+    await new PaseoQuota(paseo, runner([]).run, (line) => void lines.push(line)).read(seatOn("codex-peer"));
+  }
+  assert.ok(lines.length > 0, "no line was logged to look in");
+  for (const secret of [LABEL, REPORT_ID, REPORT_ERROR])
+    assert.deepEqual(
+      lines.filter((line) => line.includes(secret)),
+      [],
+      `the log carries ${secret}`,
+    );
+});
+
+test("on an app whose client has no call for a seat's usage reports, one line says so, every usage reading tells nothing, and the probe still runs", async () => {
+  const lines: string[] = [];
+  const paseo = { providers: {}, config: { get: async () => ({ config: { providers: {} } }) } } as unknown as PaseoApi;
+  const { run, runs } = runner([ALLOWED]);
+  const reader = new PaseoQuota(paseo, run, (line) => void lines.push(line));
+  assert.equal(lines.length, 1, "the reader did not say once that the call is missing");
+  assert.deepEqual(await reader.read(seatOn("claude-peer")), { state: "open" });
+  assert.equal(runs.length, 1);
+  assert.deepEqual(await reader.read(seatOn("codex-peer")), { state: "unknown" });
+  assert.equal(lines.length, 1, "a read logged the missing call again");
 });
 
 test("one probe turn answers, for its row's keptSeconds, every seat of the row whose failure came before it began, whatever it read; past that time, or for a seat that failed since it began, a new one runs", async (t) => {
@@ -318,7 +478,7 @@ test("a kept reading does not outlive the reset it names: the mark a minute past
         : limitLine(),
     );
   };
-  const reader = new PaseoQuota(app(() => new Error("off")).paseo, run, () => {});
+  const reader = new PaseoQuota(app(() => new Error("off"), {}, "p1").paseo, run, () => {});
   const recovery = new Recovery(join(ROOM_HOME, "kept-reset.json"), {
     delaysSeconds: [30, 60, 120],
     readMinutes: [3, 10, 20, 30, 60],

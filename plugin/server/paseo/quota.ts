@@ -10,8 +10,8 @@ import type { PaseoApi } from "./api";
 
 /** Reads whether a seat's sign-in serves again: the app's usage report first, then, for a CLI whose row asks for one, one turn of that CLI outside every seat. */
 
-/** The app's usage report as a plugin gets it. */
-type UsageReply = Awaited<ReturnType<PaseoApi["providers"]["listUsage"]>>;
+/** One of the app's usage reports as a plugin gets it, by the fork's own type. */
+type UsageReport = Awaited<ReturnType<PaseoApi["providers"]["listUsageReports"]>>["reports"][number];
 
 /** A probe's program as it is started: the file, its arguments, its environment, its folder, and how long it may run in seconds. */
 interface ProbeRun {
@@ -39,13 +39,23 @@ const PROBE_FOLDER = "quota-probe";
 const SETTLE_MS = 2_000;
 const OUTPUT_BYTES = 1_048_576;
 
-/** The usage report's reading for one source: believed only when fetched after the failure, of exactly one entry of the source that is available, with at least one window giving a number; `shut` when a window is full, its reset the latest among the full ones. `dead`: an entry of the source said unavailable. */
-function usageReading(reply: UsageReply, source: string, failedAt: number): { reading: QuotaReading; dead: boolean } {
-  const entries = reply.providers.filter((one) => one.providerId === source);
-  const dead = entries.some((one) => one.status === "unavailable");
-  const fresh = Date.parse(reply.fetchedAt) > failedAt;
-  if (!fresh || entries.length !== 1 || entries[0].status !== "available") return { reading: UNKNOWN, dead };
-  const counted = entries[0].windows.filter(
+/** What a seat's usage reports say for its row's source: `stale` the one report was fetched before the failure, so nothing in it is believed; else the reading of exactly one report of the source whose status is available, with at least one window giving a number (`shut` when a window is full, its reset the latest among the full ones), and `dead` where its sign-in was refused. None of the source, or more than one, reads `unknown`. */
+function usageReading(
+  reports: UsageReport[],
+  source: string,
+  failedAt: number,
+): { reading: QuotaReading; stale: boolean; dead: boolean } {
+  const mine = reports.filter((one) => one.sourceId === source);
+  if (mine.length !== 1) return { reading: UNKNOWN, stale: false, dead: false };
+  const [{ fetchedAt, report }] = mine;
+  if (!(Date.parse(fetchedAt) > failedAt)) return { reading: UNKNOWN, stale: true, dead: false };
+  if (report.status !== "available")
+    return {
+      reading: UNKNOWN,
+      stale: false,
+      dead: report.status === "unavailable" && report.problem.kind === "rejected",
+    };
+  const counted = report.windows.filter(
     (window) => typeof window.usedPct === "number" || typeof window.remainingPct === "number",
   );
   const full = counted.filter(
@@ -57,10 +67,11 @@ function usageReading(reply: UsageReply, source: string, failedAt: number): { re
     const resets = full.map((window) => Date.parse(window.resetsAt ?? "")).filter((at) => !Number.isNaN(at));
     return {
       reading: { state: "shut", ...(resets.length > 0 ? { resetsAt: Math.max(...resets) } : {}), by: BY_REPORT },
-      dead,
+      stale: false,
+      dead: false,
     };
   }
-  return { reading: counted.length > 0 ? { state: "open" } : UNKNOWN, dead };
+  return { reading: counted.length > 0 ? { state: "open" } : UNKNOWN, stale: false, dead: false };
 }
 
 /** An object's field as an object; undefined for anything else. */
@@ -186,28 +197,46 @@ function answers(
   return seat.failedAt < kept.startedAt && now - kept.at < keptSeconds * 1000 && !outlived;
 }
 
-/** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage report, believed as `usageReading` says, kept dead for the row from an unavailable entry while a seat of the row has waited since; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs and kept in memory for the row's `keptSeconds`, for each seat whose failure came before it began. Every failure reads `unknown`. */
+/** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage reports for that seat's own agent, believed as `usageReading` says, asked once more past the app's cache where the one that came was fetched before the failure, kept dead for the row from a refused sign-in while a seat of the row has waited since; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs and kept in memory for the row's `keptSeconds`, for each seat whose failure came before it began. Every failure reads `unknown`, and so does every usage read on an app whose client has no call for a seat's reports. */
 export class PaseoQuota implements QuotaReader {
   private readonly dead = new Map<string, number>();
   private readonly probing = new Map<string, Promise<QuotaReading>>();
   private readonly kept = new Map<string, { reading: QuotaReading; startedAt: number; at: number }>();
   private readonly closing = new AbortController();
 
+  private readonly reports: boolean;
+
   constructor(
     private readonly paseo: PaseoApi,
     private readonly run: ProbeRunner,
     private readonly log: (line: string) => void,
-  ) {}
+  ) {
+    this.reports = typeof paseo.providers.listUsageReports === "function";
+    if (!this.reports) log("the app's client has no call for a seat's usage reports: no usage report is read");
+  }
 
   async read(seat: QuotaSeat): Promise<QuotaReading> {
     const row = rowOf(seat.provider);
     const quota = row === null ? undefined : capabilitiesOf(row)?.quota;
     if (row === null || !quota || this.closing.signal.aborted) return UNKNOWN;
-    if ((this.dead.get(row) ?? -Infinity) < seat.rowSince) {
+    if (this.reports && (this.dead.get(row) ?? -Infinity) < seat.rowSince) {
       try {
-        const { reading, dead } = usageReading(await this.paseo.providers.listUsage(), quota.usage, seat.failedAt);
-        if (dead) this.dead.set(row, Date.now());
-        if (reading.state !== "unknown") return reading;
+        const asked = async (forceRefresh: boolean) =>
+          usageReading(
+            (
+              await this.paseo.providers.listUsageReports({
+                agentId: seat.agentId,
+                ...(forceRefresh ? { forceRefresh } : {}),
+              })
+            ).reports,
+            quota.usage,
+            seat.failedAt,
+          );
+        let found = await asked(false);
+        // one report fetched before the failure is asked once more past the app's cache; one still older tells nothing
+        if (found.stale && !this.closing.signal.aborted) found = await asked(true);
+        if (found.dead) this.dead.set(row, Date.now());
+        if (found.reading.state !== "unknown") return found.reading;
       } catch (error) {
         this.log(`the usage report for ${seat.agentId} was not read: ${String(error)}`);
       }
