@@ -50,17 +50,17 @@ const unread = (sourceId: string, problem: "rejected" | "expired", fetchedAt = T
 
 const ROOM: Windows = [{ id: "primary", label: "5h", usedPct: 10 }];
 
-/** The app as the reader asks it of the seat `agent`: each call of its usage reports answered by `usage` (a throw for an Error), told whether it was forced past the cache; its configuration's providers; the calls made, `usage` or `forced`. */
+/** The app as the reader asks it of the seats `agents`: each call of its usage reports answered by `usage` (a throw for an Error), told whether it was forced past the cache; its configuration's providers; the calls made, `usage` or `forced`. */
 function app(
   usage: (forced: boolean) => Report[] | Error | Promise<Report[] | Error>,
   providers: Record<string, object> = {},
-  agent = AGENT,
+  agents: readonly string[] = [AGENT],
 ) {
   const calls: string[] = [];
   const paseo = {
     providers: {
       listUsageReports: async (ask?: { agentId?: string; reportIds?: string[]; forceRefresh?: boolean }) => {
-        if (ask?.agentId !== agent) misuse.push(`a call for ${String(ask?.agentId)}`);
+        if (!agents.includes(ask?.agentId ?? "")) misuse.push(`a call for ${String(ask?.agentId)}`);
         if (ask?.reportIds !== undefined) misuse.push("a call with report ids");
         const forced = ask?.forceRefresh === true;
         calls.push(forced ? "forced" : "usage");
@@ -88,8 +88,8 @@ function runner(lines: string[], gate?: Promise<void>) {
   return { run, runs };
 }
 
-const seatOn = (provider: string, rowSince = T0, failedAt = T0): QuotaSeat => ({
-  agentId: AGENT,
+const seatOn = (provider: string, rowSince = T0, failedAt = T0, agentId = AGENT): QuotaSeat => ({
+  agentId,
   provider,
   failedAt,
   rowSince,
@@ -188,17 +188,18 @@ test("a report fetched before the failure is asked once more past the app's cach
   });
 });
 
-test("two seats of a row a minute apart: the second believes, unforced, the report the first one's forced read left, being newer than its own failure", async () => {
-  const full: Windows = [{ id: "primary", label: "5h", usedPct: 100 }];
+test("two seats of one sign-in a minute apart: the second believes, unforced, the report the first one's forced read left, being newer than its own failure", async () => {
+  // two Claude seats on the user's one home: one sign-in route, so the app answers the second from the entry the first one's forced fetch wrote
+  const full: Windows = [{ id: "session", label: "Session", usedPct: 100 }];
   const answers = [
-    [report("codex", ROOM, T0 - 120_000)],
-    [report("codex", full, T0 + 180_000)],
-    [report("codex", full, T0 + 180_000)],
+    [report("claude", ROOM, T0 - 120_000)],
+    [report("claude", full, T0 + 180_000)],
+    [report("claude", full, T0 + 180_000)],
   ];
-  const { paseo, calls } = app(() => answers.shift() ?? new Error("asked once too often"));
+  const { paseo, calls } = app(() => answers.shift() ?? new Error("asked once too often"), {}, [AGENT, "a2"]);
   const reader = new PaseoQuota(paseo, runner([]).run, () => {});
-  assert.equal((await reader.read(seatOn("codex-peer", T0, T0))).state, "shut");
-  assert.equal((await reader.read(seatOn("codex-lead", T0, T0 + 60_000))).state, "shut");
+  assert.equal((await reader.read(seatOn("claude-peer", T0, T0))).state, "shut");
+  assert.equal((await reader.read(seatOn("claude-lead", T0, T0 + 60_000, "a2"))).state, "shut");
   assert.deepEqual(calls, ["usage", "forced", "usage"]);
 });
 
@@ -488,7 +489,7 @@ test("a kept reading does not outlive the reset it names: the mark a minute past
         : limitLine(),
     );
   };
-  const reader = new PaseoQuota(app(() => new Error("off"), {}, "p1").paseo, run, () => {});
+  const reader = new PaseoQuota(app(() => new Error("off"), {}, ["p1"]).paseo, run, () => {});
   const recovery = new Recovery(join(ROOM_HOME, "kept-reset.json"), {
     delaysSeconds: [30, 60, 120],
     readMinutes: [3, 10, 20, 30, 60],
