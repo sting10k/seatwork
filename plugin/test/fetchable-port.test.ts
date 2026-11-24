@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAD_PORTS, fetchablePort, type HeldPort } from "./support/room";
+import { createServer } from "node:http";
+import { BAD_PORTS, fetchablePort, fetchablePortNow, type HeldPort } from "./support/port";
 
 /** A system that hands out the lowest port of `ports` no one holds, as a machine's sequential allocation does, and fails past `most` offers. */
 function system(ports: number[], most = 5) {
@@ -33,4 +34,15 @@ test("every port the support keeps a test's server off is one Node's fetch refus
     if (cause !== "bad port") taken.push(port);
   }
   assert.deepEqual(taken, []);
+});
+
+test("a port chosen at once, for a hook that must not wait, is free and one Node's fetch reaches", async () => {
+  const port = fetchablePortNow();
+  const server = createServer((_request, response) => response.end("here"));
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  try {
+    assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), "here");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

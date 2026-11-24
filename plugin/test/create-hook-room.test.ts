@@ -1,4 +1,5 @@
-import { fetchablePort, PROJECT, registerProject, ROOM_HOME } from "./support/room";
+import { fetchablePort } from "./support/port";
+import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

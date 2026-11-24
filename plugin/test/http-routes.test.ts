@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { after, before, test } from "node:test";
 import { RouteServer } from "../server/http-routes";
-import { fetchablePort } from "./support/room";
+import { fetchablePort } from "./support/port";
 
 const server = new RouteServer("tok3n");
 let port = 0;

@@ -30,10 +30,10 @@ function files(dir: string, texts: Record<string, string>): void {
   }
 }
 
-before(async () => {
+before(() => {
   installRoom(["claude-supervisor", "claude-lead", "claude-peer"]);
   editPolicy(decisionsOn);
-  await fetchableRoomPort();
+  fetchableRoomPort();
   writeFileSync(
     join(ROOM_HOME, "projects.json"),
     JSON.stringify({

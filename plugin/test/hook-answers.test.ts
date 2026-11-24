@@ -1,4 +1,5 @@
-import { fetchablePort, installRoom, ROOM_HOME } from "./support/room";
+import { fetchablePort } from "./support/port";
+import { installRoom, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, request } from "node:http";
