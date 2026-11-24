@@ -882,6 +882,31 @@ test("a running daemon is patched so that no seat keeps a key its new entry drop
   assert.deepEqual(removed, ["pi-lens"]);
 });
 
+test("a running daemon is patched in place where a seat's entry only gains a key, as an installed room's Codex seats gain the hold at an update: no entry is removed first", async () => {
+  installRoom([]);
+  const room = await plan({ seats: ["codex-lead"] });
+  const entry = room.providers["codex-lead"];
+  const { holdBackgroundCommands, ...before } = entry.options ?? {};
+  assert.equal(holdBackgroundCommands, true);
+  const patches: { providers?: Record<string, unknown>; removeProviders?: string[] }[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: { "codex-lead": { ...entry, options: before } }, agentProfiles: [] } }),
+      patch: async (patch: (typeof patches)[number]) => void patches.push(patch),
+    },
+  };
+
+  const { removed } = await applyWithSdk(paseo as never, room, { daemonPolicy: false });
+
+  assert.deepEqual(
+    patches.flatMap((patch) => patch.removeProviders ?? []),
+    [],
+    "an entry that only gained a key was removed first",
+  );
+  assert.deepEqual(patches.at(-1)!.providers!["codex-lead"], entry);
+  assert.deepEqual(removed, []);
+});
+
 test("a seat, and the owner's own agents where the room's policy keeps them to the roles' tools, are left exactly the Paseo tools the room allows, of every tool Paseo offers", async () => {
   const patches: unknown[] = [];
   const paseo = {

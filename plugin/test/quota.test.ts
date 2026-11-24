@@ -326,6 +326,16 @@ test("a refused sign-in, in a report fetched after the failure, is not asked aga
   assert.deepEqual(calls, ["usage", "usage"]);
 });
 
+test("a refusal that only the read past the app's cache brings, fetched after the failure, marks the row as one the first read brings does", async () => {
+  const { paseo, calls } = answering([report("claude", ROOM, T0 - 1)], [unread("claude", "rejected", T0 + 1)]);
+  const { run, runs } = runner([ALLOWED]);
+  const reader = new PaseoQuota(paseo, run, () => {});
+  assert.deepEqual(await reader.read(seatOn("claude-peer")), { state: "open" });
+  await reader.read(seatOn("claude-peer", T0, Date.now() + 1));
+  assert.deepEqual(calls, ["usage", "forced"], "the refusal the forced read brought did not mark the row");
+  assert.equal(runs.length, 2, "a read of the refused row did not go to the probe");
+});
+
 test("a refusal fetched before the failure, and an expired sign-in, mark nothing: the next read asks the usage report again", async () => {
   const before = answering([unread("claude", "rejected", T0 - 1)], [unread("claude", "rejected", T0 - 1)]);
   const probing = new PaseoQuota(before.paseo, runner(["{}"]).run, () => {});
