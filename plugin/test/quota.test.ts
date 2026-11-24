@@ -5,6 +5,7 @@ import { Recovery, resumeDue, type QuotaReading, type QuotaSeat, type Resumes } 
 import type { PaseoApi } from "../server/paseo/api";
 import { PaseoQuota } from "../server/paseo/quota";
 import { ROOM_HOME } from "../server/paths";
+import { findProgram, launchOf } from "../server/programs";
 import TABLE from "../shared/harnesses.json";
 import { limitLine as recorded } from "./support/limit-event";
 
@@ -49,11 +50,12 @@ const unread = (sourceId: string, problem: "rejected" | "expired", fetchedAt = T
   });
 
 const ROOM: Windows = [{ id: "primary", label: "5h", usedPct: 10 }];
+const CONFIGURED = { claude: { command: ["/opt/made-up/claude"] } };
 
-/** The app as the reader asks it of the seats `agents`: each call of its usage reports answered by `usage` (a throw for an Error), told whether it was forced past the cache; its configuration's providers; the calls made, `usage` or `forced`. */
+/** The app as the reader asks it of the seats `agents`: each call of its usage reports answered by `usage` (a throw for an Error), told whether it was forced past the cache; its configuration's providers, by default the Claude row's program given as a path, so that only the case about it rests on how a program is found by its name; the calls made, `usage` or `forced`. */
 function app(
   usage: (forced: boolean) => Report[] | Error | Promise<Report[] | Error>,
-  providers: Record<string, object> = {},
+  providers: Record<string, object> = CONFIGURED,
   agents: readonly string[] = [AGENT],
 ) {
   const calls: string[] = [];
@@ -315,6 +317,28 @@ test("the probe runs the app's command for the seat's provider over its row's, w
   assert.equal(probe.seconds, PROBE.seconds);
 });
 
+const CLAUDE_ON_PATH = findProgram("claude");
+
+test(
+  "where the app's configuration gives the row no command, the probe runs the row's own program by its name",
+  {
+    skip:
+      process.platform === "win32" &&
+      !CLAUDE_ON_PATH &&
+      "needs claude on PATH on Windows, where the room runs a program by its name only from there",
+  },
+  async () => {
+    const { paseo } = app(() => new Error("off"), {});
+    const { run, runs } = runner([ALLOWED]);
+    assert.deepEqual(await new PaseoQuota(paseo, run, () => {}).read(seatOn("claude-peer")), { state: "open" });
+    assert.equal(runs.length, 1);
+    assert.equal(
+      runs[0].run.file,
+      CLAUDE_ON_PATH && process.platform === "win32" ? launchOf(CLAUDE_ON_PATH, []).file : "claude",
+    );
+  },
+);
+
 test("a refused sign-in, in a report fetched after the failure, is not asked again while a seat of the row has waited since, its reads going to the probe; a later outage asks it again", async () => {
   const { paseo, calls } = app(() => [unread("claude", "rejected", Date.now() + 60_000)]);
   const { run, runs } = runner([ALLOWED]);
@@ -447,7 +471,10 @@ test("nothing of the account reaches the room's log: not its label, its report's
 
 test("on an app whose client has no call for a seat's usage reports, one line says so, every usage reading tells nothing, and the probe still runs", async () => {
   const lines: string[] = [];
-  const paseo = { providers: {}, config: { get: async () => ({ config: { providers: {} } }) } } as unknown as PaseoApi;
+  const paseo = {
+    providers: {},
+    config: { get: async () => ({ config: { providers: CONFIGURED } }) },
+  } as unknown as PaseoApi;
   const { run, runs } = runner([ALLOWED]);
   const reader = new PaseoQuota(paseo, run, (line) => void lines.push(line));
   assert.equal(lines.length, 1, "the reader did not say once that the call is missing");
@@ -489,7 +516,7 @@ test("a kept reading does not outlive the reset it names: the mark a minute past
         : limitLine(),
     );
   };
-  const reader = new PaseoQuota(app(() => new Error("off"), {}, ["p1"]).paseo, run, () => {});
+  const reader = new PaseoQuota(app(() => new Error("off"), CONFIGURED, ["p1"]).paseo, run, () => {});
   const recovery = new Recovery(join(ROOM_HOME, "kept-reset.json"), {
     delaysSeconds: [30, 60, 120],
     readMinutes: [3, 10, 20, 30, 60],
