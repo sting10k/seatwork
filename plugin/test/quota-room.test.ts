@@ -31,7 +31,7 @@ const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, a
 /** What the app's usage report says of each source, read at each call: a window full, one with room, or the source's report missing. */
 const usage: Record<string, "full" | "room" | { full: number }> = {};
 let usageReads = 0;
-/** What the room asked of the app's usage reports that it must never ask: a call that names no agent the app holds, or names reports. */
+/** What the room asked of the app's usage reports that it must never ask: a call that names no agent, or names reports. */
 const misused: string[] = [];
 afterEach(() =>
   assert.deepEqual(misused.splice(0), [], "the room asked usage reports otherwise than by a seat's agent"),
@@ -43,12 +43,12 @@ async function usageReports(ask?: {
   reportIds?: string[];
 }): ReturnType<PaseoApi["providers"]["listUsageReports"]> {
   usageReads += 1;
-  const held =
-    ask?.agentId === undefined ? undefined : (agents[ask.agentId] as { current(): { provider: string } } | undefined);
-  if (!held || ask?.reportIds !== undefined) {
+  if (ask?.agentId === undefined || ask.reportIds !== undefined) {
     misused.push(JSON.stringify(ask ?? null));
-    throw new Error(`Unknown agent: ${String(ask?.agentId)}`);
+    throw new Error("a usage call by no agent, or by report ids");
   }
+  const held = agents[ask.agentId] as { current(): { provider: string } } | undefined;
+  if (!held) throw new Error(`Unknown agent: ${ask.agentId}`);
   const cli = held.current().provider.split("-")[0];
   const now = new Date().toISOString();
   return {
