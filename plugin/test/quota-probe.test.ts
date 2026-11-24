@@ -201,31 +201,39 @@ test("the runner stops a program whose output passes its bound, a line with no e
   assert.deepEqual(handed, []);
 });
 
-test("a stopped run settles at its grace though its program does not end at the stop, and the program is then ended for good", async () => {
-  const stubborn = `process.on("SIGTERM", () => {}); process.stdout.write(JSON.stringify({ pid: process.pid }) + "\\n"); ${prints([REJECTED], LATER_MS)}`;
-  let pid = 0;
-  try {
-    const from = performance.now();
-    await spawnProbe(
-      child(stubborn),
-      (text) => {
-        pid ||= (JSON.parse(text) as { pid?: number }).pid ?? 0;
-        return text === REJECTED;
-      },
-      new AbortController().signal,
-    );
-    const took = Math.round(performance.now() - from);
-    assert.ok(
-      took > 1_000,
-      `the run settled after ${took} ms: the program ended at the stop, and this case proves nothing`,
-    );
-    assert.ok(took < SOON_MS, `the run settled only after ${took} ms, when the program ended by itself`);
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    assert.equal(running(pid), false, "a program that ignored the stop was left running after the run settled");
-  } finally {
-    if (pid && running(pid)) process.kill(pid, "SIGKILL");
-  }
-});
+test(
+  "a stopped run settles at its grace though its program does not end at the stop, and the program is then ended for good",
+  {
+    skip:
+      process.platform === "win32" &&
+      "on Windows a stop ends the program outright, so no program outlives it to the grace",
+  },
+  async () => {
+    const stubborn = `process.on("SIGTERM", () => {}); process.stdout.write(JSON.stringify({ pid: process.pid }) + "\\n"); ${prints([REJECTED], LATER_MS)}`;
+    let pid = 0;
+    try {
+      const from = performance.now();
+      await spawnProbe(
+        child(stubborn),
+        (text) => {
+          pid ||= (JSON.parse(text) as { pid?: number }).pid ?? 0;
+          return text === REJECTED;
+        },
+        new AbortController().signal,
+      );
+      const took = Math.round(performance.now() - from);
+      assert.ok(
+        took > 1_000,
+        `the run settled after ${took} ms: the program ended at the stop, and this case proves nothing`,
+      );
+      assert.ok(took < SOON_MS, `the run settled only after ${took} ms, when the program ended by itself`);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      assert.equal(running(pid), false, "a program that ignored the stop was left running after the run settled");
+    } finally {
+      if (pid && running(pid)) process.kill(pid, "SIGKILL");
+    }
+  },
+);
 
 test("a stopped run lets go of its output: a program still writing to it is not held by the daemon", async () => {
   const writer = `setInterval(() => process.stdout.write("{}\\n"), 50); setTimeout(() => {}, ${LATER_MS})`;
