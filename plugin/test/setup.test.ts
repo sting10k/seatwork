@@ -85,6 +85,16 @@ const catalog: Catalog = async () => ({
 });
 const source = { pluginDir: PLUGIN_DIR, roomHome: ROOM_HOME, catalog, version: "9.9.9", seams: FORK_SEAMS };
 const paseoAccepts = () => {};
+
+/** Fails unless the fork tree the plugin's @getpaseo packages link to, as its daemon is built, takes an ACP seat's options: each key one its ACP provider options name (the schema lets unknown keys through, so a misnamed one would pass its parse) and every value of the type it names. */
+function acpOptionsTaken(options: unknown, id: string): void {
+  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
+  const { ACPProviderOptionsSchema } = require(join(built, "server", "server", "agent", "providers", "acp-options.js"));
+  for (const key of Object.keys(options as object))
+    assert.ok(key in ACPProviderOptionsSchema.shape, `${id}: the fork's ACP provider options know ${key}`);
+  const parsed = ACPProviderOptionsSchema.safeParse(options);
+  assert.ok(parsed.success, `${id}: ${JSON.stringify(parsed.error?.issues)}`);
+}
 const plan = (setup: Setup = {}) => planRoom({ ...source, setup });
 
 beforeEach(() => rmSync(ROOM_HOME, { recursive: true, force: true }));
@@ -1123,13 +1133,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   });
   assert.equal(typeof description, "string");
 
-  // the ACP provider schema of the fork tree the plugin's @getpaseo packages link to, as its daemon is built
-  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
-  const { ACPProviderOptionsSchema } = require(join(built, "server", "server", "agent", "providers", "acp-options.js"));
-  for (const key of Object.keys(entry.options as object))
-    assert.ok(key in ACPProviderOptionsSchema.shape, `the fork's ACP provider options know ${key}`);
-  const parsed = ACPProviderOptionsSchema.safeParse(entry.options);
-  assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+  acpOptionsTaken(entry.options, "agy-lead");
 });
 
 test("a seat on Antigravity is laid with the models it may run and the mode its seats are created in, whether the room's table assigns it models, assigns it none, or lists no models of its own, so that no session of its program is opened to list them", async () => {
@@ -1233,13 +1237,9 @@ test("every seat of an ACP agent whose profile asks the hold is written the hold
     const { providers } = await setUpRoom(source, { seats: ["claude-lead", ...seats] }, paseoAccepts);
     const laid = seats.filter((id) => id in providers);
     assert.ok(laid.length > 1, laid.join(", "));
-    const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
-    const { ACPProviderOptionsSchema } = require(
-      join(built, "server", "server", "agent", "providers", "acp-options.js"),
-    );
     for (const id of laid) {
+      acpOptionsTaken(providers[id].options, id);
       assert.deepEqual(providers[id].options, { holdRunningTools: true }, id);
-      assert.ok(ACPProviderOptionsSchema.safeParse(providers[id].options).success, id);
     }
   } finally {
     delete agents.kite;
