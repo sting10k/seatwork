@@ -100,6 +100,34 @@ test("a mail with no signal is plain, headed by the seat's words; one with a sig
   assert.deepEqual([second.id, second.signal, second.subject], [signed.sent, "REJECT", "REJECT: STOP: the old plan"]);
 });
 
+test("a subject carries its signal once: words that begin with it, alone or before a colon, however often, get none added; words that name it later, or begin with another signal, are kept as written", async () => {
+  const id = names("lead", "peer", "boss");
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.boss]: IDLE }, [id.lead, id.peer]);
+  tree(engine, id, [[id.peer]]);
+  const subjects: Record<string, string> = {};
+  for (const [signal, words] of [
+    ["REJECT", "REJECT: REJECT : abc1 fails its test"],
+    ["REJECT", "REJECT"],
+    ["REJECT", "the REJECT: path"],
+    ["REJECT", "STOP: the old plan"],
+    ["REJECT", "REJECTED twice"],
+    ["STOP", "STOP: STOP: wrong branch"],
+    ["", ": no signal, kept as written"],
+  ]) {
+    const { sent } = JSON.parse(await sendMail(room, id.lead, { to: id.peer, signal, subject: words, body: words }));
+    subjects[words] = engine.storeOf(id.peer, false)!.get(sent)!.subject;
+  }
+  assert.deepEqual(subjects, {
+    "REJECT: REJECT : abc1 fails its test": "REJECT: abc1 fails its test",
+    REJECT: "REJECT",
+    "the REJECT: path": "REJECT: the REJECT: path",
+    "STOP: the old plan": "REJECT: STOP: the old plan",
+    "REJECTED twice": "REJECT: REJECTED twice",
+    "STOP: STOP: wrong branch": "STOP: wrong branch",
+    ": no signal, kept as written": ": no signal, kept as written",
+  });
+});
+
 test("a mail that gives no body is refused before anything is sent; only the wake-up actions go without one", async () => {
   const id = names("lead", "peer", "boss");
   const { room, engine, asked } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.boss]: IDLE }, [id.lead, id.peer]);

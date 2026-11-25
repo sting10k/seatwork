@@ -522,7 +522,7 @@ function signalOf(eng: MailEngine, sender: SeatRecord, args: Record<string, unkn
 /** The signal as a turn's end reads a report: one a seat reports with; none for the rest. */
 const reportSignal = (signal: string): string | undefined => (REPORTED.has(signal) ? signal : undefined);
 
-/** The mail a seat's arguments make: its subject the signal and the seat's words, a STOP that goes down to one seat, a body within its size, a team mail that asks nothing, an ask only of seats that can write back (`deaf`: those that cannot, for which it asks nothing), and files that exist. */
+/** The mail a seat's arguments make: its subject the signal once and the seat's words, a STOP that goes down to one seat, a body within its size, a team mail that asks nothing, an ask only of seats that can write back (`deaf`: those that cannot, for which it asks nothing), and files that exist. */
 function drafted(
   eng: MailEngine,
   sender: SeatRecord,
@@ -531,9 +531,12 @@ function drafted(
   where: Recipients,
 ): Drafted {
   const { to, cc, team, thread } = where;
-  const words = String(args.subject ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const words = unsigned(
+    signal,
+    String(args.subject ?? "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
   const body = String(args.body ?? "");
   const subject = !signal ? words || subjectOf(body) : words ? `${signal}: ${words}` : signal;
   // a stop order ends running turns: it travels down, to one seat
@@ -573,6 +576,13 @@ function drafted(
   if (why) draft.why = why;
   holdWhole(eng, sender.agentId, "body", draft, [...to, ...cc]);
   return { draft, stops, deaf };
+}
+
+/** A seat's words for a subject without the mail's own signal at their head, alone or before a colon, however often it is there: the room writes it once before them. */
+function unsigned(signal: string, words: string): string {
+  if (!signal) return words;
+  // a signal is a word of the room's table: nothing in it a pattern reads
+  return words.replace(new RegExp(`^(?:${signal}(?:\\s*:\\s*|$))+`), "");
 }
 
 /** The room's note on a mail it posts as sent, set before the call holds it: why a stop order ended its reader's turn, or that a report closing the work waited for its turn's end. */
