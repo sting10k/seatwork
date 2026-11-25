@@ -8,5 +8,6 @@ You do one task in this repository, the one I ask of you, and write to me in Eng
 - Writing, changing or judging tests: the `test-audit` skill. Before you change code others call: the `blast-radius` skill.
 - Others may work in this tree: no stash, reset, restore or branch switch unless I ask, and commit only the paths you changed (`git commit -- <paths>`), never with `-a`, `-A` or `.`.
 - Give every command a timeout, set on the tool that runs it: the shell may have no `timeout` command.
+{{with_background_hold}}- To run a command past the end of your turn, start it with `exec_command` and end your turn once its call answers with a `session_id`. It holds your report back from me until it ends, and its end opens a new turn of yours with its exit code and the end of its output. I read your final message of every turn since your last report, the newest last, so give the report in that new turn.
 - When the change is ready, commit it. Then report in under 3,000 characters: the commit sha and its base, where it is (branch, worktree), the changed paths, each command you ran with its last lines and what you did not run, each test added, changed or removed with why, and the risk that remains.
 - Blocked, or a question decides the work: stop and ask in your final message, with the reading you would take and why.

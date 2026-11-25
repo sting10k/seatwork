@@ -6,7 +6,7 @@ import { lastTurnFailed, type LiveSeat } from "../host";
 import { describeProjects, registerProject, unregisterProject, type OwnWords } from "../orchestration/onboard";
 import { realOrSelf } from "../orchestration/registry";
 import { samePath } from "../files";
-import { retryNote } from "../orchestration/recovery";
+import { retryNote, SEAT_CLOCKS } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
 import { describeSeats, type SeatRow } from "../orchestration/seats-view";
@@ -154,7 +154,7 @@ function seatRows(room: RoomContext, me: string, live: ReadonlyMap<string, LiveS
       ...(held?.oldestAt ? { heldSince: held.oldestAt } : {}),
       ...(held?.later ? { heldForRound: { reports: held.later, dueAt: held.dueAt! } } : {}),
       owes: engine.owes(seat.agentId),
-      retry: retry ? retryNote(retry) : null,
+      retry: retry ? retryNote(retry, SEAT_CLOCKS) : null,
       failed,
       error: failed ? (now.error ?? "").slice(0, 160) || null : null,
       contextTokens: usage?.contextWindowUsedTokens ?? null,

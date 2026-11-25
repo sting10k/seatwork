@@ -20,6 +20,9 @@ const sentAgain = (delivery: Shown["delivery"]) => delivery?.state === "sending"
 /** A time as `YYYY-MM-DD HH:MM`. */
 export const clock = (at: string) => at.slice(0, 16).replace("T", " ");
 
+/** A time as a seat reads it, in the form a mail's header gives its own: `YYYY-MM-DD HH:MM UTC`. */
+export const seatTime = (at: string): string => `${clock(at)} UTC`;
+
 /** How long a mail waited before it reached its reader, when that is past `lateMinutes`; null when it came in time or was looked up. */
 function waited(message: Message, now: number | undefined): string | null {
   const minutes = now === undefined ? 0 : Math.round((now - Date.parse(message.at)) / 60_000);
@@ -50,7 +53,7 @@ export function envelope({ message, delivery, from, chars, now }: Shown): string
   const late = waited(message, now);
   const marks = [
     `id="${message.id}"`,
-    `at="${clock(message.at)} UTC"`,
+    `at="${seatTime(message.at)}"`,
     `from="${attribute(from)}"`,
     `subject="${attribute(message.subject)}"`,
     `needs="${message.needs}"`,

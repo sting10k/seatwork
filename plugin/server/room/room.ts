@@ -989,7 +989,14 @@ export function startRoom(input: {
     rounds: new Rounds(join(ROOM_HOME, "rounds.json")),
     taskKeys: new TaskKeys(join(ROOM_HOME, "task-keys.json"), log),
     gate: new ReviewGate(),
-    recovery: new Recovery(join(ROOM_HOME, "recovery.json"), policy.room.recovery),
+    // the word to the seat above of a seat's outage is taken back unread when the outage ends first
+    recovery: new Recovery(join(ROOM_HOME, "recovery.json"), policy.room.recovery, (told) => {
+      try {
+        engine.withdraw(told.to, told.mail, "the seat no longer waits on its quota");
+      } catch (error) {
+        log(`mail: the quota word #${told.mail} to ${told.to} was not withdrawn: ${String(error)}`);
+      }
+    }),
     quota: input.quota,
     running,
     finishes,

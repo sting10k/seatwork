@@ -212,6 +212,7 @@ export function promptText(
     return [
       rolePrompt(parsed.role, {
         harness: parsed.harness,
+        agent: parsed.agent,
         spec: seat.spec,
         params: policy.room.params,
         decisions: decisionsAt(policy, project),
@@ -241,6 +242,7 @@ export function roomMark(
   try {
     const page = rolePrompt(parsed.role, {
       harness: parsed.harness,
+      agent: parsed.agent,
       spec: seat.spec,
       params: policy.room.params,
       decisions: decisionsOn(policy, own),
@@ -281,6 +283,7 @@ export function tableInForce(
     const project = projectAt(seat.cwd, parsed.role, parsed.provider);
     const text = tablePart(parsed.role, {
       harness: parsed.harness,
+      agent: parsed.agent,
       spec: seat.spec,
       params: policy.room.params,
       decisions: decisionsAt(policy, project),
@@ -315,7 +318,7 @@ export function promptMarks(
 
 /** The prompt the room gives a seat of `role` on `harness`: its role page, and but for a narrator its project's block, its skills where its agent CLI lists it none, the instruction files it reads and what its creator asked for (`asked`). */
 function seatPrompt(
-  seat: Pick<Seat, "role" | "harness">,
+  seat: Pick<Seat, "role" | "harness" | "agent">,
   cwd: string,
   project: Project | null,
   models: Models,
@@ -326,6 +329,7 @@ function seatPrompt(
 ): string {
   const page = rolePrompt(seat.role, {
     harness: seat.harness,
+    agent: seat.agent,
     spec,
     params: policy.room.params,
     decisions: decisionsAt(policy, project),
