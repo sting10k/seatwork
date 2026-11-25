@@ -109,6 +109,7 @@ test("a service error is tried again after each delay, then given up; a finished
   assert.deepEqual(fail(T0), {
     retry: { agentId: "p1", at: T0 + 30_000, attempt: 1, of: 3, kind: "service", message: "529 Overloaded" },
     began: false,
+    told: false,
   });
   assert.equal((fail(T0) as { retry: { at: number } }).retry.at, T0 + 60_000);
   assert.equal((fail(T0) as { retry: { at: number } }).retry.at, T0 + 120_000);
@@ -595,7 +596,7 @@ test("under a host zone that is not UTC, the word to the seat above, the seat li
     );
     assert.ok(
       quotaWord(retry, "Ada, peer p1", "claude-peer/model-a").body.includes(
-        `by ${header(T0 + 6 * 60 * MIN)}, the room`,
+        `waits for it until ${header(T0 + 6 * 60 * MIN)} at the longest`,
       ),
     );
     const [due] = recovery.due(T0 + 6 * 60 * MIN);
