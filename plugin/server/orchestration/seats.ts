@@ -7,7 +7,7 @@ import type { RoomParams } from "../policy";
 import { inRoom, isRole, RETIRED, REVIEWING_SPECS, unaware } from "../../shared/workflow";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import { parseJson, readText } from "../persisted";
-import { acpAgent } from "../../shared/harness";
+import { acpAgent, capabilitiesOf } from "../../shared/harness";
 import TABLE from "../../shared/harnesses.json";
 
 /** The seats of the room: a provider named `<harness>-<role>`, or `<agent>-<role>` for an ACP agent of shared/acp-agents.json, the room's prompts for them, and which of them this machine has. */
@@ -97,9 +97,10 @@ export function knownSpecs(): string[] {
     .sort();
 }
 
-/** What a seat's prompt is rendered from: its agent CLI, its specialization, the room's numbers, the table in force, the folder a reviewing seat writes the long part of its report in, and whether the room's decisions are on. */
+/** What a seat's prompt is rendered from: its agent CLI (`harness`, and `agent` for a seat on an ACP agent), its specialization, the room's numbers, the table in force, the folder a reviewing seat writes the long part of its report in, and whether the room's decisions are on. */
 interface PromptContext {
   harness: Harness;
+  agent: string | undefined;
   decisions: boolean;
   spec?: string;
   params: RoomParams;
@@ -113,6 +114,9 @@ const oneOf = (words: readonly string[]): string =>
 
 /** The mark of a prompt line read only while the room's decisions are on. */
 const WITH_DECISIONS = "with_decisions";
+
+/** The mark of a prompt line read only by a seat whose CLI's providers hold it at work while a command it left running runs (`holdBackgroundCommands`). */
+const WITH_BACKGROUND_HOLD = "with_background_hold";
 
 /** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out while the room's decisions are off. */
 export function rolePrompt(role: string, context: PromptContext): string {
@@ -163,10 +167,11 @@ function pageVars(context: PromptContext): Record<string, string> {
     reviewing_specs: oneOf(REVIEWING_SPECS.map((spec) => `\`${spec}\``)),
     ...(context.reviews ? { reviews_folder: context.reviews } : {}),
     [WITH_DECISIONS]: "",
+    [WITH_BACKGROUND_HOLD]: "",
   };
 }
 
-/** The files a seat's page is made of, in its order, the room's layer, its agent CLI's part, its role's and its spec's, each with the lines it keeps: one read only while the room's decisions are on is left out while they are off. */
+/** The files a seat's page is made of, in its order, the room's layer, its agent CLI's part, its role's and its spec's, each with the lines it keeps: one read only while the room's decisions are on is left out while they are off, and one read only where the seat's CLI holds a command left running is left out on any other. */
 function pageSources(role: string, context: PromptContext): { file: string; lines: string[] }[] {
   const texts = [
     join(ROOM_DIR, "harness", "room.md"),
@@ -179,8 +184,13 @@ function pageSources(role: string, context: PromptContext): { file: string; line
   });
   const sheet = specSheet(context.spec);
   const marked = new RegExp(`\\{\\{\\s*${WITH_DECISIONS}\\s*\\}\\}`);
+  const held = new RegExp(`\\{\\{\\s*${WITH_BACKGROUND_HOLD}\\s*\\}\\}`);
+  const holds = capabilitiesOf(cliOf(context))?.holdBackgroundCommands === true;
   return [...texts, ...(sheet ? [sheet] : [])].map(({ file, text }) => {
     const lines = text.trim().split("\n");
-    return { file, lines: context.decisions ? lines : lines.filter((line) => !marked.test(line)) };
+    return {
+      file,
+      lines: lines.filter((line) => (context.decisions || !marked.test(line)) && (holds || !held.test(line))),
+    };
   });
 }

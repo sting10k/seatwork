@@ -20,7 +20,8 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { incidentOf } from "../server/operations/lines";
 import { decisionsOn, loadPolicy } from "../server/policy";
-import { rolePrompt } from "../server/orchestration/seats";
+import { HARNESSES, rolePrompt } from "../server/orchestration/seats";
+import { acpAgent, capabilitiesOf } from "../shared/harness";
 import { addSkill, removeSkill } from "../server/orchestration/local-skills";
 import { test, type TestContext } from "node:test";
 import { git, repoWith, writeFiles } from "./support/git";
@@ -1610,6 +1611,7 @@ test("a seat's prompt opens with its agent CLI's system prompt, filled in, and a
   for (const harness of ["codex", "pi", "opencode"] as const) {
     const prompt = rolePrompt("lead", {
       harness,
+      agent: undefined,
       params: loadPolicy().room.params,
       decisions: decisionsOn(loadPolicy()),
     });
@@ -1618,7 +1620,7 @@ test("a seat's prompt opens with its agent CLI's system prompt, filled in, and a
   }
 });
 
-test("a Peer's prompt holds no room law: its page and its spec, the same on every agent CLI, naming no room, seat or Owner", async () => {
+test("a Peer's prompt holds no room law: its page and its spec, naming no room, seat or Owner, the same on every agent CLI but for the line on leaving a command running that a Peer reads where its CLI's providers hold it at work while one runs", async () => {
   const lead = await seat("lead-plain", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-plain", "claude-peer", lead.agent.id, "[Peer:review] abc123", PROJECT, "review");
   assert.match(peer.prompt, /^# How you work\n[\s\S]*\n\n---\n\nJudge one exact thing against its contract/);
@@ -1630,11 +1632,27 @@ test("a Peer's prompt holds no room law: its page and its spec, the same on ever
     /# The room|# Seat:|\bOwner\b|\bseats?\b|\broom\b|seatwork_|\bLead\b/i,
   );
   const params = loadPolicy().room.params;
-  const prompts = (["claude", "codex", "pi", "opencode"] as const).map((harness) =>
-    rolePrompt("peer", { harness, params, decisions: decisionsOn(loadPolicy()) }),
-  );
-  assert.equal(new Set(prompts).size, 1, "a Peer's prompt differs between agent CLIs");
-  assert.doesNotMatch(prompts[0], /Claude Code|\bOwner\b|\broom\b/);
+  const page = (harness: (typeof HARNESSES)[number] | "acp", agent?: string) =>
+    rolePrompt("peer", { harness, agent, params, decisions: decisionsOn(loadPolicy()) });
+  const plain = page("claude");
+  const held = page("codex");
+  const added = held.split("\n").filter((line) => !plain.split("\n").includes(line));
+  assert.equal(added.length, 1, "a Codex Peer's page differs from a Claude Peer's by more or less than one line");
+  assert.match(added[0], /^- To run a command past the end of your turn, start it with `exec_command` .*`session_id`/);
+  assert.equal(held.replace(`${added[0]}\n`, ""), plain);
+  for (const harness of HARNESSES)
+    assert.equal(page(harness), capabilitiesOf(harness)?.holdBackgroundCommands ? held : plain, harness);
+  assert.equal(page("acp", "agy"), plain, "a Peer on the Antigravity profile reads another page than a Claude Peer");
+  // the line follows the profile's data, an ACP agent's seat as a built-in CLI's
+  const profile = acpAgent("agy") as { holdBackgroundCommands?: boolean };
+  profile.holdBackgroundCommands = true;
+  try {
+    assert.equal(page("acp", "agy"), held);
+  } finally {
+    delete profile.holdBackgroundCommands;
+  }
+  assert.doesNotMatch(plain, /Claude Code|\bOwner\b|\broom\b/);
+  assert.doesNotMatch(added[0], /\bOwner\b|\broom\b|\bseats?\b/);
 });
 
 test("a Codex seat's prompt lists each of its role's skills at the room's SKILL.md, also where its project has a skill of the same name, and that skill of its project at its own, as a Claude seat is offered both", async () => {
