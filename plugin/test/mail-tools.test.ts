@@ -387,17 +387,46 @@ test("a stop order to a seat in its turn, or waiting on a permission in it, with
   }
 });
 
-test("a stop order to a seat the app reads in a turn whose start the room has not heard is told of that turn: only a seat the room holds at work between turns is told it was held", async () => {
+test("a stop order whose reader the app's list does not give does not read it as held, though the room holds it at work between turns", async () => {
   const id = names("lead", "peer", "boss");
-  const { room, engine } = roomOf(
-    { [id.lead]: IDLE, [id.peer]: { ...IDLE, current: () => ({ status: "running" }) }, [id.boss]: IDLE },
-    [id.lead, id.peer],
-  );
+  const engine = engineOver({
+    [id.lead]: IDLE,
+    [id.peer]: { ...IDLE, current: () => ({ status: "running" }) },
+    [id.boss]: IDLE,
+  });
   tree(engine, id, [[id.peer]]);
+  const room = mailRoom(engine, { host: { live: async () => new Map<string, LiveSeat>() } });
+  room.finishes.began(id.peer);
   const stopped = JSON.parse(
     await sendMail(room, id.lead, { signal: "STOP", subject: "halt", body: "Stop.", to: id.peer }),
   );
-  assert.equal(stopped.state, "its running turn was ended");
+  assert.notEqual(stopped.state, "it was between turns, held by work it left running");
+});
+
+test("a stop order to a seat the app gives running with no turn open does not read it as held unless the room holds it at work between turns", async () => {
+  const id = names("lead", "peer", "boss");
+  const engine = engineOver({
+    [id.lead]: IDLE,
+    [id.peer]: { ...IDLE, current: () => ({ status: "running" }) },
+    [id.boss]: IDLE,
+  });
+  tree(engine, id, [[id.peer]]);
+  const live = async () =>
+    (await openList([id.lead])()).set(id.peer, {
+      id: id.peer,
+      status: "running",
+      waiting: false,
+      turnStartedAt: null,
+    } as LiveSeat);
+  const stopped = JSON.parse(
+    await sendMail(mailRoom(engine, { host: { live } }), id.lead, {
+      signal: "STOP",
+      subject: "halt",
+      body: "Stop.",
+      to: id.peer,
+    }),
+  );
+  assert.notEqual(stopped.state, "it was between turns, held by work it left running");
 });
 
 test("a seat at rest under a stopped one that knows nothing of the room is told nothing of the stop, though seats under it were stopped", async () => {

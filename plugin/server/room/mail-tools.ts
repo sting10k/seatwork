@@ -350,7 +350,7 @@ interface Drafted {
   deaf: string[];
 }
 
-/** What a stop order finds, read once in its call for its note, the room's stop mail and the receipt: its reader's state as the call read it (`turn`, `held` where the daemon reads it in a turn and the room holds it between turns, held by work it left running, `rest`, or `unread` where the read gave none), each seat at work under it, which the room stops with it, of those the ones the room holds so (`held`), and each seat at rest under it that knows the room and has some of those under it (`resting`), which the room tells without starting its turn. */
+/** What a stop order finds, read once in its call for its note, the room's stop mail and the receipt: its reader's state as the call read it (`turn`, `held` where it is held between turns by work it left running, `rest`, or `unread` where the read gave none), each seat at work under it, which the room stops with it, of those the ones held so (`held`), and each seat not at work under it that knows the room and has some of those under it (`resting`), which the room tells without starting its turn. */
 interface Stopping {
   read: "turn" | "held" | "rest" | "unread";
   busy: SeatRecord[];
@@ -732,10 +732,12 @@ async function stopFinds(room: RoomContext, where: Recipients, seats: OpenSeats)
     (seat) =>
       !busy.includes(seat) && !unaware(seat.role) && busy.some((below) => eng.isAncestor(seat.agentId, below.agentId)),
   );
-  const held = new Set(busy.filter((seat) => heldBetweenTurns(room, seat.agentId)).map((seat) => seat.agentId));
+  const held = new Set(
+    busy.filter((seat) => heldBetweenTurns(room, seat.agentId, live.get(seat.agentId))).map((seat) => seat.agentId),
+  );
   const state = where.states.get(stopped) ?? "";
   const read = IN_A_TURN.includes(state)
-    ? heldBetweenTurns(room, stopped)
+    ? heldBetweenTurns(room, stopped, live.get(stopped))
       ? "held"
       : "turn"
     : state === "idle"
@@ -744,9 +746,9 @@ async function stopFinds(room: RoomContext, where: Recipients, seats: OpenSeats)
   return { read, busy, held, resting };
 }
 
-/** Whether the room holds a seat between turns, held by work it left running: at work by its record of finishes, with no turn of it running. */
-const heldBetweenTurns = (room: RoomContext, seat: string): boolean =>
-  room.finishes.atWork(seat) && !room.running.has(seat);
+/** Whether a seat is held between turns by work it left running: the room holds it at work by its record of finishes with no turn of it running, and the app's list, read in the same call, gives it running with no turn open; between a cut turn's end and the acceptance of the turn that replaces it the daemon reads so too, with no hold, and a seat stopped there reads held. */
+const heldBetweenTurns = (room: RoomContext, seat: string, row: LiveSeat | undefined): boolean =>
+  row?.status === "running" && !row.turnStartedAt && room.finishes.atWork(seat) && !room.running.has(seat);
 
 const STOP_STATE = {
   turn: "its running turn was ended",

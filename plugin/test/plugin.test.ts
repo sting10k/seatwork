@@ -1920,6 +1920,44 @@ test("a STOP to seats held between turns by work they left running tells none of
   );
 });
 
+test("a STOP that lands after a seat's turn ended and before its finish, while the app already runs its next turn, tells the reader, a seat under and the sender of a turn, not of a hold; a seat under held in the same call is told of its hold", async () => {
+  const hq = await seat("hq-next", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
+  const supervisor = await seat("sup-next", "claude-supervisor", hq.agent.id, "[Supervisor] law");
+  const lead = await seat("lead-next", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  const held = await seat("lead-next-held", "claude-lead", supervisor.agent.id, "[Lead] soak");
+  inBackground(held);
+  await endTurn(held, [{ type: "assistant_message", text: "The soak runs in the background." }]);
+  for (const [who, said] of [
+    [lead, "The Peer has the store."],
+    [supervisor, "The Lead has the store."],
+  ] as const) {
+    // the turn's end is heard and its finish not yet: the seat stays at work in the room's record
+    inBackground(who);
+    await endTurn(who, [{ type: "assistant_message", text: said }]);
+    // the fork's manager opens the next turn when the provider accepts it (agent-manager.ts openActiveTurn), before its hook reaches the room: read from the fork's code, not a recording
+    Object.assign(agents[who.agent.id], {
+      current: () => ({ status: "running", activeTurn: { turnId: "next", startedAt: new Date().toISOString() } }),
+    });
+  }
+
+  const answer = JSON.parse(
+    await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." }),
+  );
+  assert.equal(answer.state, "its running turn was ended");
+  assert.equal(
+    noteOf(supervisor.inbox.at(-1) ?? "")?.said,
+    "the seat above you stopped this work; the turn you were in was ended to bring you this",
+  );
+  assert.match(
+    lead.inbox.at(-1) ?? "",
+    /from="room" subject="STOP: the work above you was stopped"[^>]*>\nThis work was stopped, and your running turn was ended for it\. /,
+  );
+  assert.match(
+    held.inbox.at(-1) ?? "",
+    />\nThis work was stopped while you were between turns, held by work you left running\. /,
+  );
+});
+
 test("a seat at rest is told of the stop before the seats under it are stopped, so a report that comes at once still carries the room's word", async () => {
   const hq = await seat("hq-first", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
   const supervisor = await seat("sup-first", "claude-supervisor", hq.agent.id, "[Supervisor] law");
