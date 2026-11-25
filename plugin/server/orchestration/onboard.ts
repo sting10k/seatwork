@@ -276,7 +276,7 @@ export async function registerProject(
 export async function unregisterProject(
   project: string,
   openSeats: () => Promise<{ title: string; cwd: string }[]>,
-  left: (root: string, name: string) => Promise<string> = async () => "",
+  left: (root: string, name: string) => Promise<string>,
 ): Promise<string> {
   const wanted = project.trim();
   const entry = registryEntries(readRegistryFile()).find(

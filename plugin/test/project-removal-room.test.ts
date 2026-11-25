@@ -149,6 +149,28 @@ test("past twelve seats: every seat of an upper level is named before any of a l
   ]);
 });
 
+test("past twelve seats, the rest of more than one role are counted by each role the records hold, the largest count first", async () => {
+  const root = projectFolder("paddock");
+  const boss = await hq();
+  const supervisor = await under("claude-supervisor", boss, "[Supervisor] paddock", root);
+  const peers: TestSeat[] = [];
+  for (let n = 1; n <= 11; n += 1) peers.push(await under("claude-peer", supervisor, `[Peer] Gate ${n}`, root));
+  const lead = await under("claude-lead", supervisor, "[Lead] Fence the paddock", root);
+  const posts = [
+    await under("claude-peer", lead, "[Peer] Set the posts", root),
+    await under("claude-peer", lead, "[Peer] Hang the wire", root),
+  ];
+  for (const one of [...posts, ...peers, lead, supervisor]) await archive(one);
+
+  const answer = await boss.call("seatwork_unregister_project", { project: "paddock" });
+
+  assert.deepEqual(listed(answer), [
+    `- supervisor "paddock"`,
+    ...peers.map((peer, at) => lineOf("peer", peer, 1, `Gate ${at + 1}`)),
+    "- and 3 more in the records: 2 peer, 1 lead",
+  ]);
+});
+
 test("a project of which the room holds no seat record is told as that, with the days the room keeps an archived seat's record, never as a project that had no seat", async () => {
   projectFolder("fallow");
   const boss = await hq();

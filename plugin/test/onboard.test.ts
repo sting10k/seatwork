@@ -20,6 +20,7 @@ const setUpSeats = async (providers: string[]) => {
 };
 
 const paseo = async () => [{ name: "demo", path: PROJECT }];
+const noWords = async () => "";
 mkdirSync(PROJECT, { recursive: true });
 const repository = readdirSync(PROJECT, { recursive: true });
 
@@ -77,7 +78,7 @@ test("the first registration of a room turns its project guard on, and its answe
   const again = await registerProject(paseo, { path: PROJECT }, setUpSeats);
   assert.match(again, wasOn);
   assert.doesNotMatch(again, turnedOn);
-  await unregisterProject("demo", async () => []);
+  await unregisterProject("demo", async () => [], noWords);
   assert.equal(loadRegistry()?.projects.length, 0);
   const after = await registerProject(paseo, { path: PROJECT }, setUpSeats);
   assert.match(after, wasOn);
@@ -103,14 +104,18 @@ test("a project leaves the registry only when none of its seats is open, and kee
   await registerProject(paseo, { path: PROJECT, law: "- Commits: one per task" }, setUpSeats);
   const open = async () => [{ title: "[Supervisor] demo", cwd: PROJECT }];
   await assert.rejects(
-    unregisterProject("demo", open),
+    unregisterProject("demo", open, noWords),
     /1 seat of demo is still open \(\[Supervisor\] demo\); archive/,
   );
   await assert.rejects(
-    unregisterProject("shop", async () => []),
+    unregisterProject("shop", async () => [], noWords),
     /shop is not a registered project/,
   );
-  const result = await unregisterProject("demo", async () => [{ title: "[Lead] elsewhere", cwd: "/work/other" }]);
+  const result = await unregisterProject(
+    "demo",
+    async () => [{ title: "[Lead] elsewhere", cwd: "/work/other" }],
+    noWords,
+  );
   assert.match(result, /^unregistered: demo at .*no project, so no project seat can start/);
   assert.deepEqual(loadRegistry()?.projects, []);
   assert.ok(existsSync(join(home, "law.md")));
@@ -118,7 +123,7 @@ test("a project leaves the registry only when none of its seats is open, and kee
 
 test("a project leaves the registry named by the name it is registered under in any case, as every other tool names it", async () => {
   await registerProject(paseo, { path: PROJECT }, setUpSeats);
-  assert.match(await unregisterProject("DEMO", async () => []), /^unregistered: demo at /);
+  assert.match(await unregisterProject("DEMO", async () => [], noWords), /^unregistered: demo at /);
   assert.deepEqual(loadRegistry()?.projects, []);
 });
 
@@ -164,7 +169,7 @@ test("a project leaves the registry without taking one registered at the same mo
     await release.promise;
     return [];
   };
-  const leaving = unregisterProject("demo", slowList);
+  const leaving = unregisterProject("demo", slowList, noWords);
   const arriving = registerProject(both, { path: other }, setUpSeats);
   await new Promise((done) => setTimeout(done, 50));
   release.resolve();
