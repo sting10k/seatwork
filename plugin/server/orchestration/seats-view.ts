@@ -33,6 +33,10 @@ export interface ProjectSpend {
   cap: { dailyUsd?: number; dailyTurns?: number } | null;
 }
 
+/** The head of a seat's line in a list of seats: its place in the nesting, its role and its name where it has one. */
+const lineHead = (row: { role: string; name?: string; depth: number }) =>
+  `${"  ".repeat(row.depth)}- ${row.role}${row.name ? ` ${row.name}` : ""}`;
+
 const turnsOf = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
 
 /** The line of what the caller's project spent today, beside its cap. */
@@ -69,11 +73,7 @@ export function describeSeats(rows: readonly SeatRow[], now: number, spend: Proj
   if (rows.length === 0) return ["No seat you launched is open.", ...spent].join("\n");
   const atWork = rows.filter((row) => row.status === "running" && !row.waiting).length;
   const lines = rows.map((row) => {
-    const parts = [
-      `${row.role}${row.name ? ` ${row.name}` : ""} ${row.title ?? "(no title)"}`,
-      row.agentId,
-      state(row, now),
-    ];
+    const parts = [row.title ?? "(no title)", row.agentId, state(row, now)];
     if (row.contextTokens !== null) parts.push(`context ${Math.round(row.contextTokens / 1000)}K tokens`);
     if (row.costUsd !== null) parts.push(`$${row.costUsd.toFixed(2)}`);
     if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
@@ -94,7 +94,7 @@ export function describeSeats(rows: readonly SeatRow[], now: number, spend: Proj
       parts.push(
         `owes ${row.owes.asks === 1 ? "an answer" : `${row.owes.asks} answers`}, the oldest for ${minutesSince(row.owes.oldestAt, now)} min`,
       );
-    return `${"  ".repeat(row.depth)}- ${parts.join(" · ")}`;
+    return `${lineHead(row)} ${parts.join(" · ")}`;
   });
   return [
     `${rows.length} open seat${rows.length === 1 ? "" : "s"} under you, ${atWork} at work.`,
