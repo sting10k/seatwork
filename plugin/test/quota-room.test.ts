@@ -221,7 +221,7 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
   assert.equal(lead.inbox.length, 1);
   assert.match(
     lead.inbox[0],
-    /subject="FAILED: [^"]*out of quota, its quota comes back only at (?:\w{3} \d\d )?\d\d:\d\d, past the 6 h the room waits"/,
+    /subject="FAILED: [^"]*out of quota, its quota comes back only at \d{4}-\d\d-\d\d \d\d:\d\d UTC, past the 6 h the room waits"/,
   );
   assert.equal(usageReads, reads + marks.length, "a read at the outage's end");
   assert.equal(await lineOf(peer.agent.id), "", "the person's line of a seat given up stayed");

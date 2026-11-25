@@ -2187,7 +2187,7 @@ test("a turn that fails on the model service is not reported: the room resumes t
   assert.equal(lead.inbox.length, 0);
   assert.match(
     await lead.call("seatwork_seats", {}),
-    /- peer \w+(?: \d+)? \[Peer\] store · peer-recover · its last turn failed on a service error; the room resumes it at \d\d:\d\d, try 1 of 3\n/,
+    /- peer \w+(?: \d+)? \[Peer\] store · peer-recover · its last turn failed on a service error; the room resumes it at \d{4}-\d\d-\d\d \d\d:\d\d UTC, try 1 of 3\n/,
   );
   await fails(peer, "API Error: 529 Overloaded");
   await fails(peer, "socket hang up");
@@ -2204,7 +2204,7 @@ test("a turn that fails on the model service is not reported: the room resumes t
   assert.equal(lead.inbox.length, 1);
   assert.match(
     await lead.call("seatwork_seats", {}),
-    /peer-recover-b · out of quota; the room (?:looks at its quota again|resumes it) at \d\d:\d\d; its failure named (?:\w{3} \d\d )?\d\d:\d\d/,
+    /peer-recover-b · out of quota; the room (?:looks at its quota again|resumes it) at \d{4}-\d\d-\d\d \d\d:\d\d UTC; its failure named \d{4}-\d\d-\d\d \d\d:\d\d UTC/,
   );
   await fails(other, "Invalid API key");
   assert.equal(lead.inbox.length, 2);

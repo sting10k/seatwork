@@ -6,7 +6,9 @@ import { mock, test } from "node:test";
 import {
   Recovery,
   resumeDue,
+  PERSON_CLOCKS,
   retryNote,
+  SEAT_CLOCKS,
   type QuotaMarks,
   type QuotaReading,
   type Resumes,
@@ -549,5 +551,45 @@ test("where the next thing due for a seat on a quota falls at its outage's end, 
   assert.deepEqual(sent, ["p1"], "the time the first failure named came with no resume");
   const again = recovery.failed("p1", SEAT, "You've hit your usage limit · resets in 5m", T0 + 341 * MIN);
   assert.ok("retry" in again && again.retry.at === T0 + 6 * 60 * MIN, "the next thing due is not the outage's end");
-  assert.match(retryNote(again.retry), /^out of quota; the room waits for its quota until \d\d:\d\d; /);
+  assert.ok(
+    retryNote(again.retry, SEAT_CLOCKS).startsWith(
+      `out of quota; the room waits for its quota until ${new Date(T0 + 6 * 60 * MIN).toISOString().slice(0, 16).replace("T", " ")} UTC; `,
+    ),
+  );
+});
+
+test("under a host zone that is not UTC, the seat list's note and a give-up's reason write their times as a mail header writes its own, and the person's note keeps the host's clock", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "Pacific/Chatham";
+  try {
+    const header = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const wall = (at: number) =>
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Pacific/Chatham",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(at);
+    const recovery = new Recovery(fresh(), POLICY);
+    const failed = recovery.failed("p1", SEAT, "You've hit your usage limit · resets in 90m", T0);
+    assert.ok("retry" in failed);
+    const { retry } = failed;
+    assert.equal(
+      retryNote(retry, SEAT_CLOCKS),
+      `out of quota; the room looks at its quota again at ${header(retry.at)}; its failure named ${header(T0 + 90 * MIN)}`,
+    );
+    assert.match(
+      retryNote(retry, PERSON_CLOCKS),
+      new RegExp(
+        `^out of quota; the room looks at its quota again at ${wall(retry.at)}; its failure named (?:\\w{3} \\d\\d )?${wall(T0 + 90 * MIN)}$`,
+      ),
+    );
+    const [due] = recovery.due(T0 + 6 * 60 * MIN);
+    assert.deepEqual(recovery.read(due, { state: "shut", resetsAt: T0 + 10 * 60 * MIN }, T0 + 6 * 60 * MIN), {
+      why: `its quota comes back only at ${header(T0 + 10 * 60 * MIN)}, past the 6 h the room waits`,
+    });
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });

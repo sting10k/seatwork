@@ -3,7 +3,7 @@ import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
-import { retryNote, type Retry } from "../orchestration/recovery";
+import { PERSON_CLOCKS, retryNote, type Retry } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
 import { seatLabel } from "../coordination/envelope";
@@ -721,7 +721,7 @@ export function quotaShown(room: RoomContext, retry: Retry): void {
     key: `${retry.agentId}:quota:${retry.since ?? 0}`,
     agentId: retry.agentId,
     title: appTitle(room.engine.seat(retry.agentId)),
-    what: retryNote(retry),
+    what: retryNote(retry, PERSON_CLOCKS),
     at: new Date().toISOString(),
   });
 }

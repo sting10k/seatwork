@@ -1,6 +1,7 @@
 import type { SeatState as Liveness, TurnCut } from "../host";
 import { readJson, writeJson } from "../persisted";
 import { ROOM_SENDER } from "../coordination/address";
+import { seatTime } from "../coordination/envelope";
 import { unaware } from "../../shared/workflow";
 import { acpAgent, capabilitiesOf, type AcpAgent, type FailureKind } from "../../shared/harness";
 import { cliOf, parseSeat } from "./seats";
@@ -311,7 +312,7 @@ export class Recovery {
     this.save();
     const hours = Math.round((now - (state.limitedSince ?? now)) / 360_000) / 10;
     return state.reset !== undefined && state.reset > now
-      ? `its quota comes back only at ${stamp(state.reset)}, past the ${this.policy.limitedMaxHours} h the room waits`
+      ? `its quota comes back only at ${utc(state.reset)}, past the ${this.policy.limitedMaxHours} h the room waits`
       : `its quota was not back after ${hours} h`;
   }
 
@@ -552,6 +553,21 @@ function stamp(at: number): string {
   return day === new Date().toDateString() ? clock(at) : `${day.slice(4, 10)} ${clock(at)}`;
 }
 
+/** A time a seat reads, as its mail headers write theirs. */
+const utc = (at: number): string => seatTime(new Date(at).toISOString());
+
+/** How the room writes a time for its reader: `next` the time of its own next step, `named` one a failure or a reading named. */
+export interface Clocks {
+  next(at: number): string;
+  named(at: number): string;
+}
+
+/** A seat reads every time in its mail headers' form, whatever the host's zone. */
+export const SEAT_CLOCKS: Clocks = { next: utc, named: utc };
+
+/** A person reads the host's clock, a named time with its day where it is not today. */
+export const PERSON_CLOCKS: Clocks = { next: clock, named: stamp };
+
 /** What the seat reads when the room starts it again; `plain` for a seat told nothing of the room. */
 function resumeText(retry: Retry, plain: boolean): string {
   const cause =
@@ -565,15 +581,15 @@ function resumeText(retry: Retry, plain: boolean): string {
   return `${cause}. Nothing you did is lost${owed}. Look at the tree and at your last step first, then continue where you stopped.${count}`;
 }
 
-/** How a waiting retry reads in the Owner's view of its seats and the person's list: for a quota, when the room looks next or resumes it, or, where that is the outage's end, until when it waits, and the reset time with who named it, or that none is named. */
-export function retryNote(retry: Retry): string {
+/** How a waiting retry reads, its times on the clocks of its reader (the seat list's seat, the person's list's person): for a quota, when the room looks next or resumes it, or, where that is the outage's end, until when it waits, and the reset time with who named it, or that none is named. */
+export function retryNote(retry: Retry, clocks: Clocks): string {
   if (retry.kind === "limited") {
     const resumes = !retry.reads || retry.like || (retry.lifts !== undefined && retry.at >= retry.lifts);
     const named =
       retry.reset !== undefined
-        ? `${retry.by ?? "a read of its quota"} names ${stamp(retry.reset)} for its reset`
+        ? `${retry.by ?? "a read of its quota"} names ${clocks.named(retry.reset)} for its reset`
         : retry.lifts !== undefined
-          ? `its failure named ${stamp(retry.lifts)}`
+          ? `its failure named ${clocks.named(retry.lifts)}`
           : "no reset time is named";
     // at the outage's end the room gives the seat up, with no read and no resume
     const next =
@@ -582,9 +598,9 @@ export function retryNote(retry: Retry): string {
         : resumes
           ? "resumes it at"
           : "looks at its quota again at";
-    return `out of quota; the room ${next} ${clock(retry.at)}; ${named}`;
+    return `out of quota; the room ${next} ${clocks.next(retry.at)}; ${named}`;
   }
   return retry.kind === "cut"
-    ? `its last turn was cut off when its session closed; the room resumes it at ${clock(retry.at)}, try ${retry.attempt} of ${retry.of}`
-    : `its last turn failed on a service error; the room resumes it at ${clock(retry.at)}, try ${retry.attempt} of ${retry.of}`;
+    ? `its last turn was cut off when its session closed; the room resumes it at ${clocks.next(retry.at)}, try ${retry.attempt} of ${retry.of}`
+    : `its last turn failed on a service error; the room resumes it at ${clocks.next(retry.at)}, try ${retry.attempt} of ${retry.of}`;
 }
