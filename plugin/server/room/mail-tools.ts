@@ -350,9 +350,9 @@ interface Drafted {
   deaf: string[];
 }
 
-/** What a stop order finds, read once in its call for its note, the room's stop mail and the receipt: whether its reader was in a turn, and each seat at work under it, which the room stops with it. */
+/** What a stop order finds, read once in its call for its note, the room's stop mail and the receipt: its reader's state as the call read it (`turn`, `rest`, or `unread` where the read gave none), and each seat at work under it, which the room stops with it. */
 interface Stopping {
-  inTurn: boolean;
+  read: "turn" | "rest" | "unread";
   busy: SeatRecord[];
 }
 
@@ -594,7 +594,7 @@ function roomNote(eng: MailEngine, from: string, draft: NewMail, stopping: Stopp
     const reader = [draft.to].flat()[0];
     return [
       "the seat above you stopped this work",
-      stopping.inTurn ? "the turn you were in was ended to bring you this" : "",
+      stopping.read === "turn" ? "the turn you were in was ended to bring you this" : "",
       stoppedUnder(eng, reader, stopping.busy),
     ]
       .filter(Boolean)
@@ -719,20 +719,25 @@ async function stopFinds(eng: MailEngine, where: Recipients, seats: OpenSeats): 
     throw new MailError("STOP_GOES_DOWN", `${STOP} goes to one seat you launched or one below it`);
   const stopped = where.to[0];
   const live = await seats.live();
-  const busy = eng
-    .allSeats()
-    .filter((under) => eng.isAncestor(stopped, under.agentId))
-    .filter((under) => {
-      const now = live.get(under.agentId);
-      return now !== undefined && (now.status === "running" || now.waiting);
-    });
-  return { inTurn: IN_A_TURN.includes(where.states.get(stopped) ?? ""), busy };
+  const under = eng.allSeats().filter((seat) => eng.isAncestor(stopped, seat.agentId));
+  const busy = under.filter((seat) => {
+    const now = live.get(seat.agentId);
+    return now !== undefined && (now.status === "running" || now.waiting);
+  });
+  const state = where.states.get(stopped) ?? "";
+  return { read: IN_A_TURN.includes(state) ? "turn" : state === "idle" ? "rest" : "unread", busy };
 }
+
+const STOP_STATE = {
+  turn: "its running turn was ended",
+  rest: "it was at rest",
+  unread: "its state was not read: a running turn, if there is one, is ended",
+} as const;
 
 /** Every seat at work under a stopped one is stopped with it, one that knows the room told which seats under it were stopped too. */
 async function stopBelow(room: RoomContext, mail: Mail, sentTo: string[], stopping: Stopping): Promise<string> {
   const eng = room.engine;
-  const { busy, inTurn } = stopping;
+  const { busy, read } = stopping;
   for (const under of busy)
     await eng.post({
       from: fromRoom,
@@ -753,7 +758,7 @@ async function stopBelow(room: RoomContext, mail: Mail, sentTo: string[], stoppi
     sent: mail.id,
     to: sentTo,
     thread: mail.thread,
-    state: inTurn ? "its running turn was ended" : "it was at rest",
+    state: STOP_STATE[read],
     note: "a stop order: your text opens its next turn",
     ...(busy.length > 0 ? { ended_with_it: busy.map((under) => `${under.role} ${under.title ?? under.agentId}`) } : {}),
   });

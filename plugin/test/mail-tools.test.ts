@@ -341,6 +341,18 @@ test("a stop order ends the turn of every seat at work under the stopped one, in
   assert.equal(asked, 1);
 });
 
+test("a stop order whose reader's state the call could not read says so to its sender, and tells the reader nothing of a turn", async () => {
+  const id = names("lead", "peer", "boss");
+  const unread = { ...IDLE, refresh: async () => Promise.reject(new Error("the daemon did not answer")) };
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: unread, [id.boss]: IDLE }, [id.lead, id.peer]);
+  tree(engine, id, [[id.peer]]);
+  const stopped = JSON.parse(
+    await sendMail(room, id.lead, { signal: "STOP", subject: "halt", body: "Stop.", to: id.peer }),
+  );
+  assert.equal(stopped.state, "its state was not read: a running turn, if there is one, is ended");
+  assert.equal(engine.storeOf(id.peer, false)!.get(stopped.sent)!.why, "the seat above you stopped this work");
+});
+
 test("a mail names at most the number of entries shared/mail.json allows in `to`, `cc` and `files`", async () => {
   const id = names("lead", "peer", "boss");
   const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE }, [id.peer]);
