@@ -272,11 +272,11 @@ export async function registerProject(
   return `${known ? "already registered" : "registered"}: ${name} at ${project.path}, its home ${home}. ${modelsLine(home)}.${seats} ${lawLine} ${guard}`;
 }
 
-/** Takes a project out of the registry, refused while a seat of it is open; the file is read and written after the open seats are asked, then `left` is told the project's root and what it says is added. */
+/** Takes a project out of the registry, refused while a seat of it is open; the file is read and written after the open seats are asked, then `left` is told the project's root, as the room resolves it, and name, and what it says is added. */
 export async function unregisterProject(
   project: string,
   openSeats: () => Promise<{ title: string; cwd: string }[]>,
-  left: (root: string) => Promise<string> = async () => "",
+  left: (root: string, name: string) => Promise<string> = async () => "",
 ): Promise<string> {
   const wanted = project.trim();
   const entry = registryEntries(readRegistryFile()).find(
@@ -295,6 +295,6 @@ export async function unregisterProject(
   const raw = readRegistryFile();
   const rest = registryEntries(raw).filter((e) => !(e.name === entry.name && e.cwd === entry.cwd));
   writeRegistryFile({ ...raw, projects: rest });
-  const after = await left(entry.cwd);
+  const after = await left(root, entry.name);
   return `unregistered: ${entry.name} at ${root}. Its home stays as it is${projectHome(entry.name) ? ` (${projectHome(entry.name)})` : ""}, and seatwork_register_project brings it back. Registered now: ${rest.map((e) => e.name).join(", ") || "no project, so no project seat can start"}.${after}`;
 }
