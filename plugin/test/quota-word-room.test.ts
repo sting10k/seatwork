@@ -88,6 +88,11 @@ test("a seat nobody above reads by mail is told to nobody, its line on the perso
   const incidents = hq.inbox.filter((one) => /subject="INCIDENT/.test(one)).join("\n");
   assert.match(incidents, /failed \(limited\); the room starts it again when its quota is back; nobody above it reads/);
   assert.doesNotMatch(incidents, /and told/, "a quota whose reader was told woke the operator");
+  // the one whose reader was told is kept for the operator's own reading
+  assert.match(
+    await hq.call("seatwork_room", { do: "incidents" }),
+    /failed \(limited\); the room starts it again when its quota is back, and told /,
+  );
 });
 
 test("the word goes up after the turn's own words: a Lead's report kept from its failed turn reaches the seat above before it", async () => {
@@ -259,3 +264,39 @@ function storeHolding(words: string): string {
   assert.ok(found, `no mail store holds "${words}"`);
   return found;
 }
+
+test("a word whose outage ended while it was being posted is taken back unread: the seat was archived as the room read its model for the word", async () => {
+  const lead = await seat("lead-race", "claude-lead", null, "[Lead] race");
+  const peer = await seat("peer-race", "pi-peer", lead.agent.id, "[Peer] race");
+  await begins(lead);
+  // the person archives the seat once the room holds its outage, as the room reads the seat's model for the word
+  const handle = agents[peer.agent.id] as { current: () => object };
+  const shown = handle.current;
+  let archived: Promise<unknown> | undefined;
+  handle.current = () => {
+    if (!archived && readFileSync(join(ROOM_HOME, "recovery.json"), "utf8").includes(peer.agent.id))
+      archived = call("agent.archive.after", { agent: peer.agent, archivedAt: new Date().toISOString() }, context);
+    return shown();
+  };
+  try {
+    await fails(peer, TIMED);
+    await archived;
+  } finally {
+    handle.current = shown;
+  }
+  assert.ok(archived, "the seat was never archived during its finish");
+  await turnEnds(lead, "Waiting on the store.");
+  const sibling = await seat("peer-race-sib", "claude-peer", lead.agent.id, "[Peer] sibling");
+  await turnEnds(sibling, "Searched it.");
+  await until("the sibling's report", () => /Searched it\./.test(lead.inbox.join("\n")));
+  assert.equal(quotaWords(lead.inbox), 0, "the seat above read the word of a seat archived before the word was kept");
+});
+
+test("the word does not cut into a turn its reader is in: the turn's end delivers it", async () => {
+  const lead = await seat("lead-in-turn", "claude-lead", null, "[Lead] in turn");
+  const peer = await seat("peer-in-turn", "pi-peer", lead.agent.id, "[Peer] in turn");
+  await begins(lead);
+  await fails(peer, TIMED);
+  await turnEnds(lead, "Waiting on the store.");
+  await until("the word at the turn's end", () => quotaWords(lead.inbox) === 1);
+});
