@@ -11,31 +11,53 @@ import { keptRetries, ROOM_HOME } from "./support/room";
 import { turnOf } from "./support/seats";
 import { until } from "./support/until";
 
-const { call, context, seat, cutTurn, turnEnds, endTurn, fails, moves, client, agents, shows } = pluginRoom(
-  ["claude-lead", "claude-peer", "codex-peer", "pi-peer"],
-  {
-    // a cut-off turn is resumed at the next minute's sweep
-    policy: (policy) => void (policy.room.recovery.delaysSeconds = [0, 0, 0]),
-    // a Peer on a CLI whose quota nothing reads, whatever the shipped table holds
-    before: () => {
-      const table = join(ROOM_HOME, "room", "models.json");
-      const models = JSON.parse(readFileSync(table, "utf8"));
-      models.peer.tiers.second = { providers: ["pi-peer/pi-small"], thinking: "default", use: "tests", never: "-" };
-      writeFileSync(table, JSON.stringify(models));
-    },
-    client: { providers: { listUsageReports: usageReports } },
-    timers: "clock",
+const {
+  call,
+  context,
+  seat: openSeat,
+  cutTurn,
+  turnEnds,
+  endTurn,
+  fails,
+  moves,
+  client,
+  agents,
+  shows,
+} = pluginRoom(["claude-lead", "claude-peer", "codex-peer", "pi-peer"], {
+  // a cut-off turn is resumed at the next minute's sweep
+  policy: (policy) => void (policy.room.recovery.delaysSeconds = [0, 0, 0]),
+  // a Peer on a CLI whose quota nothing reads, whatever the shipped table holds
+  before: () => {
+    const table = join(ROOM_HOME, "room", "models.json");
+    const models = JSON.parse(readFileSync(table, "utf8"));
+    models.peer.tiers.second = { providers: ["pi-peer/pi-small"], thinking: "default", use: "tests", never: "-" };
+    writeFileSync(table, JSON.stringify(models));
   },
-);
+  client: { providers: { listUsageReports: usageReports } },
+  timers: "clock",
+});
 
 /** What the app's usage report says of each source, read at each call: a window full, one with room, or the source's report missing. */
 const usage: Record<string, "full" | "room" | { full: number }> = {};
 let usageReads = 0;
 /** What the room asked of the app's usage reports that it must never ask: a call that names no agent, or names reports. */
 const misused: string[] = [];
-afterEach(() =>
-  assert.deepEqual(misused.splice(0), [], "the room asked usage reports otherwise than by a seat's agent"),
-);
+/** The seats each test opened, its own to end. */
+const opened: Awaited<ReturnType<typeof openSeat>>[] = [];
+const seat = async (...args: Parameters<typeof openSeat>) => {
+  const one = await openSeat(...args);
+  opened.push(one);
+  return one;
+};
+
+// what a test said of the usage reports, and a seat it left waiting on a quota, end with it, whether it passed or not
+afterEach(async () => {
+  for (const source of Object.keys(usage)) delete usage[source];
+  const waiting = keptRetries();
+  for (const one of opened.splice(0).filter((one) => waiting.includes(one.agent.id)))
+    await call("agent.archive.after", { agent: one.agent, archivedAt: new Date().toISOString() }, context);
+  assert.deepEqual(misused.splice(0), [], "the room asked usage reports otherwise than by a seat's agent");
+});
 
 /** The app's usage reports for one agent's session, as the daemon answers them: the report of the source of the agent's own CLI, if any; an agent it does not hold refused. */
 async function usageReports(ask?: {
@@ -136,7 +158,7 @@ for (const [provider, limit, code, source] of LIMITS)
     assert.match(
       lead.inbox[0],
       new RegExp(
-        `subject="QUOTA: [^"]*peer ${peer.agent.id.slice(0, 8)}: store: out of quota, the room waits for it" needs="nothing"[^>]*>\\nIts last turn stopped on the model service's quota for \`${provider}/model-quota-a\`, not on its work\\. Its failure named ${UTC} for the quota's return: .+ If no try of it has worked by ${UTC}, the room gives it up and tells you\\.\\n</mail>`,
+        `subject="QUOTA: [^"]*peer ${peer.agent.id.slice(0, 8)}: store: out of quota, the room waits for it" needs="nothing"[^>]*>\\nIts last turn stopped on the model service's quota for \`${provider}/model-quota-a\`, not on its work\\. Its failure named ${UTC} for the quota's return: until you archive it, the room starts it again by itself at that time, or sooner if it learns the quota is back; its report then comes to you as any turn's does\\. The room waits for it until ${UTC} at the longest; if it gives the seat up, it tells you\\.\\n</mail>`,
       ),
     );
 
@@ -164,7 +186,6 @@ for (const [provider, limit, code, source] of LIMITS)
     await until("the report of the turn that worked", () => lead.inbox.length > 1);
     assert.equal(lead.inbox.length, 2);
     assert.match(lead.inbox[1], /^<mail [^>]*needs="reply"[^>]*>\nBack on it\.\n<\/mail>/);
-    delete usage[source];
   });
 
 test("a seat out of quota reads no mail for now at a tool call in the room's resume: it takes it as any mail once a turn of it works", async () => {
@@ -184,7 +205,6 @@ test("a seat out of quota reads no mail for now at a tool call in the room's res
   await until("the mail after the turn that worked", () => peer.inbox.length > 1);
   assert.equal(peer.inbox.length, 2);
   assert.match(peer.inbox[1], /Use port 9876\./);
-  delete usage.codex;
 });
 
 test("a seat whose failure names a reset days ahead, and whose report names one past the outage's end, is read at its marks and resumed once a read says its sign-in serves", async () => {
@@ -202,7 +222,7 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
       `Its failure named ${UTC} for the quota's return, later than the room waits: until you archive it, the room starts it again by itself if it learns sooner that the quota is back;`,
     ),
   );
-  assert.doesNotMatch(lead.inbox[0], /in any case/);
+  assert.doesNotMatch(lead.inbox[0], /at that time/);
   assert.match(await lineOf(peer.agent.id), /^out of quota; the room looks at its quota again at /);
   const reads = usageReads;
   minutes(3);
@@ -217,7 +237,6 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
   await until("the resume", () => peer.inbox.length > 0);
   assert.equal(peer.inbox.length, 1);
   assert.ok(!lead.inbox.some((one) => /subject="FAILED/.test(one)), "the seat was given up");
-  delete usage.claude;
 });
 
 test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list", async () => {
@@ -255,7 +274,6 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
   assert.equal(usageReads, reads + marks.length, "a read at the outage's end");
   assert.equal(await lineOf(peer.agent.id), "", "the person's line of a seat given up stayed");
   assert.deepEqual(peer.inbox, []);
-  delete usage.codex;
 });
 
 test("a seat whose reports nobody above reads, given up on its quota at the outage's end, is left FAILED on the person's list", async () => {
@@ -272,7 +290,6 @@ test("a seat whose reports nobody above reads, given up on its quota at the outa
   minutes(1);
   await until("the person's FAILED line", async () => (await lineOf(lead.agent.id)) === "FAILED");
   assert.deepEqual(lead.inbox, []);
-  delete usage.claude;
 });
 
 test("a seat on a CLI whose quota nothing reads is resumed at the time its failure names; with none named, or one past the outage's end, it is given up at once, its mail no longer held", async () => {

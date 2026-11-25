@@ -614,11 +614,11 @@ export function quotaWord(retry: Retry, seat: string, service: string): { subjec
     retry.lifts === undefined
       ? "Its failure named no time for the quota's return: until you archive it, the room starts it again by itself when it learns the quota is back"
       : retry.lifts < ends
-        ? `Its failure named ${utc(retry.lifts)} for the quota's return: until you archive it, the room starts it again by itself when it learns the quota is back, and at that time in any case`
+        ? `Its failure named ${utc(retry.lifts)} for the quota's return: until you archive it, the room starts it again by itself at that time, or sooner if it learns the quota is back`
         : `Its failure named ${utc(retry.lifts)} for the quota's return, later than the room waits: until you archive it, the room starts it again by itself if it learns sooner that the quota is back`;
   return {
     subject: `QUOTA: ${seat}: out of quota, the room waits for it`,
-    body: `Its last turn stopped on the model service's quota for \`${service}\`, not on its work. ${named}; its report then comes to you as any turn's does. If no try of it has worked by ${utc(ends)}, the room gives it up and tells you.`,
+    body: `Its last turn stopped on the model service's quota for \`${service}\`, not on its work. ${named}; its report then comes to you as any turn's does. The room waits for it until ${utc(ends)} at the longest; if it gives the seat up, it tells you.`,
   };
 }
 
