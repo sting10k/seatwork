@@ -9,7 +9,7 @@ import bounds from "../shared/knowledge.json";
 import settings from "../shared/settings.json";
 import { roomSeats, turnOf, type TestSeat } from "./support/seats";
 import { fakeServer } from "./support/server";
-import { decisionsOn, editPolicy } from "./support/plugin";
+import { decisionsOn, editPolicy, fetchableRoomPort } from "./support/plugin";
 
 /** Each registered project keeps its files in its home in the room home: its seats read its law and instructions there, and its Supervisor the project's decisions. */
 
@@ -33,6 +33,7 @@ function files(dir: string, texts: Record<string, string>): void {
 before(() => {
   installRoom(["claude-supervisor", "claude-lead", "claude-peer"]);
   editPolicy(decisionsOn);
+  fetchableRoomPort();
   writeFileSync(
     join(ROOM_HOME, "projects.json"),
     JSON.stringify({

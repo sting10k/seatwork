@@ -42,13 +42,31 @@ export interface Hook {
   silent?: Readonly<Record<string, unknown>>;
 }
 
-/** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person; whether a page laid again for an open seat reaches its model (absent: it does not); whether its seats run on the user's own home of it, the room laying them none (absent: the room lays one). */
+/** How a seat's quota is read once its turn failed on one (shared/harnesses.json, `$comment_quota`): the app's usage source by its id, and the one turn of the CLI run outside every seat where that source tells nothing. */
+export interface Quota {
+  usage: string;
+  probe?: QuotaProbe;
+}
+
+/** The probe's turn: its arguments, `{model}` standing for `model`; what its environment adds; the reader of its printed lines by kind; how long it may run, in seconds; how long its reading answers the row's other seats, in seconds. */
+export interface QuotaProbe {
+  args: readonly string[];
+  model: string;
+  env: Readonly<Record<string, string>>;
+  reader: string;
+  seconds: number;
+  keptSeconds: number;
+}
+
+/** What the room reads of one CLI: its hook, or null where it runs none; the carriers of mail for now, in order; the tools of its that ask a person; whether a page laid again for an open seat reaches its model (absent: it does not); whether its seats run on the user's own home of it, the room laying them none (absent: the room lays one); whether its seats' providers ask the app to hold a seat at work while a command it left running runs (absent: they do not); how its quota is read (absent: it is not). */
 export interface Capabilities {
   hook: Hook | null;
   carriers: readonly Carrier[];
   questionTools: readonly string[];
   pageLaidAgain?: boolean;
   userHome?: boolean;
+  holdBackgroundCommands?: boolean;
+  quota?: Quota;
 }
 
 /** One ACP agent's profile (shared/acp-agents.json, `$comment_keys`). */
@@ -59,6 +77,7 @@ export interface AcpAgent extends Capabilities {
   homeEnv?: string;
   role: { channel: "system" | "meta"; path?: string };
   seams: readonly string[];
+  holdRunningTools?: boolean;
   models?: readonly string[];
   mode?: string;
   failures: {

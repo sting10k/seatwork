@@ -20,6 +20,10 @@ export function shownTitle(name: string, title: string | null): string {
   return (words.length > 0 ? `${name} - ${words.join(" ")}` : name).slice(0, SHOWN_CHARS);
 }
 
+/** What the room's screens show for a seat: its shown title where it drew a name, else its creator's title; null for a seat the room does not hold or one with no title. */
+export const appTitle = (seat: { name?: string; title: string | null } | undefined): string | null =>
+  seat?.name ? shownTitle(seat.name, seat.title) : (seat?.title ?? null);
+
 /** Runs draws one after another, so seats created at once never draw the same name. */
 export class Draws {
   private last: Promise<unknown> = Promise.resolve();

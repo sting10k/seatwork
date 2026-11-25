@@ -4,10 +4,11 @@ import type { LiveSeat } from "../host";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import { loadRegistry, realOrSelf, type Registry } from "../orchestration/registry";
 import { inRoom, rolesWhere, traits } from "../../shared/workflow";
+import { appTitle } from "../orchestration/names";
 
 /** What the app shows of the room: what waits on its Owner, and its seats by project. */
 
-/** What waits on the Owner: a turn that failed for good, kept until its seat works again; or, with `question` its number among the seat's, a question the seat asked, kept until the seat settles it or goes. */
+/** What waits on the Owner: a turn that failed for good, kept until its seat works again; or, with `question` its number among the seat's, a question the seat asked, kept until the seat settles it or goes; `title` the seat as the room's screens show it when it was kept. */
 interface Owed {
   key: string;
   agentId: string;
@@ -52,6 +53,11 @@ export class OwedList {
   /** A seat works again: its last turn's entry goes, and what it asked so far counts as asked before this turn. */
   turnStarted(agentId: string): void {
     for (const item of this.asked(agentId)) this.beforeTurn.add(item.key);
+    if (this.turns.delete(agentId)) this.save();
+  }
+
+  /** A seat's last turn's entry was answered elsewhere: it goes, and its questions stay. */
+  turnSettled(agentId: string): void {
     if (this.turns.delete(agentId)) this.save();
   }
 
@@ -190,7 +196,7 @@ function treeOf(members: readonly SeatRecord[], live: ReadonlyMap<string, LiveSe
       seats.push({
         agentId: seat.agentId,
         role: seat.role,
-        title: seat.title,
+        title: appTitle(seat),
         status: shownStatus(agent),
         held: engine.holding(seat.agentId)?.mails ?? 0,
         depth,

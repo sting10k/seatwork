@@ -1,11 +1,13 @@
 import { handsIn, narrates, reviews, REVIEW_STALL, routeOpen, traits, unaware } from "../../shared/workflow";
-import { failureWords } from "../orchestration/recovery";
 import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination/engine";
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
-import { retryNote } from "../orchestration/recovery";
+import { retryNote, type Retry } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
+import { appTitle } from "../orchestration/names";
+import { seatLabel } from "../coordination/envelope";
+import { KEEP_LOG_DAYS } from "../gc";
 import { familyOf } from "../orchestration/models";
 import { skillsLoaded } from "../orchestration/runtimes";
 import { ownerNote } from "../orchestration/rounds";
@@ -294,7 +296,7 @@ async function answerRotation(
     room.rotations.starting(id);
     eng.pause(id);
     let next: Awaited<ReturnType<typeof rotate>> | undefined;
-    const given = room.knowledge.forSuccessor(id, unaware(record.role));
+    const given = successorLines(room, record);
     try {
       next = await rotate(
         {
@@ -353,7 +355,19 @@ async function answerRotation(
   return false;
 }
 
-/** The asker of a rotation hears that it did not happen, and why. */
+/** What a seat that takes `seat`'s place is told of the old seat's record; null for none. */
+const successorLines = (room: RoomContext, seat: SeatRecord): string[] | null =>
+  room.knowledge.forSuccessor(seat.agentId, unaware(seat.role));
+
+/** The end of a mail that tells an asker the room did not replace `seat`: the lines the room's own successor would be given of its record, and who reads them for how long, as the asker reads a seat under it until the room's sweep forgets that seat once archived; empty where a successor would be given none. */
+export function recordNote(room: RoomContext, seat: SeatRecord | undefined): string {
+  const lines = seat && successorLines(room, seat);
+  if (!lines) return "";
+  const until = `${seat.archived ? "" : "while it stands and "}for about ${KEEP_LOG_DAYS} days from its archive`;
+  return `\n\n${lines.join("\n")}\n\nYou read it from your seat ${until}; a seat you brief yourself does not, so its brief carries what it needs of it.`;
+}
+
+/** The asker of a rotation hears that it did not happen, and why, with where the seat's record is read. */
 export async function rotationFailed(room: RoomContext, by: string, seat: SeatRecord, problem: string): Promise<void> {
   if (!room.engine.seat(by)) return;
   await room.engine.post({
@@ -363,7 +377,7 @@ export async function rotationFailed(room: RoomContext, by: string, seat: SeatRe
     signal: "ROTATION FAILED",
     about: seat.agentId,
     subject: `ROTATION FAILED: ${seat.role} ${seat.title ?? seat.agentId} stays as it is`,
-    body: `The room did not replace this seat: ${problem}. Ask again with seatwork_rotate, or brief a new seat yourself and archive this one.`,
+    body: `The room did not replace this seat: ${problem}. Ask again with seatwork_rotate, or brief a new seat yourself and archive this one.${recordNote(room, seat)}`,
     needs: "nothing",
   });
 }
@@ -687,7 +701,7 @@ async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<Sea
   return usage;
 }
 
-/** A failed turn is the room's to mend first: a quota is tried again and shown to the person, a service error tried again; any other end is the Owner's word, and no retry stays planned. */
+/** A failed turn is the room's to mend first: a quota is waited out and shown to the person, a service error tried again; any other end is the Owner's word, and no retry stays planned. */
 async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
   const id = end.seat.id;
   const { outcome } = end;
@@ -695,18 +709,50 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
     room.recovery.forget(id);
     return null;
   }
-  const failure = room.recovery.failed(id, outcome.error, Date.now(), outcome.code, failureWords(end.seat.provider));
+  const failure = room.recovery.failed(id, end.seat.provider, outcome.error, Date.now(), outcome.code);
   if ("retry" in failure) room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
-  // a quota is the person's to know of: the app lists the seat waiting, once for each time it ran out
-  if ("retry" in failure && failure.retry.kind === "limited")
+  if ("retry" in failure && failure.retry.kind === "limited") quotaShown(room, failure.retry);
+  return failure;
+}
+
+/** A quota is the person's to know of: the app lists the seat waiting, once for each time it ran out, its words following the room's last look. */
+export function quotaShown(room: RoomContext, retry: Retry): void {
+  room.owed.set({
+    key: `${retry.agentId}:quota:${retry.since ?? 0}`,
+    agentId: retry.agentId,
+    title: appTitle(room.engine.seat(retry.agentId)),
+    what: retryNote(retry),
+    at: new Date().toISOString(),
+  });
+}
+
+/** A seat given up on its quota at a mark of the room's, no turn of its carrying the word: FAILED to the seat above that reads its reports, as a turn that failed for good goes, its line on the person's list settled, or that line FAILED where nobody above reads them; nothing is kept for it, and mail to it starts it again. */
+export async function quotaGaveUp(room: RoomContext, agentId: string, why: string): Promise<void> {
+  const record = room.engine.seat(agentId);
+  if (!record) return;
+  room.log(`${agentId} is given up on its quota: ${why}`);
+  const to = readerOf(room, { id: agentId, parentId: record.parentAgentId } as SeatEvent, record.role);
+  if (!to) {
     room.owed.set({
-      key: `${id}:quota:${failure.retry.since ?? 0}`,
-      agentId: id,
-      title: end.seat.title,
-      what: retryNote(failure.retry),
+      key: `${agentId}:${Date.now()}`,
+      agentId,
+      title: appTitle(record),
+      what: "FAILED",
       at: new Date().toISOString(),
     });
-  return failure;
+    return;
+  }
+  room.owed.turnSettled(agentId);
+  await room.engine.post({
+    from: fromRoom,
+    to,
+    priority: "blocking",
+    signal: "FAILED",
+    about: agentId,
+    subject: `FAILED: ${seatLabel(record)}: out of quota, ${why}`,
+    body: "The room read its quota at its marks and sent it nothing while it waited. Its work is stopped: a mail to it starts it again, or archive it and brief a new seat.",
+    needs: "decision",
+  });
 }
 
 /** A seat nobody above reads by mail: the Owner reads its final message, and the app lists a turn that failed for good; what it asks of them it puts on the list itself, and settles itself. */
@@ -717,7 +763,7 @@ function oweOwner(room: RoomContext, turn: Gathered): void {
   room.owed.set({
     key: `${id}:${Date.now()}`,
     agentId: id,
-    title: end.seat.title,
+    title: appTitle(room.engine.seat(id)),
     what: "FAILED",
     at: new Date().toISOString(),
   });

@@ -234,6 +234,105 @@ async function rotated(
 
 const HANDOFF = "HANDOFF\nCURRENT TASK: the store\nPROGRESS: done 2ea3368\nBLOCKERS: none";
 
+/** The seat ends a turn the room keeps, which names `word`. */
+const worked = (who: TestSeat, word: string) =>
+  endTurn(
+    who,
+    [
+      { type: "user_message", text: `Look into ${word}.` },
+      { type: "assistant_message", text: `${word} comes from the store's fourth step.` },
+    ],
+    `t-${who.agent.id}`,
+  );
+
+/** What a seat reads of `old`'s turns that name `word`: its search by the old seat's id and its pack of the task `task`. */
+async function readsOf(reader: TestSeat, old: TestSeat, task: string, word: string) {
+  const found = JSON.parse(await reader.call("seatwork_knowledge", { do: "search", q: word, agent: old.agent.id })) as {
+    hits: unknown[];
+  };
+  const packed = JSON.parse(await reader.call("seatwork_knowledge", { do: "pack", task })) as {
+    items: unknown[];
+  };
+  return { searched: found.hits.length, packed: packed.items.length };
+}
+
+/** The days a mail says its asker reads the old seat's record, after the record's lines; undefined for none. */
+const daysIn = (mail: string): string | undefined =>
+  /(\d+) days/.exec(mail.split("## The old seat's record")[1] ?? "")?.[1];
+
+/** The lines of an old seat's record a text gives, from their heading to the blank line after them; null for none. */
+const recordBlock = (text: string): string | null =>
+  /## The old seat's record\n(?:[^\n]+\n?)*/.exec(text)?.[0].trimEnd() ?? null;
+
+test("each mail by which the room says it did not replace a seat gives the asker the lines a successor the room starts for it is given of the old seat's record, which the asker reads and a seat it briefs itself does not; none where a successor is given none", async () => {
+  const project = projectFolder("keys-unreplaced");
+  const supervisor = await seat("sup-unreplaced", "claude-supervisor", null, "[Supervisor] unreplaced", project);
+  const failed = await seat("lead-failed", "claude-lead", supervisor.agent.id, "[Lead] failed", project);
+  const empty = await seat("lead-empty", "claude-lead", supervisor.agent.id, "[Lead] empty", project);
+  const peer = await seat("peer-unreplaced", "claude-peer", empty.agent.id, "[Peer] unreplaced", project);
+  for (const [one, word] of [
+    [failed, "ERR_FAILED_STEP"],
+    [empty, "ERR_EMPTY_STEP"],
+    [peer, "ERR_PEER_STEP"],
+  ] as const)
+    await worked(one, word);
+  const told = (subject: RegExp) =>
+    supervisor.inbox.find((mail) => subject.test(mail)) ?? assert.fail(`no mail ${subject}`);
+
+  await supervisor.call("seatwork_rotate", { agent_id: failed.agent.id });
+  await endTurn(failed, [], null, { kind: "failed", error: { message: "socket hang up" } });
+  const failedMail = told(/ROTATION FAILED: lead \[Lead\] failed stays as it is/);
+
+  await supervisor.call("seatwork_rotate", { agent_id: empty.agent.id });
+  await endTurn(empty, [{ type: "assistant_message", text: "" }], null);
+  const emptyMail = told(/ROTATION FAILED: lead \[Lead\] empty stays as it is[\s\S]*its reply was empty/);
+
+  // a seat that is itself the room's successor holds its chain's task, also once it is archived
+  const first = await seat("lead-gone", "claude-lead", supervisor.agent.id, "[Lead] gone", project);
+  await worked(first, "ERR_GONE_STEP");
+  const { successor: gone } = await rotated(supervisor, first, project, HANDOFF);
+  await worked(gone, "ERR_GONE_STEP");
+  await supervisor.call("seatwork_rotate", { agent_id: gone.agent.id });
+  await call("agent.archive.after", { agent: gone.agent }, context);
+  const goneMail = told(/ROTATION FAILED: \[Lead\] gone \(2\) was archived before its handoff/);
+  const goneLines = recordBlock(goneMail) ?? "";
+  assert.ok(goneLines.includes(`task=${first.agent.id}`) && goneLines.includes(`agent=${gone.agent.id}`), goneLines);
+
+  // the asker reads each record; a seat it opens itself reads none of it
+  const byHand = await seat("lead-by-hand", "claude-lead", supervisor.agent.id, "[Lead] by hand", project);
+  for (const [old, task, word] of [
+    [failed, failed.agent.id, "ERR_FAILED_STEP"],
+    [gone, first.agent.id, "ERR_GONE_STEP"],
+  ] as const) {
+    const asker = await readsOf(supervisor, old, task, word);
+    assert.ok(asker.searched > 0 && asker.packed > 0, `the asker reads ${old.agent.id}`);
+    assert.deepEqual(await readsOf(byHand, old, task, word), { searched: 0, packed: 0 });
+  }
+
+  // a Peer's successor is told nothing of the room, so nothing of its record either
+  await empty.call("seatwork_rotate", { agent_id: peer.agent.id });
+  await endTurn(peer, [], null, { kind: "failed", error: { message: "socket hang up" } });
+  const peerFailed =
+    empty.inbox.find((mail) => /ROTATION FAILED: peer/.test(mail)) ?? assert.fail("no mail to the Lead");
+  assert.match(peerFailed, /brief a new seat yourself and archive this one\./);
+  assert.equal(recordBlock(peerFailed), null);
+
+  // the lines are those a successor the room starts for the same seat is given
+  for (const [old, mail] of [
+    [failed, failedMail],
+    [empty, emptyMail],
+  ] as const) {
+    // a seat whose turn failed works again before it is asked anew
+    await endTurn(old, [{ type: "assistant_message", text: "Back at it." }], null);
+    const { prompt } = await rotated(supervisor, old, project, HANDOFF);
+    assert.ok(recordBlock(prompt), `the successor of ${old.agent.id} is given its record`);
+    assert.equal(recordBlock(mail), recordBlock(prompt));
+    // the asker of a seat still open reads it for the days the mail for an archived one names (rotation-record-room)
+    assert.ok(daysIn(mail), `the mail about ${old.agent.id} names its days`);
+    assert.equal(daysIn(mail), daysIn(goneMail));
+  }
+});
+
 test("the rejections a task has met go with it to the seat that takes the seat over", async () => {
   const project = parserRepo("keys-rounds");
   projectFolder("keys-rounds");

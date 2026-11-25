@@ -1,7 +1,8 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, mock } from "node:test";
 import contribute from "../../index.server";
+import { fetchablePortNow } from "./port";
 import { installRoom, ROOM_HOME } from "./room";
 import { roomSeats } from "./seats";
 import { fakeServer } from "./server";
@@ -16,14 +17,24 @@ export function editPolicy(change: (policy: Record<string, any>) => void): void 
   writeFileSync(file, JSON.stringify(policy));
 }
 
+/** Gives a room home's policy that asks for any free port one Node's fetch reaches, so that a seat's hook and a test can call the room's server. */
+export function fetchableRoomPort(): void {
+  if (!existsSync(join(ROOM_HOME, "policy.json"))) return;
+  const port = fetchablePortNow();
+  editPolicy((policy) => {
+    if (policy.mail?.port === 0) policy.mail.port = port;
+  });
+}
+
 /** Turns the room's decisions on in its policy, as its owner does. */
 export const decisionsOn = (policy: Record<string, any>): void => {
   policy.knowledge.decisions = "on";
 };
 
-/** What a file sets around the plugin's start: a change to the policy, mock timers (the minute's intervals, the clock as well, from now, or the clock and every timeout too), and its own steps before the start and after the stop. */
+/** What a file sets around the plugin's start: a change to the policy, the stand-in client's parts it fills in before the plugin gets it, mock timers (the minute's intervals, the clock as well, from now, or the clock and every timeout too), and its own steps before the start and after the stop. */
 interface Around {
   policy?: (policy: Record<string, any>) => void;
+  client?: Record<string, unknown>;
   seams?: readonly string[];
   timers?: "minute" | "clock" | "timeouts";
   before?: () => void;
@@ -39,6 +50,8 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
     if (providers) installRoom(providers);
     if (around.policy) editPolicy(around.policy);
     around.before?.();
+    fetchableRoomPort();
+    if (around.client) Object.assign(paseo.client, around.client);
     console.log = console.error = () => {};
     if (around.timers === "minute") mock.timers.enable({ apis: ["setInterval"] });
     if (around.timers === "clock") mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });

@@ -25,8 +25,9 @@ import { seatsOf } from "../server/orchestration/models";
 import { parseSeat, type BuiltIn } from "../server/orchestration/seats";
 import { toolNamesOf } from "../server/room/tool-table";
 import { HARNESSES } from "../server/orchestration/seats";
+import HARNESS_TABLE from "../shared/harnesses.json";
 import workflow from "../shared/workflow.json";
-import { maySpawn, rolesWhere, ROOM_ROLE, traits } from "../shared/workflow";
+import { maySpawn, rolesWhere, ROOM_ROLE, toolless, traits } from "../shared/workflow";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import moved from "../shared/policy-moved.json";
 import { addSeats, setUpRoom } from "../server/paseo/setup/init";
@@ -84,6 +85,16 @@ const catalog: Catalog = async () => ({
 });
 const source = { pluginDir: PLUGIN_DIR, roomHome: ROOM_HOME, catalog, version: "9.9.9", seams: FORK_SEAMS };
 const paseoAccepts = () => {};
+
+/** Fails unless the fork tree the plugin's @getpaseo packages link to, as its daemon is built, takes an ACP seat's options: each key one its ACP provider options name (the schema lets unknown keys through, so a misnamed one would pass its parse) and every value of the type it names. */
+function acpOptionsTaken(options: unknown, id: string): void {
+  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
+  const { ACPProviderOptionsSchema } = require(join(built, "server", "server", "agent", "providers", "acp-options.js"));
+  for (const key of Object.keys(options as object))
+    assert.ok(key in ACPProviderOptionsSchema.shape, `${id}: the fork's ACP provider options know ${key}`);
+  const parsed = ACPProviderOptionsSchema.safeParse(options);
+  assert.ok(parsed.success, `${id}: ${JSON.stringify(parsed.error?.issues)}`);
+}
 const plan = (setup: Setup = {}) => planRoom({ ...source, setup });
 
 beforeEach(() => rmSync(ROOM_HOME, { recursive: true, force: true }));
@@ -158,6 +169,31 @@ test("every seat setup writes, of each role on each harness, has options Paseo's
     const parsed = schemas[parseSeat(id)!.harness as BuiltIn].safeParse(providers[id].options ?? {});
     assert.ok(parsed.success, `${id}: ${JSON.stringify(parsed.error?.issues)}`);
   }
+});
+
+test("every Codex seat setup writes, of each role, toolless seats too, asks the app to hold it at work while a command it left running runs; a seat on another harness is written no such option, and none is while the Codex row does not ask it", async (t) => {
+  installRoom([]);
+  const seats = HARNESSES.flatMap((harness) => Object.keys(workflow.roles).map((role) => `${harness}-${role}`));
+  const holds = async () =>
+    Object.fromEntries(
+      Object.entries((await plan({ seats })).providers)
+        .filter(([id]) => seats.includes(id))
+        .map(([id, entry]) => [id, entry.options?.holdBackgroundCommands]),
+    );
+  const written = await holds();
+  assert.ok(
+    seats.some((id) => toolless(parseSeat(id)!.role) && parseSeat(id)!.harness === "codex"),
+    "no toolless Codex seat was laid",
+  );
+  for (const id of seats) assert.equal(written[id], parseSeat(id)!.harness === "codex" ? true : undefined, id);
+  const row = HARNESS_TABLE.harnesses.codex as { holdBackgroundCommands?: boolean };
+  const kept = row.holdBackgroundCommands;
+  delete row.holdBackgroundCommands;
+  t.after(() => void (row.holdBackgroundCommands = kept));
+  assert.deepEqual(
+    Object.values(await holds()).filter((hold) => hold !== undefined),
+    [],
+  );
 });
 
 test("every Claude seat setup writes, of each role, starts Claude Code rendering its prompt and tool texts fresh at each request, so a reloaded prompt reaches the model at its next request; a seat on another harness gets no such flag", async () => {
@@ -856,6 +892,31 @@ test("a running daemon is patched so that no seat keeps a key its new entry drop
   assert.deepEqual(removed, ["pi-lens"]);
 });
 
+test("a running daemon is patched in place where a seat's entry only gains a key, as an installed room's Codex seats gain the hold at an update: no entry is removed first", async () => {
+  installRoom([]);
+  const room = await plan({ seats: ["codex-lead"] });
+  const entry = room.providers["codex-lead"];
+  const { holdBackgroundCommands, ...before } = entry.options ?? {};
+  assert.equal(holdBackgroundCommands, true);
+  const patches: { providers?: Record<string, unknown>; removeProviders?: string[] }[] = [];
+  const paseo = {
+    config: {
+      get: async () => ({ config: { providers: { "codex-lead": { ...entry, options: before } }, agentProfiles: [] } }),
+      patch: async (patch: (typeof patches)[number]) => void patches.push(patch),
+    },
+  };
+
+  const { removed } = await applyWithSdk(paseo as never, room, { daemonPolicy: false });
+
+  assert.deepEqual(
+    patches.flatMap((patch) => patch.removeProviders ?? []),
+    [],
+    "an entry that only gained a key was removed first",
+  );
+  assert.deepEqual(patches.at(-1)!.providers!["codex-lead"], entry);
+  assert.deepEqual(removed, []);
+});
+
 test("a seat, and the owner's own agents where the room's policy keeps them to the roles' tools, are left exactly the Paseo tools the room allows, of every tool Paseo offers", async () => {
   const patches: unknown[] = [];
   const paseo = {
@@ -1065,19 +1126,14 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
     paseoTools: providers["claude-lead"].paseoTools,
     options: {
       systemPromptMeta: "antigravity.systemPrompt.append",
+      holdRunningTools: true,
     },
     models: (ACP_AGENTS.agy.models ?? []).map((id, at) => ({ id, label: id, ...(at ? {} : { isDefault: true }) })),
     modes: [{ id: "default", label: "default", isDefault: true }],
   });
   assert.equal(typeof description, "string");
 
-  // the ACP provider schema of the fork tree the plugin's @getpaseo packages link to, as its daemon is built
-  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
-  const { ACPProviderOptionsSchema } = require(join(built, "server", "server", "agent", "providers", "acp-options.js"));
-  for (const key of Object.keys(entry.options as object))
-    assert.ok(key in ACPProviderOptionsSchema.shape, `the fork's ACP provider options know ${key} (S10)`);
-  const parsed = ACPProviderOptionsSchema.safeParse(entry.options);
-  assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+  acpOptionsTaken(entry.options, "agy-lead");
 });
 
 test("a seat on Antigravity is laid with the models it may run and the mode its seats are created in, whether the room's table assigns it models, assigns it none, or lists no models of its own, so that no session of its program is opened to list them", async () => {
@@ -1150,6 +1206,41 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
         modes: [],
       },
     );
+  } finally {
+    delete agents.kite;
+  }
+});
+
+test("every seat of an ACP agent whose profile asks the hold is written the hold option, alone where the profile gives no session option of its own, in a shape the fork's ACP provider takes", async () => {
+  // a made-up agent whose role goes in Paseo's system prompt, so the hold is its one option
+  const agents = ACP_AGENTS as Record<string, AcpAgent>;
+  agents.kite = {
+    label: "Kite",
+    program: "made-up-kite",
+    args: ["serve"],
+    role: { channel: "system" },
+    seams: [],
+    holdRunningTools: true,
+    hook: null,
+    questionTools: [],
+    carriers: ["turnEnd"],
+    failures: { codes: {}, sentences: [] },
+    signIn: { files: [["auth/kite.json"]], how: "Sign Kite in at {home}." },
+    keepOutOfCommits: [],
+  };
+  try {
+    await withAcpProgram("kite", "/opt/kite/kite");
+    const home = join(ROOM_HOME, "acp", "kite");
+    mkdirSync(join(home, "auth"), { recursive: true });
+    writeFileSync(join(home, "auth", "kite.json"), "{}");
+    const seats = Object.keys(workflow.roles).map((role) => `kite-${role}`);
+    const { providers } = await setUpRoom(source, { seats: ["claude-lead", ...seats] }, paseoAccepts);
+    const laid = seats.filter((id) => id in providers);
+    assert.ok(laid.length > 1, laid.join(", "));
+    for (const id of laid) {
+      acpOptionsTaken(providers[id].options, id);
+      assert.deepEqual(providers[id].options, { holdRunningTools: true }, id);
+    }
   } finally {
     delete agents.kite;
   }

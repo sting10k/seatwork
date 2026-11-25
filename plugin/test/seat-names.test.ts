@@ -7,7 +7,7 @@ import { pluginRoom } from "./support/plugin";
 import { projectFolder } from "./support/seats";
 
 const room = pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"]);
-const { agents, seat, turnEnds, rotatable, restart, shownAs } = room;
+const { agents, seat, turnEnds, rotatable, restart, shownAs, call, context, fails } = room;
 
 /** What the app shows for a seat: its title, and the spec the room labelled it with. */
 const shown = (id: string) => ({
@@ -48,6 +48,32 @@ test("a Lead and its Peers each draw a name no other seat of their project holds
     needs: "nothing",
   });
   assert.match(writer.inbox.join("\n"), /Hours are HH:MM/);
+});
+
+/** A seat's title on each of the room's screens: its row in the room's tree, and its line in what waits on the person, as the room screen and the pill are sent them. */
+async function onScreens(id: string) {
+  type Line = { agentId: string; title: string | null };
+  const status = (await call("rpc room.status", {}, context)) as { waiting: Line[]; projects: { seats: Line[] }[] };
+  const pill = (await call("rpc room.waiting", {}, context)) as { waiting: Line[] };
+  return {
+    row: status.projects.flatMap((project) => project.seats).find((one) => one.agentId === id)?.title,
+    waits: [...status.waiting, ...pill.waiting].filter((one) => one.agentId === id).map((one) => one.title),
+  };
+}
+
+test("the room's screens show a named seat as the app's own list does, its name before its task, and a seat with no name by its title", async () => {
+  const supervisor = await seat("sup-screens", "claude-supervisor", null, "[Supervisor] screens");
+  const lead = await seat("lead-screens", "claude-lead", supervisor.agent.id, "[Lead] Draw the room screen");
+  await fails(lead, "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)", "rate_limit");
+  await supervisor.call("seatwork_owner", { do: "ask", question: "Ship the screen today?" });
+
+  const named = shown("lead-screens").title;
+  assert.match(named, /^\w+ - Draw the room screen$/);
+  assert.deepEqual(await onScreens(lead.agent.id), { row: named, waits: [named, named] });
+  assert.deepEqual(await onScreens(supervisor.agent.id), {
+    row: "[Supervisor] screens",
+    waits: ["[Supervisor] screens", "[Supervisor] screens"],
+  });
 });
 
 test("a reviewer the app shows by its name and task alone still reports as a reviewer, also after the room starts again", async () => {

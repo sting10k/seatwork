@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
+import "./no-probe";
 
 export type Hook = (input: never, context: never) => unknown;
 
@@ -131,7 +132,7 @@ type Served = (
   context: { paseo: unknown; push(event: unknown): Promise<void>; signal: AbortSignal },
 ) => unknown;
 
-/** Paseo's side of a plugin as far as the room uses it: the seams the daemon advertises, the client it hands the plugin at its start (`client`, which a test fills in), the hooks the plugin added, and a way to fire one; a request hook is handed a copy of the request, an opening's with no tools of other plugins, and its result is checked as the fork checks it. */
+/** Paseo's side of a plugin as far as the room uses it: the seams the daemon advertises, the client it hands the plugin at its start (`client`, which a test fills in; usage off on the host until a test fills that in), the hooks the plugin added, and a way to fire one; a request hook is handed a copy of the request, an opening's with no tools of other plugins, and its result is checked as the fork checks it. */
 export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
   const client: Record<string, any> = {
     agents: { ref: () => undefined, list: async () => ({ entries: [] }) },
@@ -139,6 +140,11 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
     workspaces: {
       list: async () => ({ entries: [] }),
       open: async () => ({ id: "ws-room", setTitle: async () => ({ title: null }) }),
+    },
+    providers: {
+      listUsageReports: async () => {
+        throw new Error("Usage is off on this host.");
+      },
     },
   };
   const registered = new Map<string, Hook[]>();

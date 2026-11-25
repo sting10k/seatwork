@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { after, before, test } from "node:test";
 import { RouteServer } from "../server/http-routes";
+import { fetchablePort } from "./support/port";
 
 const server = new RouteServer("tok3n");
 let port = 0;
@@ -13,7 +14,7 @@ before(async () => {
     type: "text/plain",
     text: `${body}|${request.query.get("cli")}|${request.header("x-seat")}`,
   }));
-  port = await server.listen(0);
+  port = await server.listen(await fetchablePort());
 });
 
 after(async () => {

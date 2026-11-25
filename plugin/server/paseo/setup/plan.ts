@@ -40,7 +40,7 @@ export type Catalog = (harness: Harness) => Promise<Record<string, CatalogModel>
 /** The Paseo tools a provider gives its agents: all of them but `disabledTools`, or none when not `enabled`. */
 type PaseoTools = { enabled: boolean; disabledTools?: string[] };
 
-/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S10 session options and whose `modes` the fork's S11 takes. */
+/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S10 session options and whose `modes` the fork's S11 takes; `holdBackgroundCommands` and `holdRunningTools`, the fork's S6 hold on a Codex and on an ACP agent's seat. */
 interface ProviderEntry {
   extends: string;
   label: string;
@@ -55,6 +55,8 @@ interface ProviderEntry {
     sandbox_mode?: string;
     web_search?: string;
     features?: { goals?: boolean };
+    holdBackgroundCommands?: boolean;
+    holdRunningTools?: boolean;
   };
   disallowedTools?: string[];
   models?: Record<string, unknown>[];
@@ -305,7 +307,7 @@ function paseoToolsOf(role: string, tools: Tools): PaseoTools {
     : { enabled: false };
 }
 
-/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10 and S6's hold; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 export function acpLaunch(
   agent: string,
   policy: Record<string, any>,
@@ -318,10 +320,14 @@ export function acpLaunch(
   const acp = { acp: { agents: policy.acp?.agents ?? {} } };
   const refused = acpRefusal(agent, acp);
   if (refused) return { refused };
+  const options = {
+    ...(profile.role.channel === "meta" ? { systemPromptMeta: profile.role.path } : {}),
+    ...(profile.holdRunningTools ? { holdRunningTools: true } : {}),
+  };
   return {
     command: acpCommand(agent, acp),
     ...(profile.homeEnv ? { env: { [profile.homeEnv]: acpHome(agent) } } : {}),
-    ...(profile.role.channel === "meta" ? { options: { systemPromptMeta: profile.role.path } } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
   };
 }
 
@@ -409,6 +415,8 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
   const featuresOff = [...policy.codex.runtime.featuresOff, ...(toolless(role) ? TOOLLESS.codex.featuresOff : [])];
   if (harness === "codex" && featuresOff.includes("goals"))
     entry.options = { ...entry.options, features: { goals: false } };
+  if (capabilitiesOf(harness)?.holdBackgroundCommands)
+    entry.options = { ...entry.options, holdBackgroundCommands: true };
   const assigned = used.get(id);
   if (restrictModels && assigned?.size) {
     const cat = await catalogOf(harness);

@@ -1,8 +1,8 @@
+import { fetchablePort } from "./support/port";
 import { installRoom, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -78,11 +78,10 @@ function hookEnv(env: Record<string, string | undefined>): NodeJS.ProcessEnv {
 /** A room server whose hook route answers as `answer` says; it returns the address the hooks call. */
 async function room(
   answer: (body: string, cli: string, seat: string) => Promise<{ type: string; text: string }>,
-  port = 0,
 ): Promise<{ url: string; port: number; close(): Promise<void> }> {
   const server = new RouteServer("tok");
   server.route("gate", (body, request) => answer(body, request.query.get("cli") ?? "", request.header("x-seat") ?? ""));
-  const bound = await server.listen(port);
+  const bound = await server.listen(await fetchablePort());
   return { url: server.routeUrl(bound, "gate"), port: bound, close: () => server.close() };
 }
 
@@ -243,8 +242,8 @@ async function failing(drop = false): Promise<{ url: string; asked(): number; cl
     res.writeHead(503).end();
   });
   server.on("connection", () => (asked += 1));
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+  const port = await fetchablePort();
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   return {
     url: `http://127.0.0.1:${port}/gate/tok`,
     asked: () => asked,

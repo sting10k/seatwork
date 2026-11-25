@@ -728,12 +728,11 @@ test("a Lead on an agent whose profile names no carrier the room builds but the 
   );
 });
 
-test("a seat on an ACP agent is read by its profile's failures: a sentence anywhere in a failed turn's error, a quota waiting with no lift time its words do not name; a completed turn a turn that worked whatever its words; a capacity sentence, an unknown code or other words tried again; a code before the words; a person's Stop and a Claude seat's same text untouched", async () => {
+test("a seat on an ACP agent is read by its profile's failures: a sentence anywhere in a failed turn's error, a quota whose words name no lift time given up at once, as nothing reads it; a completed turn a turn that worked whatever its words; a capacity sentence, an unknown code or other words tried again; a code before the words; a person's Stop and a Claude seat's same text untouched", async () => {
   signInAgy();
   signInKite();
   const lead = await seat("lead-acp-fail", "claude-lead", null, "[Lead] stream");
   const peerOf = (name: string, provider = "agy-peer") => seat(`peer-${name}`, provider, lead.agent.id, "[Peer] store");
-  const quota = /^out of quota; the room tries it again at \d\d:\d\d$/;
   const what = async (who: TestSeat) => (await waiting()).find((item) => item.agentId === who.agent.id)?.what ?? "";
 
   // a completed turn is a turn that worked, whatever its words
@@ -747,9 +746,16 @@ test("a seat on an ACP agent is read by its profile's failures: a sentence anywh
     assert.ok(!keptRetries().includes(peer.agent.id), `${name}: a completed turn that names the words is tried again`);
   }
 
+  // a quota nothing reads, whose words name no time: nothing brings it back, so its Owner is told at once
   const exhausted = await peerOf("agy-exhausted");
   await fails(exhausted, "Agent turn failed: 429 RESOURCE_EXHAUSTED: individual quota reached");
-  assert.match(await what(exhausted), quota);
+  assert.ok(
+    !keptRetries().includes(exhausted.agent.id),
+    "a quota nothing reads and no time names is kept to be resumed",
+  );
+  await until("the word to the seat above", () =>
+    lead.inbox.some((one) => /FAILED: Agent turn failed: 429 RESOURCE_EXHAUSTED/.test(one)),
+  );
 
   // a lapsed sign-in is given up at once and told to the seat above: a retry cannot sign in
   const lapsed = await peerOf("agy-lapsed");
