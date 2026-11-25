@@ -334,7 +334,7 @@ test("a stop order ends the turn of every seat at work under the stopped one, in
       to: id.peer,
     }),
   );
-  assert.deepEqual(stopped.ended_with_it.sort(), ["peer [Peer] asks", "peer [Peer] deep"]);
+  assert.deepEqual(stopped.stopped_with_it.sort(), ["peer [Peer] asks", "peer [Peer] deep"]);
   assert.equal(heard[id.deep].length, 1, "the seat at work was sent the stop");
   assert.equal(heard[id.asks].length, 1, "the seat waiting on a permission was sent the stop");
   assert.deepEqual(heard[id.rest], [], "a seat at rest under the stopped one is not stopped");
@@ -349,7 +349,7 @@ test("a stop order whose reader's state the call could not read says so to its s
   const stopped = JSON.parse(
     await sendMail(room, id.lead, { signal: "STOP", subject: "halt", body: "Stop.", to: id.peer }),
   );
-  assert.equal(stopped.state, "its state was not read: a running turn, if there is one, is ended");
+  assert.equal(stopped.state, "its state was not read");
   assert.equal(engine.storeOf(id.peer, false)!.get(stopped.sent)!.why, "the seat above you stopped this work");
 });
 
@@ -378,7 +378,7 @@ test("a stop order to a seat in its turn, or waiting on a permission in it, with
       await sendMail(room, id.boss, { signal: "STOP", subject: "halt", body: "Stop.", to: reader }),
     );
     assert.equal(stopped.state, "its running turn was ended", reader);
-    assert.equal(stopped.ended_with_it, undefined, reader);
+    assert.equal(stopped.stopped_with_it, undefined, reader);
     assert.equal(
       /\snote="([^"]*)"/.exec(heard[reader].at(-1) ?? "")?.[1],
       "the seat above you stopped this work; the turn you were in was ended to bring you this",
@@ -421,7 +421,7 @@ test("a seat at rest under a stopped one that knows nothing of the room is told 
       to: id.lead,
     }),
   );
-  assert.deepEqual(stopped.ended_with_it, ["peer [Peer] deep"]);
+  assert.deepEqual(stopped.stopped_with_it, ["peer [Peer] deep"]);
   assert.deepEqual(engine.storeOf(id.peer, false)?.received(id.peer, 5, {}) ?? [], []);
   assert.deepEqual(heard, []);
   const toLead = engine.storeOf(id.lead, false)?.received(id.lead, 5, {}) ?? [];

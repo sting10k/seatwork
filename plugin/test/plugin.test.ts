@@ -1753,7 +1753,7 @@ test("a STOP from above ends the running turn of its seat and of every seat at w
     body: "Commit nothing more. Reply with the state of each task.",
     needs: "reply",
   });
-  assert.match(answer, /"state":"its running turn was ended".*"ended_with_it":\["peer \[Peer\] store"\]\}$/);
+  assert.match(answer, /"state":"its running turn was ended".*"stopped_with_it":\["peer \[Peer\] store"\]\}$/);
   assert.deepEqual(how[lead.agent.id], ["now"]);
   assert.match(lead.inbox[0], /from="owner" subject="STOP: the Owner ended the run"/);
   assert.deepEqual(noteOf(lead.inbox[0]), {
@@ -1829,7 +1829,7 @@ test("a STOP to a seat at rest with seats at work under it names each to it, and
     await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." }),
   );
   assert.equal(answer.state, "it was at rest");
-  assert.deepEqual(answer.ended_with_it.sort(), ["lead [Lead] bench", "lead [Lead] stream", "peer [Peer] store"]);
+  assert.deepEqual(answer.stopped_with_it.sort(), ["lead [Lead] bench", "lead [Lead] stream", "peer [Peer] store"]);
   assert.match(supervisor.inbox[0], /subject="STOP: halt"/);
   assert.deepEqual(noteOf(supervisor.inbox[0]), {
     said: "the seat above you stopped this work",
@@ -1857,7 +1857,7 @@ test("a STOP tells a seat at rest under the stopped one that has seats of its ow
   const answer = JSON.parse(
     await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." }),
   );
-  assert.deepEqual(answer.ended_with_it, ["peer [Peer] store"]);
+  assert.deepEqual(answer.stopped_with_it, ["peer [Peer] store"]);
   assert.equal(writer.inbox.length, 1, "the seat at work was stopped");
   assert.equal(resting.inbox.length, 0, "no turn of the seat at rest was started");
 
@@ -1867,7 +1867,7 @@ test("a STOP tells a seat at rest under the stopped one that has seats of its ow
   assert.equal(mails.length, 2);
   assert.match(
     mails.find((one) => one.includes('from="room"')) ?? "",
-    /^<mail [^>]*from="room" subject="STOP: the work above you was stopped"[^>]*>\nThis work was stopped while you were at rest\. Start nothing new on it, and take up nothing your seats report as half-done\. Your Owner writes next\.\n<\/mail>$/,
+    /^<mail [^>]*from="room" subject="STOP: the work above you was stopped"[^>]*>\nThis work was stopped\. Start nothing new on it, and take up nothing your seats report as half-done\. Your Owner writes next\.\n<\/mail>$/,
   );
   assert.deepEqual(noteOf(mails.find((one) => one.includes('from="room"')) ?? ""), {
     said: "",

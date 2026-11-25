@@ -715,7 +715,7 @@ const IN_A_TURN = ["running", "permission"];
 const NOW_ROUTE =
   "`now` goes with a mail to one seat you launched or one below it, with no cc: any other mail waits for its reader's turn to end";
 
-/** What a stop order finds, refused unless it goes to one seat: its reader's state as the call read it, every seat at work under it in the app's list, and every seat at rest under it that knows the room and has one of those under it. */
+/** What a stop order finds, refused unless it goes to one seat: its reader's state as the call read it, every seat at work under it in the app's list, and every seat not at work under it that knows the room and has one of those under it. */
 async function stopFinds(room: RoomContext, where: Recipients, seats: OpenSeats): Promise<Stopping> {
   const eng = room.engine;
   // a stop order ends running turns: it travels down, to one seat
@@ -752,10 +752,10 @@ const STOP_STATE = {
   turn: "its running turn was ended",
   held: "it was between turns, held by work it left running",
   rest: "it was at rest",
-  unread: "its state was not read: a running turn, if there is one, is ended",
+  unread: "its state was not read",
 } as const;
 
-/** Every seat at work under a stopped one is stopped with it, one that knows the room told which seats under it were stopped too; a seat at rest above some of them is told first, in a word that starts no turn and is read with its next mail, which may be their report. */
+/** Every seat at work under a stopped one is stopped with it, one that knows the room told which seats under it were stopped too; a seat not at work above some of them is told first, in a word that starts no turn and is read with its next mail, which may be their report. */
 async function stopBelow(room: RoomContext, mail: Mail, sentTo: string[], stopping: Stopping): Promise<string> {
   const eng = room.engine;
   const { busy, held, resting, read } = stopping;
@@ -766,7 +766,7 @@ async function stopBelow(room: RoomContext, mail: Mail, sentTo: string[], stoppi
       priority: "fyi",
       signal: STOP,
       subject: `${STOP}: the work above you was stopped`,
-      body: "This work was stopped while you were at rest. Start nothing new on it, and take up nothing your seats report as half-done. Your Owner writes next.",
+      body: "This work was stopped. Start nothing new on it, and take up nothing your seats report as half-done. Your Owner writes next.",
       needs: "nothing",
       thread: mail.thread,
       quiet: true,
@@ -794,7 +794,9 @@ async function stopBelow(room: RoomContext, mail: Mail, sentTo: string[], stoppi
     thread: mail.thread,
     state: STOP_STATE[read],
     note: "a stop order: your text opens its next turn",
-    ...(busy.length > 0 ? { ended_with_it: busy.map((under) => `${under.role} ${under.title ?? under.agentId}`) } : {}),
+    ...(busy.length > 0
+      ? { stopped_with_it: busy.map((under) => `${under.role} ${under.title ?? under.agentId}`) }
+      : {}),
   });
 }
 
