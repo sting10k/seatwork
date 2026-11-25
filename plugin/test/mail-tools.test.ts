@@ -353,6 +353,19 @@ test("a stop order whose reader's state the call could not read says so to its s
   assert.equal(engine.storeOf(id.peer, false)!.get(stopped.sent)!.why, "the seat above you stopped this work");
 });
 
+test("a stop order to a seat the app reads in a turn whose start the room has not heard is told of that turn: only a seat the room holds at work between turns is told it was held", async () => {
+  const id = names("lead", "peer", "boss");
+  const { room, engine } = roomOf(
+    { [id.lead]: IDLE, [id.peer]: { ...IDLE, current: () => ({ status: "running" }) }, [id.boss]: IDLE },
+    [id.lead, id.peer],
+  );
+  tree(engine, id, [[id.peer]]);
+  const stopped = JSON.parse(
+    await sendMail(room, id.lead, { signal: "STOP", subject: "halt", body: "Stop.", to: id.peer }),
+  );
+  assert.equal(stopped.state, "its running turn was ended");
+});
+
 test("a seat at rest under a stopped one that knows nothing of the room is told nothing of the stop, though seats under it were stopped", async () => {
   const id = names("lead", "peer", "deep", "boss");
   const heard: string[] = [];

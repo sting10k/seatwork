@@ -1866,6 +1866,42 @@ test("a STOP tells a seat at rest under the stopped one that has seats of its ow
   assert.doesNotMatch(quiet.inbox[0], /from="room"/);
 });
 
+test("a STOP to seats held between turns by work they left running tells none of them, nor its sender, that a turn was ended; a Peer is told as before", async () => {
+  const hq = await seat("hq-held", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
+  const supervisor = await seat("sup-held", "claude-supervisor", hq.agent.id, "[Supervisor] law");
+  const lead = await seat("lead-held", "claude-lead", supervisor.agent.id, "[Lead] soak");
+  const writer = await seat("peer-held", "claude-peer", lead.agent.id, "[Peer] soak");
+  for (const [who, said] of [
+    [writer, "Started the soak in the background."],
+    [lead, "The Peer runs the soak."],
+    [supervisor, "The Lead has the soak."],
+  ] as const) {
+    inBackground(who);
+    await endTurn(who, [{ type: "assistant_message", text: said }]);
+  }
+
+  const answer = JSON.parse(
+    await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." }),
+  );
+  assert.equal(answer.state, "it was between turns, held by work it left running");
+  const order = supervisor.inbox.at(-1) ?? "";
+  assert.match(order, /subject="STOP: halt"/);
+  assert.deepEqual(noteOf(order), {
+    said: "the seat above you stopped this work; you were between turns, held by work you left running",
+    stopped: ["lead lead-hel: soak", "peer peer-hel: soak"],
+  });
+  const toLead = lead.inbox.at(-1) ?? "";
+  assert.match(
+    toLead,
+    /from="room" subject="STOP: the work above you was stopped"[^>]*>\nThis work was stopped while you were between turns, held by work you left running\. Stop where you are: leave the tree as it is, start nothing new, and end your turn with what is finished, what is half-done and where it lies\. Your Owner writes next\.\n<\/mail>$/,
+  );
+  assert.deepEqual(noteOf(toLead), { said: "", stopped: ["peer peer-hel: soak"] });
+  assert.equal(
+    writer.inbox.at(-1),
+    "Stop where you are: leave the tree as it is, start nothing new, and tell me what is finished, what is half-done and where it lies.",
+  );
+});
+
 test("a seat at rest is told of the stop before the seats under it are stopped, so a report that comes at once still carries the room's word", async () => {
   const hq = await seat("hq-first", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
   const supervisor = await seat("sup-first", "claude-supervisor", hq.agent.id, "[Supervisor] law");

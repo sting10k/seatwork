@@ -4,9 +4,10 @@ import type { TestContext } from "node:test";
 import { MailEngine, type EngineOptions, type SeatRecord } from "../../server/coordination/engine";
 import type { LiveSeat } from "../../server/host";
 import type { RoomContext } from "../../server/room/context";
+import { Finishes } from "../../server/room/finishes";
 import { RunningTurns } from "../../server/room/running";
 import mailConfig from "../../shared/mail.json";
-import { hostOf, MAIL_CHARS, MAIL_POLICY, PLUGIN_DIR, PROJECT } from "./room";
+import { hostOf, MAIL_CHARS, MAIL_POLICY, PLUGIN_DIR, PROJECT, ROOM_HOME } from "./room";
 
 /** The mail tests' stand-ins: the app's handles of seats, the seats the engine keeps, an engine over them, and a room as the mail tools read it. */
 
@@ -115,6 +116,7 @@ export function mailRoom(engine: MailEngine, over: Record<string, unknown> = {})
     works: { existing: () => null },
     taskKeys: { of: (seat: string) => seat },
     running: new RunningTurns(),
+    finishes: new Finishes(join(ROOM_HOME, "mail-room-finishes.json"), join(ROOM_HOME, "mail-room-at-work.json")),
     acceptance: {
       judged: () => {},
       accepted: async () => {},
