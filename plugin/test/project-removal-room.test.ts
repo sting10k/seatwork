@@ -184,7 +184,7 @@ test("a project of which the room holds no seat record is told as that, with the
   );
 });
 
-test("a seat archived on an earlier UTC day carries its date, and one archived today none", async (t) => {
+test("a seat the room learned was archived on an earlier UTC day is archived on or before that day, and one archived today carries no day", async (t) => {
   const root = projectFolder("hedgerow");
   const boss = await hq();
   const supervisor = await under("claude-supervisor", boss, "[Supervisor] hedgerow", root);
@@ -202,7 +202,7 @@ test("a seat archived on an earlier UTC day carries its date, and one archived t
   const day = new Date(then).toISOString().slice(0, 10);
   assert.deepEqual(listed(answer), [
     `- supervisor "hedgerow"`,
-    lineOf("peer", old, 1, "Plant the hedge", ` (archived ${day})`),
+    lineOf("peer", old, 1, "Plant the hedge", ` (archived on or before ${day})`),
     lineOf("peer", recent, 1, "Trim the hedge"),
   ]);
 });

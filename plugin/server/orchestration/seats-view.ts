@@ -34,7 +34,7 @@ export interface ProjectSpend {
   cap: { dailyUsd?: number; dailyTurns?: number } | null;
 }
 
-/** A seat of a project as the room's records hold it, in the list a removal answers with: whether the app listed it open at the removal, and when the room learned it was archived (ISO, absent while not). */
+/** A seat of a project as the room's records hold it, in the list a removal answers with: whether the app listed it open at the removal, and the day the room learned of its archive, which may be later than the archive (ISO, absent while not). */
 export interface HadSeat {
   role: string;
   name?: string;
@@ -116,7 +116,7 @@ export function describeSeats(rows: readonly SeatRow[], now: number, spend: Proj
   ].join("\n");
 }
 
-/** A removed project's seats in the room's records, given in tree order, each under the seat it reported to: the first twelve taken level by level, each with its shown title and marked open or archived on an earlier UTC day than `now`, then the rest counted by role; none told as none the room holds, kept `keepDays` days. */
+/** A removed project's seats in the room's records, given in tree order, each under the seat it reported to: the first twelve taken level by level, each with its shown title, marked open, or archived on or before the day the room learned of the archive where that UTC day is earlier than `now`'s, then the rest counted by role; none told as none the room holds, kept `keepDays` days. */
 export function describeHad(project: string, rows: readonly HadSeat[], now: number, keepDays: number): string {
   if (rows.length === 0)
     return `The room holds no seat record of ${project}; a seat archived more than about ${keepDays} days ago may no longer be in its records.`;
@@ -133,7 +133,7 @@ export function describeHad(project: string, rows: readonly HadSeat[], now: numb
     .map((row) => {
       const words = shownWords(row.title);
       const day = row.archived?.slice(0, 10);
-      const mark = row.open ? " (open)" : day && day < today ? ` (archived ${day})` : "";
+      const mark = row.open ? " (open)" : day && day < today ? ` (archived on or before ${day})` : "";
       return `${lineHead(row)}${words ? ` "${words}"` : ""}${mark}`;
     });
   const rest = new Map<string, number>();
