@@ -1645,11 +1645,12 @@ test("a Peer's prompt holds no room law: its page and its spec, naming no room, 
   assert.equal(page("acp", "agy"), plain, "a Peer on the Antigravity profile reads another page than a Claude Peer");
   // the line follows the profile's data, an ACP agent's seat as a built-in CLI's
   const profile = acpAgent("agy") as { holdBackgroundCommands?: boolean };
+  const before = profile.holdBackgroundCommands;
   profile.holdBackgroundCommands = true;
   try {
     assert.equal(page("acp", "agy"), held);
   } finally {
-    delete profile.holdBackgroundCommands;
+    profile.holdBackgroundCommands = before;
   }
   assert.doesNotMatch(plain, /Claude Code|\bOwner\b|\broom\b/);
   assert.doesNotMatch(added[0], /\bOwner\b|\broom\b|\bseats?\b/);

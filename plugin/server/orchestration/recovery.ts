@@ -69,7 +69,7 @@ export interface Retry {
 type Outcome = { retry: Retry; began?: boolean; told?: boolean } | { gaveUpAfter: number; kind: FailureKind | "cut" };
 
 /** The word to the seat above that a seat's wait on its quota began: its reader and the mail's id. */
-export interface Told {
+interface Told {
   to: string;
   mail: number;
 }
@@ -583,7 +583,7 @@ function stamp(at: number): string {
 const utc = (at: number): string => seatTime(new Date(at).toISOString());
 
 /** How the room writes a time for its reader: `next` the time of its own next step, `named` one a failure or a reading named. */
-export interface Clocks {
+interface Clocks {
   next(at: number): string;
   named(at: number): string;
 }

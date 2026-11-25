@@ -118,7 +118,7 @@ const WITH_DECISIONS = "with_decisions";
 /** The mark of a prompt line read only by a seat whose CLI's providers hold it at work while a command it left running runs (`holdBackgroundCommands`). */
 const WITH_BACKGROUND_HOLD = "with_background_hold";
 
-/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out while the room's decisions are off. */
+/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out while the room's decisions are off, and one marked `{{with_background_hold}}` for a seat whose CLI's row does not carry `holdBackgroundCommands`. */
 export function rolePrompt(role: string, context: PromptContext): string {
   const vars = pageVars(context);
   const [shared, cli, own, spec] = pageSources(role, context).map(({ file, lines }) => {
