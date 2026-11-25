@@ -514,13 +514,20 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
   tellTimeline(room, turn, out, endedAt, report);
 }
 
-/** A turn whose failure began its seat's wait on a quota, once the turn's own words are out: the seat above that reads its reports is told once, by the seat, its model and the times its failure and the room hold, the word kept with the outage so that its end takes it back unread; the log says who was told, a line the operator reads in its digest where the seat above was, and one that wakes it where nobody above reads the seat or the word was not sent. */
+/** A turn that failed on a quota, once the turn's own words are out: where the failure began the seat's wait, the seat above that reads its reports is mailed once, by the seat, its model and the times its failure and the room hold, the word kept with the wait so that its end takes it back unread; each failure leaves a line in the log by case, one the operator reads in its digest where the seat above was mailed of the wait, and one that wakes it where nobody above reads the seat or no word of the wait was sent. */
 async function quotaTold(room: RoomContext, turn: Gathered): Promise<void> {
   const { end, failure, reportsTo, role } = turn;
-  if (!failure || !("retry" in failure) || !failure.began) return;
+  if (!failure || !("retry" in failure) || failure.retry.kind !== "limited") return;
   const id = end.seat.id;
   const waits = `turn of ${id} failed (limited); the room starts it again when its quota is back`;
   if (!reportsTo) return room.log(`${waits}; nobody above it reads its reports, the person's list shows it`);
+  if (!failure.began && failure.told)
+    return room.operations.log(
+      `turn of ${id} failed (limited) again; the room keeps waiting for its quota, and mailed ${reportsTo} when the wait began`,
+      false,
+    );
+  if (!failure.began)
+    return room.log(`${waits}; the seat above it, ${reportsTo}, was not told: no word of this wait was sent`);
   try {
     const model = (await room.host.seat(id).catch(() => null))?.model;
     const record = room.engine.seat(id) ?? { role, agentId: id, title: null };
@@ -540,7 +547,7 @@ async function quotaTold(room: RoomContext, turn: Gathered): Promise<void> {
       needs: "nothing",
     });
     room.recovery.told(id, failure.retry.since!, { to: reportsTo, mail: mail.id });
-    room.operations.log(`${waits}, and told ${reportsTo} once`, false);
+    room.operations.log(`${waits}, and mailed ${reportsTo} once`, false);
   } catch (error) {
     room.log(`${waits}; the seat above it, ${reportsTo}, was not told: ${errorText(error)}`);
   }

@@ -87,11 +87,47 @@ test("a seat nobody above reads by mail is told to nobody, its line on the perso
   await until("the incident mail", () => hq.inbox.some((one) => /subject="INCIDENT/.test(one)));
   const incidents = hq.inbox.filter((one) => /subject="INCIDENT/.test(one)).join("\n");
   assert.match(incidents, /failed \(limited\); the room starts it again when its quota is back; nobody above it reads/);
-  assert.doesNotMatch(incidents, /and told/, "a quota whose reader was told woke the operator");
+  assert.doesNotMatch(incidents, /and mailed/, "a quota whose reader was mailed woke the operator");
   // the one whose reader was told is kept for the operator's own reading
   assert.match(
     await hq.call("seatwork_room", { do: "incidents" }),
-    /failed \(limited\); the room starts it again when its quota is back, and told /,
+    /failed \(limited\); the room starts it again when its quota is back, and mailed /,
+  );
+});
+
+test("a later failed try of an outage leaves a line by case and no second word: where nobody above reads the seat the same line wakes the operator again, where the seat above was mailed one for the digest says so", async () => {
+  const hq = await seat("hq-again", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const supervisor = await seat("sup-again", "claude-supervisor", hq.agent.id, "[Supervisor] again");
+  const lead = await seat("lead-again", "claude-lead", null, "[Lead] again");
+  const peer = await seat("peer-again", "pi-peer", lead.agent.id, "[Peer] again");
+  await fails(peer, TIMED);
+  await fails(supervisor, ...CLAUDE);
+  await until("the word to the seat above", () => quotaWords(lead.inbox) === 1);
+  // a turn of each, the person's, fails on the quota again
+  await fails(peer, TIMED);
+  await fails(supervisor, ...CLAUDE);
+  assert.equal(quotaWords(lead.inbox), 1, "a later failed try sent a second word");
+  assert.equal(quotaWords(hq.inbox), 0, "a word went up a route the room keeps closed");
+  minutes(16);
+  await until("the incident mail", () => hq.inbox.some((one) => /subject="INCIDENT/.test(one)));
+  const reading = await hq.call("seatwork_room", { do: "incidents" });
+  assert.match(
+    reading,
+    new RegExp(
+      `turn of ${supervisor.agent.id} failed \\(limited\\); the room starts it again when its quota is back; nobody above it reads[^"]*\\(2x`,
+    ),
+  );
+  assert.match(
+    reading,
+    new RegExp(
+      `turn of ${peer.agent.id} failed \\(limited\\) again; the room keeps waiting for its quota, and mailed ${lead.agent.id} when the wait began`,
+    ),
+  );
+  const incidents = hq.inbox.filter((one) => /subject="INCIDENT/.test(one)).join("\n");
+  assert.doesNotMatch(
+    incidents,
+    /failed \(limited\) again/,
+    "a later failure whose reader was mailed woke the operator",
   );
 });
 
@@ -241,6 +277,13 @@ test("a word whose post fails is told to the operator, the report kept from the 
   minutes(16);
   await until("the incident", () =>
     hq.inbox.some((one) => /subject="INCIDENT[^]*the seat above it, [^,]+, was not told/.test(one)),
+  );
+  // a turn of it, the person's, fails on the quota again, with no word of this wait on record
+  await fails(lead, ...CLAUDE);
+  assert.equal(quotaWords(supervisor.inbox), 0, "a later failure posted the word");
+  minutes(16);
+  await until("the incident of the later failure", () =>
+    hq.inbox.some((one) => /subject="INCIDENT[^]*was not told: no word of this wait was sent/.test(one)),
   );
 });
 

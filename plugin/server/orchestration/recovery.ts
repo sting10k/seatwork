@@ -65,8 +65,8 @@ export interface Retry {
   like?: boolean;
 }
 
-/** What the room does after a failed or cut turn: the retry it plans, `began` where that failure began the seat's wait on its quota, or after how many tries it gave the seat up. */
-type Outcome = { retry: Retry; began?: boolean } | { gaveUpAfter: number; kind: FailureKind | "cut" };
+/** What the room does after a failed or cut turn: the retry it plans, `began` where that failure began the seat's wait on its quota and `told` where the seat above was mailed of the wait it is in, or after how many tries it gave the seat up. */
+type Outcome = { retry: Retry; began?: boolean; told?: boolean } | { gaveUpAfter: number; kind: FailureKind | "cut" };
 
 /** The word to the seat above that a seat's wait on its quota began: its reader and the mail's id. */
 export interface Told {
@@ -252,7 +252,7 @@ export class Recovery {
     };
     this.seats.set(agentId, state);
     this.save();
-    return { retry: state.retry, began };
+    return { retry: state.retry, began, told: state.told !== undefined };
   }
 
   /** The seat above was told that the outage begun at `since` began: kept with it while it is still the one waiting, else taken back now. */
