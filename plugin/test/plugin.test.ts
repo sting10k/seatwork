@@ -1772,7 +1772,9 @@ test("a STOP from above ends the running turn of its seat and of every seat at w
   );
 });
 
-/** The room's note on a delivered mail: what it says, and the seats it names as stopped with it, each without the name a Peer drew, which a test cannot know. */
+const DRAWN = /^\p{Lu}\w*(?: \d+)?, /u;
+
+/** The room's note on a delivered mail: what it says, and the seats it names as stopped with it, each without the name it drew, which a test cannot know, and marked where it is named without one. */
 function noteOf(delivered: string): { said: string; stopped: string[] } | null {
   const note = /\snote="([^"]*)"/.exec(delivered)?.[1];
   if (note === undefined) return null;
@@ -1780,10 +1782,26 @@ function noteOf(delivered: string): { said: string; stopped: string[] } | null {
   const stopped = (named ?? "")
     .split("; ")
     .filter(Boolean)
-    .map((label) => label.replace(/^\p{Lu}\w*(?: \d+)?, /u, ""))
+    .map((label) => (DRAWN.test(label) ? label.replace(DRAWN, "") : `no name: ${label}`))
     .sort();
   return { said, stopped };
 }
+
+test("a STOP from a Lead to its Peer in a turn ends that turn, and the Peer reads only the Lead's words", async () => {
+  const lead = await seat("lead-plain", "claude-lead", null, "[Lead] stream");
+  const writer = await seat("peer-plain", "claude-peer", lead.agent.id, "[Peer] store");
+  Object.assign(agents[writer.agent.id], { current: () => ({ status: "running" }) });
+  await call("agent.turn.before", { agent: writer.agent, turnId: "t1", turn: turnOf("t1") }, context);
+
+  const answer = await lead.mail({
+    to: writer.agent.id,
+    signal: "STOP",
+    subject: "halt",
+    body: "Stop the store work.",
+  });
+  assert.match(answer, /"state":"its running turn was ended"/);
+  assert.deepEqual(writer.inbox, ["halt\n\nStop the store work."]);
+});
 
 test("a STOP to a seat at rest says nothing of a turn, and names no seat when none under it was at work; its receipt says the same", async () => {
   const supervisor = await seat("sup-rest", "claude-supervisor", null, "[Supervisor] law");

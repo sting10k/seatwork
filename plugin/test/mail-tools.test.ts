@@ -353,6 +353,40 @@ test("a stop order whose reader's state the call could not read says so to its s
   assert.equal(engine.storeOf(id.peer, false)!.get(stopped.sent)!.why, "the seat above you stopped this work");
 });
 
+test("a stop order to a seat in its turn, or waiting on a permission in it, with no seat at work under it, tells it and its sender that its turn was ended, and names no seat", async () => {
+  const id = names("lead", "asks", "peer", "boss");
+  const heard: Record<string, string[]> = { [id.lead]: [], [id.asks]: [] };
+  const reads = (agent: string, current: object) => ({
+    ...IDLE,
+    current: () => current,
+    deliver: delivered((text) => void heard[agent].push(text)),
+  });
+  const { room, engine } = roomOf(
+    {
+      [id.lead]: reads(id.lead, { status: "running" }),
+      [id.asks]: reads(id.asks, { status: "running", pendingPermissions: [{}] }),
+      [id.peer]: IDLE,
+      [id.boss]: IDLE,
+    },
+    [id.lead, id.asks, id.peer],
+  );
+  tree(engine, id, [[id.peer]]);
+  engine.rememberSeat(seat(id.asks, "lead", id.boss));
+  for (const reader of [id.lead, id.asks]) {
+    turnBegins(engine, reader);
+    const stopped = JSON.parse(
+      await sendMail(room, id.boss, { signal: "STOP", subject: "halt", body: "Stop.", to: reader }),
+    );
+    assert.equal(stopped.state, "its running turn was ended", reader);
+    assert.equal(stopped.ended_with_it, undefined, reader);
+    assert.equal(
+      /\snote="([^"]*)"/.exec(heard[reader].at(-1) ?? "")?.[1],
+      "the seat above you stopped this work; the turn you were in was ended to bring you this",
+      reader,
+    );
+  }
+});
+
 test("a stop order to a seat the app reads in a turn whose start the room has not heard is told of that turn: only a seat the room holds at work between turns is told it was held", async () => {
   const id = names("lead", "peer", "boss");
   const { room, engine } = roomOf(
