@@ -52,6 +52,8 @@ test("the seat above that reads a seat's reports is told once for an outage: a f
   await fails(peer, TIMED);
   await until("the word to the seat above", () => lead.inbox.length > 0);
   assert.equal(quotaWords(lead.inbox), 1);
+  // the app shows no model for it: the word names its provider alone
+  assert.match(lead.inbox[0], /quota for `pi-peer`, not on its work\./);
   minutes(30);
   await until("the resume", () => peer.inbox.length > 0);
   await fails(peer, TIMED);
