@@ -59,7 +59,7 @@ const refusedWith = (run: Promise<string>) =>
   );
 const label = (agentId: string, role: string, title: string) => `${agentId} (${role} ${agentId.slice(0, 8)}: ${title})`;
 
-test("a mail by a whole id, to the owner, as an answer, or without `to` from a seat with none under it needs no list of open seats", async () => {
+test("a mail by a whole id, to the owner, as an answer, or without `to` from a seat with none under it needs no list of open seats, nor does a stop order refused for going to two seats", async () => {
   const id = names("lead", "peer", "boss");
   const { room, engine, asked } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.boss]: IDLE }, [
     id.boss,
@@ -73,6 +73,10 @@ test("a mail by a whole id, to the owner, as an answer, or without `to` from a s
   await sendMail(room, id.peer, { signal: "NOTED", subject: "started", body: "Started.", to: "owner" });
   await sendMail(room, id.peer, { signal: "NOTED", subject: "again", body: "Still on it.", reply_to: sent.sent });
   await sendMail(room, id.peer, { signal: "NOTED", subject: "and again", body: "Nearly there." });
+  const twice = await refusedWith(
+    sendMail(room, id.boss, { signal: "STOP", subject: "halt", body: "Stop.", to: [id.lead, id.peer] }),
+  );
+  assert.equal(twice.code, "STOP_GOES_DOWN");
   assert.equal(asked.live, 0);
 });
 
@@ -98,6 +102,34 @@ test("a mail with no signal is plain, headed by the seat's words; one with a sig
   const [second, first] = store();
   assert.deepEqual([first.id, first.signal, first.subject], [plain.sent, "", "start"]);
   assert.deepEqual([second.id, second.signal, second.subject], [signed.sent, "REJECT", "REJECT: STOP: the old plan"]);
+});
+
+test("a subject carries its signal once: words that begin with it, alone or before a colon, however often, get none added; words that name it later, or begin with another signal, are kept as written", async () => {
+  const id = names("lead", "peer", "boss");
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.boss]: IDLE }, [id.lead, id.peer]);
+  tree(engine, id, [[id.peer]]);
+  const subjects: Record<string, string> = {};
+  for (const [signal, words] of [
+    ["REJECT", "REJECT: REJECT : abc1 fails its test"],
+    ["REJECT", "REJECT"],
+    ["REJECT", "the REJECT: path"],
+    ["REJECT", "STOP: the old plan"],
+    ["REJECT", "REJECTED twice"],
+    ["STOP", "STOP: STOP: wrong branch"],
+    ["", ": no signal, kept as written"],
+  ]) {
+    const { sent } = JSON.parse(await sendMail(room, id.lead, { to: id.peer, signal, subject: words, body: words }));
+    subjects[words] = engine.storeOf(id.peer, false)!.get(sent)!.subject;
+  }
+  assert.deepEqual(subjects, {
+    "REJECT: REJECT : abc1 fails its test": "REJECT: abc1 fails its test",
+    REJECT: "REJECT",
+    "the REJECT: path": "REJECT: the REJECT: path",
+    "STOP: the old plan": "REJECT: STOP: the old plan",
+    "REJECTED twice": "REJECT: REJECTED twice",
+    "STOP: STOP: wrong branch": "STOP: wrong branch",
+    ": no signal, kept as written": ": no signal, kept as written",
+  });
 });
 
 test("a mail that gives no body is refused before anything is sent; only the wake-up actions go without one", async () => {
@@ -266,9 +298,9 @@ test("the recipients' statuses are read together, not one after another", async 
   await sending;
 });
 
-test("a stop order ends the turn of every seat at work under the stopped one, and leaves one at rest; the app is asked which once", async () => {
-  const id = names("lead", "peer", "deep", "rest", "boss");
-  const heard: Record<string, string[]> = { [id.deep]: [], [id.rest]: [] };
+test("a stop order ends the turn of every seat at work under the stopped one, in its turn or waiting on a permission, and leaves one at rest; the app is asked which once", async () => {
+  const id = names("lead", "peer", "deep", "asks", "rest", "boss");
+  const heard: Record<string, string[]> = { [id.deep]: [], [id.asks]: [], [id.rest]: [] };
   const hears = (agent: string, status: string) => ({
     ...IDLE,
     current: () => ({ status }),
@@ -278,6 +310,7 @@ test("a stop order ends the turn of every seat at work under the stopped one, an
     [id.lead]: IDLE,
     [id.peer]: IDLE,
     [id.deep]: hears(id.deep, "running"),
+    [id.asks]: hears(id.asks, "idle"),
     [id.rest]: hears(id.rest, "idle"),
   });
   turnBegins(engine, id.deep);
@@ -285,10 +318,13 @@ test("a stop order ends the turn of every seat at work under the stopped one, an
   const live = async () => {
     asked += 1;
     const open = await openList([id.peer, id.rest])();
-    return open.set(id.deep, { id: id.deep, status: "running", waiting: false } as LiveSeat);
+    return open
+      .set(id.deep, { id: id.deep, status: "running", waiting: false } as LiveSeat)
+      .set(id.asks, { id: id.asks, status: "idle", waiting: true } as LiveSeat);
   };
   tree(engine, id, [[id.peer]]);
   engine.rememberSeat(seat(id.deep, "peer", id.peer, "[Peer] deep"));
+  engine.rememberSeat(seat(id.asks, "peer", id.peer, "[Peer] asks"));
   engine.rememberSeat(seat(id.rest, "peer", id.peer, "[Peer] rest"));
   const stopped = JSON.parse(
     await sendMail(mailRoom(engine, { host: { live } }), id.lead, {
@@ -298,10 +334,131 @@ test("a stop order ends the turn of every seat at work under the stopped one, an
       to: id.peer,
     }),
   );
-  assert.deepEqual(stopped.ended_with_it, ["peer [Peer] deep"]);
+  assert.deepEqual(stopped.stopped_with_it.sort(), ["peer [Peer] asks", "peer [Peer] deep"]);
   assert.equal(heard[id.deep].length, 1, "the seat at work was sent the stop");
+  assert.equal(heard[id.asks].length, 1, "the seat waiting on a permission was sent the stop");
   assert.deepEqual(heard[id.rest], [], "a seat at rest under the stopped one is not stopped");
   assert.equal(asked, 1);
+});
+
+test("a stop order whose reader's state the call could not read says so to its sender, and tells the reader nothing of a turn", async () => {
+  const id = names("lead", "peer", "boss");
+  const unread = { ...IDLE, refresh: async () => Promise.reject(new Error("the daemon did not answer")) };
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: unread, [id.boss]: IDLE }, [id.lead, id.peer]);
+  tree(engine, id, [[id.peer]]);
+  const stopped = JSON.parse(
+    await sendMail(room, id.lead, { signal: "STOP", subject: "halt", body: "Stop.", to: id.peer }),
+  );
+  assert.equal(stopped.state, "its state was not read");
+  assert.equal(engine.storeOf(id.peer, false)!.get(stopped.sent)!.why, "the seat above you stopped this work");
+});
+
+test("a stop order to a seat in its turn, or waiting on a permission in it, with no seat at work under it, tells it and its sender that its turn was ended, and names no seat", async () => {
+  const id = names("lead", "asks", "peer", "boss");
+  const heard: Record<string, string[]> = { [id.lead]: [], [id.asks]: [] };
+  const reads = (agent: string, current: object) => ({
+    ...IDLE,
+    current: () => current,
+    deliver: delivered((text) => void heard[agent].push(text)),
+  });
+  const { room, engine } = roomOf(
+    {
+      [id.lead]: reads(id.lead, { status: "running" }),
+      [id.asks]: reads(id.asks, { status: "running", pendingPermissions: [{}] }),
+      [id.peer]: IDLE,
+      [id.boss]: IDLE,
+    },
+    [id.lead, id.asks, id.peer],
+  );
+  tree(engine, id, [[id.peer]]);
+  engine.rememberSeat(seat(id.asks, "lead", id.boss));
+  for (const reader of [id.lead, id.asks]) {
+    turnBegins(engine, reader);
+    const stopped = JSON.parse(
+      await sendMail(room, id.boss, { signal: "STOP", subject: "halt", body: "Stop.", to: reader }),
+    );
+    assert.equal(stopped.state, "its running turn was ended", reader);
+    assert.equal(stopped.stopped_with_it, undefined, reader);
+    assert.equal(
+      /\snote="([^"]*)"/.exec(heard[reader].at(-1) ?? "")?.[1],
+      "the seat above you stopped this work; the turn you were in was ended to bring you this",
+      reader,
+    );
+  }
+});
+
+test("a stop order whose reader the app's list does not give does not read it as held, though the room holds it at work between turns", async () => {
+  const id = names("lead", "peer", "boss");
+  const engine = engineOver({
+    [id.lead]: IDLE,
+    [id.peer]: { ...IDLE, current: () => ({ status: "running" }) },
+    [id.boss]: IDLE,
+  });
+  tree(engine, id, [[id.peer]]);
+  const room = mailRoom(engine, { host: { live: async () => new Map<string, LiveSeat>() } });
+  room.finishes.began(id.peer);
+  const stopped = JSON.parse(
+    await sendMail(room, id.lead, { signal: "STOP", subject: "halt", body: "Stop.", to: id.peer }),
+  );
+  assert.notEqual(stopped.state, "it was between turns, held by work it left running");
+});
+
+test("a stop order to a seat the app gives running with no turn open does not read it as held unless the room holds it at work between turns", async () => {
+  const id = names("lead", "peer", "boss");
+  const engine = engineOver({
+    [id.lead]: IDLE,
+    [id.peer]: { ...IDLE, current: () => ({ status: "running" }) },
+    [id.boss]: IDLE,
+  });
+  tree(engine, id, [[id.peer]]);
+  const live = async () =>
+    (await openList([id.lead])()).set(id.peer, {
+      id: id.peer,
+      status: "running",
+      waiting: false,
+      turnStartedAt: null,
+    } as LiveSeat);
+  const stopped = JSON.parse(
+    await sendMail(mailRoom(engine, { host: { live } }), id.lead, {
+      signal: "STOP",
+      subject: "halt",
+      body: "Stop.",
+      to: id.peer,
+    }),
+  );
+  assert.notEqual(stopped.state, "it was between turns, held by work it left running");
+});
+
+test("a seat at rest under a stopped one that knows nothing of the room is told nothing of the stop, though seats under it were stopped", async () => {
+  const id = names("lead", "peer", "deep", "boss");
+  const heard: string[] = [];
+  const engine = engineOver({
+    [id.lead]: IDLE,
+    [id.peer]: { ...IDLE, deliver: delivered((text) => void heard.push(text)) },
+    [id.deep]: { ...IDLE, current: () => ({ status: "running" }) },
+    [id.boss]: IDLE,
+  });
+  tree(engine, id, [[id.peer]]);
+  engine.rememberSeat(seat(id.deep, "peer", id.peer, "[Peer] deep"));
+  const live = async () =>
+    (await openList([id.lead, id.peer])()).set(id.deep, { id: id.deep, status: "running", waiting: false } as LiveSeat);
+  const stopped = JSON.parse(
+    await sendMail(mailRoom(engine, { host: { live } }), id.boss, {
+      signal: "STOP",
+      subject: "halt",
+      body: "Stop.",
+      to: id.lead,
+    }),
+  );
+  assert.deepEqual(stopped.stopped_with_it, ["peer [Peer] deep"]);
+  assert.deepEqual(engine.storeOf(id.peer, false)?.received(id.peer, 5, {}) ?? [], []);
+  assert.deepEqual(heard, []);
+  const toLead = engine.storeOf(id.lead, false)?.received(id.lead, 5, {}) ?? [];
+  assert.deepEqual(
+    toLead.map((mail) => mail.id),
+    [stopped.sent],
+    "nothing meant for it goes to its Owner instead",
+  );
 });
 
 test("a mail names at most the number of entries shared/mail.json allows in `to`, `cc` and `files`", async () => {
