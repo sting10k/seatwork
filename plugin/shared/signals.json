@@ -54,6 +54,7 @@
     { "name": "PERMISSION", "priority": "blocking", "answeredWith": "respond_to_permission" },
     { "name": "GC" },
     { "name": "RESUME" },
+    { "name": "QUOTA", "priority": "action" },
     { "name": "QUIET" },
     { "name": "ROTATED" },
     { "name": "ROTATION FAILED" },

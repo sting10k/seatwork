@@ -76,6 +76,9 @@ async function usageReports(ask?: {
   };
 }
 
+/** A time as a mail header writes it. */
+const UTC = "\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC";
+
 /** The room's minute passes `count` times on its clock. */
 const minutes = (count: number) => {
   for (let minute = 0; minute < count; minute += 1) mock.timers.tick(60_000);
@@ -109,6 +112,10 @@ for (const [provider, limit, code, source] of LIMITS)
   test(`a ${provider} seat out of quota is sent nothing until the app's usage report says its quota is back, then one resume; the person sees it wait, and the mail follows the first turn that works`, async () => {
     const lead = await seat(`lead-quota-${provider}`, "claude-lead", null, "[Lead] stream");
     const peer = await seat(`peer-quota-${provider}`, provider, lead.agent.id, "[Peer] store");
+    const handle = agents[peer.agent.id] as { current: () => object };
+    const shown = handle.current;
+    handle.current = () => ({ ...shown(), model: "model-quota-a" });
+    shows(peer.agent.id);
     usage[source] = "full";
 
     await fails(peer, limit(), code);
@@ -123,7 +130,15 @@ for (const [provider, limit, code, source] of LIMITS)
       needs: "nothing",
     });
     assert.deepEqual(peer.inbox, [], "mail went to a seat whose turn would fail and spend it");
-    assert.deepEqual(lead.inbox, [], "the seat above was told of a quota the room waits out");
+    // the seat above is told once, by the seat, its provider and model, and the times in its mail header's form
+    await until("the word to the seat above", () => lead.inbox.length > 0);
+    assert.equal(lead.inbox.length, 1);
+    assert.match(
+      lead.inbox[0],
+      new RegExp(
+        `subject="QUOTA: [^"]*peer ${peer.agent.id.slice(0, 8)}: store: out of quota, the room waits for it" needs="nothing"[^>]*>\\nIts last turn stopped on the model service's quota for \`${provider}/model-quota-a\`, not on its work\\. Its failure named ${UTC} for the quota's return: .+ If no try of it has worked by ${UTC}, the room gives it up and tells you\\.\\n</mail>`,
+      ),
+    );
 
     // the report says the quota is still out: nothing is sent, and the person reads who named its reset
     const before = usageReads;
@@ -145,10 +160,10 @@ for (const [provider, limit, code, source] of LIMITS)
     await until("the mail after the turn that worked", () => peer.inbox.length > 1);
     assert.equal(peer.inbox.length, 2);
     assert.match(peer.inbox[1], /Seconds, please\./);
-    // the seat above reads only the turn that worked
-    await until("the report of the turn that worked", () => lead.inbox.length > 0);
-    assert.equal(lead.inbox.length, 1);
-    assert.match(lead.inbox[0], /^<mail [^>]*needs="reply"[^>]*>\nBack on it\.\n<\/mail>/);
+    // the seat above reads the turn that worked, and no second word of the outage
+    await until("the report of the turn that worked", () => lead.inbox.length > 1);
+    assert.equal(lead.inbox.length, 2);
+    assert.match(lead.inbox[1], /^<mail [^>]*needs="reply"[^>]*>\nBack on it\.\n<\/mail>/);
     delete usage[source];
   });
 
@@ -179,6 +194,15 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
   const month = far.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
   usage.claude = { full: 30 * 3_600_000 };
   await fails(peer, `You've hit your weekly limit · resets ${month} ${far.getUTCDate()}, 10pm (UTC)`, "rate_limit");
+  // the time its failure named is past the outage's end: the word does not promise a try at it
+  await until("the word to the seat above", () => lead.inbox.length > 0);
+  assert.match(
+    lead.inbox[0],
+    new RegExp(
+      `Its failure named ${UTC} for the quota's return, later than the room waits: until you archive it, the room starts it again by itself if it learns sooner that the quota is back;`,
+    ),
+  );
+  assert.doesNotMatch(lead.inbox[0], /in any case/);
   assert.match(await lineOf(peer.agent.id), /^out of quota; the room looks at its quota again at /);
   const reads = usageReads;
   minutes(3);
@@ -192,7 +216,7 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
   minutes(10);
   await until("the resume", () => peer.inbox.length > 0);
   assert.equal(peer.inbox.length, 1);
-  assert.deepEqual(lead.inbox, [], "the seat was given up");
+  assert.ok(!lead.inbox.some((one) => /subject="FAILED/.test(one)), "the seat was given up");
   delete usage.claude;
 });
 
@@ -201,6 +225,11 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
   const peer = await seat("peer-quota-end", "codex-peer", lead.agent.id, "[Peer] store");
   usage.codex = "full";
   await fails(peer, "You\u2019ve hit your usage limit. Try again later.");
+  await until("the word to the seat above", () => lead.inbox.length > 0);
+  assert.match(
+    lead.inbox[0],
+    /Its failure named no time for the quota's return: until you archive it, the room starts it again by itself when it learns the quota is back;/,
+  );
   const ends = new Date(Date.now() + 6 * 3_600_000).toTimeString().slice(0, 5);
   const reads = usageReads;
   const marks = [3, 13, 33, 63, 123, 183, 243, 303];
@@ -209,7 +238,7 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
     const due = marks.indexOf(minute) + 1;
     if (due > 0) await until(`the read at minute ${minute}`, () => usageReads === reads + due);
   }
-  assert.deepEqual(lead.inbox, []);
+  assert.equal(lead.inbox.length, 1, "more than the one word of the outage reached the seat above");
   // after its last read, the next thing due is the outage's end, where no read is made
   await until("the line of the last read", async () => (await lineOf(peer.agent.id)).includes(ends));
   assert.match(
@@ -217,10 +246,10 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
     new RegExp(`^out of quota; the room waits for its quota until ${ends}; the service's usage report names `),
   );
   minutes(1);
-  await until("the word to the seat above", () => lead.inbox.length > 0);
-  assert.equal(lead.inbox.length, 1);
+  await until("the word to the seat above", () => lead.inbox.length > 1);
+  assert.equal(lead.inbox.length, 2);
   assert.match(
-    lead.inbox[0],
+    lead.inbox[1],
     /subject="FAILED: [^"]*out of quota, its quota comes back only at \d{4}-\d\d-\d\d \d\d:\d\d UTC, past the 6 h the room waits"/,
   );
   assert.equal(usageReads, reads + marks.length, "a read at the outage's end");
@@ -252,20 +281,28 @@ test("a seat on a CLI whose quota nothing reads is resumed at the time its failu
   const untimed = await seat("peer-quota-pi-2", "pi-peer", lead.agent.id, "[Peer] search");
   await fails(timed, "429 Too Many Requests: rate limit reached, try again in 30m");
   assert.match(await lineOf(timed.agent.id), /^out of quota; the room resumes it at \d\d:\d\d; its failure named /);
+  await until("the word of the outage", () => lead.inbox.length > 0);
+  assert.match(lead.inbox[0], /subject="QUOTA: /);
   minutes(30);
   await until("the resume at the time named", () => timed.inbox.length > 0);
   assert.equal(timed.inbox.length, 1);
 
+  // a seat given up at once: its turn's FAILED goes up alone
   await fails(untimed, "429 Too Many Requests: rate limit reached");
-  await until("the word to the seat above", () => lead.inbox.length > 0);
-  assert.match(lead.inbox[0], /FAILED: 429 Too Many Requests/);
+  await until("the word to the seat above", () => lead.inbox.length > 1);
+  assert.match(lead.inbox[1], /FAILED: 429 Too Many Requests/);
   await lead.mail({ to: untimed.agent.id, subject: "again", body: "Go on, please.", needs: "nothing" });
   await until("the mail to the seat given up", () => untimed.inbox.length > 0);
 
   const far = await seat("peer-quota-pi-3", "pi-peer", lead.agent.id, "[Peer] index");
   await fails(far, "429 Too Many Requests: rate limit reached, try again in 30h");
-  await until("the word to the seat above", () => lead.inbox.length > 1);
-  assert.match(lead.inbox[1], /FAILED: 429 Too Many Requests: rate limit reached, try again in 30h/);
+  await until("the word to the seat above", () => lead.inbox.length > 2);
+  assert.match(lead.inbox[2], /FAILED: 429 Too Many Requests: rate limit reached, try again in 30h/);
+  assert.equal(
+    lead.inbox.filter((one) => /subject="QUOTA: /.test(one)).length,
+    1,
+    "a seat given up at once was told as waiting",
+  );
 });
 
 test("a seat's completed turn resumes the seats waiting on a quota of the same CLI and model whose turn failed before it began; not one of another model or CLI, and not on a canceled turn or one whose model the app does not show", async () => {
@@ -464,7 +501,8 @@ for (const [index, [words, kind, reading]] of BY_KIND.entries())
     const [above, kept] = [lead.inbox.length, keptRetries().includes(peer.agent.id)];
     if (reading === "quota") {
       assert.match(what, /^out of quota/, "a quota by its kind was not waited out");
-      assert.equal(above, 0, "a quota by its kind was told above");
+      assert.equal(above, 1, "a quota by its kind was not told above once");
+      assert.match(lead.inbox[0], /subject="QUOTA: /, "a quota by its kind was told above as stopped");
     } else if (reading === "refusal") {
       assert.ok(!kept, "a refusal by its kind was kept to be resumed");
       await until("the word to the seat above", () => lead.inbox.length > 0);

@@ -7,6 +7,7 @@ import {
   Recovery,
   resumeDue,
   PERSON_CLOCKS,
+  quotaWord,
   retryNote,
   SEAT_CLOCKS,
   type QuotaMarks,
@@ -15,6 +16,8 @@ import {
 } from "../server/orchestration/recovery";
 import { Rounds } from "../server/orchestration/rounds";
 
+/** The room's taking back of a quota word, for seats whose reader no word told. */
+const untold = () => {};
 const POLICY = { delaysSeconds: [30, 60, 120], readMinutes: [3, 10, 20, 30, 60], limitedMaxHours: 6 };
 /** A seat on a CLI whose quota is read. */
 const SEAT = "claude-peer";
@@ -32,7 +35,7 @@ function marks(readings: QuotaReading[] = [], told: string[] = []): QuotaMarks {
 const fresh = () => join(ROOM_HOME, `recovery-test-${(files += 1)}.json`);
 
 test("a failure is read by what the service said: a quota with the time it lifts, an account problem, or anything else", () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   let seats = 0;
   const read = (message: string): [string, number?] => {
     const outcome = recovery.failed(`s${(seats += 1)}`, SEAT, message, T0);
@@ -52,7 +55,7 @@ test("a failure is read by what the service said: a quota with the time it lifts
 
 test("a plan's limit is a quota in the words each harness sends: Claude Code's, lifting at the time it names in the zone it names, and Codex's, in the host's own", () => {
   // an outage long enough that no time named lies past its end
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   let seats = 0;
   const read = (message: string, now: number): [string, string?] => {
     const outcome = recovery.failed(`q${(seats += 1)}`, SEAT, message, now);
@@ -101,10 +104,11 @@ test("a plan's limit is a quota in the words each harness sends: Claude Code's, 
 });
 
 test("a service error is tried again after each delay, then given up; a finished turn starts the count again", () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const fail = (at: number) => recovery.failed("p1", SEAT, "529 Overloaded", at);
   assert.deepEqual(fail(T0), {
     retry: { agentId: "p1", at: T0 + 30_000, attempt: 1, of: 3, kind: "service", message: "529 Overloaded" },
+    began: false,
   });
   assert.equal((fail(T0) as { retry: { at: number } }).retry.at, T0 + 60_000);
   assert.equal((fail(T0) as { retry: { at: number } }).retry.at, T0 + 120_000);
@@ -129,7 +133,7 @@ function engineFor(provider = SEAT, status: Record<string, "idle" | "running" | 
 }
 
 test("a seat out of quota is sent nothing while its quota reads as not back: a read at each mark of the list, sooner a minute after a reset a read named, and one resume when a read says its sign-in serves", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor();
   const told: string[] = [];
   const readings: QuotaReading[] = [
@@ -156,7 +160,7 @@ test("a seat out of quota is sent nothing while its quota reads as not back: a r
 });
 
 test("a seat whose reads tell nothing is resumed once at the time its failure named, as a seat with no read is", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor();
   const told: string[] = [];
   recovery.failed("p1", SEAT, "rate_limit_error: try again in 30m", T0);
@@ -167,7 +171,7 @@ test("a seat whose reads tell nothing is resumed once at the time its failure na
 });
 
 test("a seat whose CLI has no read is resumed at the time its failure names; with no time named, it is given up at once", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor("pi-peer");
   const told: string[] = [];
   const outcome = recovery.failed("p1", "pi-peer", "rate limit reached, try again in 30m", T0);
@@ -180,7 +184,7 @@ test("a seat whose CLI has no read is resumed at the time its failure names; wit
 });
 
 test("a resume that fails again on the quota is followed by the next only past the list's next wait, whatever time the failure names", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor();
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
   await resumeDue(recovery, mail, T0 + 3 * MIN, () => {}, marks([{ state: "open" }]));
@@ -196,7 +200,7 @@ test("a resume that fails again on the quota is followed by the next only past t
 });
 
 test("a seat that waits on a quota is given up at the outage's end, with no read at that mark", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor();
   const told: string[] = [];
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
@@ -210,7 +214,7 @@ test("a seat that waits on a quota is given up at the outage's end, with no read
 });
 
 test("a seat that is read is read at its marks whatever reset past the outage's end its failure or a read names, and resumed once a read says it serves; one nothing reads, its failure naming such a time, is given up at once", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor();
   const told: string[] = [];
   const outcome = recovery.failed("p1", SEAT, "rate_limit_error: try again in 70h", T0);
@@ -229,7 +233,7 @@ test("a seat that is read is read at its marks whatever reset past the outage's 
 });
 
 test("a seat nothing reads, its failure naming the outage's very end, is given up at once; one naming a minute before it is resumed then", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor("pi-peer");
   const end = POLICY.limitedMaxHours * 60;
   assert.deepEqual(recovery.failed("p1", "pi-peer", `rate limit reached, try again in ${end}m`, T0), {
@@ -243,7 +247,7 @@ test("a seat nothing reads, its failure naming the outage's very end, is given u
 });
 
 test("an outage counts from its first failure: a seat whose resume fails again on the quota is given up at the end of the outage that failure began", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor();
   const told: string[] = [];
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
@@ -257,7 +261,7 @@ test("an outage counts from its first failure: a seat whose resume fails again o
 });
 
 test("a quota's mark that finds its seat's state unknown to the daemon comes again later, not lost", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const status: Record<string, "idle" | "unknown"> = { p1: "unknown" };
   const { mail } = engineFor(SEAT, status);
   const told: string[] = [];
@@ -274,7 +278,7 @@ test("a quota's mark that finds its seat's state unknown to the daemon comes aga
 });
 
 test("a read in flight loses to a turn that worked meanwhile, and a mark that comes while the seat is in a turn is left to that turn", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor(SEAT, { p2: "running" });
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
   recovery.failed("p2", SEAT, CODEX_LIMIT, T0);
@@ -311,11 +315,11 @@ test("a read in flight loses to a turn that worked meanwhile, and a mark that co
 
 test("a seat's outage and the marks read so far survive a restart of the plugin", async () => {
   const file = fresh();
-  const recovery = new Recovery(file, POLICY);
+  const recovery = new Recovery(file, POLICY, untold);
   const { mail } = engineFor();
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
   await resumeDue(recovery, mail, T0 + 3 * MIN, () => {}, marks([{ state: "shut", resetsAt: T0 + 50 * MIN }]));
-  const again = new Recovery(file, POLICY);
+  const again = new Recovery(file, POLICY, untold);
   assert.equal(again.pending("p1")?.at, T0 + 13 * MIN);
   await resumeDue(again, mail, T0 + 13 * MIN, () => {}, marks());
   assert.equal(again.pending("p1")?.at, T0 + 33 * MIN, "the step of the list was lost");
@@ -331,7 +335,7 @@ test("a mark that comes due for a seat waiting on a quota is a read where its ro
     retry: { agentId, at: T0 + 10 * MIN, attempt: 0, of: 3, kind: "limited", message: CODEX_LIMIT, since: T0 },
   });
   writeFileSync(file, JSON.stringify({ p1: waiting("p1"), p2: waiting("p2") }));
-  const recovery = new Recovery(file, POLICY);
+  const recovery = new Recovery(file, POLICY, untold);
   const told: string[] = [];
   const mail: Resumes = {
     recipientStatus: async () => "idle",
@@ -344,7 +348,7 @@ test("a mark that comes due for a seat waiting on a quota is a read where its ro
 
 test("a seat gone when its resume comes is forgotten: nothing is held or kept for it", async () => {
   const file = fresh();
-  const recovery = new Recovery(file, POLICY);
+  const recovery = new Recovery(file, POLICY, untold);
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
   const mail: Resumes = {
     recipientStatus: async () => "gone",
@@ -353,11 +357,11 @@ test("a seat gone when its resume comes is forgotten: nothing is held or kept fo
   };
   await resumeDue(recovery, mail, T0 + 600_000, () => {}, marks());
   assert.equal(recovery.holding("p1"), false);
-  assert.equal(new Recovery(file, POLICY).holding("p1"), false, "the file kept the gone seat");
+  assert.equal(new Recovery(file, POLICY, untold).holding("p1"), false, "the file kept the gone seat");
 });
 
 test("mail for a seat is held from its failure until a turn of it works: through the planned resume and the resume sent", () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   assert.equal(recovery.holding("p1"), false, "a seat at work holds nothing");
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
   assert.equal(recovery.holding("p1"), true);
@@ -370,7 +374,7 @@ test("mail for a seat is held from its failure until a turn of it works: through
 });
 
 test("a turn the app cut from under its seat is resumed like a passing fault and given up after the tries; one a new turn superseded is no loss", () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   assert.equal(recovery.cut("p1", "superseded", T0), null, "the work goes on in the turn that took over");
   assert.deepEqual(recovery.cut("p1", "closed", T0), {
     retry: {
@@ -393,7 +397,7 @@ test("a turn the app cut from under its seat is resumed like a passing fault and
 });
 
 test("a model the provider says is not there is given up at once, not tried again (2.1.3: Codex reviewers' model_not_found took three resumes)", () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const codex =
     '{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"model_not_found","message":"The \'gpt-6.1-sol\' model is not supported when using Codex with a ChatGPT account."}}';
   assert.deepEqual(recovery.failed("p1", SEAT, codex, T0), { gaveUpAfter: 0, kind: "fatal" });
@@ -408,9 +412,9 @@ test("a model the provider says is not there is given up at once, not tried agai
 
 test("a retry that has come due starts the seat again once, and only a seat still at rest; the list survives a restart", async () => {
   const file = fresh();
-  new Recovery(file, POLICY).failed("p1", SEAT, "529 Overloaded", T0);
-  new Recovery(file, POLICY).failed("p2", SEAT, "529 Overloaded", T0);
-  const recovery = new Recovery(file, POLICY);
+  new Recovery(file, POLICY, untold).failed("p1", SEAT, "529 Overloaded", T0);
+  new Recovery(file, POLICY, untold).failed("p2", SEAT, "529 Overloaded", T0);
+  const recovery = new Recovery(file, POLICY, untold);
   recovery.failed("p3", SEAT, "529 Overloaded", T0);
   const sent: { to: string; body: string }[] = [];
   const state: Record<string, "idle" | "running" | "unknown"> = { p1: "idle", p2: "running", p3: "unknown" };
@@ -438,7 +442,7 @@ test("a retry that has come due starts the seat again once, and only a seat stil
 
 test("a retry whose post fails is tried again later; the ones after it are not lost", async () => {
   const file = join(ROOM_HOME, "recovery-batch.json");
-  const recovery = new Recovery(file, POLICY);
+  const recovery = new Recovery(file, POLICY, untold);
   for (const seat of ["p1", "p2"]) recovery.failed(seat, SEAT, "socket hang up", 0);
   const sent: string[] = [];
   const mail: Resumes = {
@@ -464,7 +468,7 @@ test("the rounds ledger is kept on disk: a plugin that starts again knows the co
 
 /** A seat's retry missed `misses` times in a row: the waits the room set after each, in seconds, and what it logged. */
 async function waitsAfter(mail: Resumes, misses: number) {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   recovery.failed("p1", SEAT, "socket hang up", T0);
   const lines: string[] = [];
   const waits: number[] = [];
@@ -522,7 +526,7 @@ test("the rounds of a task nobody finished age out with the other records; a tas
 });
 
 test("a seat whose quota fails it again once its outage has run limitedMaxHours is given up at once, as its turn's failure, not planned a mark", () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
   assert.deepEqual(recovery.failed("p1", SEAT, CODEX_LIMIT, T0 + 6 * 60 * MIN + MIN), {
     gaveUpAfter: 0,
@@ -532,7 +536,7 @@ test("a seat whose quota fails it again once its outage has run limitedMaxHours 
 });
 
 test("a seat that waits on a service retry, not on a quota, is not woken by a like seat's turn", () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   recovery.failed("p1", SEAT, "529 Overloaded", T0);
   assert.equal(recovery.wake("p1", T0 + 1_000), false);
   assert.deepEqual(
@@ -543,7 +547,7 @@ test("a seat that waits on a service retry, not on a quota, is not woken by a li
 });
 
 test("where the next thing due for a seat on a quota falls at its outage's end, its line says the room waits for its quota until then, whatever the plan would else have said", async () => {
-  const recovery = new Recovery(fresh(), POLICY);
+  const recovery = new Recovery(fresh(), POLICY, untold);
   const { mail, sent } = engineFor();
   recovery.failed("p1", SEAT, "You've hit your usage limit · resets in 340m", T0);
   for (let minute = 1; minute <= 341; minute += 1)
@@ -558,7 +562,7 @@ test("where the next thing due for a seat on a quota falls at its outage's end, 
   );
 });
 
-test("under a host zone that is not UTC, the seat list's note and a give-up's reason write their times as a mail header writes its own, and the person's note keeps the host's clock", () => {
+test("under a host zone that is not UTC, the word to the seat above, the seat list's note and a give-up's reason write their times as a mail header writes its own, and the person's note keeps the host's clock", () => {
   const zone = process.env.TZ;
   process.env.TZ = "Pacific/Chatham";
   try {
@@ -570,7 +574,7 @@ test("under a host zone that is not UTC, the seat list's note and a give-up's re
         minute: "2-digit",
         hourCycle: "h23",
       }).format(at);
-    const recovery = new Recovery(fresh(), POLICY);
+    const recovery = new Recovery(fresh(), POLICY, untold);
     const failed = recovery.failed("p1", SEAT, "You've hit your usage limit · resets in 90m", T0);
     assert.ok("retry" in failed);
     const { retry } = failed;
@@ -582,6 +586,16 @@ test("under a host zone that is not UTC, the seat list's note and a give-up's re
       retryNote(retry, PERSON_CLOCKS),
       new RegExp(
         `^out of quota; the room looks at its quota again at ${wall(retry.at)}; its failure named (?:\\w{3} \\d\\d )?${wall(T0 + 90 * MIN)}$`,
+      ),
+    );
+    assert.ok(
+      quotaWord(retry, "Ada, peer p1", "claude-peer/model-a").body.includes(
+        `named ${header(T0 + 90 * MIN)} for the quota's return`,
+      ),
+    );
+    assert.ok(
+      quotaWord(retry, "Ada, peer p1", "claude-peer/model-a").body.includes(
+        `by ${header(T0 + 6 * 60 * MIN)}, the room`,
       ),
     );
     const [due] = recovery.due(T0 + 6 * 60 * MIN);

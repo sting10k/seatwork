@@ -204,9 +204,9 @@ export class Operations {
     return this.deps.now?.() ?? new Date();
   }
 
-  /** One line of the room's log: echoed to the app's log, kept, and counted when it reports trouble. */
-  log(line: string): void {
-    this.keep(line, undefined);
+  /** One line of the room's log: echoed to the app's log, kept, and counted when it reports trouble, trouble that does not `wake` its operator kept for the digest. */
+  log(line: string, wakes = true): void {
+    this.keep(line, undefined, wakes);
   }
 
   /** An incident a district raises on purpose, under its own key. */

@@ -3,7 +3,7 @@ import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
-import { PERSON_CLOCKS, retryNote, type Retry } from "../orchestration/recovery";
+import { PERSON_CLOCKS, quotaWord, retryNote, type Retry } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
 import { seatLabel } from "../coordination/envelope";
@@ -509,8 +509,41 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
   if (await rotationAnswered(room, turn, out)) return;
   if (out.closes) closeOwnWakes(room, turn);
   const report = await sendOut(room, turn, out);
+  await quotaTold(room, turn);
   if (out.closes) room.operations.cards.done(seat.id);
   tellTimeline(room, turn, out, endedAt, report);
+}
+
+/** A turn whose failure began its seat's wait on a quota, once the turn's own words are out: the seat above that reads its reports is told once, by the seat, its model and the times its failure and the room hold, the word kept with the outage so that its end takes it back unread; the log says who was told, a line the operator reads in its digest where the seat above was, and one that wakes it where nobody above reads the seat or the word was not sent. */
+async function quotaTold(room: RoomContext, turn: Gathered): Promise<void> {
+  const { end, failure, reportsTo, role } = turn;
+  if (!failure || !("retry" in failure) || !failure.began) return;
+  const id = end.seat.id;
+  const waits = `turn of ${id} failed (limited); the room starts it again when its quota is back`;
+  if (!reportsTo) return room.log(`${waits}; nobody above it reads its reports, the person's list shows it`);
+  try {
+    const model = (await room.host.seat(id).catch(() => null))?.model;
+    const record = room.engine.seat(id) ?? { role, agentId: id, title: null };
+    const { subject, body } = quotaWord(
+      failure.retry,
+      seatLabel(record),
+      model ? `${end.seat.provider}/${model}` : end.seat.provider,
+    );
+    const mail = await room.engine.post({
+      from: fromRoom,
+      to: reportsTo,
+      priority: "action",
+      signal: "QUOTA",
+      about: id,
+      subject,
+      body,
+      needs: "nothing",
+    });
+    room.recovery.told(id, failure.retry.since!, { to: reportsTo, mail: mail.id });
+    room.operations.log(`${waits}, and told ${reportsTo} once`, false);
+  } catch (error) {
+    room.log(`${waits}; the seat above it, ${reportsTo}, was not told: ${errorText(error)}`);
+  }
 }
 
 /** A seat's report that closes its work goes up: the wake-ups it set for itself before the turns that sent it watched that work, and are canceled, one that fired while its WAKE waits unread with that mail; one set in those turns, a promise the report may name, stays. */
@@ -710,7 +743,8 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
     return null;
   }
   const failure = room.recovery.failed(id, end.seat.provider, outcome.error, Date.now(), outcome.code);
-  if ("retry" in failure) room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
+  if ("retry" in failure && failure.retry.kind !== "limited")
+    room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
   if ("retry" in failure && failure.retry.kind === "limited") quotaShown(room, failure.retry);
   return failure;
 }

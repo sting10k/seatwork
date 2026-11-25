@@ -517,11 +517,15 @@ test("a kept reading does not outlive the reset it names: the mark a minute past
     );
   };
   const reader = new PaseoQuota(app(() => new Error("off"), CONFIGURED, ["p1"]).paseo, run, () => {});
-  const recovery = new Recovery(join(ROOM_HOME, "kept-reset.json"), {
-    delaysSeconds: [30, 60, 120],
-    readMinutes: [3, 10, 20, 30, 60],
-    limitedMaxHours: 6,
-  });
+  const recovery = new Recovery(
+    join(ROOM_HOME, "kept-reset.json"),
+    {
+      delaysSeconds: [30, 60, 120],
+      readMinutes: [3, 10, 20, 30, 60],
+      limitedMaxHours: 6,
+    },
+    () => {},
+  );
   recovery.failed("p1", "claude-peer", "You've hit your usage limit", T0);
   const resumed: number[] = [];
   const mail: Resumes = {

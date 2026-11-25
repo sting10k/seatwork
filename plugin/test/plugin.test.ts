@@ -2199,17 +2199,18 @@ test("a turn that fails on the model service is not reported: the room resumes t
     /from="\w+(?: \d+)?, peer peer-rec[^"]*" subject="FAILED: socket hang up"[^>]*note="the seat's turn failed, and again after the room's 3 tries; its work is stopped: a mail to it starts it again, or archive it and brief a new seat">\n/,
   );
 
-  // a quota is waited out; an account the service refuses is the Owner's at once
+  // a quota is waited out, the seat above told once; an account the service refuses is the Owner's at once
   await fails(other, "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)");
-  assert.equal(lead.inbox.length, 1);
+  assert.equal(lead.inbox.length, 2);
+  assert.match(lead.inbox[1], /subject="QUOTA: [^"]*: out of quota, the room waits for it"/);
   assert.match(
     await lead.call("seatwork_seats", {}),
     /peer-recover-b · out of quota; the room (?:looks at its quota again|resumes it) at \d{4}-\d\d-\d\d \d\d:\d\d UTC; its failure named \d{4}-\d\d-\d\d \d\d:\d\d UTC/,
   );
   await fails(other, "Invalid API key");
-  assert.equal(lead.inbox.length, 2);
+  assert.equal(lead.inbox.length, 3);
   assert.match(
-    lead.inbox[1],
+    lead.inbox[2],
     /subject="FAILED: Invalid API key"[^>]*note="the seat's turn failed; its work is stopped: a mail to it starts it again, or archive it and brief a new seat">\n/,
   );
 });
