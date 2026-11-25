@@ -1818,12 +1818,73 @@ test("a STOP to a seat at rest with seats at work under it names each to it, and
     stopped: ["lead lead-dee: bench", "lead lead-dee: stream", "peer peer-dee: store"],
   });
   assert.match(leading.inbox[0], /from="room" subject="STOP: the work above you was stopped"/);
+  assert.equal(leading.inbox[0].match(/<mail /g)?.length, 1, "a seat stopped in its turn is sent its stop once");
   assert.deepEqual(noteOf(leading.inbox[0]), { said: "", stopped: ["peer peer-dee: store"] });
   assert.match(alone.inbox[0], /from="room" subject="STOP: the work above you was stopped"/);
   assert.equal(noteOf(alone.inbox[0]), null);
   assert.deepEqual(writer.inbox, [
     "Stop where you are: leave the tree as it is, start nothing new, and tell me what is finished, what is half-done and where it lies.",
   ]);
+});
+
+test("a STOP tells a seat at rest under the stopped one that has seats of its own stopped without starting its turn, and it reads that with the report that opens its next; a seat at rest with none of its own stopped is told nothing", async () => {
+  const hq = await seat("hq-told", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
+  const supervisor = await seat("sup-told", "claude-supervisor", hq.agent.id, "[Supervisor] law");
+  const resting = await seat("lead-told-a", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  const quiet = await seat("lead-told-b", "claude-lead", supervisor.agent.id, "[Lead] bench");
+  const writer = await seat("peer-told-a", "claude-peer", resting.agent.id, "[Peer] store");
+  await seat("peer-told-b", "claude-peer", quiet.agent.id, "[Peer] bench");
+  Object.assign(agents[writer.agent.id], { current: () => ({ status: "running" }) });
+
+  const answer = JSON.parse(
+    await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." }),
+  );
+  assert.deepEqual(answer.ended_with_it, ["peer [Peer] store"]);
+  assert.equal(writer.inbox.length, 1, "the seat at work was stopped");
+  assert.equal(resting.inbox.length, 0, "no turn of the seat at rest was started");
+
+  await endTurn(writer, [{ type: "assistant_message", text: "store.ts is half written; nothing committed." }]);
+  assert.equal(resting.inbox.length, 1, "the report opened one turn");
+  const mails = resting.inbox[0].match(/<mail [\s\S]*?\n<\/mail>/g) ?? [];
+  assert.equal(mails.length, 2);
+  assert.match(
+    mails.find((one) => one.includes('from="room"')) ?? "",
+    /^<mail [^>]*from="room" subject="STOP: the work above you was stopped"[^>]*>\nThis work was stopped while you were at rest\. Start nothing new on it, and take up nothing your seats report as half-done\. Your Owner writes next\.\n<\/mail>$/,
+  );
+  assert.deepEqual(noteOf(mails.find((one) => one.includes('from="room"')) ?? ""), {
+    said: "",
+    stopped: ["peer peer-tol: store"],
+  });
+  assert.ok(
+    mails.some((one) => one.includes("store.ts is half written")),
+    "with the report that opened the turn",
+  );
+  assert.equal(quiet.inbox.length, 0);
+  // a word that starts no turn would ride with the next mail that does
+  await supervisor.mail({ to: quiet.agent.id, subject: "the bench", body: "Hold the bench work.", needs: "nothing" });
+  assert.equal(quiet.inbox.length, 1);
+  assert.doesNotMatch(quiet.inbox[0], /from="room"/);
+});
+
+test("a seat at rest is told of the stop before the seats under it are stopped, so a report that comes at once still carries the room's word", async () => {
+  const hq = await seat("hq-first", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
+  const supervisor = await seat("sup-first", "claude-supervisor", hq.agent.id, "[Supervisor] law");
+  const resting = await seat("lead-first", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  const writer = await seat("peer-first", "claude-peer", resting.agent.id, "[Peer] store");
+  Object.assign(agents[writer.agent.id], {
+    current: () => ({ status: "running" }),
+    // the app ends the stopped turn before it answers the room's call
+    deliver: async (text: string, options: { messageId: string }) => {
+      writer.inbox.push(text);
+      await endTurn(writer, [{ type: "assistant_message", text: "store.ts is half written; nothing committed." }]);
+      return { messageId: options.messageId, status: "dispatched" };
+    },
+  });
+
+  await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." });
+  assert.equal(resting.inbox.length, 1, "the report opened one turn");
+  assert.match(resting.inbox[0], /store\.ts is half written/);
+  assert.match(resting.inbox[0], /from="room" subject="STOP: the work above you was stopped"/);
 });
 
 test("seatwork_seats shows an orchestrating seat every open seat under it: its state, its context, its cost, its last signal, its rounds and what it owes", async () => {

@@ -350,10 +350,11 @@ interface Drafted {
   deaf: string[];
 }
 
-/** What a stop order finds, read once in its call for its note, the room's stop mail and the receipt: its reader's state as the call read it (`turn`, `rest`, or `unread` where the read gave none), and each seat at work under it, which the room stops with it. */
+/** What a stop order finds, read once in its call for its note, the room's stop mail and the receipt: its reader's state as the call read it (`turn`, `rest`, or `unread` where the read gave none), each seat at work under it, which the room stops with it, and each seat at rest under it that knows the room and has some of those under it (`resting`), which the room tells without starting its turn. */
 interface Stopping {
   read: "turn" | "rest" | "unread";
   busy: SeatRecord[];
+  resting: SeatRecord[];
 }
 
 /** seatwork_mail: checks a seat's mail against the routes, posts it, returns a receipt; with `action` wake, wakes or unwake, a timed wake-up instead. */
@@ -712,7 +713,7 @@ const IN_A_TURN = ["running", "permission"];
 const NOW_ROUTE =
   "`now` goes with a mail to one seat you launched or one below it, with no cc: any other mail waits for its reader's turn to end";
 
-/** What a stop order finds, refused unless it goes to one seat: its reader's state as the call read it, and every seat at work under it in the app's list. */
+/** What a stop order finds, refused unless it goes to one seat: its reader's state as the call read it, every seat at work under it in the app's list, and every seat at rest under it that knows the room and has one of those under it. */
 async function stopFinds(eng: MailEngine, where: Recipients, seats: OpenSeats): Promise<Stopping> {
   // a stop order ends running turns: it travels down, to one seat
   if (where.to.length !== 1 || where.team)
@@ -724,8 +725,12 @@ async function stopFinds(eng: MailEngine, where: Recipients, seats: OpenSeats): 
     const now = live.get(seat.agentId);
     return now !== undefined && (now.status === "running" || now.waiting);
   });
+  const resting = under.filter(
+    (seat) =>
+      !busy.includes(seat) && !unaware(seat.role) && busy.some((below) => eng.isAncestor(seat.agentId, below.agentId)),
+  );
   const state = where.states.get(stopped) ?? "";
-  return { read: IN_A_TURN.includes(state) ? "turn" : state === "idle" ? "rest" : "unread", busy };
+  return { read: IN_A_TURN.includes(state) ? "turn" : state === "idle" ? "rest" : "unread", busy, resting };
 }
 
 const STOP_STATE = {
@@ -734,10 +739,23 @@ const STOP_STATE = {
   unread: "its state was not read: a running turn, if there is one, is ended",
 } as const;
 
-/** Every seat at work under a stopped one is stopped with it, one that knows the room told which seats under it were stopped too. */
+/** Every seat at work under a stopped one is stopped with it, one that knows the room told which seats under it were stopped too; a seat at rest above some of them is told first, in a word that starts no turn and is read with its next mail, which may be their report. */
 async function stopBelow(room: RoomContext, mail: Mail, sentTo: string[], stopping: Stopping): Promise<string> {
   const eng = room.engine;
-  const { busy, read } = stopping;
+  const { busy, resting, read } = stopping;
+  for (const above of resting)
+    await eng.post({
+      from: fromRoom,
+      to: above.agentId,
+      priority: "fyi",
+      signal: STOP,
+      subject: `${STOP}: the work above you was stopped`,
+      body: "This work was stopped while you were at rest. Start nothing new on it, and take up nothing your seats report as half-done. Your Owner writes next.",
+      needs: "nothing",
+      thread: mail.thread,
+      quiet: true,
+      why: stoppedUnder(eng, above.agentId, busy),
+    });
   for (const under of busy)
     await eng.post({
       from: fromRoom,
