@@ -1,6 +1,7 @@
 import { delivered } from "./support/mail";
 import { deferred, MAIL_CHARS, PROJECT, registerProject, ROOM_HOME, secondFamily, USER_HOME } from "./support/room";
 import { turnOf } from "./support/seats";
+import { until } from "./support/until";
 import { BRIEF, prompt } from "./support/timeline";
 import assert from "node:assert/strict";
 import {
@@ -1958,25 +1959,37 @@ test("a STOP that lands after a seat's turn ended and before its finish, while t
   );
 });
 
-test("a seat at rest is told of the stop before the seats under it are stopped, so a report that comes at once still carries the room's word", async () => {
+test("a seat not at work is told of the stop before the seats under it are stopped, so a report that comes while a later stop is still being handed carries the room's word", async () => {
   const hq = await seat("hq-first", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
   const supervisor = await seat("sup-first", "claude-supervisor", hq.agent.id, "[Supervisor] law");
   const resting = await seat("lead-first", "claude-lead", supervisor.agent.id, "[Lead] stream");
-  const writer = await seat("peer-first", "claude-peer", resting.agent.id, "[Peer] store");
-  Object.assign(agents[writer.agent.id], {
-    current: () => ({ status: "running" }),
-    // the app ends the stopped turn before it answers the room's call
-    deliver: async (text: string, options: { messageId: string }) => {
-      writer.inbox.push(text);
-      await endTurn(writer, [{ type: "assistant_message", text: "store.ts is half written; nothing committed." }]);
-      return { messageId: options.messageId, status: "dispatched" };
-    },
-  });
+  const peers = [
+    await seat("peer-first-a", "claude-peer", resting.agent.id, "[Peer] store"),
+    await seat("peer-first-b", "claude-peer", resting.agent.id, "[Peer] bench"),
+  ];
+  // as the fork's plugin delivery is read (not recorded): a `now` answers once the turn it starts has begun (deliverNow), the room awaits each stop in turn, and a slow start (a Codex turn/start) keeps the second waiting
+  const late = deferred();
+  const handed: TestSeat[] = [];
+  for (const peer of peers) {
+    await call("agent.turn.before", { agent: peer.agent, turnId: "t1", turn: turnOf("t1") }, context);
+    Object.assign(agents[peer.agent.id], {
+      deliver: async (text: string, options: { messageId: string }) => {
+        peer.inbox.push(text);
+        handed.push(peer);
+        if (handed.length > 1) await late.promise;
+        return { messageId: options.messageId, status: "dispatched" };
+      },
+    });
+  }
 
-  await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." });
+  const stopping = hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." });
+  await until("both stops handed", () => handed.length === 2);
+  await endTurn(handed[0], [{ type: "assistant_message", text: "Half of it is written; nothing committed." }]);
   assert.equal(resting.inbox.length, 1, "the report opened one turn");
-  assert.match(resting.inbox[0], /store\.ts is half written/);
+  assert.match(resting.inbox[0], /Half of it is written/);
   assert.match(resting.inbox[0], /from="room" subject="STOP: the work above you was stopped"/);
+  late.resolve();
+  await stopping;
 });
 
 test("seatwork_seats shows an orchestrating seat every open seat under it: its state, its context, its cost, its last signal, its rounds and what it owes", async () => {
