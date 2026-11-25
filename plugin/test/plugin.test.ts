@@ -1749,13 +1749,17 @@ test("a STOP from above ends the running turn of its seat and of every seat at w
   const answer = await supervisor.mail({
     to: lead.agent.id,
     signal: "STOP",
-    subject: "the Owner ended the run",
+    subject: "STOP: STOP: the Owner ended the run",
     body: "Commit nothing more. Reply with the state of each task.",
     needs: "reply",
   });
   assert.match(answer, /"state":"its running turn was ended".*"ended_with_it":\["peer \[Peer\] store"\]\}$/);
   assert.deepEqual(how[lead.agent.id], ["now"]);
-  assert.match(lead.inbox[0], /from="owner" subject="STOP: the Owner ended the run/);
+  assert.match(lead.inbox[0], /from="owner" subject="STOP: the Owner ended the run"/);
+  assert.deepEqual(noteOf(lead.inbox[0]), {
+    said: "the seat above you stopped this work; the turn you were in was ended to bring you this",
+    stopped: ["peer peer-sto: store"],
+  });
   assert.deepEqual(how[writer.agent.id], ["now"]);
   assert.deepEqual(writer.inbox, [
     "Stop where you are: leave the tree as it is, start nothing new, and tell me what is finished, what is half-done and where it lies.",
@@ -1766,6 +1770,60 @@ test("a STOP from above ends the running turn of its seat and of every seat at w
     lead.mail({ to: "owner", signal: "STOP", subject: "this plan is wrong", body: "See the trace." }),
     /"code":"SIGNAL_OFF_ROUTE"/,
   );
+});
+
+/** The room's note on a delivered mail: what it says, and the seats it names as stopped with it, each without the name a Peer drew, which a test cannot know. */
+function noteOf(delivered: string): { said: string; stopped: string[] } | null {
+  const note = /\snote="([^"]*)"/.exec(delivered)?.[1];
+  if (note === undefined) return null;
+  const [said, named] = note.split(/(?:^|; )the room stopped with it the seats at work under you: /);
+  const stopped = (named ?? "")
+    .split("; ")
+    .filter(Boolean)
+    .map((label) => label.replace(/^\p{Lu}\w*(?: \d+)?, /u, ""))
+    .sort();
+  return { said, stopped };
+}
+
+test("a STOP to a seat at rest says nothing of a turn, and names no seat when none under it was at work; its receipt says the same", async () => {
+  const supervisor = await seat("sup-rest", "claude-supervisor", null, "[Supervisor] law");
+  const lead = await seat("lead-rest", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await seat("peer-rest", "claude-peer", lead.agent.id, "[Peer] bench");
+
+  const answer = await supervisor.mail({ to: lead.agent.id, signal: "STOP", subject: "halt", body: "Stop." });
+  assert.match(answer, /"state":"it was at rest","note":"a stop order: your text opens its next turn"\}$/);
+  assert.match(lead.inbox[0], /from="owner" subject="STOP: halt"/);
+  assert.deepEqual(noteOf(lead.inbox[0]), { said: "the seat above you stopped this work", stopped: [] });
+});
+
+test("a STOP to a seat at rest with seats at work under it names each to it, and each one under that knows the room is told of its own; a Peer is told as before", async () => {
+  const hq = await seat("hq-stop", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
+  const supervisor = await seat("sup-deep", "claude-supervisor", hq.agent.id, "[Supervisor] law");
+  const leading = await seat("lead-deep-a", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  const alone = await seat("lead-deep-b", "claude-lead", supervisor.agent.id, "[Lead] bench");
+  const writer = await seat("peer-deep", "claude-peer", leading.agent.id, "[Peer] store");
+  for (const who of [leading, alone, writer]) {
+    Object.assign(agents[who.agent.id], { current: () => ({ status: "running" }) });
+    await call("agent.turn.before", { agent: who.agent, turnId: "t1", turn: turnOf("t1") }, context);
+  }
+
+  const answer = JSON.parse(
+    await hq.mail({ to: supervisor.agent.id, signal: "STOP", subject: "halt", body: "Stop the project." }),
+  );
+  assert.equal(answer.state, "it was at rest");
+  assert.deepEqual(answer.ended_with_it.sort(), ["lead [Lead] bench", "lead [Lead] stream", "peer [Peer] store"]);
+  assert.match(supervisor.inbox[0], /subject="STOP: halt"/);
+  assert.deepEqual(noteOf(supervisor.inbox[0]), {
+    said: "the seat above you stopped this work",
+    stopped: ["lead lead-dee: bench", "lead lead-dee: stream", "peer peer-dee: store"],
+  });
+  assert.match(leading.inbox[0], /from="room" subject="STOP: the work above you was stopped"/);
+  assert.deepEqual(noteOf(leading.inbox[0]), { said: "", stopped: ["peer peer-dee: store"] });
+  assert.match(alone.inbox[0], /from="room" subject="STOP: the work above you was stopped"/);
+  assert.equal(noteOf(alone.inbox[0]), null);
+  assert.deepEqual(writer.inbox, [
+    "Stop where you are: leave the tree as it is, start nothing new, and tell me what is finished, what is half-done and where it lies.",
+  ]);
 });
 
 test("seatwork_seats shows an orchestrating seat every open seat under it: its state, its context, its cost, its last signal, its rounds and what it owes", async () => {

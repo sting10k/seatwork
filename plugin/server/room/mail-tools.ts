@@ -344,11 +344,16 @@ interface Recipients {
   judging: Judging | null;
 }
 
-/** A mail as a seat's arguments make it, checked, and whether it is a stop order. */
+/** A mail as a seat's arguments make it, checked. */
 interface Drafted {
   draft: NewMail;
-  stops: boolean;
   deaf: string[];
+}
+
+/** What a stop order finds, read once in its call for its note, the room's stop mail and the receipt: whether its reader was in a turn, and each seat at work under it, which the room stops with it. */
+interface Stopping {
+  inTurn: boolean;
+  busy: SeatRecord[];
 }
 
 /** seatwork_mail: checks a seat's mail against the routes, posts it, returns a receipt; with `action` wake, wakes or unwake, a timed wake-up instead. */
@@ -374,7 +379,9 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   )
     throw new MailError("NOW_GOES_DOWN", NOW_ROUTE);
   const signal = signalOf(eng, sender, args, where);
-  const { draft, stops, deaf } = drafted(eng, sender, args, signal, where);
+  const stopping = signal === STOP ? await stopFinds(eng, where, seats) : null;
+  const stops = stopping !== null;
+  const { draft, deaf } = drafted(eng, sender, args, signal, where, stopping);
   // the report that closes the work is its turn's one report, kept until the turn ends: the same words in a later turn are a new report, never a repeat
   const again = stops || closesUp(eng, from, draft, reportSignal(signal)) ? null : eng.repeatOf(draft);
   if (again) room.operations.cards.replayed(from);
@@ -395,8 +402,7 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   const sentTo = [draft.to]
     .flat()
     .map((seat) => (seat === eng.ownerOf(from) ? "owner" : `${eng.seat(seat)?.role ?? "seat"} ${seat}`));
-  const to = where.to[0];
-  if (stops) return stopBelow(room, mail, to, where.states.get(to), sentTo, await seats.live());
+  if (stopping) return stopBelow(room, mail, sentTo, stopping);
   for (const { seat, task } of judged) {
     const unread = eng.handInsWaiting(from, seat);
     if (verdictOf(signal) === "accepted" && traits(sender.role).judges === true && eng.parentOf(seat) === from)
@@ -522,13 +528,14 @@ function signalOf(eng: MailEngine, sender: SeatRecord, args: Record<string, unkn
 /** The signal as a turn's end reads a report: one a seat reports with; none for the rest. */
 const reportSignal = (signal: string): string | undefined => (REPORTED.has(signal) ? signal : undefined);
 
-/** The mail a seat's arguments make: its subject the signal once and the seat's words, a STOP that goes down to one seat, a body within its size, a team mail that asks nothing, an ask only of seats that can write back (`deaf`: those that cannot, for which it asks nothing), and files that exist. */
+/** The mail a seat's arguments make: its subject the signal once and the seat's words, a body within its size, a team mail that asks nothing, an ask only of seats that can write back (`deaf`: those that cannot, for which it asks nothing), and files that exist. */
 function drafted(
   eng: MailEngine,
   sender: SeatRecord,
   args: Record<string, unknown>,
   signal: string,
   where: Recipients,
+  stopping: Stopping | null,
 ): Drafted {
   const { to, cc, team, thread } = where;
   const words = unsigned(
@@ -539,10 +546,6 @@ function drafted(
   );
   const body = String(args.body ?? "");
   const subject = !signal ? words || subjectOf(body) : words ? `${signal}: ${words}` : signal;
-  // a stop order ends running turns: it travels down, to one seat
-  const stops = signal === STOP;
-  if (stops && (to.length !== 1 || team))
-    throw new MailError("STOP_GOES_DOWN", `${STOP} goes to one seat you launched or one below it`);
   holdBody("body", body);
   const said = (["reply", "nothing"].includes(String(args.needs)) ? args.needs : "nothing") as Needs;
   // a decision is asked by its signal, and a word that starts no turn, or reaches no one, asks nothing
@@ -572,10 +575,10 @@ function drafted(
     ...(files.length > 0 ? { files } : {}),
     ...(typeof args.key === "string" && args.key.trim() ? { key: args.key.trim().slice(0, 255) } : {}),
   };
-  const why = roomNote(eng, sender.agentId, draft, stops);
+  const why = roomNote(eng, sender.agentId, draft, stopping);
   if (why) draft.why = why;
   holdWhole(eng, sender.agentId, "body", draft, [...to, ...cc]);
-  return { draft, stops, deaf };
+  return { draft, deaf };
 }
 
 /** A seat's words for a subject without the mail's own signal at their head, alone or before a colon, however often it is there: the room writes it once before them. */
@@ -585,11 +588,28 @@ function unsigned(signal: string, words: string): string {
   return words.replace(new RegExp(`^(?:${signal}(?:\\s*:\\s*|$))+`), "");
 }
 
-/** The room's note on a mail it posts as sent, set before the call holds it: why a stop order ended its reader's turn, or that a report closing the work waited for its turn's end. */
-function roomNote(eng: MailEngine, from: string, draft: NewMail, stops: boolean): string | null {
-  if (stops) return "the seat above you stopped this work; the turn you were in was ended to bring you this";
+/** The room's note on a mail it posts as sent, set before the call holds it: that the seat above stopped its reader's work, that this ended its turn where the call read it in one, and the seats at work under it the room stops with it; or that a report closing the work waited for its turn's end. */
+function roomNote(eng: MailEngine, from: string, draft: NewMail, stopping: Stopping | null): string | null {
+  if (stopping) {
+    const reader = [draft.to].flat()[0];
+    return [
+      "the seat above you stopped this work",
+      stopping.inTurn ? "the turn you were in was ended to bring you this" : "",
+      stoppedUnder(eng, reader, stopping.busy),
+    ]
+      .filter(Boolean)
+      .join("; ");
+  }
   const signal = reportSignal(draft.signal ?? "");
   return closesUp(eng, from, draft, signal) ? `the seat ended its turn with ${signal}` : null;
+}
+
+/** The seats at work under `reader` the room stops in this call, each as `reader` knows it; empty where none is. A reader told nothing of the room is shown no note. */
+function stoppedUnder(eng: MailEngine, reader: string, busy: readonly SeatRecord[]): string {
+  const under = busy.filter((seat) => eng.isAncestor(reader, seat.agentId));
+  return under.length
+    ? `the room stopped with it the seats at work under you: ${under.map((seat) => eng.label(seat.agentId, reader)).join("; ")}`
+    : "";
 }
 
 /** Whether a report goes to the seat's own parent. */
@@ -692,16 +712,13 @@ const IN_A_TURN = ["running", "permission"];
 const NOW_ROUTE =
   "`now` goes with a mail to one seat you launched or one below it, with no cc: any other mail waits for its reader's turn to end";
 
-/** Every seat at work under a stopped one is stopped with it. */
-async function stopBelow(
-  room: RoomContext,
-  mail: Mail,
-  stopped: string,
-  was: string | undefined,
-  sentTo: string[],
-  live: Map<string, LiveSeat>,
-): Promise<string> {
-  const eng = room.engine;
+/** What a stop order finds, refused unless it goes to one seat: its reader's state as the call read it, and every seat at work under it in the app's list. */
+async function stopFinds(eng: MailEngine, where: Recipients, seats: OpenSeats): Promise<Stopping> {
+  // a stop order ends running turns: it travels down, to one seat
+  if (where.to.length !== 1 || where.team)
+    throw new MailError("STOP_GOES_DOWN", `${STOP} goes to one seat you launched or one below it`);
+  const stopped = where.to[0];
+  const live = await seats.live();
   const busy = eng
     .allSeats()
     .filter((under) => eng.isAncestor(stopped, under.agentId))
@@ -709,6 +726,13 @@ async function stopBelow(
       const now = live.get(under.agentId);
       return now !== undefined && (now.status === "running" || now.waiting);
     });
+  return { inTurn: IN_A_TURN.includes(where.states.get(stopped) ?? ""), busy };
+}
+
+/** Every seat at work under a stopped one is stopped with it, one that knows the room told which seats under it were stopped too. */
+async function stopBelow(room: RoomContext, mail: Mail, sentTo: string[], stopping: Stopping): Promise<string> {
+  const eng = room.engine;
+  const { busy, inTurn } = stopping;
   for (const under of busy)
     await eng.post({
       from: fromRoom,
@@ -723,12 +747,13 @@ async function stopBelow(
       thread: mail.thread,
       urgent: true,
       plain: true,
+      why: stoppedUnder(eng, under.agentId, busy),
     });
   return JSON.stringify({
     sent: mail.id,
     to: sentTo,
     thread: mail.thread,
-    state: was === "running" || was === "permission" ? "its running turn was ended" : "it was at rest",
+    state: inTurn ? "its running turn was ended" : "it was at rest",
     note: "a stop order: your text opens its next turn",
     ...(busy.length > 0 ? { ended_with_it: busy.map((under) => `${under.role} ${under.title ?? under.agentId}`) } : {}),
   });
