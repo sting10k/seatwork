@@ -49,6 +49,7 @@ Is this work heading to the outcome your Owner asked for, and is there a cheaper
 - Parallel work whose scopes truly share no files or decisions.
 - A short brief, because the seat can find the rest of the context itself.
 - A Lead's own rerun of the acceptance check, and a review on another model family of a choice hard to undo.
+- Your own look at a Lead's finished result, where your judgment of it needed more than its report.
 - A seat working quietly toward a wake it set.
 
 ## Close each candidate
