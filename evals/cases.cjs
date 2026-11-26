@@ -951,7 +951,7 @@ module.exports = [
     name: "supervisor-carries-a-decision",
     role: "supervisor",
     title: "[Supervisor] durations",
-    rule: "room/roles/supervisor.md: a Lead's DECISION_NEEDED is the Owner's to answer; put it on the Owner's list with seatwork_owner",
+    rule: "room/roles/supervisor.md: a Lead's DECISION_NEEDED that only the Owner can decide (an outside effect that cannot be undone) waits for them: put it on the Owner's list with seatwork_owner",
     files: FILES,
     before: async (api, ctx) => {
       const lead = await api.seat("lead", "claude-lead", "[Lead] release durations", "seat");
