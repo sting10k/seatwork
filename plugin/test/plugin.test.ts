@@ -786,6 +786,22 @@ test("a Lead that a review alone woke and that then comes to rest still wakes it
   assert.match(supervisor.inbox[0], /note="the seat is at rest[^"]*no signal">/);
 });
 
+test("a Lead that mails its change of course and then comes to rest tells its Supervisor it rests, naming the word it sent", async () => {
+  // the word carried the turn, so the Supervisor was never told the Lead would not move again until someone writes
+  const supervisor = await seat("sup-course-rest", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-course-rest", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "the export waits",
+    body: "The export needs the new schema first; I stopped it there.",
+  });
+  await turnEnds(lead, "stopped the export until the schema lands");
+  assert.equal(supervisor.inbox.length, 2);
+  assert.match(supervisor.inbox[0], /subject="COURSE_CHANGED: the export waits"/);
+  assert.match(supervisor.inbox[1], /subject="turn ended: [^"]*"[^>]* note="the seat is at rest[^"]*COURSE_CHANGED">/);
+});
+
 test("a PERMISSION is owed until Paseo resolves it: no mail answers it, and the owed line says where it is answered", async () => {
   const lead = await seat("lead-permission-owed", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-permission-owed", "claude-peer", lead.agent.id, "[Peer] store");
@@ -863,6 +879,21 @@ test("a Lead's turn that only a mail asking nothing started goes up quiet, whate
   await turnEnds(lead, "NOTED: you're right; for stddev I merge only after a clean ACCEPT.");
   assert.equal(supervisor.inbox.length, 0, "a receipt started the Supervisor's turn");
   assert.match(await supervisor.held(), /merge only after a clean ACCEPT/);
+});
+
+test("a Lead at rest that answers a note asking nothing with its own NOTED, and stays at rest, starts no Supervisor turn", async () => {
+  const supervisor = await seat("supervisor-noted-up", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-noted-up", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await supervisor.mail({
+    to: lead.agent.id,
+    subject: "main moved before the clean ACCEPT",
+    body: "Order it for the next step: ACCEPT first, then merge.",
+    needs: "nothing",
+  });
+  await lead.mail({ to: "owner", signal: "NOTED", subject: "merge order", body: "Merge only after a clean ACCEPT." });
+  await turnEnds(lead, "noted the merge order");
+  assert.equal(supervisor.inbox.length, 0, "a receipt started the Supervisor's turn");
+  assert.match(await supervisor.held(), /NOTED: merge order/);
 });
 
 test("a Lead whose first turn a stop order with new words cut, and that answers in its final words, starts its Supervisor's turn once at rest", async () => {
@@ -944,6 +975,31 @@ test("a Lead that cancels its own wake-up after a note asking nothing, and so co
   const wake = JSON.parse(await lead.mail({ action: "wake", in_minutes: 30, note: "look at the bench" })).wake;
   await turnEnds(lead, "Planned; I look at the bench in 30 minutes.");
   await restart();
+  const before = supervisor.inbox.length;
+  await supervisor.mail({
+    to: lead.agent.id,
+    subject: "no bench",
+    body: "The owner dropped the bench.",
+    needs: "nothing",
+  });
+  await lead.mail({ action: "unwake", id: wake });
+  await turnEnds(lead, "Nothing is left: I canceled my look at the bench.");
+  assert.equal(supervisor.inbox.length, before + 1, "the Lead came to rest and its Supervisor's turn did not start");
+  assert.match(supervisor.inbox.at(-1)!, /canceled my look at the bench/);
+});
+
+test("a Lead whose change of course left a wake-up set, and that cancels it after a note asking nothing and so comes to rest, starts its Supervisor's turn", async () => {
+  const supervisor = await seat("supervisor-course-unwake", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-course-unwake", "claude-lead", supervisor.agent.id, "[Lead] bench");
+  await startTurn(lead, "plan-course-unwake");
+  const wake = JSON.parse(await lead.mail({ action: "wake", in_minutes: 30, note: "look at the bench" })).wake;
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "bench first",
+    body: "The bench runs before the docs.",
+  });
+  await turnEnds(lead, "The bench runs first; I look at it in 30 minutes.");
   const before = supervisor.inbox.length;
   await supervisor.mail({
     to: lead.agent.id,

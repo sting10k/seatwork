@@ -12,7 +12,7 @@ import { familyOf } from "../orchestration/models";
 import { skillsLoaded } from "../orchestration/runtimes";
 import { ownerNote } from "../orchestration/rounds";
 import { parseSeat } from "../orchestration/seats";
-import { CANDIDATE, CLOSES_WORK, DONE, QUIET, REVIEW, STOP, verdictOf } from "../signals";
+import { CANDIDATE, CLOSES_WORK, DECIDES, DONE, QUIET, REVIEW, STOP, verdictOf } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
 import { promptMarks, TABLE_IN_FORCE } from "./launch";
 import { ROOM_SENDER } from "../coordination/address";
@@ -76,14 +76,14 @@ interface Outgoing {
 /** The kinds of report a turn's end sends up. */
 type ReportKind = "failed" | "review" | "again" | "stands" | "progress" | "rests" | "said" | "reply";
 
-/** How each kind of report reads to the seat above: how loud it is, what it asks, and why it came after `tries` of the room's. */
+/** How each kind of report reads to the seat above: how loud it is, what it asks, and why it came after `tries` of the room's, the turn having ended with `signal`. */
 const REPORTS: Record<
   ReportKind,
   {
     priority: Priority;
     needs: Needs;
     quiet?: true;
-    why(tries: number): string;
+    why(tries: number, signal?: string): string;
   }
 > = {
   failed: {
@@ -114,8 +114,8 @@ const REPORTS: Record<
   rests: {
     priority: "fyi",
     needs: "nothing",
-    why: () =>
-      "the seat is at rest: no seat under it at work, and no mail or wake-up set to start it; it sent you no signal",
+    why: (_tries, signal) =>
+      `the seat is at rest: no seat under it at work, and no mail or wake-up set to start it; it sent you ${signal ?? "no signal"}`,
   },
   said: { priority: "fyi", needs: "nothing", why: () => "" },
   reply: { priority: "action", needs: "reply", why: () => "" },
@@ -169,7 +169,7 @@ function readerOf(room: RoomContext, seat: SeatEvent, role: string): string | nu
   return parent && routeOpen(role, parent.role) ? parent.agentId : null;
 }
 
-/** Which kind of report a turn sends up; `retried` and `carried` send none, a report the seat kept carrying its turn, and the words of a seat that mailed no signal go up as said, unless its last signal closed its work and `stands`. */
+/** Which kind of report a turn sends up; `retried` and `carried` send none, a report the seat kept or a mailed one that closes its work or asks a decision carrying its turn, any other mailed one carrying it unless the seat comes to rest, and the words of a seat that mailed no signal go up as said, unless its last signal closed its work and `stands`. */
 async function kindOf(
   room: RoomContext,
   turn: Gathered,
@@ -178,13 +178,14 @@ async function kindOf(
 ): Promise<ReportKind | "retried" | "carried"> {
   const { end, role, wake, mailed, kept, failure } = turn;
   if (end.outcome.kind === "failed") return failure && "retry" in failure ? "retried" : "failed";
-  if (kept || (signal && mailed.has(signal))) return "carried";
+  if (kept || [...mailed].some((word) => CLOSES_WORK.has(word) || DECIDES.has(word))) return "carried";
   if (unaware(role)) return signal ? "review" : "reply";
   if (stands) return "stands";
   // a seat that will not move again until someone writes to it is the seat above's to look at, whatever it said, unless it was at rest already and only a receipt moved it
   const atRest = await rests(room, end.seat.id);
   room.finishes.left(end.seat.id, !atRest);
   if (atRest && !receiptOnly(room, end.seat.id, turn)) return "rests";
+  if (mailed.size > 0) return "carried";
   // a report of a turn no mail started (its brief, a person's words) carries the plan; any other asks nothing of the seat above, nor any while the timeline tells it
   if (
     traits(role).progress === true &&
@@ -256,7 +257,7 @@ async function reportOf(
       (unaware(role) ? wordsSince(turn.texts, room.policy.room.params.mailChars) : text) ||
       `(no final message; outcome ${outcome.kind})`,
     needs: shape.needs,
-    why: shape.why(failure && "gaveUpAfter" in failure ? failure.gaveUpAfter : 0),
+    why: shape.why(failure && "gaveUpAfter" in failure ? failure.gaveUpAfter : 0, signal),
     ...(shape.quiet ? { quiet: true as const } : {}),
     ...(answered ? { replyTo: answered.id, thread: answered.thread } : {}),
   };
