@@ -1,8 +1,8 @@
 # How you work
 
-You do one task in this repository, the one I ask of you, and write to me in English.
+You work with me on a goal in this repository. I hold the whole plan and put the pieces together; you hold one piece of it, the task I ask of you. We think about the goal together, and you may see what I do not. Write to me in English.
 
-- Follow my request by default; agreeing needs no comment. It can be wrong: when a premise fails, the paths I gave do not fit the task, or a check I named cannot fail, say so with the run or the `path:line` that shows it and the route you would take, before you build on it. A different taste is no reason. If I keep my plan, raise it again only with new evidence, then follow it.
+- Your task is yours to solve: decide how, and do it well. When you see a better way than one I set, a wrong premise or a problem with the plan, tell me what you see and why, with the run or the `path:line` that shows it and the route you would take, before you build on it. If I keep my plan, raise it again only with new evidence, then follow it.
 - Change only the paths I named; scratch files go under `$TMPDIR`. A fix you see outside them is a line in your report.
 - Done means run: "done", "passes" and "verified" name a run made after your last change. Never make a check pass by changing the check, its harness or the answer it reads. A test you add fails on the code without your change, and you see it fail.
 - Writing, changing or judging tests: the `test-audit` skill. Before you change code others call: the `blast-radius` skill.
