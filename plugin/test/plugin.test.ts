@@ -802,6 +802,45 @@ test("a Lead that mails its change of course and then comes to rest tells its Su
   assert.match(supervisor.inbox[1], /subject="turn ended: [^"]*"[^>]* note="the seat is at rest[^"]*COURSE_CHANGED">/);
 });
 
+test("a Lead that mails a decision and then its change of course, and comes to rest, is carried by the decision: no word that it rests follows", async () => {
+  const supervisor = await seat("sup-decide-course", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-decide-course", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await lead.mail({
+    to: "owner",
+    signal: "DECISION_NEEDED",
+    subject: "which store",
+    body: "One log or a file per record? I recommend one log.",
+  });
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "the export waits",
+    body: "The export waits on the store.",
+  });
+  await turnEnds(lead, "waiting on the store");
+  assert.equal(supervisor.inbox.length, 2);
+  assert.match(supervisor.inbox[0], /subject="DECISION_NEEDED: which store"/);
+  assert.match(supervisor.inbox[1], /subject="COURSE_CHANGED: the export waits"/);
+});
+
+test("a Lead that answers its Supervisor's question with NOTED and comes to rest starts the Supervisor's turn with the word and that it rests", async () => {
+  // NOTED starts no turn, and carried the turn, so the Supervisor was never told the Lead would not move again until someone writes
+  const supervisor = await seat("sup-noted-rest", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-noted-rest", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await supervisor.mail({
+    to: lead.agent.id,
+    subject: "merge order",
+    body: "Merge only after a clean ACCEPT: tell me you have it.",
+    needs: "reply",
+  });
+  await lead.mail({ to: "owner", signal: "NOTED", subject: "merge order", body: "Merge only after a clean ACCEPT." });
+  assert.equal(supervisor.inbox.length, 0);
+  await turnEnds(lead, "noted the merge order");
+  assert.equal(supervisor.inbox.length, 1);
+  assert.match(supervisor.inbox[0], /subject="NOTED: merge order"/);
+  assert.match(supervisor.inbox[0], /subject="turn ended: [^"]*"[^>]* note="the seat is at rest[^"]*NOTED">/);
+});
+
 test("a PERMISSION is owed until Paseo resolves it: no mail answers it, and the owed line says where it is answered", async () => {
   const lead = await seat("lead-permission-owed", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-permission-owed", "claude-peer", lead.agent.id, "[Peer] store");
