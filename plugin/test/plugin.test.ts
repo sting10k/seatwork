@@ -435,6 +435,24 @@ test("a seat that mailed its signal to its Owner is not reported a second time w
   );
 });
 
+test("a Lead's change of course reaches its Supervisor at once, asking nothing, and its turn's end sends no second report", async () => {
+  const supervisor = await seat("supervisor-course", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-course", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await lead.mail({ action: "wake", in_minutes: 60, note: "look at the store again" });
+
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "one log, not a file per record",
+    body: "A file per record made the sweep slow; one log keeps it flat.",
+  });
+  assert.equal(supervisor.inbox.length, 1, "the word goes out at once");
+  assert.match(supervisor.inbox[0], /subject="COURSE_CHANGED: one log[^"]*" needs="nothing"/);
+
+  await turnEnds(lead, "switched the store to one log");
+  assert.equal(supervisor.inbox.length, 1);
+});
+
 test("what the room kept for a turn does not outlive the runtime that closed in it", async () => {
   const supervisor = await seat("supervisor-closed", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-closed", "claude-lead", supervisor.agent.id, "[Lead] stream");
@@ -1078,7 +1096,15 @@ test("each seat is listed the signals of its own routes: HQ's only NOTED and STO
     return [signal, ...(signal.anyOf ?? [])].find((one) => one.enum).enum;
   };
   assert.deepEqual(await signalsOf(hq), ["STOP", "NOTED"]);
-  assert.deepEqual(await signalsOf(lead), ["ACCEPT", "REJECT", "STOP", "NOTED", "DONE", "DECISION_NEEDED"]);
+  assert.deepEqual(await signalsOf(lead), [
+    "ACCEPT",
+    "REJECT",
+    "STOP",
+    "NOTED",
+    "DONE",
+    "DECISION_NEEDED",
+    "COURSE_CHANGED",
+  ]);
 });
 
 test("a Peer at rest, which has no mailbox to read, takes a mail to the team at once, and its sender is told it was delivered", async () => {

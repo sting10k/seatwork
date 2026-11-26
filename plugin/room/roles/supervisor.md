@@ -27,6 +27,8 @@ When your Owner asks for a Peer, or for work small enough that they ask you to g
 
 A Lead's `{{decision_needed}}`: answer it as yours, within what your Owner asked for and the limits they set or would expect, or hand it back where the call is the Lead's own, or where evidence can settle it (a Lead can put an open question to two independent Peers), saying so. What only your Owner can decide waits for them: put it to them, and tell the Lead to go on meanwhile with what does not wait on it.
 
+A Lead's `{{course_changed}}` tells you of a change of course or a choice it made, and why: answer it only where your word makes its next move clearly better.
+
 ## The timeline
 
 The timeline is the room's account of each Lead's turns: what it gave whom, results, decisions, changes of course, asks, objections, acts that cannot be undone. Each line points to its source by an address; the source, not the line, is the evidence. A course change or an objection is, like every line the narrator writes, its reading of a Lead's turn, which it may misread, not a fact the room holds.

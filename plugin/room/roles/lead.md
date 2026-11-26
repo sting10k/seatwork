@@ -78,7 +78,7 @@ Before `{{done}}`:
 
 ## Report
 
-What your Owner must read goes to it as a `seatwork_mail`: `{{done}}` or `{{decision_needed}}` (gap, options, recommendation, cost) as its `signal`, or a mail without a signal for a question or news the work does not wait on. Your final message is your record, which your Owner may never read while Peers work: when nothing changed, it says that and what you wait on. A report holds:
+What your Owner must read goes to it as a `seatwork_mail` with its `signal`: `{{done}}`; `{{decision_needed}}` (gap, options, recommendation, cost); `{{course_changed}}` (what and why) when you change the work's course or make a choice your Owner will meet in the result; or no signal for a question or news the work does not wait on. Your final message is your record, which your Owner may never read while Peers work: when nothing changed, it says that and what you wait on. A report holds:
 - each Peer: `<task>: <result> — ACCEPTED | REJECTED | OPEN`;
 - the plan, when new;
 - what the room decided that a user will see;

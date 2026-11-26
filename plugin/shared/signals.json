@@ -32,7 +32,8 @@
       "counted": true,
       "priority": "action",
       "asks": "decision"
-    }
+    },
+    { "name": "COURSE_CHANGED", "goes": "up", "report": true, "counted": true }
   ],
   "room": [
     {
