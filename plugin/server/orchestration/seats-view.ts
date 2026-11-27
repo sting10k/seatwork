@@ -1,4 +1,5 @@
 import { ACCEPT } from "../signals";
+import { shownWords } from "./names";
 
 /** The seats under an orchestrating seat, as one text it reads in a single call. */
 
@@ -32,6 +33,22 @@ export interface ProjectSpend {
   byRole: { role: string; usd: number }[];
   cap: { dailyUsd?: number; dailyTurns?: number } | null;
 }
+
+/** A seat of a project as the room's records hold it, in the list a removal answers with: whether the app listed it open at the removal, and the day the room learned of its archive, which may be later than the archive (ISO, absent while not). */
+export interface HadSeat {
+  role: string;
+  name?: string;
+  title: string | null;
+  depth: number;
+  open: boolean;
+  archived?: string;
+}
+
+const HAD_MOST = 12;
+
+/** The head of a seat's line in a list of seats: its place in the nesting, its role and its name where it has one. */
+const lineHead = (row: { role: string; name?: string; depth: number }) =>
+  `${"  ".repeat(row.depth)}- ${row.role}${row.name ? ` ${row.name}` : ""}`;
 
 const turnsOf = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
 
@@ -69,11 +86,7 @@ export function describeSeats(rows: readonly SeatRow[], now: number, spend: Proj
   if (rows.length === 0) return ["No seat you launched is open.", ...spent].join("\n");
   const atWork = rows.filter((row) => row.status === "running" && !row.waiting).length;
   const lines = rows.map((row) => {
-    const parts = [
-      `${row.role}${row.name ? ` ${row.name}` : ""} ${row.title ?? "(no title)"}`,
-      row.agentId,
-      state(row, now),
-    ];
+    const parts = [row.title ?? "(no title)", row.agentId, state(row, now)];
     if (row.contextTokens !== null) parts.push(`context ${Math.round(row.contextTokens / 1000)}K tokens`);
     if (row.costUsd !== null) parts.push(`$${row.costUsd.toFixed(2)}`);
     if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
@@ -94,11 +107,41 @@ export function describeSeats(rows: readonly SeatRow[], now: number, spend: Proj
       parts.push(
         `owes ${row.owes.asks === 1 ? "an answer" : `${row.owes.asks} answers`}, the oldest for ${minutesSince(row.owes.oldestAt, now)} min`,
       );
-    return `${"  ".repeat(row.depth)}- ${parts.join(" · ")}`;
+    return `${lineHead(row)} ${parts.join(" · ")}`;
   });
   return [
     `${rows.length} open seat${rows.length === 1 ? "" : "s"} under you, ${atWork} at work.`,
     ...lines,
     ...spent,
+  ].join("\n");
+}
+
+/** A removed project's seats in the room's records, given in tree order, each under the seat it reported to: the first twelve taken level by level, each with its shown title, marked open, or archived on or before the day the room learned of the archive where that UTC day is earlier than `now`'s, then the rest counted by role; none told as none the room holds, kept `keepDays` days. */
+export function describeHad(project: string, rows: readonly HadSeat[], now: number, keepDays: number): string {
+  if (rows.length === 0)
+    return `The room holds no seat record of ${project}; a seat archived more than about ${keepDays} days ago may no longer be in its records.`;
+  const today = new Date(now).toISOString().slice(0, 10);
+  const shown = new Set(
+    rows
+      .map((row, at) => ({ row, at }))
+      .sort((a, b) => a.row.depth - b.row.depth || a.at - b.at)
+      .slice(0, HAD_MOST)
+      .map(({ row }) => row),
+  );
+  const lines = rows
+    .filter((row) => shown.has(row))
+    .map((row) => {
+      const words = shownWords(row.title);
+      const day = row.archived?.slice(0, 10);
+      const mark = row.open ? " (open)" : day && day < today ? ` (archived on or before ${day})` : "";
+      return `${lineHead(row)}${words ? ` "${words}"` : ""}${mark}`;
+    });
+  const rest = new Map<string, number>();
+  for (const row of rows) if (!shown.has(row)) rest.set(row.role, (rest.get(row.role) ?? 0) + 1);
+  const counted = [...rest].sort((a, b) => b[1] - a[1]).map(([role, n]) => `${n} ${role}`);
+  return [
+    `Seats of ${project} in the room's records, each under the seat it reported to:`,
+    ...lines,
+    ...(counted.length ? [`- and ${rows.length - shown.size} more in the records: ${counted.join(", ")}`] : []),
   ].join("\n");
 }

@@ -43,7 +43,7 @@ const only = (pick: (row: SignalRow) => unknown, rows: readonly SignalRow[]): st
 
 /** The words a seat may give as the `signal` of its mail, in the order it is shown them. */
 export const SEAT_SIGNALS: readonly string[] = OFFERED.map((row) => row.name);
-/** The signals a turn's end reads as a seat's report up, so it sends no other. */
+/** The signals a turn's end reads as a seat's report up, so it sends no other, unless none of the turn's closes the work or asks a decision and the seat comes to rest. */
 export const REPORTED: ReadonlySet<string> = new Set(named((row) => row.report, [...OFFERED, ...ROOM]));
 export const COUNTED: readonly string[] = [
   ...named((row) => row.counted, [...OFFERED, ...ROOM]),

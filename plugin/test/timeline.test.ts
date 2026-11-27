@@ -509,6 +509,25 @@ test("a course change the narrator read in a turn that closes nothing wakes no o
   );
 });
 
+test("a change of course in an episode where its Lead mailed the Supervisor is the Supervisor's already: no digest brings its line, while the lines it was not told go", async () => {
+  const r = room({ mode: "on" });
+  r.course("the parser in two passes");
+  r.mail("lead-1", ["sup-1"], "COURSE_CHANGED: stream the parser", "Two passes doubled the memory; I stream it.");
+  r.leadTurn(["We stream the parser now.", "The bench is green."]);
+  await r.fire();
+  const stream = { episode: 1, now: "stream the parser" };
+  await r.answer({
+    lines: [{ text: "Payments kept the bench green.", sources: [2] }],
+    courses: [{ ...stream, reason_quote: null }],
+  });
+  assert.deepEqual(courseLines(r, [stream.now]), [[stream.now, "store"]]);
+  r.now += POLICY.digestMinutes * 60_000;
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1);
+  assert.ok(r.posted[0].body.includes("Payments kept the bench green."));
+  assert.doesNotMatch(r.posted[0].body, /may have changed course/, "the course the Lead mailed came in a digest");
+});
+
 test("an objection set aside that no mail told the Supervisor gathers for coalesceMinutes into one wake, and a narrated line wakes no one; in shadow the wake is only recorded", async () => {
   for (const mode of ["on", "shadow"] as const) {
     const r = room({ mode });

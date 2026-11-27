@@ -1,5 +1,5 @@
 {
-  "$comment": "The room's protocol words, each written once. signals: the words a seat gives as the `signal` of its mail, in the order it is shown them; a mail with none starts its reader's turn. goes: down to a seat under the sender, or up to its Owner; either where absent. to: the trait its reader must have, `aware` for any seat not unaware. by: the trait its sender must have. own: only to a seat its sender created itself, never one under another of its seats. A word off its route is refused at the call with the route's list. room: the words the room writes itself, read as a seat's report or kept on its mail. notices: the room's own subjects. report: a seat reports up with it, so its turn's end sends no other. closesWork: the work is finished. counted: counted by name in stats. verdict: what it says of the work it answers. stops: it ends the running turns of its reader and every seat under it. review: a report that judges work another seat did. candidate: the work a seat handed in. asks: what a report with it asks above; an answer to it always starts the asker's turn. priority, toWorker: urgency of a subject naming it, the second for mail down to a seat that owns none. quiet: sent asking nothing, it starts no turn, a Peer's neither, and is read with the reader's next mail; one still unread when its reader is archived is never shown. answeredWith: the tool that answers an ask with it; no mail does. timed: the notice a wake-up is mailed as.",
+  "$comment": "The room's protocol words, each written once. signals: the words a seat gives as the `signal` of its mail, in the order it is shown them; a mail with none starts its reader's turn. goes: down to a seat under the sender, or up to its Owner; either where absent. to: the trait its reader must have, `aware` for any seat not unaware. by: the trait its sender must have. own: only to a seat its sender created itself, never one under another of its seats. A word off its route is refused at the call with the route's list. room: the words the room writes itself, read as a seat's report or kept on its mail. notices: the room's own subjects. report: a seat reports up with it, so its turn's end sends no other, unless none of the turn's closes the work or asks a decision and the seat comes to rest. closesWork: the work is finished. counted: counted by name in stats. verdict: what it says of the work it answers. stops: it ends the running turns of its reader and every seat under it. review: a report that judges work another seat did. candidate: the work a seat handed in. asks: what a report with it asks above; an answer to it always starts the asker's turn. priority, toWorker: urgency of a subject naming it, the second for mail down to a seat that owns none. quiet: sent asking nothing, it starts no turn, a Peer's neither, and is read with the reader's next mail; one still unread when its reader is archived is never shown. answeredWith: the tool that answers an ask with it; no mail does. timed: the notice a wake-up is mailed as.",
   "signals": [
     {
       "name": "ACCEPT",
@@ -32,7 +32,8 @@
       "counted": true,
       "priority": "action",
       "asks": "decision"
-    }
+    },
+    { "name": "COURSE_CHANGED", "goes": "up", "report": true, "counted": true }
   ],
   "room": [
     {

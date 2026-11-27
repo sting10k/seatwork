@@ -207,13 +207,13 @@
     "chime": true
   },
   "gc": {
-    "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor or Lead, as whether one's context is worth keeping is the call of the seat above; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",
+    "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor, Lead or Peer, as whether one's context is worth keeping is the call of the seat above; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",
     "everyMinutes": 10,
     "idleHoursBeforeArchive": {
       "hq": 0,
       "supervisor": 0,
       "lead": 0,
-      "peer": 48,
+      "peer": 0,
       "scribe": 48
     },
     "tellParent": true,

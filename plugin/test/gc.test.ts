@@ -89,6 +89,32 @@ test("GC archives a seat that is at rest, never one that waits on someone or wen
   assert.deepEqual(archived, ["idle", "closed", "error"]);
 });
 
+test("GC archives no seat for idling whose role's hours are 0 or not in the table, however long at rest, and archives one of a role with hours in the same pass", async () => {
+  const longAgo = new Date(Date.now() - 365 * 24 * 3_600_000).toISOString();
+  const roles: Record<string, string> = { "at-zero": "lead", "not-named": "supervisor", "with-hours": "peer" };
+  const archived: string[] = [];
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: Object.keys(roles).map((id) => ({ agent: { id, status: "idle", updatedAt: longAgo } })),
+      }),
+      ref: (id: string) => ({
+        refresh: async () => {},
+        current: () => ({ id, status: "idle", updatedAt: longAgo }),
+        archive: async () => void archived.push(id),
+      }),
+    },
+  };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
+  for (const [agentId, role] of Object.entries(roles))
+    engine.rememberSeat({ agentId, parentAgentId: null, role, provider: `claude-${role}`, title: null, project: null });
+  const policy = { idleHoursBeforeArchive: { lead: 0, peer: 48 }, tellParent: false, runtimes: {} };
+
+  await pass(paseo, engine, policy);
+
+  assert.deepEqual(archived, ["with-hours"]);
+});
+
 const NOW = new Date(2026, 9, 20, 12, 0, 0);
 const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
 const lines = (file: string) =>

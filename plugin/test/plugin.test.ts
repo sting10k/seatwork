@@ -435,6 +435,24 @@ test("a seat that mailed its signal to its Owner is not reported a second time w
   );
 });
 
+test("a Lead's change of course reaches its Supervisor at once, asking nothing, and its turn's end sends no second report", async () => {
+  const supervisor = await seat("supervisor-course", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-course", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await lead.mail({ action: "wake", in_minutes: 60, note: "look at the store again" });
+
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "one log, not a file per record",
+    body: "A file per record made the sweep slow; one log keeps it flat.",
+  });
+  assert.equal(supervisor.inbox.length, 1, "the word goes out at once");
+  assert.match(supervisor.inbox[0], /subject="COURSE_CHANGED: one log[^"]*" needs="nothing"/);
+
+  await turnEnds(lead, "switched the store to one log");
+  assert.equal(supervisor.inbox.length, 1);
+});
+
 test("what the room kept for a turn does not outlive the runtime that closed in it", async () => {
   const supervisor = await seat("supervisor-closed", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-closed", "claude-lead", supervisor.agent.id, "[Lead] stream");
@@ -768,6 +786,61 @@ test("a Lead that a review alone woke and that then comes to rest still wakes it
   assert.match(supervisor.inbox[0], /note="the seat is at rest[^"]*no signal">/);
 });
 
+test("a Lead that mails its change of course and then comes to rest tells its Supervisor it rests, naming the word it sent", async () => {
+  // the word carried the turn, so the Supervisor was never told the Lead would not move again until someone writes
+  const supervisor = await seat("sup-course-rest", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-course-rest", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "the export waits",
+    body: "The export needs the new schema first; I stopped it there.",
+  });
+  await turnEnds(lead, "stopped the export until the schema lands");
+  assert.equal(supervisor.inbox.length, 2);
+  assert.match(supervisor.inbox[0], /subject="COURSE_CHANGED: the export waits"/);
+  assert.match(supervisor.inbox[1], /subject="turn ended: [^"]*"[^>]* note="the seat is at rest[^"]*COURSE_CHANGED">/);
+});
+
+test("a Lead that mails a decision and then its change of course, and comes to rest, is carried by the decision: no word that it rests follows", async () => {
+  const supervisor = await seat("sup-decide-course", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-decide-course", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await lead.mail({
+    to: "owner",
+    signal: "DECISION_NEEDED",
+    subject: "which store",
+    body: "One log or a file per record? I recommend one log.",
+  });
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "the export waits",
+    body: "The export waits on the store.",
+  });
+  await turnEnds(lead, "waiting on the store");
+  assert.equal(supervisor.inbox.length, 2);
+  assert.match(supervisor.inbox[0], /subject="DECISION_NEEDED: which store"/);
+  assert.match(supervisor.inbox[1], /subject="COURSE_CHANGED: the export waits"/);
+});
+
+test("a Lead that answers its Supervisor's question with NOTED and comes to rest starts the Supervisor's turn with the word and that it rests", async () => {
+  // NOTED starts no turn, and carried the turn, so the Supervisor was never told the Lead would not move again until someone writes
+  const supervisor = await seat("sup-noted-rest", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-noted-rest", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await supervisor.mail({
+    to: lead.agent.id,
+    subject: "merge order",
+    body: "Merge only after a clean ACCEPT: tell me you have it.",
+    needs: "reply",
+  });
+  await lead.mail({ to: "owner", signal: "NOTED", subject: "merge order", body: "Merge only after a clean ACCEPT." });
+  assert.equal(supervisor.inbox.length, 0);
+  await turnEnds(lead, "noted the merge order");
+  assert.equal(supervisor.inbox.length, 1);
+  assert.match(supervisor.inbox[0], /subject="NOTED: merge order"/);
+  assert.match(supervisor.inbox[0], /subject="turn ended: [^"]*"[^>]* note="the seat is at rest[^"]*NOTED">/);
+});
+
 test("a PERMISSION is owed until Paseo resolves it: no mail answers it, and the owed line says where it is answered", async () => {
   const lead = await seat("lead-permission-owed", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-permission-owed", "claude-peer", lead.agent.id, "[Peer] store");
@@ -845,6 +918,21 @@ test("a Lead's turn that only a mail asking nothing started goes up quiet, whate
   await turnEnds(lead, "NOTED: you're right; for stddev I merge only after a clean ACCEPT.");
   assert.equal(supervisor.inbox.length, 0, "a receipt started the Supervisor's turn");
   assert.match(await supervisor.held(), /merge only after a clean ACCEPT/);
+});
+
+test("a Lead at rest that answers a note asking nothing with its own NOTED, and stays at rest, starts no Supervisor turn", async () => {
+  const supervisor = await seat("supervisor-noted-up", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-noted-up", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  await supervisor.mail({
+    to: lead.agent.id,
+    subject: "main moved before the clean ACCEPT",
+    body: "Order it for the next step: ACCEPT first, then merge.",
+    needs: "nothing",
+  });
+  await lead.mail({ to: "owner", signal: "NOTED", subject: "merge order", body: "Merge only after a clean ACCEPT." });
+  await turnEnds(lead, "noted the merge order");
+  assert.equal(supervisor.inbox.length, 0, "a receipt started the Supervisor's turn");
+  assert.match(await supervisor.held(), /NOTED: merge order/);
 });
 
 test("a Lead whose first turn a stop order with new words cut, and that answers in its final words, starts its Supervisor's turn once at rest", async () => {
@@ -926,6 +1014,31 @@ test("a Lead that cancels its own wake-up after a note asking nothing, and so co
   const wake = JSON.parse(await lead.mail({ action: "wake", in_minutes: 30, note: "look at the bench" })).wake;
   await turnEnds(lead, "Planned; I look at the bench in 30 minutes.");
   await restart();
+  const before = supervisor.inbox.length;
+  await supervisor.mail({
+    to: lead.agent.id,
+    subject: "no bench",
+    body: "The owner dropped the bench.",
+    needs: "nothing",
+  });
+  await lead.mail({ action: "unwake", id: wake });
+  await turnEnds(lead, "Nothing is left: I canceled my look at the bench.");
+  assert.equal(supervisor.inbox.length, before + 1, "the Lead came to rest and its Supervisor's turn did not start");
+  assert.match(supervisor.inbox.at(-1)!, /canceled my look at the bench/);
+});
+
+test("a Lead whose change of course left a wake-up set, and that cancels it after a note asking nothing and so comes to rest, starts its Supervisor's turn", async () => {
+  const supervisor = await seat("supervisor-course-unwake", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-course-unwake", "claude-lead", supervisor.agent.id, "[Lead] bench");
+  await startTurn(lead, "plan-course-unwake");
+  const wake = JSON.parse(await lead.mail({ action: "wake", in_minutes: 30, note: "look at the bench" })).wake;
+  await lead.mail({
+    to: "owner",
+    signal: "COURSE_CHANGED",
+    subject: "bench first",
+    body: "The bench runs before the docs.",
+  });
+  await turnEnds(lead, "The bench runs first; I look at it in 30 minutes.");
   const before = supervisor.inbox.length;
   await supervisor.mail({
     to: lead.agent.id,
@@ -1078,7 +1191,15 @@ test("each seat is listed the signals of its own routes: HQ's only NOTED and STO
     return [signal, ...(signal.anyOf ?? [])].find((one) => one.enum).enum;
   };
   assert.deepEqual(await signalsOf(hq), ["STOP", "NOTED"]);
-  assert.deepEqual(await signalsOf(lead), ["ACCEPT", "REJECT", "STOP", "NOTED", "DONE", "DECISION_NEEDED"]);
+  assert.deepEqual(await signalsOf(lead), [
+    "ACCEPT",
+    "REJECT",
+    "STOP",
+    "NOTED",
+    "DONE",
+    "DECISION_NEEDED",
+    "COURSE_CHANGED",
+  ]);
 });
 
 test("a Peer at rest, which has no mailbox to read, takes a mail to the team at once, and its sender is told it was delivered", async () => {

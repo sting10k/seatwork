@@ -14,10 +14,15 @@ export function drawName(taken: ReadonlySet<string>): string {
   }
 }
 
-/** What the app shows for a named seat: its name, then at most six words of its creator's title without the leading `[role:spec]` tag, on one line. */
+/** The words of a creator's title the app shows after a named seat's name: at most six, without the leading `[role:spec]` tag, on one line; empty for none. */
+export function shownWords(title: string | null): string {
+  return (title ?? "").replace(LEADING_TAG, "").trim().split(/\s+/).filter(Boolean).slice(0, SHOWN_WORDS).join(" ");
+}
+
+/** What the app shows for a named seat: its name, then the shown words of its creator's title. */
 export function shownTitle(name: string, title: string | null): string {
-  const words = (title ?? "").replace(LEADING_TAG, "").trim().split(/\s+/).filter(Boolean).slice(0, SHOWN_WORDS);
-  return (words.length > 0 ? `${name} - ${words.join(" ")}` : name).slice(0, SHOWN_CHARS);
+  const words = shownWords(title);
+  return (words ? `${name} - ${words}` : name).slice(0, SHOWN_CHARS);
 }
 
 /** What the room's screens show for a seat: its shown title where it drew a name, else its creator's title; null for a seat the room does not hold or one with no title. */

@@ -9,7 +9,7 @@ import { samePath } from "../files";
 import { retryNote, SEAT_CLOCKS } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
-import { describeSeats, type SeatRow } from "../orchestration/seats-view";
+import { describeHad, describeSeats, type HadSeat, type SeatRow } from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
 import { leftOut, TOOL_NAMES } from "./tool-table";
 import { refusal } from "../refusal";
@@ -19,10 +19,11 @@ import { KnowledgeRefused } from "../knowledge/refused";
 import { OperationsRefused } from "../operations/index";
 import { TimelineRefused } from "../timeline/index";
 import { StoreError } from "../sqlite";
-import { fromRoom, namedSeat, ownedSeat, taskOf, type RoomContext } from "./context";
+import { errorText, fromRoom, namedSeat, ownedSeat, taskOf, type RoomContext } from "./context";
 import { readInbox, refused, sendMail } from "./mail-tools";
 import { seatShown, shownName } from "./owner";
 import { clip } from "../excerpt";
+import { KEEP_LOG_DAYS } from "../gc";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
 import { openSeat } from "./open";
 import { successorRefusal } from "./launch";
@@ -123,6 +124,32 @@ async function acceptanceTool(room: RoomContext, me: string, args: Record<string
   const writer = word ? seatOf(room, "seatwork_acceptance", word, mine, writeUnder) : me;
   if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_acceptance: give the \`seat\` of ${writeUnder}`);
   return room.acceptance.copy(writer);
+}
+
+/** The seats of the project at `root` in the room's records, each under the seat it reports to where that seat is one of them, in the order the room registered them; open where `open` holds it. */
+function hadRows(room: RoomContext, root: string, open: ReadonlySet<string>): HadSeat[] {
+  const { engine } = room;
+  const seats = engine.allSeats().filter((seat) => engine.projectOf(seat.agentId) === root);
+  const ids = new Set(seats.map((seat) => seat.agentId));
+  const below = new Map<string | null, SeatRecord[]>();
+  for (const seat of seats) {
+    const up = engine.parentOf(seat.agentId);
+    const owner = up && ids.has(up) ? up : null;
+    below.set(owner, [...(below.get(owner) ?? []), seat]);
+  }
+  const walk = (owner: string | null, depth: number): HadSeat[] =>
+    (below.get(owner) ?? []).flatMap((seat) => [
+      {
+        role: seat.role,
+        ...(seat.name ? { name: seat.name } : {}),
+        title: seat.title,
+        depth,
+        open: open.has(seat.agentId),
+        ...(seat.archived ? { archived: seat.archived } : {}),
+      },
+      ...walk(seat.agentId, depth + 1),
+    ]);
+  return walk(null, 0);
 }
 
 /** The open seats under `me`, each below its Owner, in the order the room registered them; to a seat at home in the room, each project's narrator as well, which has no Owner. */
@@ -406,21 +433,34 @@ export function roomTools(room: RoomContext): ToolCall {
     if (args.models !== undefined) room.reloads.tableChanged();
     return answer;
   });
-  add("seatwork_unregister_project", (args) =>
-    unregisterProject(
+  add("seatwork_unregister_project", (args) => {
+    let listed: ReadonlySet<string> = new Set();
+    return unregisterProject(
       String(args.project ?? ""),
-      async () =>
-        [...(await room.host.live()).values()]
+      async () => {
+        const live = await room.host.live();
+        listed = new Set(live.keys());
+        return [...live.values()]
           .filter((seat) => parseSeat(seat.provider) && seat.cwd)
-          .map((seat) => ({ title: seat.title ?? seat.id, cwd: seat.cwd })),
+          .map((seat) => ({ title: seat.title ?? seat.id, cwd: seat.cwd }));
+      },
       // the narrator works in the room home, not the project's folder, so the room lets it go itself
-      async (root) => {
+      async (root, name) => {
         const gone = await room.timeline.retire(root);
         const one = gone.length === 1;
-        return gone.length ? ` Its Scribe${one ? "" : "s"} ${gone.join(", ")} ${one ? "is" : "are"} archived.` : "";
+        const scribes = gone.length
+          ? ` Its Scribe${one ? "" : "s"} ${gone.join(", ")} ${one ? "is" : "are"} archived.`
+          : "";
+        try {
+          const open = new Set([...listed].filter((id) => !gone.includes(id)));
+          return `${scribes}\n${describeHad(name, hadRows(room, root, open), Date.now(), KEEP_LOG_DAYS)}`;
+        } catch (error) {
+          room.log(`the seats of ${name} were not listed at its removal: ${errorText(error)}`);
+          return scribes;
+        }
       },
-    ),
-  );
+    );
+  });
   add("seatwork_room", (args, me) => {
     try {
       return JSON.stringify(room.operations.act(me, args));
