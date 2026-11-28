@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
-import type { TestSeat } from "./support/seats";
+import { parserRepo, type TestSeat } from "./support/seats";
+import { startsNoted } from "./support/start";
+import { git } from "./support/git";
 import { MailStore } from "../server/coordination/store";
 import { Rounds } from "../server/orchestration/rounds";
 import { AcceptanceStore } from "../server/acceptance/store";
@@ -41,7 +43,12 @@ function seedNow(): void {
   new Rounds(ROUNDS).handedIn("gone-task");
 }
 
-const { seat, call, context, agents } = pluginRoom(["claude-supervisor", "claude-lead"], { before: seedNow });
+const { seat, call, context, agents, handsIn, restart } = pluginRoom(
+  ["claude-supervisor", "claude-lead", "claude-peer"],
+  {
+    before: seedNow,
+  },
+);
 
 /** The room's clean-up run with the clock `days` on. */
 async function cleanAfter(days: number): Promise<void> {
@@ -92,4 +99,90 @@ test("finished mail ten days old stays while a seat start, a task round and an a
 
   await cleanAfter(31);
   assert.equal(mailKept(), false, "finished mail past thirty days is still kept");
+});
+
+/** Runs `work` with the clock `days` past `from`. */
+async function at<T>(from: number, days: number, work: () => T | Promise<T>): Promise<T> {
+  mock.timers.enable({ apis: ["Date"], now: from + days * DAY_MS });
+  try {
+    return await work();
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+/** Where the room keeps a writer's start: the commit it began on, or null where the row is gone. */
+function startOf(writer: TestSeat): string | null {
+  const acceptance = new AcceptanceStore(ACCEPTANCE_DIR, 5000);
+  try {
+    return acceptance.startOf(writer.agent.id)?.start_head ?? null;
+  } finally {
+    acceptance.close();
+  }
+}
+
+/** The base and head of each ACCEPT the room keeps of `writer`'s work. */
+function acceptsOf(writer: TestSeat): { base: string | null; head: string | null }[] {
+  const acceptance = new AcceptanceStore(ACCEPTANCE_DIR, 5000);
+  try {
+    return (acceptance as unknown as { db: import("node:sqlite").DatabaseSync }).db
+      .prepare("SELECT base, head FROM accepts WHERE writer = ?")
+      .all(writer.agent.id)
+      .map((row) => ({ base: row.base as string | null, head: row.head as string | null }));
+  } finally {
+    acceptance.close();
+  }
+}
+
+/** A Lead and its Peer in a tree of their own, the Peer's commit handed in: the hand-in's mail id, the commit it began on and the one it handed in. */
+async function handedIn(name: string) {
+  const repo = parserRepo(name);
+  registerProject(repo, name);
+  const lead = await seat(`lead-${name}`, "claude-lead", null, `[Lead] ${name}`, repo);
+  const peer = await seat(`peer-${name}`, "claude-peer", lead.agent.id, `[Peer] ${name}`, repo);
+  await startsNoted(lead.agent.id, peer.agent.id);
+  const base = git(repo, "rev-parse", "HEAD");
+  await handsIn(peer, "abc1: one more constant.", repo);
+  const handIn = Number(/<mail id="(\d+)"/.exec(lead.inbox.at(-1)!)![1]);
+  return { lead, peer, handIn, base, head: git(repo, "rev-parse", "HEAD") };
+}
+
+/** The room's clean-up, once a day for `days` days from `from`. */
+async function cleanDaily(from: number, days: number): Promise<void> {
+  for (let day = 1; day <= days; day += 1) await at(from, day, () => call("rpc room.clean", {}, context));
+}
+
+test("an open Peer idle ten days keeps its start: its commit is copied, and an ACCEPT given once it is archived keeps its base and head; its start stays three days from its archive, then goes", async () => {
+  const from = Date.now();
+  const { lead, peer, handIn, base, head } = await handedIn("gc-open");
+  await cleanDaily(from, 10);
+  const copy = await at(from, 10.9, () => lead.call("seatwork_acceptance", { seat: peer.agent.id }));
+  assert.match(copy, new RegExp(`the commit ${head.slice(0, 8)} `), copy);
+  await at(from, 10.9, async () => {
+    delete agents[peer.agent.id];
+    await call("agent.archive.after", { agent: peer.agent }, context);
+    await lead.mail({ reply_to: handIn, signal: "ACCEPT", subject: "abc1", body: "Holds.", needs: "nothing" });
+  });
+  assert.deepEqual(acceptsOf(peer), [{ base, head }], "the ACCEPT of the archived Peer kept no base and head");
+  await at(from, 13.4, () => call("rpc room.clean", {}, context));
+  assert.equal(startOf(peer), base, "the start of a Peer archived two and a half days ago went");
+  await at(from, 14.9, () => call("rpc room.clean", {}, context));
+  assert.equal(startOf(peer), null, "the start of a Peer archived four days ago stayed");
+});
+
+test("an open Peer the app archived while the room was down, unheard, is taken for archived by the clean-up, and its start stays three days from then: an ACCEPT two and a half days on keeps its base and head", async () => {
+  const from = Date.now();
+  const { lead, peer, handIn, base, head } = await handedIn("gc-unheard");
+  await cleanDaily(from, 10);
+  delete agents[peer.agent.id];
+  await restart();
+  await at(from, 10.9, () => call("rpc room.clean", {}, context));
+  await at(from, 10.9 + 10 / 1440, () => call("rpc room.clean", {}, context));
+  await at(from, 13.4, async () => {
+    await call("rpc room.clean", {}, context);
+    await lead.mail({ reply_to: handIn, signal: "ACCEPT", subject: "abc1", body: "Holds.", needs: "nothing" });
+  });
+  assert.deepEqual(acceptsOf(peer), [{ base, head }], "the ACCEPT of the Peer gone unheard kept no base and head");
+  await at(from, 14.9, () => call("rpc room.clean", {}, context));
+  assert.equal(startOf(peer), null, "the start of a Peer gone unheard four days ago stayed");
 });

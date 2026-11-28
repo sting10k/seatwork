@@ -134,6 +134,49 @@ test("an archived writer's acceptance copies go with it, an emptied folder too; 
   assert.deepEqual(readdirSync(join(copies, "20261024-044148")), ["9a8bc77b-head"], "its successor works on");
 });
 
+test("a seat's start stays while the seat is open and for the sweep's days after it was last seen open or went; one gone that moved no HEAD goes at once", () => {
+  let now = Date.parse("2026-11-01T00:00:00Z");
+  const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-open"), 1000, () => new Date(now));
+  const seats = ["open", "mover", "idle", "left", "never"];
+  for (const seat of seats) store.noteStart(seat, "/x", "a0");
+  store.noteTurnEnd("mover", "b1", true);
+  store.noteTurnEnd("left", "c1", true);
+  const sweep = (open: string[]) => store.expire(new Date(now - 3 * DAY), open);
+  const kept = () => seats.filter((seat) => store.startOf(seat));
+  for (let day = 1; day <= 10; day += 1) {
+    now += DAY;
+    sweep(["open", "mover", "idle", "left"]);
+  }
+  assert.deepEqual(kept(), ["open", "mover", "idle", "left"], "an open seat's start went, or a closed one's stayed");
+  now += DAY;
+  sweep(["open", "mover", "idle"]);
+  store.forgetSeat("mover");
+  store.forgetSeat("idle");
+  assert.deepEqual(
+    kept(),
+    ["open", "mover", "left"],
+    "a seat last seen open a day ago lost its start, or one gone with no HEAD moved kept it",
+  );
+  now += 1.5 * DAY;
+  sweep(["open"]);
+  assert.deepEqual(
+    kept(),
+    ["open", "mover", "left"],
+    "a seat lost its start within the sweep's days of its last being seen open",
+  );
+  now += DAY;
+  sweep(["open"]);
+  assert.deepEqual(
+    kept(),
+    ["open", "mover"],
+    "a seat gone had the sweep's days counted from before it went, or one gone longer kept its start",
+  );
+  now += DAY;
+  sweep(["open"]);
+  assert.deepEqual(kept(), ["open"], "a seat gone more than the sweep's days kept its start");
+  store.close();
+});
+
 test("the statements the gates and the sweep ask of the acceptance store read by an index, and each index serves one of them", () => {
   const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-plans"), 1000);
   store.noteStart("peer", "/x", "abc");
@@ -153,6 +196,7 @@ test("the statements the gates and the sweep ask of the acceptance store read by
   store.forgetSeat("peer9");
   store.expireGates(new Date(0), 0);
   store.expire(new Date(0));
+  store.expire(new Date(0), ["peer"]);
   const wholeReads = plansOf(store).filter(({ plan }) => plan.split(" | ").some((step) => /^SCAN \w+$/.test(step)));
   assert.deepEqual(wholeReads, [], "no table is read whole");
   const plans = plansOf(store).map(({ plan }) => plan);
