@@ -627,7 +627,7 @@ export class MailEngine implements Directory {
   }
 
   /** Forgets the seats `listed`, the app's whole list of open seats, has lacked for `keepMs`, save those the room still needs: mail waiting, a seat below, the newest of a project; a seat it lacks that an earlier pass knew is archived and handed to `onArchived`, one it holds open; returns how many. */
-  forgetGone(listed: ReadonlySet<string>, keepMs: number, onArchived?: (agentId: string) => void): number {
+  forgetGone(listed: ReadonlySet<string>, keepMs: number, onArchived: (agentId: string) => void): number {
     const now = this.now().getTime();
     const ids = [...this.seats.keys()];
     const known = new Set(this.listedAt.keys());
@@ -637,7 +637,7 @@ export class MailEngine implements Directory {
       // a seat registered since the last pass may not be listed yet
       if (!archived && !listed.has(id) && known.has(id)) {
         this.archived(id);
-        onArchived?.(id);
+        onArchived(id);
       } else if (archived && listed.has(id)) this.rememberSeat(seat);
     }
     const newest = new Map<string, string>();

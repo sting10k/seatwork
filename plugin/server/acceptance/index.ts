@@ -203,7 +203,7 @@ export class Acceptance {
   }
 
   /** Marks the open seats seen and drops the other seats not seen since `before`. */
-  expire(before: Date, open: readonly string[] = []): number {
+  expire(before: Date, open: readonly string[]): number {
     return this.existing()?.expire(before, open) ?? 0;
   }
 

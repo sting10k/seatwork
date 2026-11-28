@@ -156,7 +156,7 @@ test("a commit made in a Peer's tree between its turns, as by its Lead, is none 
 });
 
 test("a commit made in a turn that failed is handed in by the turn that completes the work", async () => {
-  const { tree, peer } = await opened("handin-failed");
+  const { tree, lead, peer } = await opened("handin-failed");
   await call("agent.turn.before", { agent: peer.agent, turnId: "p1", turn: turnOf("p1") }, context);
   await turnHeadNoted(peer.agent.id);
   commit(tree)();
@@ -165,6 +165,8 @@ test("a commit made in a turn that failed is handed in by the turn that complete
     error: { message: "API Error: 529 Overloaded" },
   });
   assert.deepEqual(handIns(peer.agent.id), [], "a failed turn was handed in");
+  const told = (await lead.call("seatwork_seats", {})).split("\n").find((line) => line.includes(peer.agent.id))!;
+  assert.doesNotMatch(told, /last turn ended with/, "the failed turn was told as a candidate");
   await call("agent.turn.before", { agent: peer.agent, turnId: "p2", turn: turnOf("p2") }, context);
   await endTurn(peer, [{ type: "assistant_message", text: "Committed; npm test passes." }], "p2");
   assert.equal(handIns(peer.agent.id).length, 1, "the commit of the failed turn was not handed in");
