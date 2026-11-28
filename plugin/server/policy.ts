@@ -49,9 +49,9 @@ export interface CodexRuntimePolicy {
   projectTrust: string;
 }
 
-/** What the room does for the Owner in the app. */
+/** What the room does for the Owner in the app: `notify` sends the person's devices a notification when something new waits on them or a run is done. */
 interface OwnerPolicy {
-  chime: boolean;
+  notify: boolean;
 }
 
 interface PiRuntimePolicy {
@@ -191,7 +191,8 @@ export function loadPolicy(): RuntimePolicy {
     },
     mail: parsed.mail,
     gc: parsed.gc,
-    owner: parsed.owner,
+    // a policy laid before notifications names the switch "chime" until setup lays it again
+    owner: { notify: parsed.owner.notify ?? parsed.owner.chime ?? true },
     launch: {
       claude: claude.launch,
       codex: parsed.codex.launch,

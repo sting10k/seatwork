@@ -104,7 +104,7 @@ export class Lifecycle {
     private readonly version: string,
     private readonly changed: Changed,
   ) {
-    this.host = new PaseoHost(server.paseo);
+    this.host = new PaseoHost(server.paseo, undefined, server.notifications);
     this.quota = new PaseoQuota(server.paseo, spawnProbe, (line) => console.log(`seatwork: ${line}`));
     this.missing = missingSeams(server.seams);
     if (this.missing.length) console.error(`seatwork ${version}: ${forkLine(this.missing)}`);
@@ -271,7 +271,7 @@ export class Lifecycle {
       home: ROOM_HOME,
       applied: setup && {
         models: (setup.models ?? {}) as Record<string, never>,
-        chime: setup.chime ?? room?.policy.owner.chime ?? true,
+        notify: setup.notify ?? room?.policy.owner.notify ?? true,
         version: setup.version ?? "",
         seats,
       },
@@ -283,7 +283,7 @@ export class Lifecycle {
   }
 
   /** Sets the room up on the screen's choices with the daemon's own switches, and starts it on them. */
-  init(paseo: PaseoApi, choices: { models: Record<string, unknown>; chime: boolean }) {
+  init(paseo: PaseoApi, choices: { models: Record<string, unknown>; notify: boolean }) {
     return this.oneAtATime(async () => {
       this.refuseWithoutFork();
       const before = readSetup(ROOM_HOME);
@@ -292,7 +292,7 @@ export class Lifecycle {
         ...(before.seats?.length ? { seats: before.seats } : {}),
         ...(before.mailPort !== undefined ? { mailPort: before.mailPort } : {}),
         models: choices.models,
-        chime: choices.chime,
+        notify: choices.notify,
       };
       const { plan, removed, notes } = await this.settle(paseo, setup, false);
       this.behind = null;

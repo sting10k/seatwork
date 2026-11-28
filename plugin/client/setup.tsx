@@ -640,7 +640,7 @@ function RoomSetup({
   const unsaved = settings.status === "ready" && settings.revision === "missing";
   useEffect(() => {
     if (unsaved && applied && settings.status === "ready")
-      void settings.save({ models: applied.models, chime: applied.chime }, settings.revision);
+      void settings.save({ models: applied.models, notify: applied.notify }, settings.revision);
   }, [unsaved, applied !== null]);
 
   if (!values) {
@@ -664,7 +664,7 @@ function RoomSetup({
           ...ROOM_ROLES.filter((role) => !sameChoices(rolePart(table, role), rolePart(running, role))).map(
             (role) => `${traits(role).label} ${TIER_ROLES.includes(role) ? "models" : "model"}`,
           ),
-          ...(values.chime !== applied.chime ? ["Chime"] : []),
+          ...(values.notify !== applied.notify ? ["Notify"] : []),
         ];
   const stale = data.checks.find((check) => check.applies && check.ok === false) ?? null;
   const sharing = data.projects.filter((project) => !project.own).length;
@@ -683,7 +683,7 @@ function RoomSetup({
       pending={init.isPending}
       busy={busy}
       onApply={apply}
-      onDiscard={() => save({ models: applied!.models, chime: applied!.chime })}
+      onDiscard={() => save({ models: applied!.models, notify: applied!.notify })}
       error={init.error}
       notes={done?.notes ?? []}
       moved={moved ? removedLine(moved) : null}
@@ -759,10 +759,10 @@ function RoomSetup({
       <Card colors={c} style={{ ...RAIL, flexDirection: "row", alignItems: "center" }}>
         <Icon name="Bell" size={15} color={c.foreground} />
         <View style={{ flex: 1, gap: 1 }}>
-          <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 18, fontWeight: "600" }}>Chime</Text>
-          <Text style={small(c)}>When a seat waits on you</Text>
+          <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 18, fontWeight: "600" }}>Notify</Text>
+          <Text style={small(c)}>When a seat waits on you or work finishes</Text>
         </View>
-        <Toggle label="Chime" value={values.chime} onChange={(chime) => save({ ...values, chime })} colors={c} />
+        <Toggle label="Notify" value={values.notify} onChange={(notify) => save({ ...values, notify })} colors={c} />
       </Card>
 
       <HostCard

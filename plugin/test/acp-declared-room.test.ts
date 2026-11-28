@@ -74,7 +74,7 @@ test("on a Paseo without S11 the room lays no provider of Antigravity at its sta
 
   const { notes } = (await call(
     "rpc setup.init",
-    { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true },
+    { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, notify: true },
     context,
   )) as { notes: string[] };
   assert.deepEqual(agyLaid(), [], "Apply laid a provider of Antigravity");

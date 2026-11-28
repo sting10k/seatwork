@@ -13,12 +13,14 @@ import {
   type Landing,
   type LiveSeat,
   type NewSeat,
+  type OwnerNotification,
   type SeatState,
   type SeatUsage,
 } from "../host";
 import { agentMessageOf, deliveryId, type TurnEntry } from "./timeline";
 import { PASEO_HOME, USER_HOME } from "../paths";
 import type { PaseoApi } from "./api";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { parseJson } from "../persisted";
 import { savedServers } from "./agent-record";
 
@@ -193,6 +195,7 @@ export class PaseoHost implements Host {
   constructor(
     private readonly paseo: PaseoApi,
     private readonly limits: HostLimits = callLimits,
+    private readonly notifications?: PluginServerContext["notifications"],
   ) {}
 
   /** Runs `work`, a change of the app's providers, once the reads of open seats and providers under way have ended; a read asked meanwhile waits for it, so none sees the app between two parts of one change. */
@@ -555,5 +558,29 @@ export class PaseoHost implements Host {
       if ((error as { code?: unknown } | null)?.code === "agent_running") return "running";
       throw error;
     }
+  }
+
+  /** Cut to what Paseo takes before it crosses to the daemon: a title of at most 160 characters, a body of 500, a key of 128 (a longer one keeps its head and a hash of the whole, so two never meet on a shared head), and an open target only for an id Paseo accepts. */
+  async notify({ title, body, key, agentId }: OwnerNotification): Promise<void> {
+    const notifications = this.notifications;
+    if (!notifications) return;
+    const heading = oneLine(title.slice(0, 500)).slice(0, 160) || "Seatwork";
+    const named = key.trim();
+    const target = agentId.trim();
+    await within(this.limits.writeSeconds, `the notification "${heading}"`, () =>
+      notifications.send({
+        title: heading,
+        body: oneLine(body.slice(0, 1500)).slice(0, 500),
+        ...(named
+          ? {
+              key:
+                named.length > 128
+                  ? `${named.slice(0, 111)}:${createHash("sha1").update(named).digest("hex").slice(0, 16)}`
+                  : named,
+            }
+          : {}),
+        ...(target.length > 0 && target.length <= 256 ? { open: { type: "agent" as const, agentId: target } } : {}),
+      }),
+    );
   }
 }

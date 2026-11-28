@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { PluginNotificationSendInput, PluginNotifications } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "../../server/paseo/api";
 import { PASEO_HOME } from "../../server/paths";
 import { gitShell } from "../../server/programs";
@@ -40,7 +41,8 @@ export type Call =
   | "workspace"
   | "reload"
   | "delete"
-  | "config";
+  | "config"
+  | "notify";
 
 /** The prompt of a turn a plugin's texts started: the texts as one, `now` when it ended the turn running, and the id of the first. */
 export interface Arrival {
@@ -145,6 +147,8 @@ export class StandInApp {
   readonly unconfigured = new Set<string>();
   /** Whether a send fails once its text reached the agent, as a provider's error after the fork wrote its receipt. */
   sendFailsLate = false;
+  /** Every notification the app took, as the plugin sent it. */
+  readonly notified: PluginNotificationSendInput[] = [];
   private readonly receipts = new Map<string, "pending" | "completed">();
   private readonly ids = new Set<string>();
   private readonly history = new Map<string, History>();
@@ -496,6 +500,24 @@ export class StandInApp {
         return { title: kept.title };
       },
     });
+  }
+
+  /** The notifications Paseo hands a plugin at start: it refuses what Paseo's checks refuse, a blank title, a key blank or past 128 characters, a seat to open blank or past 256, and keeps the rest as sent. */
+  notifications(): PluginNotifications {
+    return {
+      send: (input) =>
+        this.answer("notify", () => {
+          if (!input.title.trim()) throw new Error("Plugin notification title is required");
+          const key = input.key?.trim();
+          if (key !== undefined && (!key || key.length > 128))
+            throw new Error("Plugin notification key must be 1 to 128 characters");
+          const open = input.open?.type === "agent" ? input.open.agentId.trim() : undefined;
+          if (open !== undefined && (!open || open.length > 256))
+            throw new Error("Plugin notification open.agentId must be 1 to 256 characters");
+          this.notified.push(structuredClone(input));
+          return { status: "sent" as const, notificationId: `n-${this.notified.length}` };
+        }),
+    };
   }
 
   /** The SDK as Paseo hands it to a plugin, over these agents. */

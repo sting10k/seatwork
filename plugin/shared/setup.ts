@@ -9,14 +9,25 @@ export const roomSettings = defineSettings({
   id: "room",
   scope: "host",
   version: 1,
-  schema: z.object({
-    models: modelChoices.default({}),
-    chime: z.boolean().default(true),
-  }),
+  // a choice saved as "chime" before notifications is read as "notify", the version kept so an older plugin still reads it
+  schema: z.preprocess(
+    (stored) =>
+      stored !== null &&
+      typeof stored === "object" &&
+      !("notify" in stored) &&
+      "chime" in stored &&
+      typeof stored.chime === "boolean"
+        ? { ...stored, notify: stored.chime }
+        : stored,
+    z.object({
+      models: modelChoices.default({}),
+      notify: z.boolean().default(true),
+    }),
+  ),
 });
 export type RoomChoices = z.infer<typeof roomSettings.schema>;
 
-const choices = z.object({ models: modelChoices, chime: z.boolean() });
+const choices = z.object({ models: modelChoices, notify: z.boolean() });
 
 const harness = z.object({
   id: z.string(),

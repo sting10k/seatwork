@@ -235,3 +235,9 @@ test("a change of the app's providers waits for the reads under way, and a read 
   assert.deepEqual(read(await second), ["claude-peer", "codex-peer"]);
   assert.equal((await listed).size, 0);
 });
+
+test("a daemon that gives the plugin no notifications sends none, and the room's call to notify ends without an error", async () => {
+  const app = new StandInApp(mkdtempSync(join(PROJECT, "host-")));
+  await new PaseoHost(app.client(), QUICK).notify({ title: "t", body: "b", key: "k", agentId: "a" });
+  assert.deepEqual(app.notified, []);
+});

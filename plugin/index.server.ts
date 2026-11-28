@@ -26,7 +26,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(roomWaiting, async (_input, { paseo }) => {
     const room = await life.current(paseo);
-    return room ? room.waiting() : { chime: false, waiting: [], seats: [] };
+    return room ? room.waiting() : { waiting: [], seats: [] };
   });
   server.handle(roomDecisions, async ({ folder, earlier }, { paseo }) => {
     const room = await life.current(paseo);

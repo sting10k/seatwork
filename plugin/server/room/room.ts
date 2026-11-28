@@ -150,7 +150,6 @@ export interface Room {
   ownSeat(): ReturnType<typeof operatorState>;
   projectConfig(): { project: string; lines: string[] }[];
   waiting(): Promise<{
-    chime: boolean;
     waiting: Awaited<ReturnType<OwedList["current"]>>;
     seats: string[];
   }>;
@@ -1310,7 +1309,6 @@ export function startRoom(input: {
     },
     async waiting() {
       return {
-        chime: policy.owner.chime,
         waiting: await room.owed.current(() => host.live()),
         seats: engine.allSeats().map((seat) => seat.agentId),
       };

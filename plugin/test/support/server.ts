@@ -132,7 +132,7 @@ type Served = (
   context: { paseo: unknown; push(event: unknown): Promise<void>; signal: AbortSignal },
 ) => unknown;
 
-/** Paseo's side of a plugin as far as the room uses it: the seams the daemon advertises, the client it hands the plugin at its start (`client`, which a test fills in; usage off on the host until a test fills that in), the hooks the plugin added, and a way to fire one; a request hook is handed a copy of the request, an opening's with no tools of other plugins, and its result is checked as the fork checks it. */
+/** Paseo's side of a plugin as far as the room uses it: the seams the daemon advertises, the client it hands the plugin at its start (`client`, which a test fills in; usage off on the host until a test fills that in), the notifications the plugin sent (`notified`), the hooks the plugin added, and a way to fire one; a request hook is handed a copy of the request, an opening's with no tools of other plugins, and its result is checked as the fork checks it. */
 export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
   const client: Record<string, any> = {
     agents: { ref: () => undefined, list: async () => ({ entries: [] }) },
@@ -151,6 +151,7 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
   const subscriptions = new Map<string, { contract: Subscription; handler: Served }>();
   const served = new Set<AbortController>();
   const turns = new Map<string, { id: string; startedAt: string }>();
+  const notified: unknown[] = [];
   let usage: UsageSource | undefined;
   const add = (key: string, hook: Hook) => {
     registered.set(key, [...(registered.get(key) ?? []), hook]);
@@ -169,6 +170,12 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
     }),
     addHook: (name: string, hook: Hook) => add(name, hook),
     registerUsageSource: (source: UsageSource) => void (usage = source),
+    notifications: {
+      send: async (input: unknown) => {
+        notified.push(structuredClone(input));
+        return { status: "sent", notificationId: `n-${notified.length}` };
+      },
+    },
     handle: (contract: { name: string; event?: unknown }, handler: Hook | Served) =>
       void ("event" in contract
         ? subscriptions.set(contract.name, { contract: contract as Subscription, handler: handler as Served })
@@ -179,6 +186,7 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
     client,
     /** The turn each seat runs, as the events fired so far say. */
     turns,
+    notified,
     usage: () => usage,
     /** A screen subscribes as the daemon serves it (its plugins/subscription-handlers.ts): one handler call per subscriber with its input parsed, each event checked against the contract and sent only once the subscription is acknowledged and while it is held; a handler that throws refuses it, one whose promise settles closes it. */
     subscribe(name: string, input: unknown): { events: unknown[]; release(): void } {

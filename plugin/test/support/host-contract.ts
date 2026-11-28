@@ -608,6 +608,58 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
   ],
+  notify: [
+    {
+      says: "a notification reaches the app as the app takes it: title and body each on one line and cut to the app's length, the seat it opens, and its key",
+      async run({ host, app }) {
+        await host.notify({
+          title: `alpha · Decision needed\n${"t".repeat(400)}`,
+          body: `line one\n\tline two ${"b".repeat(2000)}`,
+          key: " seat-1:q1 ",
+          agentId: "seat-1",
+        });
+        const [sent] = app.notified;
+        assert.ok(sent.title.startsWith("alpha · Decision needed t") && sent.title.length === 160, sent.title);
+        assert.ok(sent.body.startsWith("line one line two b") && sent.body.length === 500, sent.body);
+        assert.deepEqual([sent.key, sent.open], ["seat-1:q1", { type: "agent", agentId: "seat-1" }]);
+      },
+    },
+    {
+      says: "two keys past the app's length that share their head reach it as two keys, each within its length",
+      async run({ host, app }) {
+        const head = "k".repeat(200);
+        for (const key of [`${head}:one`, `${head}:two`])
+          await host.notify({ title: "t", body: "b", key, agentId: "a" });
+        const keys = app.notified.map((one) => one.key!);
+        assert.equal(new Set(keys).size, 2, "two keys became one");
+        assert.ok(keys.every((key) => key.length <= 128));
+      },
+    },
+    {
+      says: "a blank key goes as none, a seat the app would not take opens nothing, and a blank title is named Seatwork: nothing is refused",
+      async run({ host, app }) {
+        await host.notify({ title: " \n ", body: "b", key: "  ", agentId: " " });
+        await host.notify({ title: "t", body: "b", key: "k", agentId: "a".repeat(257) });
+        assert.deepEqual(
+          app.notified.map((one) => [one.title, one.key, one.open]),
+          [
+            ["Seatwork", undefined, undefined],
+            ["t", "k", undefined],
+          ],
+        );
+      },
+    },
+    {
+      says: "a notification the app does not answer in time fails",
+      async run({ host, app }) {
+        app.hang.add("notify");
+        await assert.rejects(
+          host.notify({ title: "t", body: "b", key: "k", agentId: "a" }),
+          /did not answer the notification/,
+        );
+      },
+    },
+  ],
   reload: [
     {
       says: "a seat at rest, or closed, is given the prompt and keeps its id",
