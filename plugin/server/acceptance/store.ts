@@ -238,7 +238,7 @@ export class AcceptanceStore extends Sqlite {
     return { gone, dropped };
   }
 
-  /** Marks the open seats seen, at most once a day, and drops the other seats not seen since `before`. */
+  /** Marks the open seats seen, at most once a day, then drops the seats not seen since `before`. */
   expire(before: Date, open: readonly string[] = []): number {
     return this.transaction("write", () => {
       if (open.length > 0)
@@ -248,11 +248,7 @@ export class AcceptanceStore extends Sqlite {
           this.stamp(-SEEN_EVERY_MS),
           JSON.stringify(open),
         );
-      return this.run(
-        "DELETE FROM seats WHERE seen_at < ? AND agent_id NOT IN (SELECT value FROM json_each(?))",
-        before.toISOString(),
-        JSON.stringify(open),
-      ).changes;
+      return this.run("DELETE FROM seats WHERE seen_at < ?", before.toISOString()).changes;
     });
   }
 
