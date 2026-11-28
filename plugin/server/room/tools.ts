@@ -28,6 +28,7 @@ import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
 import { openSeat } from "./open";
 import { successorRefusal } from "./launch";
 import { OwnerAskRefused } from "./status";
+import { notifyAsked } from "./notify";
 
 /** The room's tools, each answering for the seat that called it. */
 
@@ -207,7 +208,7 @@ function seatRows(room: RoomContext, me: string, live: ReadonlyMap<string, LiveS
 }
 
 /** A seat asks its Owner a question on the app's list, or settles one it asked; an answer or refusal names the ones it has open. */
-function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>): string {
+async function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
   const open = () => room.owed.asked(me).map((item) => ({ id: item.question, question: item.what }));
   if (args.do === "settle") {
     const id = Number(args.id);
@@ -223,7 +224,11 @@ function ownerTool(room: RoomContext, me: string, args: Record<string, unknown>)
     return JSON.stringify({ settled: id, open: open() });
   }
   try {
+    const before = new Set(room.owed.asked(me).map((item) => item.key));
     const asked = room.owed.ask(me, appTitle(room.engine.seat(me)), String(args.question ?? ""));
+    // a question open already was told when it was put on the list
+    const added = room.owed.asked(me).find((item) => item.question === asked && !before.has(item.key));
+    if (added) await notifyAsked(room, me, added.key, added.what);
     return JSON.stringify({ asked, open: open() });
   } catch (error) {
     if (error instanceof OwnerAskRefused)

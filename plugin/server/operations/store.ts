@@ -112,6 +112,8 @@ const NOTES_SHOWN = 12;
 const SPEND_ROWS = 2000;
 const CARD_SLICE = 100;
 const DIGEST_ONLY = "digest|";
+const DONE_FLOOR = "notify:floor";
+const DONE_SEAT = "notify:seat:";
 const INCIDENT = `i.id, i.district, i.last_at AS lastAt, i.count, i.line, i.state, i.note,
   i.back, i.told_at AS toldAt, (SELECT count(*) FROM log WHERE log.incident = i.id AND log.at >= ?) AS lastHour`;
 const TUNE = "id, at, seat, path, before, after, reason, evidence, baseline, trace, reverts";
@@ -743,6 +745,45 @@ export class OperationsStore extends Sqlite {
     return this.row<{ id: number | null }>("SELECT max(id) AS id FROM run_cards")!.id ?? 0;
   }
 
+  /** Across the cards led by any of `seats`, how many are still open, and the one closed last (by its close, then its id); null where none closed. */
+  leadCardsSummary(seats: readonly string[]): {
+    openCount: number;
+    latestClosed: { id: number; closedAt: string; closedBy: string } | null;
+  } {
+    const json = JSON.stringify(seats);
+    const openCount = this.row<{ n: number }>(
+      "SELECT count(*) AS n FROM run_cards WHERE lead IN (SELECT value FROM json_each(?)) AND closed_at IS NULL",
+      json,
+    )!.n;
+    const latestClosed =
+      this.row<{ id: number; closedAt: string; closedBy: string }>(
+        `SELECT id, closed_at AS closedAt, closed_by AS closedBy FROM run_cards
+           WHERE lead IN (SELECT value FROM json_each(?)) AND closed_at IS NOT NULL
+           ORDER BY closed_at DESC, id DESC LIMIT 1`,
+        json,
+      ) ?? null;
+    return { openCount, latestClosed };
+  }
+
+  /** Keeps, once, the close of the card closed last before the person was first notified of a run done: a card closed by then is not news. */
+  keepDoneFloor(): void {
+    if (this.markOf(DONE_FLOOR) !== null) return;
+    const last = this.row<{ at: string | null }>(
+      "SELECT max(closed_at) AS at FROM run_cards WHERE closed_at IS NOT NULL",
+    )!.at;
+    this.mark(DONE_FLOOR, last ?? "");
+  }
+
+  /** The close of the last card the person was notified done under `seat`, else the floor: a card closed at or before it is not news. */
+  doneWatermark(seat: string): string {
+    return this.markOf(`${DONE_SEAT}${seat}`) ?? this.markOf(DONE_FLOOR) ?? "";
+  }
+
+  /** The person was notified of the run under `seat` done, by the close of its card closed last. */
+  markDoneNotified(seat: string, closedAt: string): void {
+    this.mark(`${DONE_SEAT}${seat}`, closedAt);
+  }
+
   /** The person wrote to a seat of `project` at `at`: each card of it closed done within `hours` before, and not marked yet, keeps it as their return; how many. */
   personAfter(project: string, at: string, hours: number): number {
     return this.run(
@@ -778,9 +819,11 @@ export class OperationsStore extends Sqlite {
     ).map((row) => row.id);
   }
 
-  /** Drops, in slices, the cards closed before `before` with all they hold, and past `most` the oldest; how many rows went. */
+  /** Drops, in slices, the cards closed before `before` with all they hold, and past `most` the oldest, and the marks of runs notified done by a card closed before `before`; how many rows went. */
   expireCards(before: string, most: number): number {
-    let gone = this.deleteInSlices(
+    // a run's mark goes with its card: one that outlived it would let the card's close be news again
+    let gone = this.run(`DELETE FROM marks WHERE name LIKE '${DONE_SEAT}%' AND at < ?`, before).changes;
+    gone += this.deleteInSlices(
       "DELETE FROM run_cards WHERE id IN (SELECT id FROM run_cards WHERE closed_at < ? LIMIT ?)",
       [before],
       CARD_SLICE,

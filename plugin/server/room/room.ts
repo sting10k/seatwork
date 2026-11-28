@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
+import callLimits from "../../shared/host.json";
 import {
   inRoom,
   maySpawn,
@@ -1018,8 +1019,18 @@ export function startRoom(input: {
     briefs: new Map(),
     reloads,
     addSeats: input.addSeats,
+    // a start the app has not made within its own time is not on its way
+    hasPendingSpawnUnder: (ancestor) => {
+      const since = Date.now() - callLimits.startSeconds * 1000;
+      return [...asked.values()].some(
+        (one) =>
+          one.at >= since &&
+          one.parent !== null &&
+          (one.parent === ancestor || engine.isAncestor(ancestor, one.parent)),
+      );
+    },
   };
-  const asked = new Map<string, Pick<SeatRecord, "asked" | "spec" | "mcp">>();
+  const asked = new Map<string, Pick<SeatRecord, "asked" | "spec" | "mcp"> & { parent: string | null; at: number }>();
   /** The MCP servers a seat opens with beside those the app saved with it: its role's present ones, less every name it saved, as the room recorded them at its creation or, for a seat an earlier version created, as the app's files hold them; none where they cannot be known, so it opens on its saved ones alone. What it is given anew or no more is logged, and kept with its record. */
   const serversAt = (agentId: string, role: string): Record<string, SeatMcpServer> => {
     const record = engine.seat(agentId);
@@ -1168,6 +1179,8 @@ export function startRoom(input: {
         ...(request.systemPrompt ? { asked: request.systemPrompt } : {}),
         ...(request.spec ? { spec: request.spec } : {}),
         mcp: { saved: saves, given: [] },
+        parent: request.parentId ?? null,
+        at: Date.now(),
       });
       const parent = request.parentId ? engine.seat(request.parentId) : undefined;
       return {
