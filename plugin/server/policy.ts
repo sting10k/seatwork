@@ -26,11 +26,12 @@ interface ClaudeRuntimePolicy {
   disallowedTools?: { sets: Record<string, string[]>; roles: Record<string, string[]> };
 }
 
-/** How a harness's seats start: `{runtime}` in an env value is the seat's home; `extraArgs` are launch flags; `options` Paseo's provider options. */
+/** How a harness's seats start: `{runtime}` in an env value is the seat's home; `extraArgs` are launch flags; `options` Paseo's provider options; `settings` the CLI's own settings it starts with. */
 interface LaunchPolicy {
   env: Record<string, string>;
   extraArgs?: Record<string, string | null>;
   options?: Record<string, unknown>;
+  settings?: Record<string, unknown>;
 }
 
 export interface CodexRuntimePolicy {

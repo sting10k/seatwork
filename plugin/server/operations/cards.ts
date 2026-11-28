@@ -360,12 +360,14 @@ export class RunCards {
     }
   }
 
-  /** The GC's pass: cards open past their days close stale, and cards past their keep go; the rows gone. */
+  /** The GC's pass: cards open past their days with no turn under them since close stale, but a card whose Lead has a seat in a turn, and cards past their keep go; the rows gone. */
   expire(): number {
     const now = this.deps.now().getTime();
     this.attempt("the stale cards were not closed", () => {
       const before = new Date(now - bounds.openDaysMost * DAY).toISOString();
-      for (const card of this.store.openCardsBefore(before, STALE_READ)) this.close(card, words.closedBy.stale);
+      const activeLeads = [...new Set([...this.turns.keys()].flatMap((seat) => this.leadOf(seat) ?? []))];
+      for (const card of this.store.openCardsBefore(before, STALE_READ, activeLeads))
+        this.close(card, words.closedBy.stale);
     });
     return (
       this.attempt("cards past their keep were not dropped", () =>

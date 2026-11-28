@@ -48,6 +48,10 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
   let dispose = async () => {};
   before(() => {
     if (providers) installRoom(providers);
+    // the app's config holds the providers the room was set up with
+    paseo.client.config = {
+      get: async () => ({ config: { providers: Object.fromEntries((providers ?? []).map((id) => [id, {}])) } }),
+    };
     if (around.policy) editPolicy(around.policy);
     around.before?.();
     fetchableRoomPort();

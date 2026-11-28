@@ -693,6 +693,7 @@ test("a room whose policy lost what GC clears from seats' homes stops until set 
       loadPolicy().gc,
       () => {},
       () => {},
+      () => [],
     ).run();
   } finally {
     engine.close();

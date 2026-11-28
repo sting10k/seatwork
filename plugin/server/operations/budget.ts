@@ -166,7 +166,7 @@ export class Budget {
     this.deps.store.baseline(seat);
   }
 
-  /** A seat is gone: its last total is not kept. */
+  /** A seat is gone: its last total goes once no open card counts its turns. */
   forget(seat: string): void {
     this.deps.store.dropSeat(seat);
   }
@@ -308,12 +308,13 @@ export class Budget {
     };
   }
 
-  /** Drops what is kept past its days; how many rows went. */
-  expire(): number {
+  /** Drops what is kept past its days but the last totals of the `openSeats`; how many rows went. */
+  expire(openSeats: readonly string[]): number {
     const now = this.deps.now();
     return this.deps.store.expireSpend(
       shiftDay(dayOf(now), -settings.spendKeepDays),
       new Date(now.getTime() - settings.spendKeepDays * DAY_MS).toISOString(),
+      openSeats,
     );
   }
 }

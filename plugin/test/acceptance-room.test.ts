@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test, type TestContext } from "node:test";
+import { mock, test, type TestContext } from "node:test";
 import { git } from "./support/git";
 import { PASEO_HOME } from "../server/paths";
 import { MAIL_CHARS, registerProject, ROOM_HOME } from "./support/room";
@@ -386,6 +386,50 @@ test("a DONE a Lead sent at the most a header may be, under which its turn's end
   );
   for (const text of sup.inbox)
     assert.ok(text.length <= mailConfig.deliveryChars, `a delivery of ${text.length} characters`);
+});
+
+test("a Peer its Lead's successor took over, archived with its hand-in to the Lead unjudged, keeps its start past the logs' days: the successor may still judge it", async () => {
+  const { dir, sup, lead, peer } = await handedIn("unjudged-taken-over");
+  const successor = rotatable(lead, dir);
+  await sup.call("seatwork_rotate", { agent_id: lead.agent.id });
+  await turnEnds(lead, "HANDOFF\nCURRENT TASK: the parser\nPROGRESS: a hand-in waits\nBLOCKERS: none");
+  assert.ok(successor(), "the Lead was not replaced");
+  await archived(lead);
+  await archived(peer);
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 86_400_000 });
+  try {
+    await call("rpc room.clean", {}, context);
+  } finally {
+    mock.timers.reset();
+  }
+  assert.deepEqual(
+    rows("SELECT agent_id FROM seats WHERE agent_id = ?", peer.agent.id),
+    [{ agent_id: peer.agent.id }],
+    "the start of a Peer whose hand-in the successor may still judge went",
+  );
+});
+
+test("a Peer archived with its hand-in unjudged, whose Lead a successor then replaced, is not kept for a verdict: its Lead is gone, so its start goes past the logs' days", async () => {
+  const { dir, sup, lead, peer } = await handedIn("unjudged-rotated");
+  await archived(peer);
+  const successor = rotatable(lead, dir);
+  await sup.call("seatwork_rotate", { agent_id: lead.agent.id });
+  await turnEnds(lead, "HANDOFF\nCURRENT TASK: the parser\nPROGRESS: a hand-in waits\nBLOCKERS: none");
+  assert.ok(successor(), "the Lead was not replaced");
+  // the app archives the replaced Lead, as the rotation asked
+  await archived(lead);
+  assert.equal(rows("SELECT writer FROM handins WHERE writer = ? AND verdict IS NULL", peer.agent.id).length, 1);
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 86_400_000 });
+  try {
+    await call("rpc room.clean", {}, context);
+  } finally {
+    mock.timers.reset();
+  }
+  assert.deepEqual(
+    rows("SELECT agent_id FROM seats WHERE agent_id = ?", peer.agent.id),
+    [],
+    "the start of a Peer whose Lead is gone was kept for a verdict no seat can give",
+  );
 });
 
 test("a verdict whose reply_to is the hand-in of the Peer a successor replaced reaches the successor", async () => {

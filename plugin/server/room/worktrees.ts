@@ -156,12 +156,12 @@ export async function releaseWorktree(
       "VALIDATION_FAILED",
       `${shown} was made by hand, not by the room: remove it with \`git worktree remove\` once its work is merged`,
     );
-  const working = [...(await room.host.live()).values()].filter((seat) => seat.cwd !== "" && isInside(seat.cwd, tree));
+  const listing = [...(await room.host.live()).values()].filter((seat) => seat.cwd !== "" && isInside(seat.cwd, tree));
+  // a seat the room holds open that the app does not list, its provider out of the app's config, works there too
+  const held = room.engine.allSeats().filter((seat) => !seat.archived && seat.cwd && isInside(seat.cwd, tree));
+  const working = [...new Set([...listing.map((seat) => seat.id), ...held.map((seat) => seat.agentId)])];
   if (working.length)
-    throw new WorkError(
-      "VALIDATION_FAILED",
-      `${working.map((seat) => seat.id).join(", ")} still works in ${shown}: archive it first`,
-    );
+    throw new WorkError("VALIDATION_FAILED", `${working.join(", ")} still works in ${shown}: archive it first`);
   if (args.discard !== true && stands(tree)) {
     const status = await runGit(tree, ["status", "--porcelain", "--untracked-files=all"], GIT);
     if (status.code !== 0) throw new WorkError("VALIDATION_FAILED", `git could not read ${shown}: try again`);

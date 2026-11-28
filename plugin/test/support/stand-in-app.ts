@@ -39,7 +39,8 @@ export type Call =
   | "projects"
   | "workspace"
   | "reload"
-  | "delete";
+  | "delete"
+  | "config";
 
 /** The prompt of a turn a plugin's texts started: the texts as one, `now` when it ended the turn running, and the id of the first. */
 export interface Arrival {
@@ -140,6 +141,8 @@ export class StandInApp {
   /** Every text a plugin asked to send, as asked. */
   readonly sends: { agentId: string; text: string; options: Sending }[] = [];
   endless = false;
+  /** The providers taken out of the app's config, which holds every other provider of its agents. */
+  readonly unconfigured = new Set<string>();
   /** Whether a send fails once its text reached the agent, as a provider's error after the fork wrote its receipt. */
   sendFailsLate = false;
   private readonly receipts = new Map<string, "pending" | "completed">();
@@ -559,10 +562,21 @@ export class StandInApp {
           return { removedWorkspaceIds: [] };
         }),
     };
+    const config: Part<Api["config"]> = {
+      get: () =>
+        this.answer("config", () => {
+          const providers = [...this.ids].flatMap((id) => this.agent(id)?.provider ?? []);
+          const kept = providers.filter((provider) => !this.unconfigured.has(provider));
+          return answerOf<Awaited<ReturnType<Api["config"]["get"]>>>({
+            config: { providers: Object.fromEntries(kept.map((provider) => [provider, {}])) },
+          } as never);
+        }),
+    };
     return answerOf<PaseoApi>({
       agents: agents as Agents,
       workspaces: workspaces as Api["workspaces"],
       projects: projects as Api["projects"],
+      config: config as Api["config"],
     });
   }
 

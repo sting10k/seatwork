@@ -50,7 +50,7 @@ export interface DistrictRecords {
   expire(before: Date): number | Promise<number>;
 }
 
-/** The room's garbage collection, a pass on a timer and a clean-up on each archive; a step that fails is logged and the others still run. */
+/** The room's garbage collection, a pass on a timer and a clean-up on each archive; a step that fails is logged and the others still run. `retained` gives the gone seats the room still needs, which stay known. */
 export class Collector {
   private running = false;
   private heard: string[] | null = null;
@@ -61,6 +61,7 @@ export class Collector {
     private readonly policy: GcPolicy,
     private readonly log: (message: string) => void,
     private readonly forgetAgent: (agentId: string) => void,
+    private readonly retained: () => readonly string[],
     private readonly keepMailDays: number = KEEP_LOG_DAYS,
     private readonly expireUnreadDays?: number,
     private readonly districts: readonly DistrictRecords[] = [],
@@ -73,9 +74,26 @@ export class Collector {
     const heard: string[] = [];
     this.heard = heard;
     try {
+      // the app lists no closed seat of a provider out of its config: one out of it before or after the list holds its seats
+      const before = await this.attempt("reading the configured providers", () => this.host.configuredProviders());
       const live = await this.attempt("listing the open seats", () => this.host.live());
+      const after =
+        live && before
+          ? await this.attempt("confirming the configured providers", () => this.host.configuredProviders())
+          : null;
+      const configured = before && after ? new Set([...before].filter((provider) => after.has(provider))) : null;
       if (live) {
         await this.attempt("archiving idle seats", () => this.archiveIdleSeats(live));
+        if (configured)
+          await this.attempt("forgetting the seats long gone", () => {
+            const gone = this.engine.forgetGone(
+              new Set(live.keys()),
+              KEEP_LOG_DAYS * DAY_MS,
+              (id) => this.forgetAgent(id),
+              { configured, retained: new Set(this.retained()) },
+            );
+            if (gone > 0) this.say(`gc: ${gone} seats gone more than ${KEEP_LOG_DAYS} days left the mail engine`);
+          });
         await this.attempt("clearing what closed seats left", () => this.clearLeftovers(live));
       }
       const cutoff = new Date(Date.now() - this.keepMailDays * DAY_MS);
@@ -87,13 +105,6 @@ export class Collector {
         const unread = this.engine.expire(new Date(Date.now() - this.expireUnreadDays * DAY_MS).toISOString());
         if (unread > 0) this.say(`gc: ${unread} mails sent only to be read went unread ${this.expireUnreadDays} days`);
       });
-      if (live)
-        await this.attempt("forgetting the seats long gone", () => {
-          const gone = this.engine.forgetGone(new Set(live.keys()), KEEP_LOG_DAYS * DAY_MS, (id) =>
-            this.forgetAgent(id),
-          );
-          if (gone > 0) this.say(`gc: ${gone} seats gone more than ${KEEP_LOG_DAYS} days left the mail engine`);
-        });
       const logCutoff = new Date(Date.now() - KEEP_LOG_DAYS * DAY_MS);
       for (const district of this.districts)
         await this.attempt(`expiring ${district.what}`, async () => {
@@ -181,10 +192,12 @@ export class Collector {
     }
   }
 
-  /** The files the open seats do not need: temporary directories and agent CLI leftovers of seats that are closed. */
+  /** The files the open seats do not need: temporary directories and agent CLI leftovers of seats that are closed; a seat the room holds open that the app does not list, its provider out of the app's config, keeps its own. */
   private clearLeftovers(live: ReadonlyMap<string, LiveSeat>): void {
-    for (const dir of dropSeatTmp(SEAT_TMP_DIR, [...live.keys()])) this.say(`gc: deleted ${dir}, a closed seat's`);
-    const open = new Set([...live.values()].flatMap((seat) => seat.provider || []));
+    const held = this.engine.allSeats().filter((seat) => this.engine.isOpen(seat.agentId));
+    const seats = new Set([...live.keys(), ...held.map((seat) => seat.agentId)]);
+    for (const dir of dropSeatTmp(SEAT_TMP_DIR, [...seats])) this.say(`gc: deleted ${dir}, a closed seat's`);
+    const open = new Set([...live.values(), ...held].flatMap((seat) => seat.provider || []));
     for (const line of sweepRuntimes(RUNTIMES_DIR, open, this.policy.runtimes)) this.say(`gc: ${line}`);
     for (const line of sweepAcpLogs(ACP_DIR, Date.now() - KEEP_LOG_DAYS * DAY_MS, open)) this.say(`gc: ${line}`);
   }
@@ -235,8 +248,8 @@ function trimLog(file: string, keep: (lines: readonly (Line | null)[]) => boolea
   return texts.length - lines.length;
 }
 
-/** The seat records still needed: recent or undated ones, those of open seats and the seats above them, the newest of each folder. */
-function seatRecordsNeeded(since: number, open: ReadonlySet<string>) {
+/** The seat records still needed: recent or undated ones, those of open seats and the seats above them, the newest of each folder; a seat whose last record is not archived and whose provider is out of the app's config, which the app does not list, is open. */
+function seatRecordsNeeded(since: number, open: ReadonlySet<string>, configured: ReadonlySet<string>) {
   return (lines: readonly (Line | null)[]): boolean[] => {
     const byId = new Map<string, Line>();
     const newest = new Map<string, Line>();
@@ -245,8 +258,11 @@ function seatRecordsNeeded(since: number, open: ReadonlySet<string>) {
       if (typeof line.agentId === "string") byId.set(line.agentId, line);
       if (typeof line.cwd === "string") newest.set(line.cwd, line);
     }
+    const unlisted = [...byId].filter(
+      ([, line]) => !line.archived && typeof line.provider === "string" && !configured.has(line.provider),
+    );
     const needed = new Set<string>();
-    for (const id of open) {
+    for (const id of [...open, ...unlisted.map(([id]) => id)]) {
       let at: string | undefined = id;
       while (at && !needed.has(at)) {
         needed.add(at);
@@ -264,12 +280,29 @@ function seatRecordsNeeded(since: number, open: ReadonlySet<string>) {
   };
 }
 
-/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `open` names the open seats. */
-export function collectFiles(roomHome: string, now: Date, open?: ReadonlySet<string>): string[] {
+/** The seats the app lists open, read between two reads of the providers in its config, and the providers in it at both, so that one taken out or laid again meanwhile counts as out; undefined where a read fails. */
+export async function seatsListed(
+  host: Pick<Host, "live" | "configuredProviders">,
+): Promise<{ open: ReadonlySet<string>; configured: ReadonlySet<string> } | undefined> {
+  const before = await host.configuredProviders();
+  if (!before) return undefined;
+  const live = await host.live().catch(() => undefined);
+  if (!live) return undefined;
+  const after = await host.configuredProviders();
+  if (!after) return undefined;
+  return { open: new Set(live.keys()), configured: new Set([...before].filter((provider) => after.has(provider))) };
+}
+
+/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `seats` names the open seats and the providers in the app's config. */
+export function collectFiles(
+  roomHome: string,
+  now: Date,
+  seats?: { open: ReadonlySet<string>; configured: ReadonlySet<string> },
+): string[] {
   const done: string[] = [];
   const since = now.getTime() - KEEP_LOG_DAYS * DAY_MS;
-  if (open) {
-    const gone = trimLog(join(roomHome, SEAT_RECORDS), seatRecordsNeeded(since, open));
+  if (seats) {
+    const gone = trimLog(join(roomHome, SEAT_RECORDS), seatRecordsNeeded(since, seats.open, seats.configured));
     if (gone > 0) done.push(`${gone} seat records that no recent or open seat or folder needs left ${SEAT_RECORDS}`);
   }
   for (const folder of sweepRemoved(roomHome, KEEP_REMOVED_DAYS, now))

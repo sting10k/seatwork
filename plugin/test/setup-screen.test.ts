@@ -300,7 +300,8 @@ function olderOwnTools(): { enabled: boolean; disabledTools: string[] } {
 }
 
 test("a daemon that only downloaded the plugin: nothing is created, a room seat is refused, the app is told there is no room", async () => {
-  assert.equal(existsSync(`${ROOM_HOME}.removed-20260101-000000`), false);
+  // the plugin's start sweeps it once Paseo said which seats are open
+  await until("the room set aside long ago deleted", () => !existsSync(`${ROOM_HOME}.removed-20260101-000000`));
   assert.deepEqual(ownLoginNow(), ownLoginWas, "deleting a room set aside reached through its link");
   assert.deepEqual(readdirSync(ROOM_HOME), ["setup.json"]);
   await assert.rejects(createPeer(), /no room is set up on this daemon.*the Seatwork screen/);
@@ -374,6 +375,50 @@ test("Init sets the room up and starts it without a reload; Apply restarts it on
     ["pi-lead/m", "high"],
     "the room's table kept the Lead of before",
   );
+});
+
+test("a GC pass the screen asks for while Apply, or a seat set up for a project's table, rewrites a seat's provider, taking it out of Paseo and laying it again, waits until Paseo holds it again: it never reads Paseo between the two", async (t) => {
+  t.after(() => rmSync(join(ROOM_HOME, "projects.json"), { force: true }));
+  writeFileSync(join(ROOM_HOME, "projects.json"), JSON.stringify({ projects: [{ name: "shop", cwd: PROJECT }] }));
+  const rewriting = [
+    ["Apply", () => init()],
+    [
+      "a project's table",
+      () =>
+        call(
+          "rpc setup.project",
+          { name: "shop", models: { seats: { supervisor: { provider: "codex-supervisor/m", thinking: "default" } } } },
+          context,
+        ),
+    ],
+  ] as const;
+  for (const [what, rewrite] of rewriting) {
+    // a key the room no longer lays, so the provider is taken out before it is laid again
+    daemon.config.providers["claude-peer"] = { ...(daemon.config.providers["claude-peer"] as object), dropped: true };
+    let release = () => {};
+    daemon.patching = new Promise((done) => (release = done));
+    const asked = daemon.patches.length;
+    const changing = rewrite();
+    try {
+      await until(`${what} taking the rewritten provider out`, () =>
+        daemon.patches
+          .slice(asked)
+          .some((patch) => ((patch as { removeProviders?: string[] }).removeProviders ?? []).includes("claude-peer")),
+      );
+      let cleaned = false;
+      const cleaning = call("rpc room.clean", {}, context).then(() => void (cleaned = true));
+      await new Promise((done) => setTimeout(done, 100));
+      assert.equal(cleaned, false, `the pass read Paseo while ${what} was between its patches`);
+      release();
+      await changing;
+      await cleaning;
+      assert.ok("claude-peer" in daemon.config.providers);
+    } finally {
+      release();
+      daemon.patching = null;
+    }
+  }
+  await call("rpc setup.project", { name: "shop", models: {} }, context);
 });
 
 test("the room's policy, its rights opened or made read-only by hand, is its owner's alone again at the next Apply", async () => {
@@ -1035,6 +1080,43 @@ test("the plugin started on an earlier version's files brings them to this versi
 
   await until("the room open", () => names().includes("agent.turn.after"));
   assert.equal(stamp(), VERSION);
+});
+
+test("while an update brings the room's files up, the file sweep at the plugin's start leaves the seat records alone, since the seats the room still needs are not known until it runs", async () => {
+  const file = join(ROOM_HOME, "registry-log.jsonl");
+  const day = 86_400_000;
+  const line = (agentId: string, days: number) =>
+    JSON.stringify({
+      at: new Date(Date.now() - days * day).toISOString(),
+      agentId,
+      parentAgentId: null,
+      role: "peer",
+      provider: "claude-peer",
+      title: null,
+      cwd: join(ROOM_HOME, "..", "swept"),
+      archived: new Date(Date.now() - days * day).toISOString(),
+    });
+  appendFileSync(file, `${line("peer-older", 20)}\n${line("peer-newer", 10)}\n`);
+  const aside = `${ROOM_HOME}.removed-20260103-000000`;
+  mkdirSync(aside);
+  // the update waits on Paseo's providers until released
+  const ready = client.providers.waitForReady;
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  client.providers.waitForReady = async (...args: unknown[]) => {
+    await held;
+    return ready(...args);
+  };
+  try {
+    await updated();
+    await until("the file sweep at the plugin's start", () => !existsSync(aside));
+    assert.notEqual(stamp(), VERSION, "the update was not under way");
+    assert.match(readFileSync(file, "utf8"), /peer-older/, "a seat record was dropped before the room ran");
+  } finally {
+    client.providers.waitForReady = ready;
+    release();
+    await until("the room brought to this version", () => stamp() === VERSION);
+  }
 });
 
 test("an update the room cannot finish keeps new seats out and says why; it is tried again when a seat is created or the screen opens, not at every question of the app", async () => {

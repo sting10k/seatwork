@@ -770,12 +770,17 @@ export class Knowledge {
     };
   }
 
-  /** Drops what is past the policy's days or size from every store of the room, a bounded part a pass; the GC calls it. */
-  expire(): number {
+  /** Drops what is past the policy's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads; the GC calls it. */
+  expire(openSeats: readonly string[]): number {
     const policy = this.deps.policy();
     if (!policy || outOfRange(policy)) return 0;
     const now = this.now().getTime();
     const before = new Date(now - policy.keepDays * 86_400_000);
+    const byRoot = new Map<string | null, string[]>();
+    for (const agent of openSeats) {
+      const root = this.deps.projectOf(agent);
+      byRoot.set(root, [...(byRoot.get(root) ?? []), agent]);
+    }
     let gone = 0;
     // one store that fails is said and passed over: the others are still kept small
     for (const root of [null, ...this.deps.projects()])
@@ -788,7 +793,7 @@ export class Knowledge {
           if (ended > 0) this.deps.decided(null);
           gone += ended;
         }
-        gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES);
+        gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES, byRoot.get(root) ?? []);
         // a search lives as long as the entries it found
         gone += store.expireMeasures(before);
       } catch (error) {

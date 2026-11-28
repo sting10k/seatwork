@@ -3093,7 +3093,11 @@ test("a Lead has the app make a Peer's worktree where it keeps its own, and the 
     current: () => ({ status: "idle", provider: "claude-peer", cwd: mine.worktree }),
   });
   await assert.rejects(done(), /peer-placed still works in .*: archive it first/);
+  // the app lists it no more, as a closed seat of a provider out of its config, yet it is not archived
+  Object.assign(agents[peer.agent.id], { current: () => null });
+  await assert.rejects(done(), /peer-placed still works in .*: archive it first/);
   Object.assign(agents[peer.agent.id], { current: () => ({ status: "idle", archivedAt: "2026-10-23T00:00:00Z" }) });
+  await call("agent.archive.after", { agent: peer.agent, archivedAt: "2026-10-23T00:00:00Z" }, context);
   writeFileSync(join(mine.worktree, "src", "store.js"), "export const store = 2;\n");
   await assert.rejects(done(), /has changes not committed/);
   git(mine.worktree, "commit", "-qam", "store 2");

@@ -505,22 +505,30 @@ test("a seat the daemon cannot place is asked about again at growing intervals",
   assert.deepEqual(waits, [60, 120, 240]);
 });
 
-test("the rounds of a task nobody finished age out with the other records; a task touched since stays", () => {
+test("the rounds of a task nobody finished age out with the other records; a task touched since, or one an open seat works under, stays", () => {
   const file = join(ROOM_HOME, "rounds-expire.json");
   mock.timers.enable({ apis: ["Date"], now: T0 });
   try {
     const rounds = new Rounds(file);
     rounds.handedIn("old-task");
+    rounds.answered("open-task", "REJECT");
     mock.timers.tick(4 * 86_400_000);
     rounds.handedIn("recent-task");
     mock.timers.tick(86_400_000);
-    assert.equal(rounds.expire(new Date(Date.now() - 3 * 86_400_000)), 1);
+    const active = new Set(["open-task"]);
+    assert.equal(rounds.expire(new Date(Date.now() - 3 * 86_400_000), active), 1);
     assert.equal(rounds.rejected("old-task"), 0);
-    assert.equal(new Rounds(file).expire(new Date(Date.now() - 3 * 86_400_000)), 0, "the file was rewritten");
+    assert.equal(rounds.rejected("open-task"), 1, "the rounds of a task an open seat works under went");
+    assert.equal(new Rounds(file).expire(new Date(Date.now() - 3 * 86_400_000), active), 0, "the file was rewritten");
     rounds.answered("recent-task", "REJECT");
     mock.timers.tick(2 * 86_400_000);
-    assert.equal(rounds.expire(new Date(Date.now() - 3 * 86_400_000)), 0);
+    assert.equal(rounds.expire(new Date(Date.now() - 3 * 86_400_000), active), 0);
     assert.equal(rounds.rejected("recent-task"), 1);
+    assert.equal(
+      rounds.expire(new Date(Date.now() - 3 * 86_400_000), new Set()),
+      1,
+      "once no open seat works under it",
+    );
   } finally {
     mock.timers.reset();
   }

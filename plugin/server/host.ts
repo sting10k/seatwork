@@ -128,6 +128,8 @@ export interface Host {
   dropWorktree(workspaceId: string, directory: string, project: string): Promise<Dropped>;
   /** Every open seat, by id. */
   live(): Promise<Map<string, LiveSeat>>;
+  /** The providers the app's config holds; null when the app does not answer. The app lists no closed seat of a provider out of its config. */
+  configuredProviders(): Promise<ReadonlySet<string> | null>;
   /** A fresh read of one seat; null when it is archived or gone; throws when the app does not answer. */
   seat(agentId: string): Promise<LiveSeat | null>;
   create(seat: NewSeat): Promise<string>;

@@ -179,6 +179,15 @@ export class AcceptanceStore extends Sqlite {
     );
   }
 
+  /** The seats that wrote a hand-in that went up to one of the tasks `owners` and no verdict judged. */
+  unjudgedWriters(owners: readonly string[]): string[] {
+    return this.rows<{ writer: string }>(
+      `SELECT DISTINCT writer FROM handins INDEXED BY handins_open
+         WHERE owner IN (SELECT value FROM json_each(?)) AND verdict IS NULL`,
+      JSON.stringify(owners),
+    ).map((row) => row.writer);
+  }
+
   /** Keeps an ACCEPT, once while an open one by the same accepter took the same head of the same writer. */
   noteAccept(a: Omit<AcceptRow, "id">): void {
     this.transaction("write", () =>
@@ -211,8 +220,8 @@ export class AcceptanceStore extends Sqlite {
     );
   }
 
-  /** Drops covered records and hand-ins before `before`, and open ACCEPTs past `openMost`. */
-  expireGates(before: Date, openMost: number): { gone: number; dropped: number } {
+  /** Drops covered records before `before`, and hand-ins before it that a verdict judged or that went up to a task none of `openOwners`, the tasks of open seats; and open ACCEPTs past `openMost`. */
+  expireGates(before: Date, openMost: number, openOwners: readonly string[]): { gone: number; dropped: number } {
     const at = [before.toISOString()];
     const gone =
       this.deleteInSlices(
@@ -220,8 +229,9 @@ export class AcceptanceStore extends Sqlite {
         at,
       ) +
       this.deleteInSlices(
-        "DELETE FROM handins WHERE rowid IN (SELECT rowid FROM handins INDEXED BY handins_by_at WHERE at < ? LIMIT ?)",
-        at,
+        `DELETE FROM handins WHERE rowid IN (SELECT rowid FROM handins INDEXED BY handins_by_at
+           WHERE at < ? AND (verdict IS NOT NULL OR owner NOT IN (SELECT value FROM json_each(?))) LIMIT ?)`,
+        [...at, JSON.stringify(openOwners)],
       );
     const open = this.row<{ n: number }>("SELECT count(*) AS n FROM accepts WHERE done_at IS NULL")?.n ?? 0;
     const over = Math.max(0, open - openMost);
@@ -238,8 +248,8 @@ export class AcceptanceStore extends Sqlite {
     return { gone, dropped };
   }
 
-  /** Marks the open seats seen, at most once a day, then drops the seats not seen since `before`. */
-  expire(before: Date, open: readonly string[]): number {
+  /** Marks the open seats seen, at most once a day, then drops the seats not seen since `before` but the `retained`, gone seats a verdict may still take, which stay as last seen. */
+  expire(before: Date, open: readonly string[], retained: readonly string[]): number {
     return this.transaction("write", () => {
       if (open.length > 0)
         this.run(
@@ -248,7 +258,11 @@ export class AcceptanceStore extends Sqlite {
           this.stamp(-SEEN_EVERY_MS),
           JSON.stringify(open),
         );
-      return this.run("DELETE FROM seats WHERE seen_at < ?", before.toISOString()).changes;
+      return this.run(
+        "DELETE FROM seats WHERE seen_at < ? AND agent_id NOT IN (SELECT value FROM json_each(?))",
+        before.toISOString(),
+        JSON.stringify(retained),
+      ).changes;
     });
   }
 

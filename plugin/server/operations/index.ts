@@ -613,8 +613,8 @@ export class Operations {
     return { id: kept.id, line: `Reverted: ${tuneLine(kept)}` };
   }
 
-  /** Drops log lines, incidents, closed traces and days of spend past their keep, and closes the open traces nobody touched for the incidents' days; the GC calls it. */
-  expire(): number {
+  /** Drops log lines, incidents, closed traces and days of spend past their keep, but the last totals of the `openSeats`, and closes the open traces nobody touched for the incidents' days; the GC calls it. */
+  expire(openSeats: readonly string[]): number {
     const now = this.now().getTime();
     this.store.closeIdleTraces(
       new Date(now - settings.incidentDays * DAY),
@@ -626,7 +626,7 @@ export class Operations {
         most: settings.logMost,
         incidents: new Date(now - settings.incidentDays * DAY),
         traces: new Date(now - settings.traceKeepDays * DAY),
-      }) + this.budget.expire()
+      }) + this.budget.expire(openSeats)
     );
   }
 

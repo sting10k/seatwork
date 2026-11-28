@@ -159,6 +159,8 @@ export interface Room {
   closeFollowup(folder: string, id: string, reason: string): ReturnType<typeof personClose>;
   status(): ReturnType<typeof roomStatus>;
   clean(): Promise<string[] | null>;
+  /** The gone seats the room still needs: writers whose hand-in no verdict judged, while their Owner is open. */
+  retainedSeats(): string[];
   stop(): Promise<void>;
 }
 
@@ -680,7 +682,7 @@ async function warnProjectConfig(
     subject: `PROJECT CONFIG: ${fresh.length === 1 ? findingLine(fresh[0]) : `${fresh.length} keys of ${name}'s own config work against the room`}`,
     body: [
       ...(fresh.length > 1 ? fresh.map((finding) => `- ${findingLine(finding)}`) : []),
-      `${name}'s seats start with ${fresh.length === 1 ? "it" : "them"}, as their agent CLI reads the project's files; the room only warns. Tell your Owner, whose project it is.`,
+      "Their agent CLI reads the project's files; the room only warns. Tell your Owner, whose project it is.",
     ].join("\n"),
     needs: "nothing",
   });
@@ -1061,6 +1063,20 @@ export function startRoom(input: {
   // the table's note rides only the text that opens a turn, never a call inside one
   knowledge.alsoTells = (agentId, opening) =>
     bothLines(timeline.ridingAt(agentId, opening), opening ? reloads.tableOwed(agentId) : null);
+  /** The seats the room holds open. */
+  const openSeatIds = () =>
+    engine
+      .allSeats()
+      .filter((seat) => engine.isOpen(seat.agentId))
+      .map((seat) => seat.agentId);
+  /** The tasks of the seats the room holds open. */
+  const openOwnerTasks = () => [...new Set(openSeatIds().map((id) => room.taskKeys.of(id)))];
+  /** The gone writers whose hand-in no verdict judged and whose Owner, open, may still judge it. */
+  const retainedWriters = () =>
+    acceptance.unjudgedWriters(openOwnerTasks()).filter((writer) => {
+      const parent = engine.parentOf(writer);
+      return parent !== null && engine.isOpen(parent);
+    });
   /** What the room and each district hold for an archived seat goes: its rounds, usage, brief and records. */
   const forget = (agentId: string) => {
     // the rounds of a task go with its last seat, not with one that a successor replaced
@@ -1077,39 +1093,42 @@ export function startRoom(input: {
     asked.delete(agentId);
     finishes.forget(agentId);
   };
-  const gc = new Collector(host, engine, policy.gc, log, forget, policy.mail.keepDays, policy.mail.expireUnreadDays, [
-    {
-      what: "seat starts",
-      expire: (before) =>
-        acceptance.expire(
-          before,
-          engine
-            .allSeats()
-            .filter((seat) => engine.isOpen(seat.agentId))
-            .map((seat) => seat.agentId),
-        ),
-    },
-    { what: "verdict records (accepts, hand-ins)", expire: () => acceptance.expireGates(new Date()) },
-    { what: "knowledge record", expire: () => knowledge.expire() },
-    { what: "task rounds", expire: (before) => room.rounds.expire(before) },
-    { what: "task keys", expire: () => room.taskKeys.expire((seat) => engine.seat(seat) !== undefined) },
-    {
-      what: "closed follow-ups",
-      keepDays: KEEP_CLOSED_FOLLOWUPS_DAYS,
-      expire: (before) => room.works.expire(before, engine.swept()),
-    },
-    { what: "operations rows (log, spend, holds)", expire: () => operations.expire() },
-    // a card open past its days is closed stale first
-    {
-      what: "run cards (with their seats and counts)",
-      expire: () => operations.cards.expire(),
-    },
-    {
-      what: "timeline (lines, wakes, flags, turns waiting, paces, lines waiting for unread reports)",
-      expire: () => timeline.expire(),
-    },
-    { what: "worktree folders the app had left on disk", went: "are removed", expire: () => finishWorktrees(room) },
-  ]);
+  const gc = new Collector(
+    host,
+    engine,
+    policy.gc,
+    log,
+    forget,
+    retainedWriters,
+    policy.mail.keepDays,
+    policy.mail.expireUnreadDays,
+    [
+      { what: "seat starts", expire: (before) => acceptance.expire(before, openSeatIds(), retainedWriters()) },
+      {
+        what: "verdict records (accepts, hand-ins)",
+        expire: () => acceptance.expireGates(new Date(), openOwnerTasks()),
+      },
+      { what: "knowledge record", expire: () => knowledge.expire(openSeatIds()) },
+      { what: "task rounds", expire: (before) => room.rounds.expire(before, new Set(openOwnerTasks())) },
+      { what: "task keys", expire: () => room.taskKeys.expire((seat) => engine.seat(seat) !== undefined) },
+      {
+        what: "closed follow-ups",
+        keepDays: KEEP_CLOSED_FOLLOWUPS_DAYS,
+        expire: (before) => room.works.expire(before, engine.swept()),
+      },
+      { what: "operations rows (log, spend, holds)", expire: () => operations.expire(openSeatIds()) },
+      // a card open past its days is closed stale first
+      {
+        what: "run cards (with their seats and counts)",
+        expire: () => operations.cards.expire(),
+      },
+      {
+        what: "timeline (lines, wakes, flags, turns waiting, paces, lines waiting for unread reports)",
+        expire: () => timeline.expire(),
+      },
+      { what: "worktree folders the app had left on disk", went: "are removed", expire: () => finishWorktrees(room) },
+    ],
+  );
   const served = serve(room, hook, knowledge);
   const timers = startTimers(room, gc, reloads);
   const ownedNow = followOwned(policy);
@@ -1301,6 +1320,7 @@ export function startRoom(input: {
     closeFollowup: (folder, id, reason) => personClose(room, folder, id, reason),
     status: async () => roomStatus(await host.live(), engine, room.owed),
     clean: () => gc.run(),
+    retainedSeats: () => retainedWriters(),
     async stop() {
       stopping = true;
       timers.stop();

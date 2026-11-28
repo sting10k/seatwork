@@ -318,6 +318,26 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
   ],
+  configuredProviders: [
+    {
+      says: "the providers the app's config holds are given, one taken out is not",
+      async run({ host, app }) {
+        app
+          .put({ id: "a", status: "idle", provider: "claude-peer" })
+          .put({ id: "b", status: "closed", provider: "codex-peer" });
+        assert.deepEqual([...((await host.configuredProviders()) ?? [])].sort(), ["claude-peer", "codex-peer"]);
+        app.unconfigured.add("codex-peer");
+        assert.deepEqual([...((await host.configuredProviders()) ?? [])], ["claude-peer"]);
+      },
+    },
+    {
+      says: "a config the app does not give in time is null, not an empty one",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle", provider: "claude-peer" }).hang.add("config");
+        assert.equal(await host.configuredProviders(), null);
+      },
+    },
+  ],
   seat: [
     {
       says: "an open agent is read whole: its provider, title, folder, workspace, status, turn, usage and model",

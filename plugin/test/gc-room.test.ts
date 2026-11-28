@@ -12,6 +12,8 @@ import { TaskKeys } from "../server/orchestration/task-keys";
 import { AcceptanceStore } from "../server/acceptance/store";
 import { WorkStore } from "../server/work/store";
 import { TimelineStore } from "../server/timeline/store";
+import { turnOf } from "./support/seats";
+import operationsTable from "../shared/operations.json";
 
 /** The room's own GC pass over every district it hands the collector, each holding one record from long ago. */
 
@@ -42,6 +44,23 @@ function seedLongAgo(home: string): void {
     const knowledge = new KnowledgeStore(KNOWLEDGE_DIR, 5000);
     knowledge.logSearch({ seat: "gone-seat", task: "gone-seat", phrases: ["x"], matched: [], hits: [], shown: 0 });
     knowledge.close();
+    // the first turn of the seat the test opens in the project, which holds its brief while it is open
+    const record = new KnowledgeStore(join(home, "knowledge"), 5000);
+    record.add(
+      {
+        kind: "turn",
+        ref: "sup-gc-first",
+        agent: "sup-gc",
+        role: "supervisor",
+        task: "sup-gc",
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        outcome: "completed",
+        audience: ["sup-gc"],
+      },
+      [{ ordinal: 0, kind: "prompt", text: "Run the demo project.", exitCode: null }],
+    );
+    record.close();
     new Rounds(join(ROOM_HOME, "rounds.json")).handedIn("gone-task");
     new TaskKeys(join(ROOM_HOME, "task-keys.json")).succeed("gone-before", "gone-seat");
     const work = new WorkStore(join(home, "work"), { busyTimeoutMs: 5000 });
@@ -94,8 +113,12 @@ function seedLongAgo(home: string): void {
   }
 }
 
-const { call, context, seat } = pluginRoom(["claude-supervisor"], {
-  before: () => seedLongAgo(registerProject(PROJECT, "demo")),
+let home = "";
+const { call, context, seat } = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"], {
+  before: () => {
+    home = registerProject(PROJECT, "demo");
+    seedLongAgo(home);
+  },
 });
 
 const clean = async () =>
@@ -118,6 +141,12 @@ test("the room's clean-up empties every district of what is past its keep, and s
     "1 verdict records (accepts, hand-ins) past their keep left the room",
   ]);
   assert.deepEqual(await clean(), [], "nothing past its keep is left for the next pass");
+  const record = new KnowledgeStore(join(home, "knowledge"), 5000);
+  try {
+    assert.equal(record.briefOf("sup-gc") !== null, true, "the brief of an open seat went with the record's days");
+  } finally {
+    record.close();
+  }
 });
 
 test("a run card left open past its days is closed stale by the clean-up, and kept", async () => {
@@ -126,4 +155,37 @@ test("a run card left open past its days is closed stale by the clean-up, and ke
     readCards().map((card) => [card.lead, card.closed_by]),
     [["stalled-lead", "stale"]],
   );
+});
+
+test("a Lead and its Peer idle past the spend keep and the cards' days, the Peer now in a turn, keep the Lead's card open and their last totals, from which their turns are costed", async () => {
+  const opened = Date.now() - (operationsTable.spendKeepDays + 9) * 86_400_000;
+  mock.timers.enable({ apis: ["Date"], now: opened });
+  let lead, peer;
+  try {
+    lead = await seat("lead-idle", "claude-lead", null, "[Lead] idle");
+    peer = await seat("peer-idle", "claude-peer", lead.agent.id, "[Peer] idle");
+  } finally {
+    mock.timers.reset();
+  }
+  const turn = turnOf("after-idle");
+  await call("agent.turn.before", { agent: peer.agent, turnId: turn.id, turn }, context);
+  await clean();
+  assert.deepEqual(
+    readCards()
+      .filter((card) => card.lead === lead.agent.id)
+      .map((card) => card.closed_by),
+    [null],
+    "the card of a Lead whose Peer is in a turn was closed stale",
+  );
+  const operations = new OperationsStore(OPERATIONS_DIR, 5000);
+  try {
+    const read = (operations as unknown as { db: import("node:sqlite").DatabaseSync }).db.prepare(
+      "SELECT total FROM spend_seats WHERE seat = ?",
+    );
+    const kept = read.get(lead.agent.id);
+    assert.ok(kept, "the last total of an open seat went past the spend keep");
+    assert.ok(read.get(peer.agent.id), "the last total of an open Peer went past the spend keep");
+  } finally {
+    operations.close();
+  }
 });

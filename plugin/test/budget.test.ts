@@ -424,7 +424,7 @@ test("the retention of the spend rows: days past the keep, a seat's total unseen
   store.addHold({ project: "/p/a", day: "2026-09-01", since: now.toISOString(), reason: "r" });
   now = new Date("2026-09-30T10:00:00.000Z");
   store.spend("/p/a", "2026-09-30", "s2", 2);
-  store.expireSpend("2026-09-10", "2026-09-10T00:00:00.000Z");
+  store.expireSpend("2026-09-10", "2026-09-10T00:00:00.000Z", []);
   assert.deepEqual(
     store.spendFrom("2000-01-01").rows.map((row) => [row.day, row.usd]),
     [["2026-09-30", 1]],
@@ -460,7 +460,7 @@ test("the budget keeps its days of spend: a day past the keep goes when it expir
   budget.spent("a1", 3);
   now = new Date(start + (operations.spendKeepDays + 1) * 86_400_000);
   budget.spent("a1", 6);
-  budget.expire();
+  budget.expire([]);
   assert.deepEqual(
     store
       .spendFrom("2000-01-01")
@@ -470,6 +470,91 @@ test("the budget keeps its days of spend: a day past the keep goes when it expir
       [day(2), 2],
       [day(operations.spendKeepDays + 1), 3],
     ],
+  );
+  store.close();
+});
+
+/** A card a Lead opened, as the room opens it. */
+const cardOf = (lead: string) => ({
+  lead,
+  first: lead,
+  seq: 1,
+  openedBy: "create",
+  owner: "seat",
+  project: "/p/a",
+  plugin: "2.13.18",
+  seams: "[]",
+  timeline: "off",
+});
+
+/** A seat's stamp as it joins a card. */
+const worker = (seat: string) => ({
+  seat,
+  role: "peer",
+  spec: null,
+  provider: "claude",
+  promptMark: null,
+  roomMark: null,
+});
+
+test("an open seat's last total outlives the spend keep, so its first turn after it costs the change since; a seat no longer open starts over", () => {
+  const dir = join(ROOM_HOME, "budget-open-total");
+  rmSync(dir, { recursive: true, force: true });
+  let now = new Date("2026-09-01T10:00:00.000Z");
+  const store = new OperationsStore(dir, 1000, () => now);
+  store.spend("/p/a", "2026-09-01", "open", 4);
+  store.spend("/p/a", "2026-09-01", "gone", 4);
+  now = new Date("2026-10-15T10:00:00.000Z");
+  store.expireSpend("2026-09-20", "2026-09-20T00:00:00.000Z", ["open"]);
+  assert.equal(store.spend("/p/a", "2026-10-15", "open", 7).usd, 3, "an open seat idle past the keep cost nothing");
+  assert.equal(store.spend("/p/a", "2026-10-15", "gone", 9).usd, 3, "a closed seat's old total stayed past the keep");
+  store.close();
+});
+
+test("a turn that reports no total still dates its seat's last turn: its total stays past the keep from then, and its next total costs the change", () => {
+  const dir = join(ROOM_HOME, "budget-no-total");
+  rmSync(dir, { recursive: true, force: true });
+  let now = new Date("2026-09-01T10:00:00.000Z");
+  const store = new OperationsStore(dir, 1000, () => now);
+  store.spend("/p/a", "2026-09-01", "quiet", 2);
+  now = new Date("2026-09-25T10:00:00.000Z");
+  store.spend("/p/a", "2026-09-25", "quiet", null);
+  store.expireSpend("2026-09-20", "2026-09-20T00:00:00.000Z", []);
+  now = new Date("2026-09-26T10:00:00.000Z");
+  assert.equal(
+    store.spend("/p/a", "2026-09-26", "quiet", 5).usd,
+    3,
+    "a seat whose last turn had no total lost its total",
+  );
+  store.close();
+});
+
+test("a card opened past its days closes stale unless its Lead has a seat in a turn or a seat of it ended a turn since, which a seat archived since still dates while the card is open", () => {
+  const dir = join(ROOM_HOME, "budget-stale-cards");
+  rmSync(dir, { recursive: true, force: true });
+  let now = new Date("2026-09-01T10:00:00.000Z");
+  const store = new OperationsStore(dir, 1000, () => now);
+  const busy = store.openCard(cardOf("busy"));
+  const worked = store.openCard(cardOf("worked"));
+  const left = store.openCard(cardOf("left"));
+  const idle = store.openCard(cardOf("idle"));
+  store.cardSeat(worked, worker("w1"), 10, "other");
+  store.cardSeat(left, worker("l1"), 10, "other");
+  store.cardSeat(idle, worker("i1"), 10, "other");
+  store.spend("/p/a", "2026-09-01", "i1", 1);
+  now = new Date("2026-09-20T10:00:00.000Z");
+  store.spend("/p/a", "2026-09-20", "w1", 1);
+  store.spend("/p/a", "2026-09-20", "l1", null);
+  store.dropSeat("l1");
+  const before = "2026-09-10T00:00:00.000Z";
+  assert.deepEqual(store.openCardsBefore(before, 10, ["busy"]), [idle], "a card with work under it since was stale");
+  assert.deepEqual(store.openCardsBefore(before, 10, []), [busy, idle], "a card of a Lead in a turn was kept");
+  store.closeCard(left, "done");
+  store.dropSeat("l1");
+  assert.equal(
+    store.spend("/p/a", "2026-09-21", "l1", 4).usd,
+    0,
+    "a seat archived kept its total once its card closed",
   );
   store.close();
 });
@@ -488,16 +573,24 @@ test("every statement of the spend ledger and the skill loads reads by an index"
   store.holdRows();
   store.toldHold("/p/a");
   store.dropHold("/p/a");
+  store.spend("/p/a", "2026-10-15", "s1", null, "peer");
+  const card = store.openCard(cardOf("lead"));
+  store.cardSeat(card, worker("s1"), 10, "other");
   store.dropSeat("s1");
+  store.openCardsBefore("2026-10-15T00:00:00.000Z", 10, ["lead9"]);
   store.skillsLoaded("2026-10-15", "peer", ["test-audit", "blast-radius"]);
   store.skillLoads("2026-10-09");
-  store.expireSpend("2026-09-01", "2026-09-01T00:00:00.000Z");
+  store.expireSpend("2026-09-01", "2026-09-01T00:00:00.000Z", ["s1"]);
   const whole = [
     "SELECT project, day, usd, turns FROM spend WHERE day >=",
     "SELECT project, day, since, reason, told FROM holds",
   ];
   const scans = plansOf(store)
-    .filter(({ plan }) => /\bSCAN (spend|spend_seats|spend_roles|holds|skill_loads)\b(?! USING)/.test(plan))
+    .filter(({ plan }) =>
+      /\bSCAN (spend|spend_seats|spend_roles|holds|skill_loads|run_cards|run_card_seats|rcs|rc|ss)\b(?! USING)/.test(
+        plan,
+      ),
+    )
     .filter(({ sql }) => !whole.some((known) => sql.includes(known)));
   assert.deepEqual(scans, []);
   store.close();

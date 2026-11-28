@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { git, repoWith } from "./support/git";
 import { pluginRoom } from "./support/plugin";
 import { ownPath } from "./support/path";
+import shippedPolicy from "../paseo/policy.json";
 
 /** A project's own harness config reaches its seats as each harness reads it, and the room warns of what in it breaks the room: once per file, key and value, on the screen's checks and to the project's Supervisor, never to a Lead or Peer, and the seat is still created. */
 
@@ -37,13 +38,20 @@ const checks = async () => {
 
 /** The paths a writer names at its create. */
 
+/** The days a room's Claude seat keeps transcripts, which a project's own setting below warns of. */
+const keepDays = shippedPolicy.claude.launch.settings.cleanupPeriodDays;
+
 /** The texts in `inbox` that name `what`. */
 const naming = (inbox: string[], what: string) => inbox.filter((text) => text.includes(what));
 
 test("a project whose settings turn the room's hook off is warned of once on the screen and once to its Supervisor, not per seat, and again only when a value changes; a Lead or Peer is told nothing, and a project with harmless config gets no warning", async (t) => {
   t.after(() => rmSync(join(ROOM_HOME, "projects.json"), { force: true }));
   const risky = repoWith(join(USER_HOME, "risky"), {
-    ".claude/settings.json": JSON.stringify({ disableAllHooks: true, permissions: { allow: ["Bash"] } }),
+    ".claude/settings.json": JSON.stringify({
+      disableAllHooks: true,
+      permissions: { allow: ["Bash"] },
+      cleanupPeriodDays: keepDays - 1,
+    }),
     // saved with a byte order mark, which Codex reads past
     ".codex/config.toml": "\ufeff[features]\nhooks = false\n",
   });
@@ -51,7 +59,10 @@ test("a project whose settings turn the room's hook off is warned of once on the
     ".claude/settings.json": JSON.stringify({
       env: { PROJECT_FLAG: "1" },
       hooks: { PostToolUse: [{ matcher: "Edit", hooks: [{ type: "command", command: "npx prettier --write" }] }] },
+      cleanupPeriodDays: keepDays,
     }),
+    // not a number, which Claude Code refuses itself
+    ".claude/settings.local.json": JSON.stringify({ cleanupPeriodDays: String(keepDays - 1) }),
     ".codex/config.toml": 'approval_policy = "on-request"\n[tools.web_search]\nenabled = true\n',
   });
   registerProject(risky, "risky");
@@ -71,6 +82,7 @@ test("a project whose settings turn the room's hook off is warned of once on the
   assert.match(warned[0].detail, /\.codex\/config\.toml features\.hooks/);
   assert.equal(naming(supervisor.inbox, "disableAllHooks").length, 1, supervisor.inbox.join("\n---\n"));
   assert.equal(naming(supervisor.inbox, "features.hooks").length, 1, supervisor.inbox.join("\n---\n"));
+  assert.equal(naming(supervisor.inbox, "cleanupPeriodDays").length, 1, "fewer days than a seat keeps is warned of");
   for (const below of [lead, peer, codexLead])
     assert.deepEqual(
       [...naming(below.inbox, "disableAllHooks"), ...naming(below.inbox, "features.hooks")],
@@ -86,6 +98,11 @@ test("a project whose settings turn the room's hook off is warned of once on the
     "harmless config is no warning",
   );
   assert.deepEqual(naming(plainSupervisor.inbox, ".claude/settings.json"), []);
+  assert.deepEqual(
+    naming(plainSupervisor.inbox, "cleanupPeriodDays"),
+    [],
+    "as many days as a seat keeps is no warning",
+  );
 
   // a value that changes is warned of again, and only it
   writeFileSync(
