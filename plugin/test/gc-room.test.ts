@@ -42,6 +42,23 @@ function seedLongAgo(home: string): void {
     const knowledge = new KnowledgeStore(KNOWLEDGE_DIR, 5000);
     knowledge.logSearch({ seat: "gone-seat", task: "gone-seat", phrases: ["x"], matched: [], hits: [], shown: 0 });
     knowledge.close();
+    // the first turn of the seat the test opens in the project, which holds its brief while it is open
+    const record = new KnowledgeStore(join(home, "knowledge"), 5000);
+    record.add(
+      {
+        kind: "turn",
+        ref: "sup-gc-first",
+        agent: "sup-gc",
+        role: "supervisor",
+        task: "sup-gc",
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        outcome: "completed",
+        audience: ["sup-gc"],
+      },
+      [{ ordinal: 0, kind: "prompt", text: "Run the demo project.", exitCode: null }],
+    );
+    record.close();
     new Rounds(join(ROOM_HOME, "rounds.json")).handedIn("gone-task");
     new TaskKeys(join(ROOM_HOME, "task-keys.json")).succeed("gone-before", "gone-seat");
     const work = new WorkStore(join(home, "work"), { busyTimeoutMs: 5000 });
@@ -94,8 +111,12 @@ function seedLongAgo(home: string): void {
   }
 }
 
+let home = "";
 const { call, context, seat } = pluginRoom(["claude-supervisor"], {
-  before: () => seedLongAgo(registerProject(PROJECT, "demo")),
+  before: () => {
+    home = registerProject(PROJECT, "demo");
+    seedLongAgo(home);
+  },
 });
 
 const clean = async () =>
@@ -118,6 +139,12 @@ test("the room's clean-up empties every district of what is past its keep, and s
     "1 verdict records (accepts, hand-ins) past their keep left the room",
   ]);
   assert.deepEqual(await clean(), [], "nothing past its keep is left for the next pass");
+  const record = new KnowledgeStore(join(home, "knowledge"), 5000);
+  try {
+    assert.equal(record.briefOf("sup-gc") !== null, true, "the brief of an open seat went with the record's days");
+  } finally {
+    record.close();
+  }
 });
 
 test("a run card left open past its days is closed stale by the clean-up, and kept", async () => {

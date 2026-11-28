@@ -304,7 +304,7 @@ test("view and expand read by address; an address whose turn is past its days sa
   assert.throws(() => knowledge.recall("peer-c", { do: "view", address: "nowhere" }), KnowledgeRefused);
 
   now = new Date("2026-12-15T00:00:00Z");
-  assert.equal(knowledge.expire(), 12);
+  assert.equal(knowledge.expire([]), 12);
   assert.deepEqual(ask(knowledge, "peer-c", { do: "view", address: "turn:peer-c:turn-peer-c#4" }), {
     address: "turn:peer-c:turn-peer-c#4",
     expired: true,
@@ -367,7 +367,7 @@ test("a mail the reader never kept, as a quiet one replaced before it was read, 
     entries: [],
   });
   now = new Date("2026-12-13T02:00:00Z");
-  knowledge.expire();
+  knowledge.expire([]);
   assert.deepEqual(ask(knowledge, "lead-1", { do: "view", address: "mail:1#0" }), {
     address: "mail:1#0",
     expired: true,
@@ -438,7 +438,7 @@ test("old entries go in slices with their sources, the full-text index follows, 
   addTurns(store, "old", "2026-01-01T00:00:00.000Z", 4500, "old word");
   store.add(sourceAt("new", "2026-10-01T00:00:00.000Z"), says(1, "new word"));
   const cut = new Date("2026-06-01T00:00:00Z");
-  assert.equal(store.expire(cut), 4500);
+  assert.equal(store.expire(cut, Infinity, []), 4500);
   const db = dbOf(store);
   const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
   assert.equal(count("SELECT count(*) AS n FROM entries"), 1);
@@ -475,12 +475,40 @@ test("a seat reads what it and the seats under it saw: a reviewer does not read 
   knowledge.close();
 });
 
+test("an open seat's first turn, which holds its brief, stays past the days and the cap with its entries; a seat's later turns and a closed seat's first go", () => {
+  const store = storeIn("open-first");
+  store.add({ ...sourceAt("open-mail", "2025-12-31T00:00:00.000Z", "T-1", "open"), kind: "mail" }, says(1, "mail"));
+  store.add(sourceAt("open-1", "2026-01-01T00:00:00.000Z", "T-1", "open"), says(3, "brief"));
+  store.add(sourceAt("open-2", "2026-01-02T00:00:00.000Z", "T-1", "open"), says(3, "later"));
+  // a first turn the record kept no entry of is still the seat's first: its next turn is not taken for it
+  store.add(sourceAt("quiet-1", "2026-01-01T00:00:00.000Z", "T-4", "quiet"), []);
+  store.add(sourceAt("quiet-2", "2026-01-02T00:00:00.000Z", "T-4", "quiet"), says(3, "later"));
+  store.add(sourceAt("gone-1", "2026-01-01T00:00:00.000Z", "T-2", "gone"), says(3, "brief"));
+  store.add(sourceAt("new", "2026-10-01T00:00:00.000Z", "T-3", "new"), says(3, "new"));
+  const refs = () =>
+    (dbOf(store).prepare("SELECT ref FROM sources ORDER BY ref").all() as { ref: string }[]).map((row) => row.ref);
+  const entries = () => (dbOf(store).prepare("SELECT count(*) AS n FROM entries").get() as { n: number }).n;
+  store.expire(new Date("2026-06-01T00:00:00Z"), Infinity, ["open", "quiet"]);
+  assert.deepEqual(
+    refs(),
+    ["new", "open-1", "quiet-1"],
+    "an open seat's first turn went with the days, or another source stayed",
+  );
+  assert.equal(entries(), 6, "the entries of an open seat's first turn went with the days");
+  store.expire(new Date("2026-01-01T00:00:00Z"), 0, ["open", "quiet"]);
+  assert.deepEqual(refs(), ["new", "open-1", "quiet-1"]);
+  assert.equal(entries(), 3, "the entries of an open seat's first turn went past the cap, or the others stayed");
+  store.expire(new Date("2026-06-01T00:00:00Z"), Infinity, []);
+  assert.deepEqual(refs(), ["new"], "the first turn of a seat no longer open stayed");
+  store.close();
+});
+
 test("past its entry cap a store gives up its oldest entries first, and no more than it is over", () => {
   const store = storeIn("cap");
   addTurns(store, "older", "2026-10-01T00:00:00.000Z", 4500, "w", 150);
   store.add(sourceAt("newer", "2026-10-03T00:00:00.000Z"), says(1, "kept"));
   const longAgo = new Date("2026-01-01T00:00:00Z");
-  assert.equal(store.expire(longAgo, 3000), 1501);
+  assert.equal(store.expire(longAgo, 3000, []), 1501);
   const db = dbOf(store);
   const oldest = db
     .prepare(
@@ -606,7 +634,7 @@ test("a closed decision is kept as long as the record, then goes; one in force s
   await record({ statement: "Use bun for every install." });
   const rows = () => rowsOf(knowledge, null, "SELECT topic, state FROM decisions ORDER BY id");
   now = new Date(Date.parse("2026-10-15T00:00:00.000Z") + (POLICY.keepDays + 1) * 86_400_000);
-  knowledge.expire();
+  knowledge.expire([]);
   assert.deepEqual(
     rows(),
     [
@@ -616,7 +644,7 @@ test("a closed decision is kept as long as the record, then goes; one in force s
     "what closed on the first day went with the record's days, what closed later stayed",
   );
   now = new Date(Date.parse("2026-10-16T00:00:00.000Z") + (POLICY.keepDays + 1) * 86_400_000);
-  knowledge.expire();
+  knowledge.expire([]);
   assert.deepEqual(rows(), [{ topic: "package-manager", state: "active" }], "the one in force stays");
   knowledge.close();
 });
@@ -805,7 +833,7 @@ test("what a store holds still goes after keepDays where the district is off, th
     if (off === "room") policy.mode = "off";
     else own = "off";
     now = new Date("2027-06-01T00:00:00Z");
-    assert.ok(knowledge.expire() > 0, `nothing went with the ${off}'s switch off`);
+    assert.ok(knowledge.expire([]) > 0, `nothing went with the ${off}'s switch off`);
     knowledge.close();
   }
 });
@@ -981,11 +1009,11 @@ test("every statement the knowledge store runs uses an index", async () => {
   ask(knowledge, "sup-9", { do: "list" });
   knowledge.promptFor(project, TOLD);
   knowledge.tick();
-  knowledge.expire();
+  knowledge.expire(["sup-9"]);
   knowledge.forget("sup-9");
   const room = knowledge.storeOf(null);
   const store = knowledge.storeOf(project);
-  store.expire(new Date());
+  store.expire(new Date(), 0, ["sup-9"]);
   knowledge.turnEnded(turn("peer-8", [{ kind: "prompt", text: "Fix the session refresh" }], { parentId: "lead-9" }));
   knowledge.turnEnded(turn("peer-8", [eventOf({ type: "compaction", status: "completed" })!], { turnId: "c1" }));
   store.expireMeasures(new Date());
@@ -1077,9 +1105,9 @@ test("a pass takes at most forty thousand old entries, then leaves the rest for 
   addTurns(store, "old", "2026-01-01T00:00:00.000Z", 41_000, "word");
   const db = dbOf(store);
   const cut = new Date("2026-06-01T00:00:00Z");
-  assert.equal(store.expire(cut), 40_000);
-  assert.equal(store.expire(cut), 1000);
-  assert.equal(store.expire(cut), 0);
+  assert.equal(store.expire(cut, Infinity, []), 40_000);
+  assert.equal(store.expire(cut, Infinity, []), 1000);
+  assert.equal(store.expire(cut, Infinity, []), 0);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sources").get() as { n: number }).n, 0);
   store.close();
 });

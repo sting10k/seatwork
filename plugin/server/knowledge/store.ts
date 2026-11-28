@@ -498,23 +498,33 @@ export class KnowledgeStore extends Sqlite {
     );
   }
 
-  /** Drops entries before `before`, then the oldest past `maxEntries`, then the sources left empty; each step is bounded, the rest waits for the next pass. */
-  expire(before: Date, maxEntries = Infinity): number {
+  /** Drops entries before `before`, then the oldest past `maxEntries`, then the sources left empty, each step sparing the first turn of each of `openSeats`, which holds its brief; each step is bounded, the rest waits for the next pass. */
+  expire(before: Date, maxEntries: number, openSeats: readonly string[]): number {
     const cut = before.toISOString();
+    const kept = JSON.stringify(
+      openSeats.flatMap(
+        (agent) =>
+          this.row<{ id: number }>(
+            "SELECT id FROM sources INDEXED BY sources_by_agent WHERE agent = ? AND kind = 'turn' ORDER BY started_at LIMIT 1",
+            agent,
+          )?.id ?? [],
+      ),
+    );
     let gone = this.deleteInSlices(
       `DELETE FROM entries WHERE id IN (
-         SELECT e.id FROM sources s CROSS JOIN entries e ON e.source_id = s.id WHERE s.started_at < ? LIMIT ?)`,
-      [cut],
+         SELECT e.id FROM sources s CROSS JOIN entries e ON e.source_id = s.id
+           WHERE s.started_at < ? AND s.id NOT IN (SELECT value FROM json_each(?)) LIMIT ?)`,
+      [cut, kept],
       SLICE,
       PASS_SLICES,
     );
     const over = this.row<{ n: number }>("SELECT count(*) AS n FROM entries")!.n - maxEntries;
-    if (over > 0) gone += this.dropOldest(over);
+    if (over > 0) gone += this.dropOldest(over, kept);
     this.deleteInSlices(
       `DELETE FROM sources WHERE id IN (
-         SELECT s.id FROM sources s WHERE s.started_at < ?
+         SELECT s.id FROM sources s WHERE s.started_at < ? AND s.id NOT IN (SELECT value FROM json_each(?))
            AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.source_id = s.id) LIMIT ?)`,
-      [cut],
+      [cut, kept],
       SLICE,
       PASS_SLICES,
     );
@@ -525,8 +535,8 @@ export class KnowledgeStore extends Sqlite {
     return gone;
   }
 
-  /** Deletes up to `count` entries, those of the oldest sources first, a slice at a time. */
-  private dropOldest(count: number): number {
+  /** Deletes up to `count` entries, those of the oldest sources first but the `kept` sources (a JSON list of ids), a slice at a time. */
+  private dropOldest(count: number, kept: string): number {
     let gone = 0;
     for (let slice = 0; slice < PASS_SLICES && gone < count; slice += 1) {
       const done = this.transaction(
@@ -534,7 +544,8 @@ export class KnowledgeStore extends Sqlite {
         () =>
           this.run(
             `DELETE FROM entries WHERE id IN (SELECT e.id FROM sources s CROSS JOIN entries e ON e.source_id = s.id
-               ORDER BY s.started_at, s.id, e.ordinal LIMIT ?)`,
+               WHERE s.id NOT IN (SELECT value FROM json_each(?)) ORDER BY s.started_at, s.id, e.ordinal LIMIT ?)`,
+            kept,
             Math.min(SLICE, count - gone),
           ).changes,
       );
