@@ -10,6 +10,7 @@ import { MailStore } from "../server/coordination/store";
 import { Rounds } from "../server/orchestration/rounds";
 import { AcceptanceStore } from "../server/acceptance/store";
 import { PROJECT_FILES, ACCEPTANCE_DIR } from "../server/paths";
+import acceptanceTable from "../shared/acceptance.json";
 
 /** The room's own clean-up keeps finished mail on the mail's days, while what it holds of seats and tasks keeps the logs' days. */
 
@@ -144,7 +145,7 @@ async function handedIn(name: string) {
   const base = git(repo, "rev-parse", "HEAD");
   await handsIn(peer, "abc1: one more constant.", repo);
   const handIn = Number(/<mail id="(\d+)"/.exec(lead.inbox.at(-1)!)![1]);
-  return { lead, peer, handIn, base, head: git(repo, "rev-parse", "HEAD") };
+  return { repo, lead, peer, handIn, base, head: git(repo, "rev-parse", "HEAD") };
 }
 
 /** The room's clean-up, once a day for `days` days from `from`. */
@@ -156,6 +157,8 @@ test("an open Peer idle ten days keeps its start: its commit is copied, and an A
   const from = Date.now();
   const { lead, peer, handIn, base, head } = await handedIn("gc-open");
   await cleanDaily(from, 10);
+  // the Lead hands nothing in, so only its being open keeps its start
+  assert.equal(startOf(lead), base, "the start of an open Lead idle ten days went");
   const copy = await at(from, 10.9, () => lead.call("seatwork_acceptance", { seat: peer.agent.id }));
   assert.match(copy, new RegExp(`the commit ${head.slice(0, 8)} `), copy);
   await at(from, 10.9, async () => {
@@ -185,4 +188,40 @@ test("an open Peer the app archived while the room was down, unheard, is taken f
   assert.deepEqual(acceptsOf(peer), [{ base, head }], "the ACCEPT of the Peer gone unheard kept no base and head");
   await at(from, 14.9, () => call("rpc room.clean", {}, context));
   assert.equal(startOf(peer), null, "the start of a Peer gone unheard four days ago stayed");
+});
+
+test("a Peer archived before its Lead judged its hand-in stays a seat the Lead may judge past the logs' days and a restart: an ACCEPT five days on is taken and keeps its base and head; once judged, its start goes at the next clean-up", async () => {
+  const from = Date.now();
+  const { repo, lead, peer, handIn, base, head } = await handedIn("gc-unjudged");
+  await at(from, 1, async () => {
+    delete agents[peer.agent.id];
+    await call("agent.archive.after", { agent: peer.agent }, context);
+  });
+  // a seat newer in the project and its folder, so the room does not keep the Peer as their newest
+  await seat("later-gc-unjudged", "claude-peer", lead.agent.id, "[Peer] later", repo);
+  for (let day = 2; day <= 5; day += 1) await at(from, day, () => call("rpc room.clean", {}, context));
+  await restart();
+  await at(from, 5.5, () => call("rpc room.clean", {}, context));
+  await at(from, 6, () =>
+    lead.mail({ reply_to: handIn, signal: "ACCEPT", subject: "abc1", body: "Holds.", needs: "nothing" }),
+  );
+  assert.deepEqual(
+    acceptsOf(peer),
+    [{ base, head }],
+    "the ACCEPT of the Peer archived five days ago kept no base and head",
+  );
+  await at(from, 6.1, () => call("rpc room.clean", {}, context));
+  assert.equal(startOf(peer), null, "the start of a Peer judged and archived five days ago stayed");
+});
+
+test("a hand-in no verdict judged stays past the verdict records' keep while its Lead is open, and with it the start of its Peer archived since", async () => {
+  const from = Date.now();
+  const { repo, lead, peer, base } = await handedIn("gc-long");
+  await at(from, 0.5, async () => {
+    delete agents[peer.agent.id];
+    await call("agent.archive.after", { agent: peer.agent }, context);
+  });
+  await seat("later-gc-long", "claude-peer", lead.agent.id, "[Peer] later", repo);
+  await cleanDaily(from, acceptanceTable.keepDays + 2);
+  assert.equal(startOf(peer), base, "the start of a Peer whose hand-in waits on its open Lead went past the keep");
 });

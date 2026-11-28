@@ -449,7 +449,9 @@ export class Lifecycle {
   /** The file sweep, which runs with no room set up too; it trims the seat records only once the daemon says which seats are open, and not while a room set up is not running, whose seats are not known yet. */
   private async sweepFiles(): Promise<string[]> {
     try {
-      const seats = isSetUp(ROOM_HOME) && this.room === null ? undefined : await seatsListed(this.host);
+      const listed = isSetUp(ROOM_HOME) && this.room === null ? undefined : await seatsListed(this.host);
+      // a gone seat the room still needs keeps its records as an open one does
+      const seats = listed && { ...listed, open: new Set([...listed.open, ...(this.room?.retainedSeats() ?? [])]) };
       const done = collectFiles(ROOM_HOME, new Date(), seats);
       for (const line of done) console.log(`seatwork: gc: ${line}`);
       return done;

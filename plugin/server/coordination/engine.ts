@@ -626,12 +626,12 @@ export class MailEngine implements Directory {
     return [...this.seats.values()];
   }
 
-  /** Forgets the seats `listed`, the app's whole list of open seats, has lacked for `keepMs`, save those the room still needs: mail waiting, a seat below, the newest of a project; a seat it lacks that an earlier pass knew is archived and handed to `onArchived`, one it holds open; a seat open on a provider out of `configured`, the app's config, which the app does not list, is held open as it was; returns how many. */
+  /** Forgets the seats `listed`, the app's whole list of open seats, has lacked for `keepMs`, save those the room still needs: mail waiting, a seat below, the newest of a project; a seat it lacks that an earlier pass knew is archived and handed to `onArchived`, one it holds open; a seat open on a provider out of `configured`, the app's config, which the app does not list, is held open as it was, and a `retained` seat, gone but still needed, stays; returns how many. */
   forgetGone(
     listed: ReadonlySet<string>,
     keepMs: number,
     onArchived: (agentId: string) => void,
-    options: { configured: ReadonlySet<string> },
+    options: { configured: ReadonlySet<string>; retained: ReadonlySet<string> },
   ): number {
     const now = this.now().getTime();
     const ids = [...this.seats.keys()];
@@ -663,7 +663,14 @@ export class MailEngine implements Directory {
       }
     };
     const gone = new Set(
-      ids.filter((id) => !listed.has(id) && !kept.has(id) && now - this.listedAt.get(id)! >= keepMs && !waiting(id)),
+      ids.filter(
+        (id) =>
+          !listed.has(id) &&
+          !kept.has(id) &&
+          !options.retained.has(id) &&
+          now - this.listedAt.get(id)! >= keepMs &&
+          !waiting(id),
+      ),
     );
     const above = new Set<string>();
     for (const id of ids)

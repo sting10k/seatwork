@@ -50,7 +50,7 @@ export interface DistrictRecords {
   expire(before: Date): number | Promise<number>;
 }
 
-/** The room's garbage collection, a pass on a timer and a clean-up on each archive; a step that fails is logged and the others still run. */
+/** The room's garbage collection, a pass on a timer and a clean-up on each archive; a step that fails is logged and the others still run. `retained` gives the gone seats the room still needs, which stay known. */
 export class Collector {
   private running = false;
   private heard: string[] | null = null;
@@ -61,6 +61,7 @@ export class Collector {
     private readonly policy: GcPolicy,
     private readonly log: (message: string) => void,
     private readonly forgetAgent: (agentId: string) => void,
+    private readonly retained: () => readonly string[],
     private readonly keepMailDays: number = KEEP_LOG_DAYS,
     private readonly expireUnreadDays?: number,
     private readonly districts: readonly DistrictRecords[] = [],
@@ -89,7 +90,7 @@ export class Collector {
               new Set(live.keys()),
               KEEP_LOG_DAYS * DAY_MS,
               (id) => this.forgetAgent(id),
-              { configured },
+              { configured, retained: new Set(this.retained()) },
             );
             if (gone > 0) this.say(`gc: ${gone} seats gone more than ${KEEP_LOG_DAYS} days left the mail engine`);
           });

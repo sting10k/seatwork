@@ -155,6 +155,11 @@ export class Acceptance {
     }));
   }
 
+  /** The seats that wrote a hand-in that went up to one of the tasks `owners` and no verdict judged. */
+  unjudgedWriters(owners: readonly string[]): string[] {
+    return this.existing()?.unjudgedWriters(owners) ?? [];
+  }
+
   /** The seat of the task `task` was adopted by a seat of the task `owner`: its hand-ins with no verdict go up to that one's DONE. */
   adopted(task: string, owner: string): void {
     this.existing()?.handInsTo(task, owner);
@@ -178,11 +183,15 @@ export class Acceptance {
     };
   }
 
-  /** Drops gate records past their keep; dropped open ACCEPTs are logged. */
-  expireGates(now: Date): number {
+  /** Drops gate records past their keep, but a hand-in no verdict judged that went up to one of `openOwners`, the tasks of open seats; dropped open ACCEPTs are logged. */
+  expireGates(now: Date, openOwners: readonly string[]): number {
     const store = this.existing();
     if (!store) return 0;
-    const { gone, dropped } = store.expireGates(new Date(now.getTime() - KEEP_DAYS * 86_400_000), OPEN_MOST);
+    const { gone, dropped } = store.expireGates(
+      new Date(now.getTime() - KEEP_DAYS * 86_400_000),
+      OPEN_MOST,
+      openOwners,
+    );
     if (dropped)
       this.deps.log(`acceptance: ${dropped} open ACCEPT(s) past the ${OPEN_MOST} kept were dropped, oldest first`);
     return gone + dropped;
@@ -202,9 +211,9 @@ export class Acceptance {
     }
   }
 
-  /** Marks the open seats seen and drops the other seats not seen since `before`. */
-  expire(before: Date, open: readonly string[]): number {
-    return this.existing()?.expire(before, open) ?? 0;
+  /** Marks the open seats seen and drops the other seats not seen since `before` but the `retained`, gone seats a verdict may still take. */
+  expire(before: Date, open: readonly string[], retained: readonly string[]): number {
+    return this.existing()?.expire(before, open, retained) ?? 0;
   }
 
   close(): void {

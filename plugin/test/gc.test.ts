@@ -57,6 +57,7 @@ const pass = (
     policy as never,
     log,
     () => {},
+    () => [],
     undefined,
     undefined,
     districts,
@@ -708,12 +709,21 @@ function heldRoom(at: () => number) {
   const forgot: string[] = [];
   // the registry log holds the seats of other tests too, which are none of these
   const forget = (id: string) => void (id.endsWith("-h") && forgot.push(id));
-  const pass = () => new Collector(hostOf(paseo), engine, policy as never, () => {}, forget).run();
+  const retained: string[] = [];
+  const pass = () =>
+    new Collector(
+      hostOf(paseo),
+      engine,
+      policy as never,
+      () => {},
+      forget,
+      () => retained,
+    ).run();
   const cleanUp = () => {
     engine.close();
     for (const dir of [join(RUNTIMES_DIR, "codex"), tmp, goneTmp]) rmSync(dir, { recursive: true, force: true });
   };
-  return { engine, listed, reads, pass, forgot, scratch, tmp, goneTmp, cleanUp };
+  return { engine, listed, reads, retained, pass, forgot, scratch, tmp, goneTmp, cleanUp };
 }
 
 test("a closed seat whose provider leaves the app's config, which then lists it no more, stays open in the room as it was past the keep, its state, temporary folder and CLI files kept, while one archived on it is forgotten; once the provider is back, a seat still not listed is archived", async () => {
@@ -741,6 +751,25 @@ test("a closed seat whose provider leaves the app's config, which then lists it 
     await room.pass();
     assert.equal(room.engine.isOpen("peer-h"), false, "with its provider back, a seat not listed is archived");
     assert.deepEqual(room.forgot, ["peer-h"]);
+  } finally {
+    room.cleanUp();
+  }
+});
+
+test("a gone seat the room still needs stays known past the keep, with the seats above it; once it is not needed, the next pass forgets it", async () => {
+  let at = Date.now();
+  const room = heldRoom(() => at);
+  try {
+    await room.pass();
+    room.listed.delete("gone-h");
+    room.engine.archived("gone-h");
+    room.retained.push("gone-h");
+    at += (KEEP_LOG_DAYS + 1) * 86_400_000;
+    await room.pass();
+    assert.ok(room.engine.seat("gone-h"), "a seat the room still needs was forgotten");
+    room.retained.length = 0;
+    await room.pass();
+    assert.equal(room.engine.seat("gone-h"), undefined);
   } finally {
     room.cleanUp();
   }

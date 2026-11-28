@@ -42,7 +42,7 @@ const keptHeads = (store: AcceptanceStore): (string | null)[] =>
 test("an ACCEPT no DONE covers outlives every keep; covered ones keep days of their own; open ones past the most go oldest first, said in the log", () => {
   const { store, acceptance, logs } = gated();
   store.noteAccept(accepted("lead-a", "kept"));
-  acceptance.expireGates(new Date(Date.now() + 10 * DAY));
+  acceptance.expireGates(new Date(Date.now() + 10 * DAY), []);
   assert.deepEqual(
     store.openTaken("lead-a", 5).map((row) => row.base),
     ["a0"],
@@ -51,13 +51,13 @@ test("an ACCEPT no DONE covers outlives every keep; covered ones keep days of th
 
   store.noteAccept({ ...accepted("lead-b", "covered"), head: "c2" });
   store.closeAccepts("lead-b");
-  acceptance.expireGates(new Date(Date.now() + (table.keepDays - 1) * DAY));
+  acceptance.expireGates(new Date(Date.now() + (table.keepDays - 1) * DAY), []);
   assert.deepEqual(keptHeads(store), ["b1", "c2"], "a covered ACCEPT stands within its keep");
-  acceptance.expireGates(new Date(Date.now() + (table.keepDays + 1) * DAY));
+  acceptance.expireGates(new Date(Date.now() + (table.keepDays + 1) * DAY), []);
   assert.deepEqual(keptHeads(store), ["b1"], "past it only the open ACCEPT stands");
 
   for (let i = 0; i < table.openMost; i += 1) store.noteAccept(accepted("lead-c", `t${i}`));
-  acceptance.expireGates(new Date());
+  acceptance.expireGates(new Date(), []);
   assert.deepEqual(store.openTaken("lead-a", 5), [], "the oldest open ACCEPT went first");
   assert.equal(store.openTaken("lead-c", table.openMost + 1).length, table.openMost);
   assert.match(logs.join("\n"), /1 open ACCEPT\(s\) past the \d+ kept were dropped, oldest first/);
@@ -141,7 +141,7 @@ test("a seat's start stays while the seat is open and for the sweep's days after
   for (const seat of seats) store.noteStart(seat, "/x", "a0");
   store.noteTurnEnd("mover", "b1", true);
   store.noteTurnEnd("left", "c1", true);
-  const sweep = (open: string[]) => store.expire(new Date(now - 3 * DAY), open);
+  const sweep = (open: string[]) => store.expire(new Date(now - 3 * DAY), open, []);
   const kept = () => seats.filter((seat) => store.startOf(seat));
   for (let day = 1; day <= 10; day += 1) {
     now += DAY;
@@ -177,6 +177,53 @@ test("a seat's start stays while the seat is open and for the sweep's days after
   store.close();
 });
 
+test("a hand-in no verdict judged that went up to an open seat's task outlives the keep, and its writer is named among those a verdict may still take; a judged one, or one whose task has no open seat, goes at the keep", () => {
+  let now = Date.parse("2026-11-01T00:00:00Z");
+  const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-unjudged"), 1000, () => new Date(now));
+  const most = table.unjudgedMost;
+  store.handedUp({ task: "t-judged", report: 1, writer: "peer-judged", owner: "lead-open" }, most);
+  store.handedUp({ task: "t-waits", report: 2, writer: "peer-waits", owner: "lead-open" }, most);
+  store.handedUp({ task: "t-left", report: 3, writer: "peer-left", owner: "lead-gone" }, most);
+  store.judgeHandIns("t-judged", "accepted", []);
+  assert.deepEqual(store.unjudgedWriters(["lead-open"]), ["peer-waits"], "a judged writer, or one of another task");
+  assert.deepEqual(store.unjudgedWriters([]), []);
+  now += (table.keepDays + 1) * DAY;
+  store.expireGates(new Date(now - table.keepDays * DAY), table.openMost, ["lead-open"]);
+  const left = (owner: string) => store.unjudgedOf(`peer-${owner}`, owner === "left" ? "lead-gone" : "lead-open", 5);
+  assert.deepEqual(left("waits").length, 1, "an open seat's hand-in waiting on a verdict went at the keep");
+  assert.deepEqual(left("left"), [], "a hand-in whose task has no open seat stayed past the keep");
+  assert.deepEqual(store.unjudgedWriters(["lead-open"]), ["peer-waits"]);
+  const judged = (store as unknown as { db: import("node:sqlite").DatabaseSync }).db
+    .prepare("SELECT count(*) AS n FROM handins WHERE verdict IS NOT NULL")
+    .get() as { n: number };
+  assert.equal(judged.n, 0, "a judged hand-in of an open seat's task stayed past the keep");
+  store.expireGates(new Date(now - table.keepDays * DAY), table.openMost, []);
+  assert.deepEqual(left("waits"), [], "once its task has no open seat it goes");
+  store.close();
+});
+
+test("the start of a gone writer a verdict may still take stays past the sweep's days, as last seen; once it is no longer so kept it goes at the next sweep", () => {
+  let now = Date.parse("2026-11-01T00:00:00Z");
+  const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-retained"), 1000, () => new Date(now));
+  store.noteStart("writer", "/x", "a0");
+  const seen = () =>
+    (
+      (store as unknown as { db: import("node:sqlite").DatabaseSync }).db
+        .prepare("SELECT seen_at FROM seats WHERE agent_id = 'writer'")
+        .get() as { seen_at: string } | undefined
+    )?.seen_at;
+  const first = seen();
+  for (let day = 1; day <= 10; day += 1) {
+    now += DAY;
+    store.expire(new Date(now - 3 * DAY), [], ["writer"]);
+  }
+  assert.equal(store.startOf("writer")?.start_head, "a0", "a writer a verdict may still take lost its start");
+  assert.equal(seen(), first, "a gone writer kept was marked seen, so its days would count again from its verdict");
+  store.expire(new Date(now - 3 * DAY), [], []);
+  assert.equal(store.startOf("writer"), null);
+  store.close();
+});
+
 test("the statements the gates and the sweep ask of the acceptance store read by an index, and each index serves one of them", () => {
   const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-plans"), 1000);
   store.noteStart("peer", "/x", "abc");
@@ -194,9 +241,10 @@ test("the statements the gates and the sweep ask of the acceptance store read by
   store.openTaken("lead", 10);
   store.closeAccepts("lead");
   store.forgetSeat("peer9");
-  store.expireGates(new Date(0), 0);
-  store.expire(new Date(0), []);
-  store.expire(new Date(0), ["peer"]);
+  store.unjudgedWriters(["lead9"]);
+  store.expireGates(new Date(0), 0, ["lead9"]);
+  store.expire(new Date(0), [], []);
+  store.expire(new Date(0), ["peer"], ["peer9"]);
   const wholeReads = plansOf(store).filter(({ plan }) => plan.split(" | ").some((step) => /^SCAN \w+$/.test(step)));
   assert.deepEqual(wholeReads, [], "no table is read whole");
   const plans = plansOf(store).map(({ plan }) => plan);
@@ -272,8 +320,8 @@ test("a acceptance store that holds the hand-in record of before opens on this p
     );
     store.closeAccepts("lead");
     assert.deepEqual(keptHeads(store), ["abc", "abd"]);
-    store.expireGates(new Date(0), 10);
-    store.expire(new Date(0), []);
+    store.expireGates(new Date(0), 10, []);
+    store.expire(new Date(0), [], []);
   } finally {
     acceptance.close();
   }

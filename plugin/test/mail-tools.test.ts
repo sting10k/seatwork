@@ -253,6 +253,7 @@ test("a mail to a seat the room has forgotten is refused with a message, as one 
     policy as never,
     () => {},
     () => {},
+    () => [],
   );
   const refused = () => refusedWith(sendMail(room, id.lead, { ...note, to: id.peer }));
 
