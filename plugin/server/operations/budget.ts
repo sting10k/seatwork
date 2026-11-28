@@ -166,7 +166,7 @@ export class Budget {
     this.deps.store.baseline(seat);
   }
 
-  /** A seat is gone: its last total is not kept. */
+  /** A seat is gone: its last total goes once no open card counts its turns. */
   forget(seat: string): void {
     this.deps.store.dropSeat(seat);
   }

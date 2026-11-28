@@ -1,5 +1,5 @@
 {
-  "$comment": "Bounds on the room's record of ACCEPTs and hand-ins. keepDays: how long an ACCEPT a DONE closed and a judged hand-in stay; openMost: open ACCEPTs kept at most, the oldest dropped first; unjudgedMost: hand-ins with no verdict kept per owner; acceptsRead: ACCEPTs one read takes at most.",
+  "$comment": "Bounds on the room's record of ACCEPTs and hand-ins. keepDays: how long an ACCEPT a DONE closed, a judged hand-in, and an unjudged hand-in whose task has no open seat stay; openMost: open ACCEPTs kept at most, the oldest dropped first; unjudgedMost: hand-ins with no verdict kept per owner; acceptsRead: ACCEPTs one read takes at most.",
   "keepDays": 30,
   "openMost": 2000,
   "unjudgedMost": 50,
