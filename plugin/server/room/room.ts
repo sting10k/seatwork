@@ -1109,7 +1109,7 @@ export function startRoom(input: {
         expire: () => acceptance.expireGates(new Date(), openOwnerTasks()),
       },
       { what: "knowledge record", expire: () => knowledge.expire() },
-      { what: "task rounds", expire: (before) => room.rounds.expire(before) },
+      { what: "task rounds", expire: (before) => room.rounds.expire(before, new Set(openOwnerTasks())) },
       { what: "task keys", expire: () => room.taskKeys.expire((seat) => engine.seat(seat) !== undefined) },
       {
         what: "closed follow-ups",

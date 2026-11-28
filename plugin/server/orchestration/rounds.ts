@@ -69,9 +69,11 @@ export class Rounds {
     if (this.tasks.delete(key)) this.save();
   }
 
-  /** Drops the tasks untouched since `before`: a task nobody finished leaves its rounds behind. */
-  expire(before: Date): number {
-    const stale = [...this.tasks].filter(([, task]) => task.at < before.getTime()).map(([key]) => key);
+  /** Drops the tasks untouched since `before` but the `activeTasks`, those of open seats: a task nobody finished leaves its rounds behind. */
+  expire(before: Date, activeTasks: ReadonlySet<string>): number {
+    const stale = [...this.tasks]
+      .filter(([key, task]) => task.at < before.getTime() && !activeTasks.has(key))
+      .map(([key]) => key);
     for (const key of stale) this.tasks.delete(key);
     if (stale.length > 0) this.save();
     return stale.length;

@@ -159,6 +159,7 @@ test("an open Peer idle ten days keeps its start: its commit is copied, and an A
   await cleanDaily(from, 10);
   // the Lead hands nothing in, so only its being open keeps its start
   assert.equal(startOf(lead), base, "the start of an open Lead idle ten days went");
+  assert.equal(new Rounds(ROUNDS).open(peer.agent.id), true, "the round of an open Peer idle ten days went");
   const copy = await at(from, 10.9, () => lead.call("seatwork_acceptance", { seat: peer.agent.id }));
   assert.match(copy, new RegExp(`the commit ${head.slice(0, 8)} `), copy);
   await at(from, 10.9, async () => {
