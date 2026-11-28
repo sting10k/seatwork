@@ -80,39 +80,59 @@ function state(row: SeatRow, now: number): string {
   return rested === null ? "at rest" : `at rest for ${rested} min`;
 }
 
+/** A seat's line: its place in the nesting, its title and id, what it is doing, and what it spent, signalled and holds. */
+function seatLine(row: SeatRow, now: number): string {
+  const parts = [row.title ?? "(no title)", row.agentId, state(row, now)];
+  if (row.contextTokens !== null) parts.push(`context ${Math.round(row.contextTokens / 1000)}K tokens`);
+  if (row.costUsd !== null) parts.push(`$${row.costUsd.toFixed(2)}`);
+  if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
+  if (row.rejected > 0)
+    parts.push(`${row.rejected} rejection${row.rejected === 1 ? "" : "s"} since its last ${ACCEPT}`);
+  if (row.heldMail > 0) {
+    const waited = minutesSince(row.heldSince ?? null, now);
+    parts.push(
+      `${row.heldMail} mail${row.heldMail === 1 ? "" : "s"} held for it${waited === null ? "" : `, the oldest for ${waited} min`}`,
+    );
+  }
+  if (row.heldForRound) {
+    const { reports, dueAt } = row.heldForRound;
+    const due = Math.max(0, Math.ceil((Date.parse(dueAt) - now) / 60_000));
+    parts.push(`${reports} report${reports === 1 ? "" : "s"} held for a round, due in ${due} min`);
+  }
+  if (row.owes)
+    parts.push(
+      `owes ${row.owes.asks === 1 ? "an answer" : `${row.owes.asks} answers`}, the oldest for ${minutesSince(row.owes.oldestAt, now)} min`,
+    );
+  return `${lineHead(row)} ${parts.join(" · ")}`;
+}
+
+const atWorkOf = (rows: readonly SeatRow[]) => rows.filter((row) => row.status === "running" && !row.waiting).length;
+
 /** One line per seat, nested by depth, under a head line that counts them, and a last line of what the caller's project spent today. */
 export function describeSeats(rows: readonly SeatRow[], now: number, spend: ProjectSpend | null = null): string {
   const spent = spend ? [spendLine(spend)] : [];
   if (rows.length === 0) return ["No seat you launched is open.", ...spent].join("\n");
-  const atWork = rows.filter((row) => row.status === "running" && !row.waiting).length;
-  const lines = rows.map((row) => {
-    const parts = [row.title ?? "(no title)", row.agentId, state(row, now)];
-    if (row.contextTokens !== null) parts.push(`context ${Math.round(row.contextTokens / 1000)}K tokens`);
-    if (row.costUsd !== null) parts.push(`$${row.costUsd.toFixed(2)}`);
-    if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
-    if (row.rejected > 0)
-      parts.push(`${row.rejected} rejection${row.rejected === 1 ? "" : "s"} since its last ${ACCEPT}`);
-    if (row.heldMail > 0) {
-      const waited = minutesSince(row.heldSince ?? null, now);
-      parts.push(
-        `${row.heldMail} mail${row.heldMail === 1 ? "" : "s"} held for it${waited === null ? "" : `, the oldest for ${waited} min`}`,
-      );
-    }
-    if (row.heldForRound) {
-      const { reports, dueAt } = row.heldForRound;
-      const due = Math.max(0, Math.ceil((Date.parse(dueAt) - now) / 60_000));
-      parts.push(`${reports} report${reports === 1 ? "" : "s"} held for a round, due in ${due} min`);
-    }
-    if (row.owes)
-      parts.push(
-        `owes ${row.owes.asks === 1 ? "an answer" : `${row.owes.asks} answers`}, the oldest for ${minutesSince(row.owes.oldestAt, now)} min`,
-      );
-    return `${lineHead(row)} ${parts.join(" · ")}`;
-  });
   return [
-    `${rows.length} open seat${rows.length === 1 ? "" : "s"} under you, ${atWork} at work.`,
-    ...lines,
+    `${rows.length} open seat${rows.length === 1 ? "" : "s"} under you, ${atWorkOf(rows)} at work.`,
+    ...rows.map((row) => seatLine(row, now)),
     ...spent,
+  ].join("\n");
+}
+
+/** A project's open seats, as a tree. */
+export interface ProjectSeats {
+  name: string;
+  rows: readonly SeatRow[];
+}
+
+/** Every open project seat, under a head line that counts them, then by project, each project's name over its seats nested by depth; a project with none is left out. */
+export function describeProjectSeats(groups: readonly ProjectSeats[], now: number): string {
+  const shown = groups.filter((group) => group.rows.length > 0);
+  const rows = shown.flatMap((group) => group.rows);
+  if (rows.length === 0) return "No project seat is open.";
+  return [
+    `${rows.length} open project seat${rows.length === 1 ? "" : "s"}, ${atWorkOf(rows)} at work.`,
+    ...shown.flatMap((group) => [`${group.name}:`, ...group.rows.map((row) => `  ${seatLine(row, now)}`)]),
   ].join("\n");
 }
 
