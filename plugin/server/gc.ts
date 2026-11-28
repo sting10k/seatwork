@@ -89,7 +89,9 @@ export class Collector {
       });
       if (live)
         await this.attempt("forgetting the seats long gone", () => {
-          const gone = this.engine.forgetGone(new Set(live.keys()), KEEP_LOG_DAYS * DAY_MS);
+          const gone = this.engine.forgetGone(new Set(live.keys()), KEEP_LOG_DAYS * DAY_MS, (id) =>
+            this.forgetAgent(id),
+          );
           if (gone > 0) this.say(`gc: ${gone} seats gone more than ${KEEP_LOG_DAYS} days left the mail engine`);
         });
       const logCutoff = new Date(Date.now() - KEEP_LOG_DAYS * DAY_MS);

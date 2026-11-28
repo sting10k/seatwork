@@ -104,11 +104,6 @@ export class Acceptance {
     this.store().noteStart(agentId, cwd, head.out);
   }
 
-  /** Where a seat began, as the room keeps it; null when the room kept none. */
-  startOf(agentId: string): { cwd: string; start_head: string | null } | null {
-    return this.existing()?.startOf(agentId) ?? null;
-  }
-
   /** A successor takes its predecessor's start and last head, so an ACCEPT of it takes the work it took over, and its open ACCEPTs, so its DONE closes them; the predecessor's copies stay for it. */
   inherit(from: string, to: string): void {
     this.store().inherit(from, to);
@@ -207,9 +202,9 @@ export class Acceptance {
     }
   }
 
-  /** Drops the seats not seen since `before`. */
-  expire(before: Date): number {
-    return this.existing()?.expire(before) ?? 0;
+  /** Marks the open seats seen and drops the other seats not seen since `before`. */
+  expire(before: Date, open: readonly string[]): number {
+    return this.existing()?.expire(before, open) ?? 0;
   }
 
   close(): void {

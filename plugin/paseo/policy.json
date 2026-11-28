@@ -275,7 +275,7 @@
     "maxEntries": 300000
   },
   "acceptance": {
-    "$comment": "The room's record of work handed in, read from a seat's turns and git, never from the hook. mode on: a Peer's turn that changed its tree goes up as a candidate, a Lead's ACCEPT is kept with the writer's start and the head its own turn moved to, a DONE's run card takes the base and writers of the ACCEPTs it closes, and seatwork_acceptance copies a head handed in; off: none of it is kept or read, and rows kept before stay to their bounds (shared/acceptance.json). A project may give its own mode, which replaces the room's for it: `acceptance` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project sets.",
+    "$comment": "The room's record of work handed in, read from a seat's turns and git, never from the hook. mode on: a Peer's turn that moved HEAD goes up as a candidate, a Lead's ACCEPT is kept with the writer's start and the head its own turn moved to, a DONE's run card takes the base and writers of the ACCEPTs it closes, and seatwork_acceptance copies a head handed in; off: none of it is kept or read, and rows kept before stay to their bounds (shared/acceptance.json). A project may give its own mode, which replaces the room's for it: `acceptance` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project sets.",
     "mode": "on"
   },
   "timeline": {

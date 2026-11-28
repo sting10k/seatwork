@@ -1,8 +1,7 @@
 import { readJson, writeJson } from "../persisted";
-import { note } from "../../shared/workflow";
 import { verdictOf } from "../signals";
 
-/** The rounds of a task: its candidates and the rejections they met, and the room's lines about them. */
+/** The rounds of a task: its candidates and the rejections they met. */
 
 interface Task {
   rejected: number;
@@ -35,11 +34,9 @@ export class Rounds {
     this.save();
   }
 
-  /** A candidate of this task went up; returns the rejections its task has met so far. */
-  handedIn(key: string): number {
-    const task = this.stateOf(key);
-    this.keep(key, task);
-    return task.rejected;
+  /** A candidate of this task went up: its round opens, or is kept. */
+  handedIn(key: string): void {
+    this.keep(key, this.stateOf(key));
   }
 
   /** The Owner's mail on this task: the rejections so far, counting this mail when it returns the work. */
@@ -79,18 +76,4 @@ export class Rounds {
     if (stale.length > 0) this.save();
     return stale.length;
   }
-}
-
-interface Standing {
-  candidate: boolean;
-  rejected: number;
-}
-
-/** The room's line under a report: the task's round. */
-export function ownerNote(standing: Standing): string | null {
-  const lines: string[] = [];
-  if (standing.candidate && standing.rejected === 1) lines.push(note("secondCandidate", {}));
-  if (standing.candidate && standing.rejected >= 2)
-    lines.push(note("lastCandidate", { number: standing.rejected + 1, rejected: standing.rejected }));
-  return lines.length > 0 ? lines.map((line) => `[room] ${line}`).join("\n") : null;
 }

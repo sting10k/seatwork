@@ -238,13 +238,25 @@ export class AcceptanceStore extends Sqlite {
     return { gone, dropped };
   }
 
-  /** Drops the seats not seen since `before`. */
-  expire(before: Date): number {
-    return this.run("DELETE FROM seats WHERE seen_at < ?", before.toISOString()).changes;
+  /** Marks the open seats seen, at most once a day, then drops the seats not seen since `before`. */
+  expire(before: Date, open: readonly string[]): number {
+    return this.transaction("write", () => {
+      if (open.length > 0)
+        this.run(
+          "UPDATE seats SET seen_at = ? WHERE seen_at < ? AND agent_id IN (SELECT value FROM json_each(?))",
+          this.stamp(),
+          this.stamp(-SEEN_EVERY_MS),
+          JSON.stringify(open),
+        );
+      return this.run("DELETE FROM seats WHERE seen_at < ?", before.toISOString()).changes;
+    });
   }
 
-  /** A seat that is gone: the commit it began on is no longer needed; one a turn of which moved HEAD keeps that head until `expire`, as an ACCEPT given after it went takes it. */
+  /** A seat that is gone: the commit it began on is no longer needed; one a turn of which moved HEAD keeps that head, seen as it went, until `expire`, as an ACCEPT given after it went takes it. */
   forgetSeat(agentId: string): void {
-    this.run("DELETE FROM seats WHERE agent_id = ? AND moved_head IS NULL", agentId);
+    this.transaction("write", () => {
+      this.run("DELETE FROM seats WHERE agent_id = ? AND moved_head IS NULL", agentId);
+      this.run("UPDATE seats SET seen_at = ? WHERE agent_id = ?", this.stamp(), agentId);
+    });
   }
 }

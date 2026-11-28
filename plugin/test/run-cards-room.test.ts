@@ -11,7 +11,7 @@ import { git } from "./support/git";
 import { registerProject, ROOM_HOME } from "./support/room";
 import { parserRepo, projectFolder, turnOf, type TestSeat } from "./support/seats";
 import { until } from "./support/until";
-import { startsNoted } from "./support/start";
+import { startsNoted, turnHeadNoted } from "./support/start";
 import { FORK_SEAMS } from "./support/server";
 import { databaseIn } from "../server/acceptance/store";
 import { ACCEPTANCE_DIR } from "../server/paths";
@@ -401,10 +401,11 @@ test("a card closed done keeps the writers its ACCEPTs took, the base their work
     { item: { type: "user_message", text: "Outcome: the parser reads one more constant" } },
   ]);
   await startsNoted(sup.agent.id, lead.agent.id, peer.agent.id);
-  appendFileSync(join(dir, "src", "parse.js"), "const n9 = 9;\n");
-  git(dir, "commit", "-qam", "one more constant");
   const handIn = turnOf("swept-hand-in");
   await call("agent.turn.before", { agent: peer.agent, turnId: handIn.id, turn: handIn }, context);
+  await turnHeadNoted(peer.agent.id);
+  appendFileSync(join(dir, "src", "parse.js"), "const n9 = 9;\n");
+  git(dir, "commit", "-qam", "one more constant");
   await endTurn(
     peer,
     [

@@ -1078,7 +1078,17 @@ export function startRoom(input: {
     finishes.forget(agentId);
   };
   const gc = new Collector(host, engine, policy.gc, log, forget, policy.mail.keepDays, policy.mail.expireUnreadDays, [
-    { what: "seat starts", expire: (before) => acceptance.expire(before) },
+    {
+      what: "seat starts",
+      expire: (before) =>
+        acceptance.expire(
+          before,
+          engine
+            .allSeats()
+            .filter((seat) => engine.isOpen(seat.agentId))
+            .map((seat) => seat.agentId),
+        ),
+    },
     { what: "verdict records (accepts, hand-ins)", expire: () => acceptance.expireGates(new Date()) },
     { what: "knowledge record", expire: () => knowledge.expire() },
     { what: "task rounds", expire: (before) => room.rounds.expire(before) },

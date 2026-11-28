@@ -411,17 +411,26 @@ async function main() {
       await client.archiveAgent(keeper.id);
     }
     const ctx = { project: PROJECT, base, seats, handle: (name) => opened[name] };
+    /** The held turn of a fixture seat: the one the room opened for it, else one opened with `prompt`. */
+    const parked = async (name, prompt) => {
+      const id = opened[name].id;
+      if (!script.parkedTurn(id)) await client.sendMessage(id, prompt);
+      return script.until(`a turn of ${name}`, () => script.parkedTurn(id));
+    };
     const api = {
       seat: async (name, seatProvider, title, parent = null, options) => {
         opened[name] = await open(seatProvider, title, parent ? (opened[parent]?.id ?? null) : null, options);
         seats[name] = opened[name].id;
         return opened[name];
       },
+      // a fixture seat's turn begins and holds, opened with `prompt` unless one is held, the room let settle on it, so a commit made after is the turn's
+      turnStarts: async (name, prompt = "the brief") => {
+        await parked(name, prompt);
+        await script.quiet();
+      },
       // a fixture seat's turn ends: the turn the room opened for it, else one opened with `prompt`, with its calls and last words
       turnEnds: async (name, final, calls = [], prompt = "the brief") => {
-        const id = opened[name].id;
-        if (!script.parkedTurn(id)) await client.sendMessage(id, prompt);
-        const turn = await script.until(`a turn of ${name}`, () => script.parkedTurn(id));
+        const turn = await parked(name, prompt);
         for (const one of calls) turn.emit(itemOf(one));
         turn.release(final);
         await script.quiet();

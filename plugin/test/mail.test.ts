@@ -604,12 +604,12 @@ test("a report kept for a turn end goes out once: as it stands when the turn end
   const draft = engine.takeReport(id.peer)!;
   assert.equal(draft.id, kept.id);
   assert.equal(engine.takeReport(id.peer), null, "taken once");
-  await engine.post({ ...draft, body: `${draft.body}\n\n[room] second candidate` });
+  await engine.post({ ...draft, body: `${draft.body}\n\n[room] a line of the room's` });
   assert.equal(lead.got.length, 1);
   assert.match(
     lead.got[0],
     new RegExp(
-      `<mail id="${kept.id}" [^>]*subject="CANDIDATE: store"[^>]*>\nbody of CANDIDATE: store\n\n\\[room\\] second candidate\n</mail>`,
+      `<mail id="${kept.id}" [^>]*subject="CANDIDATE: store"[^>]*>\nbody of CANDIDATE: store\n\n\\[room\\] a line of the room's\n</mail>`,
     ),
   );
   engine.keepReport(report(id.slow, "DONE: docs"));
@@ -1099,9 +1099,9 @@ test("a reader of the mail sees a report only once it went out, as it went out, 
   assert.deepEqual(read(), [], "kept for the turn end: not mail yet");
   const draft = engine.takeReport(id.peer)!;
   assert.deepEqual(read(), [], "taken to go out: not mail yet");
-  await engine.post({ ...draft, body: `${draft.body}\n\n[room] second candidate` });
+  await engine.post({ ...draft, body: `${draft.body}\n\n[room] a line of the room's` });
   assert.deepEqual(read(), ["CANDIDATE: store"], "the replaced draft is no mail");
-  assert.match(engine.mailAfter(null, marker.id, 50)[0].body, /second candidate/);
+  assert.match(engine.mailAfter(null, marker.id, 50)[0].body, /a line of the room's/);
 });
 
 test("a report taken at a turn end by a process that stopped before it went out is posted by the next engine's sweep", async () => {
