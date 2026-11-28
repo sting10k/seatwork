@@ -680,7 +680,7 @@ async function warnProjectConfig(
     subject: `PROJECT CONFIG: ${fresh.length === 1 ? findingLine(fresh[0]) : `${fresh.length} keys of ${name}'s own config work against the room`}`,
     body: [
       ...(fresh.length > 1 ? fresh.map((finding) => `- ${findingLine(finding)}`) : []),
-      `${name}'s seats start with ${fresh.length === 1 ? "it" : "them"}, as their agent CLI reads the project's files; the room only warns. Tell your Owner, whose project it is.`,
+      "Their agent CLI reads the project's files; the room only warns. Tell your Owner, whose project it is.",
     ].join("\n"),
     needs: "nothing",
   });

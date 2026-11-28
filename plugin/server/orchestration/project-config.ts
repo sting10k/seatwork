@@ -123,6 +123,10 @@ function matching(entry: Entry, path: string, value: unknown, policy: RuntimePol
       const name = path.slice(path.lastIndexOf(".") + 1);
       return Object.hasOwn(launch, name) && String(value) !== launch[name] ? [value] : [];
     }
+    case "belowSetting": {
+      const floor = policy.launch[entry.harness as keyof RuntimePolicy["launch"]]?.settings?.[path];
+      return typeof value === "number" && typeof floor === "number" && value < floor ? [value] : [];
+    }
     case "roomOff": {
       const off = ((policy.codex as unknown as Record<string, unknown>)[entry.list ?? ""] ?? []) as string[];
       const name = path.split(".")[1];

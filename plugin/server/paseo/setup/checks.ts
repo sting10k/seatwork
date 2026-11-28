@@ -110,7 +110,7 @@ export async function setupChecks(
       id: `project-config:${project}`,
       label: `${project}'s own harness config`,
       ok: false,
-      detail: `Its seats start with ${lines.length === 1 ? "this key" : "these keys"}, as their agent CLI reads the project's files; the room only warns. ${lines.join(". ")}.`,
+      detail: `Their agent CLI reads the project's files; the room only warns. ${lines.join(". ")}.`,
     });
   if (setup && setup.version !== version) {
     checks.push({
