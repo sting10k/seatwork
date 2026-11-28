@@ -1,40 +1,19 @@
 import { PROJECT } from "./support/room";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { git, repoWith } from "./support/git";
+import { repoWith } from "./support/git";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type TestSeat } from "./support/seats";
-import { startsNoted } from "./support/start";
+import { startsNoted, turnHeadNoted } from "./support/start";
 
 /** A verdict given while the judged seat said more: what the judge's receipt holds and what reaches it after its turn. */
 
-const { call, context, endTurn, seat, turnEnds } = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"]);
+const { call, context, handsIn, seat, turnEnds } = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"]);
 
 /** A turn of `who` begins. */
 const startTurn = (who: TestSeat, turnId: string) =>
   call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
-
-let changes = 0;
-/** A Peer's turn that ends with `message` after its work in `dir` changed and was committed: a hand-in. */
-async function handsIn(who: TestSeat, message: string, dir: string): Promise<void> {
-  const file = join(dir, `work-${(changes += 1)}.js`);
-  writeFileSync(file, `export const change = ${changes};\n`);
-  git(dir, "add", "-A");
-  git(dir, "commit", "-qm", message);
-  await endTurn(who, [
-    {
-      type: "tool_call",
-      callId: `edit-${changes}`,
-      name: "Edit",
-      status: "completed",
-      error: null,
-      detail: { type: "edit", filePath: file },
-    },
-    { type: "assistant_message", text: message },
-  ]);
-}
 
 const mailId = (envelope: string) => Number(/<mail id="(\d+)"/.exec(envelope)![1]);
 
@@ -51,6 +30,7 @@ async function judging(name: string, reply = "Item 3 of your mail is already don
   const peer = await seat(`peer-receipt-${name}`, "claude-peer", lead.agent.id, "[Peer] client", repo);
   await startsNoted(peer.agent.id);
   await startTurn(peer, `work-${name}`);
+  await turnHeadNoted(peer.agent.id);
   await lead.mail({ to: peer.agent.id, subject: "item 3", body: "The config is on main: merge it for item 3." });
   await handsIn(peer, "7747855: the three review fixes and the uncapped run are in.", repo);
   assert.match(peer.inbox.at(-1)!, /merge it for item 3/);

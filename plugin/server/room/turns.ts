@@ -10,18 +10,13 @@ import { seatLabel } from "../coordination/envelope";
 import { KEEP_LOG_DAYS } from "../gc";
 import { familyOf } from "../orchestration/models";
 import { skillsLoaded } from "../orchestration/runtimes";
-import { ownerNote } from "../orchestration/rounds";
 import { parseSeat } from "../orchestration/seats";
-import { CANDIDATE, CLOSES_WORK, DECIDES, DONE, QUIET, REVIEW, STOP, verdictOf } from "../signals";
+import { CANDIDATE, CLOSES_WORK, DECIDES, DONE, QUIET, REVIEW, STOP } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
 import { promptMarks, TABLE_IN_FORCE } from "./launch";
 import { ROOM_SENDER } from "../coordination/address";
 import { worktreesLine } from "./worktrees";
 import type { Run, TurnRecord } from "./finishes";
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { isInside } from "../files";
-import { realOrSelf } from "../orchestration/registry";
 
 /** The end of a seat's turn: its report goes up, a hand-in may be sent back, a review round is held, a rotation is answered. */
 
@@ -130,7 +125,6 @@ function readSignal(turn: Pick<Gathered, "end" | "reviewer">): string | undefine
 const signalOfTurn = (turn: Gathered): string | undefined =>
   unaware(turn.role) ? readSignal(turn) : (turn.kept?.signal ?? [...turn.mailed].at(-1));
 
-const TREE_DEPTH = 64;
 const WAKES_READ = 200;
 
 /** True when a turn was started by mail and none of it asked the seat for anything: the room's asked for nothing, and a seat's was a word that starts no turn. */
@@ -387,12 +381,7 @@ export async function rotationFailed(room: RoomContext, by: string, seat: SeatRe
 function addRoomLines(room: RoomContext, up: NewMail, turn: Gathered): void {
   const { task } = turn;
   try {
-    const candidate = up.signal === CANDIDATE || turn.changed;
-    const rejected = candidate ? room.rounds.handedIn(task) : 0;
-    // the lines on a task's rounds are for a seat that runs the work, which a seat that only judges does not
-    const runs = traits(room.engine.seat(turn.reportsTo ?? "")?.role).briefs === true;
-    const line = runs ? ownerNote({ candidate, rejected }) : null;
-    if (line) up.why = [up.why, line.replace(/\s*\n\s*/g, " ")].filter(Boolean).join("; ");
+    if (up.signal === CANDIDATE || turn.changed) room.rounds.handedIn(task);
     const seat = turn.end.seat.id;
     const store = up.signal === DONE ? room.works.existing(room.engine.projectOf(seat)) : null;
     const left = store ? worktreesLine(store, task) : null;
@@ -636,7 +625,7 @@ async function passOn(room: RoomContext, id: string): Promise<void> {
   await room.engine.deliver(id);
 }
 
-/** Reads a room seat's work since its last finish: its task as its last turn ended, read once so every part of the finish speaks of the same one, the mail its turns ended with taken, a failure mended, and its last usage read; a seat that hands work in has the HEAD its turn ended on kept, and its turn changed the work where that HEAD moved in the turn or the turn's own steps changed a file in its tree. */
+/** Reads a room seat's work since its last finish: its task as its last turn ended, read once so every part of the finish speaks of the same one, the mail its turns ended with taken, a failure mended, and its last usage read; a seat that hands work in has the HEAD its turn ended on kept, and its turn changed the work where that HEAD moved in the turn. */
 async function gather(
   room: RoomContext,
   end: TurnEnd,
@@ -655,7 +644,7 @@ async function gather(
   const reviewer = reviews(kind);
   const completed = end.outcome.kind === "completed";
   const moved = handsIn(kind) && (await room.acceptance.turnEnded(id, completed).catch(() => false));
-  const changed = handsIn(kind) && room.acceptance.onFor(id) && completed && (moved || editedIn(room, end));
+  const changed = handsIn(kind) && room.acceptance.onFor(id) && completed && moved;
   return {
     end,
     role,
@@ -674,30 +663,6 @@ async function gather(
     cutIn: run.cutIn === true,
     atWorkBefore: run.atWorkBefore,
   };
-}
-
-/** Whether the turn's own steps changed a file, by a file tool, in the work tree the room keeps the seat's start in; a removed file is placed by its folder. */
-function editedIn(room: RoomContext, end: TurnEnd): boolean {
-  const cwd = room.acceptance.startOf(end.seat.id)?.cwd ?? end.seat.cwd;
-  const tree = treeOf(cwd);
-  if (!tree) return false;
-  return end.events.some((event) => {
-    if (event.kind !== "change" || event.status === "failed") return false;
-    const path = resolve(cwd, event.path);
-    return isInside(realOrSelf(path), tree) || isInside(realOrSelf(dirname(path)), tree);
-  });
-}
-
-/** The work tree a folder lies in: the nearest folder holding a .git entry, a linked worktree its own; null outside any. */
-function treeOf(cwd: string): string | null {
-  let dir = realOrSelf(cwd);
-  for (let i = 0; i < TREE_DEPTH; i += 1) {
-    if (existsSync(join(dir, ".git"))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-  return null;
 }
 
 /** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept; where the record keeps it, null where it did not. */
@@ -837,17 +802,13 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
 const again = (turn: Gathered, before: string | undefined): boolean =>
   turn.kept?.signal === DONE && before === DONE && askedNothing(turn.wake);
 
-/** Whether a turn that sent no signal leaves the seat's last one standing: that one closed its work, the turn completed, no person wrote to it since, and the seat above did not either, beyond a word that starts no turn, or wrote to a seat told nothing of the room that changed nothing and was not handed its work back. */
+/** Whether a turn that sent no signal leaves the seat's last one standing: that one closed its work, the turn completed, no person wrote to it since, and the seat above did not either, beyond a word that starts no turn. */
 const standing = (turn: Gathered, before: string | undefined): boolean =>
   before !== undefined &&
   CLOSES_WORK.has(before) &&
   turn.end.outcome.kind === "completed" &&
-  (!turn.wake.some((mail) => mail.sender === turn.reportsTo && !QUIET.has(mail.signal)) || leftAsItWas(turn)) &&
+  !turn.wake.some((mail) => mail.sender === turn.reportsTo && !QUIET.has(mail.signal)) &&
   !turn.end.events.some((event) => event.kind === "prompt" && event.from === "person");
-
-/** Whether a turn of a seat told nothing of the room left its work as it was: it changed nothing, and no mail that started it returned the work. */
-const leftAsItWas = (turn: Gathered): boolean =>
-  unaware(turn.role) && !turn.changed && !turn.wake.some((mail) => verdictOf(mail.signal) === "returned");
 
 /** A kept report that says nothing new, made one that starts no turn. */
 function quietAgain(kept: NewMail): NewMail {

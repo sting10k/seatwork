@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { acpAgent } from "../../shared/harness";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { repoWith } from "./git";
+import { git, repoWith } from "./git";
+import { turnHeadNoted } from "./start";
 import room from "../../shared/host.json";
 import { acpAsksAt, harnessAsks } from "./harness-hooks";
 import { acpHome } from "../../server/orchestration/runtimes";
@@ -577,21 +578,18 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const turnEnds = (who: TestSeat, text: string) => endTurn(who, [{ type: "assistant_message", text }]);
 
   let changes = 0;
-  /** A turn that ends with `text` after its seat's work in `dir` changed: what a Peer hands in. */
-  const handsIn = async (who: TestSeat, text: string, dir: string) => {
-    const file = join(dir, `work-${(changes += 1)}.js`);
-    writeFileSync(file, `export const change = ${changes};\n`);
-    await endTurn(who, [
-      {
-        type: "tool_call",
-        callId: `edit-${changes}`,
-        name: "Edit",
-        status: "completed",
-        error: null,
-        detail: { type: "edit", filePath: file },
-      },
-      { type: "assistant_message", text },
-    ]);
+  /** A turn that ends with `text`; with `dir`, its seat's work there committed in the turn, once the room noted the HEAD the turn began on: what a Peer hands in. */
+  const handsIn = async (who: TestSeat, text: string, dir?: string) => {
+    if (!dir) return turnEnds(who, text);
+    if (!turns.get(who.agent.id)) {
+      const turn = turnOf(`turn-${(made += 1)}`);
+      await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
+    }
+    await turnHeadNoted(who.agent.id);
+    writeFileSync(join(dir, `work-${(changes += 1)}.js`), `export const change = ${changes};\n`);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", text);
+    return endTurn(who, [{ type: "assistant_message", text }]);
   };
 
   /** Ends `who`'s turn failed with `message`, as the fork hands such a turn over: its `code` the error's kind where its harness names one (Claude's, by S9), else the number after "code" in the words, where there is one. */

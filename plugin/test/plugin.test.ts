@@ -66,6 +66,7 @@ const {
   inBackground,
   stops,
   restart,
+  handsIn,
 } = pluginRoom(
   [
     "claude-hq",
@@ -314,27 +315,6 @@ function turnEnds(who: TestSeat, finalMessage: string, outcome: object = complet
 
 /** A git repository beside the project with `files` committed: where a seat starts. */
 const gitRepo = (name: string, files: Record<string, string>): string => repoWith(join(PROJECT, "..", name), files);
-
-let changes = 0;
-/** A Peer's turn that ends with `message`; with `dir`, its work there changed and committed first: what a Peer hands in. */
-async function handsIn(who: TestSeat, message: string, dir?: string) {
-  if (!dir) return turnEnds(who, message);
-  const file = join(dir, `work-${(changes += 1)}.js`);
-  writeFileSync(file, `export const change = ${changes};\n`);
-  git(dir, "add", "-A");
-  git(dir, "commit", "-qm", message);
-  await endTurn(who, [
-    {
-      type: "tool_call",
-      callId: `edit-${changes}`,
-      name: "Edit",
-      status: "completed",
-      error: null,
-      detail: { type: "edit", filePath: file },
-    },
-    { type: "assistant_message", text: message },
-  ]);
-}
 
 const mailId = (envelope: string) => /<mail id="(\d+)"/.exec(envelope)![1];
 
@@ -1826,7 +1806,7 @@ test("a Codex seat's prompt gives each skill's description as Codex read it from
   }
 });
 
-test("a task's rounds are counted by its REJECTs, a plain mail after a candidate none, and the Lead reads the count under the next candidate", async () => {
+test("a task's rounds are counted by its REJECTs, a plain mail after a candidate none, and an ACCEPT ends them", async () => {
   const repo = gitRepo("rounds-repo", { "src/a.js": "export const a = 1;\n" });
   const lead = await seat("lead-rounds", "claude-lead", null, "[Lead] stream", repo);
   const peer = await seat("peer-rounds", "claude-peer", lead.agent.id, "[Peer] task", repo);
@@ -1834,20 +1814,13 @@ test("a task's rounds are counted by its REJECTs, a plain mail after a candidate
   const sendsBack = (subject: string, signal?: string) =>
     lead.mail({ to: peer.agent.id, ...(signal ? { signal } : {}), subject, body: "Repair it.", needs: "nothing" });
   await handsIn(peer, "CANDIDATE abc1\nfirst try", repo);
-  assert.doesNotMatch(lead.inbox.at(-1)!, /\[room\]/);
   // a plain mail after a candidate (a rebase first, a probe) sends nothing back
   await sendsBack("rebase on main first");
   await handsIn(peer, "CANDIDATE abc2\nrebased", repo);
-  assert.doesNotMatch(lead.inbox.at(-1)!, /\[room\]/);
   assert.doesNotMatch(await sendsBack("abc2: six repairs", "REJECT"), /rejection/);
   await handsIn(peer, "CANDIDATE abc3\nsecond try", repo);
-  assert.match(
-    lead.inbox.at(-1)!,
-    /note="[^"]*\[room\] Second candidate of this task, after one rejection\. [^"]* goes to a new Peer /,
-  );
   assert.doesNotMatch(await sendsBack("abc3: the cost of small ingests", "REJECT"), /rejection/);
   await handsIn(peer, "CANDIDATE abc4\nthird try", repo);
-  assert.match(lead.inbox.at(-1)!, /\[room\] Candidate 3 of this task: 2 rejections .* your Owner's call/);
   assert.match(
     await sendsBack("abc4 not accepted", "REJECT"),
     /^\{"sent":\d+,"to":\["peer peer-rounds"\].*"note":"Rejection 3 of this task since its last ACCEPT: .*your Owner's call.*DECISION_NEEDED/,
@@ -1856,7 +1829,11 @@ test("a task's rounds are counted by its REJECTs, a plain mail after a candidate
   await lead.mail({ to: peer.agent.id, signal: "ACCEPT", subject: "abc5: holds", body: "Released.", needs: "nothing" });
   await lead.mail({ to: peer.agent.id, subject: "next task", body: "Start the next task." });
   await handsIn(peer, "CANDIDATE def1\nnext task", repo);
-  assert.doesNotMatch(lead.inbox.at(-1)!, /\[room\]/);
+  const seats = await lead.call("seatwork_seats", {});
+  assert.doesNotMatch(
+    seats.split("\n").find((line) => line.includes(peer.agent.id))!,
+    /rejection/,
+  );
 });
 
 test("a STOP from above ends the running turn of its seat and of every seat at work under it; it goes down only", async () => {

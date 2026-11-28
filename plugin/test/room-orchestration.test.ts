@@ -355,7 +355,20 @@ test("the rejections a task has met go with it to the seat that takes the seat o
   await call("agent.archive.after", { agent: peer.agent }, context);
   await startsNoted(successor.agent.id);
   await handsIn(successor, "abc2 is in.", project);
-  assert.match(lead.inbox.at(-1)!, /\[room\] Second candidate of this task, after one rejection/);
+  Object.assign(agents[successor.agent.id], {
+    current: () => ({ status: "idle", provider: "claude-peer", model: "claude-sonnet-5-5", cwd: project }),
+  });
+  const receipt = await lead.call("seatwork_mail", {
+    to: successor.agent.id,
+    signal: "REJECT",
+    subject: "abc2: the cost of small ingests",
+    body: "Repair it.",
+    needs: "nothing",
+  });
+  assert.match(
+    receipt,
+    /Sent back twice: a new peer for the repair starts a tier up, on claude-peer\/claude-opus-5-5\./,
+  );
 });
 
 test("a successor is given the old seat's exact strings and where the old seat's record is read, and can read it", async () => {

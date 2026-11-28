@@ -57,6 +57,12 @@ async function turn(
   await endTurn(who, [...steps, { type: "assistant_message", text }], turnId);
 }
 
+/** The ids of the asks a seat owes, as its owed view lists them. */
+const owedIds = async (who: TestSeat) =>
+  [...(await who.call("seatwork_inbox", { view: "owed" })).matchAll(/^you owe: #(\d+) /gm)].map((match) =>
+    Number(match[1]),
+  );
+
 /** The mails the room keeps as hand-ins of `writer`. */
 function handIns(writer: string): unknown[] {
   const store = new DatabaseSync(databaseIn(ACCEPTANCE_DIR), { readOnly: true });
@@ -82,14 +88,19 @@ test("a Peer's turn that commits, through its shell alone, hands its work in", a
   assert.equal(handIns(peer.agent.id).length, 1, "the commit was not handed in");
 });
 
-test("a Peer's turn that changes a file of its tree by a file tool hands its work in, uncommitted", async () => {
-  const { tree, peer } = await opened("handin-edits");
+test("a Peer's turn that changes a file of its tree by a file tool and commits nothing goes up as a plain reply: nothing is handed in, and a plain mail settles its question", async () => {
+  const { tree, lead, peer } = await opened("handin-edits");
   const file = join(tree, "src", "parse.js");
-  await turn(peer, "p1", () => appendFileSync(file, "const n9 = 9;\n"), [edit(file)], "Done.");
-  assert.equal(handIns(peer.agent.id).length, 1, "the edit was not handed in");
+  const question = "Should the parser read n9 as a constant too?";
+  await turn(peer, "p1", () => appendFileSync(file, "const n9 = 9;\n"), [edit(file)], question);
+  assert.deepEqual(handIns(peer.agent.id), [], "an uncommitted edit was handed in");
+  const asked = Number(/<mail id="(\d+)"/.exec(lead.inbox.find((text) => text.includes(question))!)![1]);
+  assert.deepEqual(await owedIds(lead), [asked], "the Peer's question was not owed an answer");
+  await lead.mail({ reply_to: asked, subject: "n9", body: "Yes, as a constant." });
+  assert.deepEqual(await owedIds(lead), [], "the plain answer left the Peer's reply owed");
 });
 
-test("a Peer's turn that neither commits nor changes a file of its tree by a file tool hands nothing in, a scratch file outside its tree written", async () => {
+test("a Peer's turn that commits nothing hands nothing in, a scratch file outside its tree written", async () => {
   const { tree, peer } = await opened("handin-none");
   const scratch = join(ROOM_HOME, "scratch.txt");
   await turn(
@@ -102,6 +113,17 @@ test("a Peer's turn that neither commits nor changes a file of its tree by a fil
   assert.deepEqual(handIns(peer.agent.id), [], "a turn that changed no work was handed in");
   await turn(peer, "p2", commit(tree), [shell("git commit -qam 'one more constant'")], "Done.");
   assert.equal(handIns(peer.agent.id).length, 1, "the next turn's commit was not handed in");
+});
+
+test("a Peer's turn that answers its Lead's plain mail and commits nothing leaves the Lead's seats view saying nothing of the candidate before it", async () => {
+  const { tree, lead, peer } = await opened("handin-answers");
+  await turn(peer, "p1", commit(tree), [shell("git commit -qam 'one more constant'")], "Done.");
+  const said = async () =>
+    (await lead.call("seatwork_seats", {})).split("\n").find((line) => line.includes(peer.agent.id))!;
+  assert.match(await said(), /last turn ended with CANDIDATE/);
+  await lead.mail({ to: peer.agent.id, subject: "n9", body: "Why a constant and not a parameter?" });
+  await endTurn(peer, [{ type: "assistant_message", text: "A constant: the grammar fixes it." }]);
+  assert.doesNotMatch(await said(), /last turn ended with/, "the answer's turn was told as the candidate's");
 });
 
 test("a seat of a spec that writes nothing never hands work in, though its turn changed a file of its tree and committed", async () => {

@@ -92,11 +92,11 @@ test("a report kept for its sender's turn end goes out once, to the Owner the se
   assert.equal(store.kept("p1")[0].id, report.id);
   assert.deepEqual(store.posted("2026-01-01"), []);
   store.mark("lead", [report.id], "withdrawn");
-  store.revise(report.id, { body: "the offset index\n\n[room] second candidate" });
+  store.revise(report.id, { body: "the offset index\n\n[room] a line of the room's" });
   store.revive(report.id, "lead-2");
   assert.deepEqual(
     store.queued("lead-2").map((m) => [m.id, m.body]),
-    [[report.id, "the offset index\n\n[room] second candidate"]],
+    [[report.id, "the offset index\n\n[room] a line of the room's"]],
   );
   assert.deepEqual(
     store.posted("2026-01-01").map((line) => [line.from, line.to, line.subject]),
