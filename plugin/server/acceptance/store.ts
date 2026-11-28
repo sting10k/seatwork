@@ -239,7 +239,7 @@ export class AcceptanceStore extends Sqlite {
   }
 
   /** Marks the open seats seen, at most once a day, then drops the seats not seen since `before`. */
-  expire(before: Date, open: readonly string[] = []): number {
+  expire(before: Date, open: readonly string[]): number {
     return this.transaction("write", () => {
       if (open.length > 0)
         this.run(

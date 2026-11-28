@@ -195,7 +195,7 @@ test("the statements the gates and the sweep ask of the acceptance store read by
   store.closeAccepts("lead");
   store.forgetSeat("peer9");
   store.expireGates(new Date(0), 0);
-  store.expire(new Date(0));
+  store.expire(new Date(0), []);
   store.expire(new Date(0), ["peer"]);
   const wholeReads = plansOf(store).filter(({ plan }) => plan.split(" | ").some((step) => /^SCAN \w+$/.test(step)));
   assert.deepEqual(wholeReads, [], "no table is read whole");
@@ -273,7 +273,7 @@ test("a acceptance store that holds the hand-in record of before opens on this p
     store.closeAccepts("lead");
     assert.deepEqual(keptHeads(store), ["abc", "abd"]);
     store.expireGates(new Date(0), 10);
-    store.expire(new Date(0));
+    store.expire(new Date(0), []);
   } finally {
     acceptance.close();
   }
