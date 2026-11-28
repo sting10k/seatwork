@@ -411,12 +411,17 @@ export class OperationsStore extends Sqlite {
     this.run("INSERT OR IGNORE INTO spend_seats (seat, total, at) VALUES (?, 0, ?)", seat, this.now().toISOString());
   }
 
-  /** A seat is gone: its last total is not kept. */
+  /** A seat is gone: its last total is not kept, but while a card it worked under is open, whose last turn it dates. */
   dropSeat(seat: string): void {
-    this.run("DELETE FROM spend_seats WHERE seat = ?", seat);
+    this.run(
+      `DELETE FROM spend_seats WHERE seat = ?1 AND NOT EXISTS (
+         SELECT 1 FROM run_card_seats rcs INDEXED BY run_card_seats_by_seat JOIN run_cards rc ON rc.id = rcs.card
+           WHERE rcs.seat = ?1 AND rc.closed_at IS NULL)`,
+      seat,
+    );
   }
 
-  /** Counts a turn for a project's day and a `role`, costing the change in the seat's `total` since it was last read (nothing at a first reading; a fallen total is a seat resumed), and on the seat's run card once per turn; returns the day's sums. */
+  /** Counts a turn for a project's day and a `role`, costing the change in the seat's `total` since it was last read (nothing at a first reading; a fallen total is a seat resumed), and on the seat's run card once per turn; a turn with no total still dates the seat's last turn; returns the day's sums. */
   spend(
     project: string,
     day: string,
@@ -438,7 +443,12 @@ export class OperationsStore extends Sqlite {
           total,
           this.now().toISOString(),
         );
-      }
+      } else
+        this.run(
+          "INSERT INTO spend_seats (seat, total, at) VALUES (?, 0, ?) ON CONFLICT (seat) DO UPDATE SET at = excluded.at",
+          seat,
+          this.now().toISOString(),
+        );
       if (role)
         this.run(
           `INSERT INTO spend_roles (project, day, role, usd, turns, out_tokens) VALUES (?, ?, ?, ?, 1, ?)
@@ -532,15 +542,19 @@ export class OperationsStore extends Sqlite {
     this.run("DELETE FROM holds WHERE project = ?", project);
   }
 
-  /** Drops days of spend, holds and skill loads before the UTC day `before`, and totals of seats not read since `seatsBefore`; how many rows went. */
-  expireSpend(before: string, seatsBefore: string): number {
+  /** Drops days of spend, holds and skill loads before the UTC day `before`, and totals of seats not read since `seatsBefore` but the `openSeats`, whose next turn is costed from theirs; how many rows went. */
+  expireSpend(before: string, seatsBefore: string, openSeats: readonly string[]): number {
     return this.transaction(
       "write",
       () =>
         this.run("DELETE FROM spend WHERE day < ?", before).changes +
         this.run("DELETE FROM spend_roles WHERE day < ?", before).changes +
         this.run("DELETE FROM holds WHERE day < ?", before).changes +
-        this.run("DELETE FROM spend_seats WHERE at < ?", seatsBefore).changes +
+        this.run(
+          "DELETE FROM spend_seats INDEXED BY spend_seats_by_at WHERE at < ? AND seat NOT IN (SELECT value FROM json_each(?))",
+          seatsBefore,
+          JSON.stringify(openSeats),
+        ).changes +
         this.run("DELETE FROM skill_loads WHERE day < ?", before).changes,
     );
   }
@@ -750,11 +764,16 @@ export class OperationsStore extends Sqlite {
     ).map((row) => row.seat);
   }
 
-  /** The open cards opened before `before`, oldest first, `most` at most. */
-  openCardsBefore(before: string, most: number): number[] {
+  /** The open cards opened before `before`, oldest first, `most` at most, but those of the `activeLeads` and those a seat of which ended a turn since `before`. */
+  openCardsBefore(before: string, most: number, activeLeads: readonly string[]): number[] {
     return this.rows<{ id: number }>(
-      "SELECT id FROM run_cards INDEXED BY run_cards_by_opened WHERE opened_at < ? AND closed_at IS NULL ORDER BY opened_at LIMIT ?",
+      `SELECT id FROM run_cards INDEXED BY run_cards_by_opened
+         WHERE opened_at < ?1 AND closed_at IS NULL AND lead NOT IN (SELECT value FROM json_each(?2))
+           AND NOT EXISTS (SELECT 1 FROM run_card_seats rcs JOIN spend_seats ss ON ss.seat = rcs.seat
+             WHERE rcs.card = run_cards.id AND ss.at >= ?1)
+         ORDER BY opened_at LIMIT ?3`,
       before,
+      JSON.stringify(activeLeads),
       most,
     ).map((row) => row.id);
   }

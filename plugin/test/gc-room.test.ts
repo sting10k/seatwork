@@ -12,6 +12,8 @@ import { TaskKeys } from "../server/orchestration/task-keys";
 import { AcceptanceStore } from "../server/acceptance/store";
 import { WorkStore } from "../server/work/store";
 import { TimelineStore } from "../server/timeline/store";
+import { turnOf } from "./support/seats";
+import operationsTable from "../shared/operations.json";
 
 /** The room's own GC pass over every district it hands the collector, each holding one record from long ago. */
 
@@ -112,7 +114,7 @@ function seedLongAgo(home: string): void {
 }
 
 let home = "";
-const { call, context, seat } = pluginRoom(["claude-supervisor"], {
+const { call, context, seat } = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"], {
   before: () => {
     home = registerProject(PROJECT, "demo");
     seedLongAgo(home);
@@ -153,4 +155,37 @@ test("a run card left open past its days is closed stale by the clean-up, and ke
     readCards().map((card) => [card.lead, card.closed_by]),
     [["stalled-lead", "stale"]],
   );
+});
+
+test("a Lead and its Peer idle past the spend keep and the cards' days, the Peer now in a turn, keep the Lead's card open and their last totals, from which their turns are costed", async () => {
+  const opened = Date.now() - (operationsTable.spendKeepDays + 9) * 86_400_000;
+  mock.timers.enable({ apis: ["Date"], now: opened });
+  let lead, peer;
+  try {
+    lead = await seat("lead-idle", "claude-lead", null, "[Lead] idle");
+    peer = await seat("peer-idle", "claude-peer", lead.agent.id, "[Peer] idle");
+  } finally {
+    mock.timers.reset();
+  }
+  const turn = turnOf("after-idle");
+  await call("agent.turn.before", { agent: peer.agent, turnId: turn.id, turn }, context);
+  await clean();
+  assert.deepEqual(
+    readCards()
+      .filter((card) => card.lead === lead.agent.id)
+      .map((card) => card.closed_by),
+    [null],
+    "the card of a Lead whose Peer is in a turn was closed stale",
+  );
+  const operations = new OperationsStore(OPERATIONS_DIR, 5000);
+  try {
+    const read = (operations as unknown as { db: import("node:sqlite").DatabaseSync }).db.prepare(
+      "SELECT total FROM spend_seats WHERE seat = ?",
+    );
+    const kept = read.get(lead.agent.id);
+    assert.ok(kept, "the last total of an open seat went past the spend keep");
+    assert.ok(read.get(peer.agent.id), "the last total of an open Peer went past the spend keep");
+  } finally {
+    operations.close();
+  }
 });

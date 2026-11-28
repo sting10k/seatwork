@@ -1116,7 +1116,7 @@ export function startRoom(input: {
         keepDays: KEEP_CLOSED_FOLLOWUPS_DAYS,
         expire: (before) => room.works.expire(before, engine.swept()),
       },
-      { what: "operations rows (log, spend, holds)", expire: () => operations.expire() },
+      { what: "operations rows (log, spend, holds)", expire: () => operations.expire(openSeatIds()) },
       // a card open past its days is closed stale first
       {
         what: "run cards (with their seats and counts)",

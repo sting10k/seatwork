@@ -363,7 +363,7 @@ test("an open trace nobody touched for three days is closed by the room with its
   ops.act("hq-1", { do: "tune", path: "knowledge.keepDays", value: 50, trace: tuned, ...GROUNDS });
 
   at("2026-10-18T01:00:00.000Z");
-  ops.expire();
+  ops.expire([]);
   const openIds = () => (ops.act("hq-1", { do: "traces" }).traces as { id: number }[]).map((one) => one.id);
   assert.deepEqual(openIds(), [noted, tuned]);
   assert.throws(() => ops.act("hq-1", { do: "close", id: idle, conclusion: "Closing it a second time." }), /is closed/);
@@ -374,7 +374,7 @@ test("an open trace nobody touched for three days is closed by the room with its
 
   // a month on, the room's closed trace is gone as any closed one; the two touched ones have gone idle in their turn
   at("2026-11-18T00:00:00.000Z");
-  ops.expire();
+  ops.expire([]);
   assert.deepEqual(openIds(), []);
   assert.throws(
     () => ops.act("hq-1", { do: "trace", id: idle, kind: "evidence", text: "Looking at it after it went." }),
@@ -396,7 +396,7 @@ test("the room keeps its log a month, while an incident not seen for three days 
   ops.log("gc: deleted /tmp/a/b, a handoff older than 3 days");
   ops.act("hq-1", { do: "resolve", id: 1, note: "The knowledge store's busy timeout was raised to five seconds." });
   at("2026-10-19T01:00:00.000Z");
-  ops.expire();
+  ops.expire([]);
   ops.log(LOCKED(2));
   assert.deepEqual(
     held().incidents,
@@ -404,10 +404,10 @@ test("the room keeps its log a month, while an incident not seen for three days 
     "a fix that held past the incident's days came back as a return",
   );
   at("2026-10-25T00:00:00.000Z");
-  ops.expire();
+  ops.expire([]);
   assert.equal(held().lines.length, 3, "a line ten days old is still in the log");
   at("2026-11-15T01:00:00.000Z");
-  ops.expire();
+  ops.expire([]);
   assert.deepEqual(held().lines, [LOCKED(2)], "past a month the first day's lines went, the later one stays");
   ops.close();
 });
