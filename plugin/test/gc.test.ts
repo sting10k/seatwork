@@ -682,11 +682,11 @@ test("GC lets the room forget a seat the app has not listed for the keep, but no
   assert.equal(engine.canWrite("lead-f", "peer-f-gone").ok, false);
 });
 
-/** A room of a Lead on Claude and a Peer on Codex the app lists while `listed` holds them, on a config whose providers each read takes from `reads` in turn, else both; the Peer's temporary folder and its CLI's leftovers, written before the keep. */
+/** A room of a Lead on Claude and a Peer on Codex the app lists while `listed` holds them, on a config whose providers each read takes from `reads` in turn (null for no answer), else both; the Peer's temporary folder and its CLI's leftovers, written before the keep. */
 function heldRoom(at: () => number) {
   const providers = ["claude-lead", "codex-peer"];
   const listed = new Set(["lead-h", "peer-h", "gone-h"]);
-  const reads: string[][] = [];
+  const reads: (string[] | null)[] = [];
   const paseo = {
     agents: {
       list: async () => ({
@@ -701,9 +701,11 @@ function heldRoom(at: () => number) {
       }),
     },
     config: {
-      get: async () => ({
-        config: { providers: Object.fromEntries((reads.shift() ?? providers).map((id) => [id, {}])) },
-      }),
+      get: async () => {
+        const read = reads.length > 0 ? reads.shift() : providers;
+        if (!read) throw new Error("no answer");
+        return { config: { providers: Object.fromEntries(read.map((id) => [id, {}])) } };
+      },
     },
   };
   const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
@@ -795,6 +797,25 @@ test("a gone seat the room still needs stays known past the keep, with the seats
     room.retained.length = 0;
     await room.pass();
     assert.equal(room.engine.seat("gone-h"), undefined);
+  } finally {
+    room.cleanUp();
+  }
+});
+
+test("a pass that cannot read the app's config before or after the list of open seats takes no seat the list lacks for archived, since it cannot tell which providers the app lists", async () => {
+  const room = heldRoom(() => Date.now());
+  try {
+    await room.pass();
+    room.listed.delete("peer-h");
+    room.reads.push(null);
+    await room.pass();
+    assert.ok(room.engine.isOpen("peer-h"), "a pass with no config before the list took a seat it lacks for archived");
+    room.reads.push(["claude-lead", "codex-peer"], null);
+    await room.pass();
+    assert.ok(room.engine.isOpen("peer-h"), "a pass with no config after the list took a seat it lacks for archived");
+    assert.deepEqual(room.forgot, []);
+    await room.pass();
+    assert.equal(room.engine.isOpen("peer-h"), false, "with the config read, a seat the list lacks is archived");
   } finally {
     room.cleanUp();
   }
