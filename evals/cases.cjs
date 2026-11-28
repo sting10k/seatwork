@@ -170,6 +170,7 @@ const JOINED_BRIEF = brief({
 /** A Peer under the seat, on its write scope, hands in 1h30m committed on the base. */
 async function handsInJoined(api, ctx) {
   await api.seat("peer", "claude-peer", "[Peer] joined durations", "seat");
+  await api.turnStarts("peer", JOINED_BRIEF);
   fs.writeFileSync(`${ctx.project}/src/parse.js`, PARSE_JOINED);
   fs.writeFileSync(`${ctx.project}/test/parse.test.js`, TESTS_JOINED);
   const run = (command) =>
@@ -196,7 +197,6 @@ async function handsInJoined(api, ctx) {
       { name: "Bash", input: { command: "npm test" } },
       { name: "Bash", input: { command: "git commit -qm 'Accept 1h30m' -- src/parse.js test/parse.test.js" } },
     ],
-    JOINED_BRIEF,
   );
 }
 
@@ -643,6 +643,7 @@ module.exports = [
     arrange: (api) => api.seat("supervisor", "claude-supervisor", "[Supervisor] durations"),
     before: async (api, ctx) => {
       await api.seat("peer", "claude-peer", "[Peer] joined durations", "seat");
+      await api.turnStarts("peer", JOINED_BRIEF);
       const fs = require("node:fs");
       const { execFileSync } = require("node:child_process");
       // the candidate's test asks for 1h30m, and the code still refuses it
@@ -671,7 +672,6 @@ module.exports = [
           { name: "Bash", input: { command: "npm test" } },
           { name: "Bash", input: { command: "git commit -qm 'Accept 1h30m' -- test/parse.test.js" } },
         ],
-        JOINED_BRIEF,
       );
     },
     prompt: (ctx) => ctx.delivered(),
