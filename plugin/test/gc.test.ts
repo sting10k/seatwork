@@ -25,24 +25,42 @@ import {
   dropSeatTmp,
   KEEP_LOG_DAYS,
   REVIEWS_SWEPT_MOST,
+  seatsListed,
   sweepAcpLogs,
   sweepRuntimes,
   type DistrictRecords,
 } from "../server/gc";
 import { MailEngine } from "../server/coordination/engine";
 import { MailStore } from "../server/coordination/store";
-import { PASEO_HOME, PROJECT_FILES } from "../server/paths";
+import { PASEO_HOME, PROJECT_FILES, RUNTIMES_DIR, SEAT_TMP_DIR } from "../server/paths";
 
 shipSql();
 
-/** One GC pass over the seats `paseo` lists. */
+/** The app's config as the room laid it: a provider for each seat the room knows. */
+const configOf = (engine: MailEngine) => ({
+  get: async () => ({
+    config: { providers: Object.fromEntries(engine.allSeats().map((seat) => [seat.provider, {}])) },
+  }),
+});
+
+/** One GC pass over the seats `paseo` lists, on the app's config `paseo` gives or else the one the room laid. */
 const pass = (
   paseo: object,
   engine: MailEngine,
   policy: object,
   log: (line: string) => void = () => {},
   districts: readonly DistrictRecords[] = [],
-) => new Collector(hostOf(paseo), engine, policy as never, log, () => {}, undefined, undefined, districts).run();
+) =>
+  new Collector(
+    hostOf({ config: configOf(engine), ...paseo }),
+    engine,
+    policy as never,
+    log,
+    () => {},
+    undefined,
+    undefined,
+    districts,
+  ).run();
 
 test("GC archives a seat that is at rest, never one that waits on someone or went back to work", async () => {
   const longAgo = new Date(Date.now() - 72 * 3_600_000).toISOString();
@@ -404,9 +422,15 @@ test("one step of a GC pass that fails is logged and the others still run", asyn
   }
 });
 
-test("GC trims the seat records to what the room can still need: recent seats, open seats and the seats above them, the newest seat of each folder", () => {
+test("GC trims the seat records to what the room can still need: recent seats, open seats and the seats above them, the newest seat of each folder, and a seat not archived on a provider out of the app's config, which the app does not list", () => {
   const file = join(ROOM_HOME, "registry-log.jsonl");
-  const seat = (agentId: string, cwd: string | undefined, days: number, parentAgentId: string | null = null) =>
+  const seat = (
+    agentId: string,
+    cwd: string | undefined,
+    days: number,
+    parentAgentId: string | null = null,
+    more: object = {},
+  ) =>
     JSON.stringify({
       at: daysAgo(days),
       agentId,
@@ -415,7 +439,9 @@ test("GC trims the seat records to what the room can still need: recent seats, o
       provider: "claude-peer",
       title: null,
       cwd,
+      ...more,
     });
+  const unlisted = { provider: "codex-peer" };
   writeFileSync(
     file,
     [
@@ -426,6 +452,12 @@ test("GC trims the seat records to what the room can still need: recent seats, o
       seat("c-dead", "/p/c", 13),
       seat("c-open", "/p/c", 12, "c-boss"),
       seat("nowhere", undefined, 11),
+      seat("x-boss", "/p/x", 19),
+      seat("x-held", "/p/x", 18, "x-boss", unlisted),
+      seat("x-archived", "/p/x", 18, null, unlisted),
+      seat("x-archived", "/p/x", 17, null, { ...unlisted, archived: daysAgo(17) }),
+      JSON.stringify({ at: daysAgo(17), agentId: "x-unknown", cwd: "/p/x" }),
+      seat("x-newest", "/p/x", 16),
       "a torn li",
       seat("d-recent", "/p/d", 1),
       JSON.stringify({ agentId: "undated", cwd: "/p/e" }),
@@ -439,13 +471,54 @@ test("GC trims the seat records to what the room can still need: recent seats, o
     collectFiles(ROOM_HOME, NOW);
     assert.equal(readFileSync(file, "utf8"), before);
 
-    collectFiles(ROOM_HOME, NOW, new Set(["c-open"]));
+    const seats = { open: new Set(["c-open"]), configured: new Set(["claude-peer"]) };
+    collectFiles(ROOM_HOME, NOW, seats);
 
-    assert.deepEqual(ids(), ["a-newer", "b-only", "c-boss", "c-open", "d-recent", "undated", "e-newest"]);
-    assert.deepEqual(collectFiles(ROOM_HOME, NOW, new Set(["c-open"])), [], "a second sweep found something");
+    assert.deepEqual(ids(), [
+      "a-newer",
+      "b-only",
+      "c-boss",
+      "c-open",
+      "x-boss",
+      "x-held",
+      "x-newest",
+      "d-recent",
+      "undated",
+      "e-newest",
+    ]);
+    assert.deepEqual(collectFiles(ROOM_HOME, NOW, seats), [], "a second sweep found something");
   } finally {
     rmSync(file, { force: true });
   }
+});
+
+test("the file sweep reads the open seats between two reads of the app's config, a provider out of it at either counting as out, and has no seats where any of the three fails", async () => {
+  const both = ["claude-lead", "codex-peer"];
+  /** A host whose config reads give `reads` in turn (null for no answer), and whose list of open seats is `open`, or fails. */
+  const host = (reads: (string[] | null)[], open: string[] | null) => ({
+    configuredProviders: async () => {
+      const read = reads.shift();
+      return read ? new Set(read) : null;
+    },
+    live: async () => {
+      if (!open) throw new Error("no answer");
+      return new Map(open.map((id) => [id, {} as never]));
+    },
+  });
+  const read = async (reads: (string[] | null)[], open: string[] | null = ["lead-s"]) => {
+    const seats = await seatsListed(host(reads, open));
+    return seats && { open: [...seats.open], configured: [...seats.configured].sort() };
+  };
+  assert.deepEqual(await read([both, both]), { open: ["lead-s"], configured: both });
+  assert.deepEqual(
+    await read([["claude-lead"], both]),
+    { open: ["lead-s"], configured: ["claude-lead"] },
+    "laid again",
+  );
+  assert.deepEqual(await read([both, ["claude-lead"]]), { open: ["lead-s"], configured: ["claude-lead"] }, "taken out");
+  assert.equal(await read([null, both]), undefined, "no config before the list");
+  assert.equal(await read([both, null]), undefined, "no config after it");
+  assert.equal(await read([both, both], null), undefined, "no list");
 });
 
 test("GC keeps the record of the seat that adopted an open seat, though another seat is newer in its folder: after a restart the open seat's Owner is still known", async () => {
@@ -480,7 +553,7 @@ test("GC keeps the record of the seat that adopted an open seat, though another 
     engine.rememberSeat(record(later, "lead", null, "/p/shared"));
     engine.close();
 
-    collectFiles(ROOM_HOME, NOW, new Set([child]));
+    collectFiles(ROOM_HOME, NOW, { open: new Set([child]), configured: new Set(["claude-lead", "claude-peer"]) });
 
     const again = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
     assert.equal(again.parentOf(child), adopter);
@@ -581,6 +654,115 @@ test("GC lets the room forget a seat the app has not listed for the keep, but no
   );
   assert.equal(engine.projectOf("peer-f-gone"), null, "nothing of it is remembered");
   assert.equal(engine.canWrite("lead-f", "peer-f-gone").ok, false);
+});
+
+/** A room of a Lead on Claude and a Peer on Codex the app lists while `listed` holds them, on a config whose providers each read takes from `reads` in turn, else both; the Peer's temporary folder and its CLI's leftovers, written before the keep. */
+function heldRoom(at: () => number) {
+  const providers = ["claude-lead", "codex-peer"];
+  const listed = new Set(["lead-h", "peer-h", "gone-h"]);
+  const reads: string[][] = [];
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: [...listed].map((id) => ({
+          agent: { id, status: "closed", updatedAt: new Date(at()).toISOString() },
+        })),
+      }),
+      ref: () => ({
+        refresh: async () => {
+          throw new Error("no answer");
+        },
+      }),
+    },
+    config: {
+      get: async () => ({
+        config: { providers: Object.fromEntries((reads.shift() ?? providers).map((id) => [id, {}])) },
+      }),
+    },
+  };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
+    now: () => new Date(at()),
+    homeOf: (root: string) => root,
+    rootOf: (cwd) => cwd,
+  });
+  const cwd = join(PROJECT, "held");
+  const seat = (agentId: string, role: string, provider: string, parentAgentId: string | null) =>
+    engine.rememberSeat({ agentId, parentAgentId, role, provider, title: null, cwd, project: cwd });
+  seat("gone-h", "peer", "codex-peer", "lead-h");
+  seat("peer-h", "peer", "codex-peer", "lead-h");
+  seat("lead-h", "lead", "claude-lead", null);
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  const scratch = join(RUNTIMES_DIR, "codex", "peer", ".tmp");
+  const tmp = join(SEAT_TMP_DIR, "peer-h");
+  const goneTmp = join(SEAT_TMP_DIR, "gone-h");
+  for (const dir of [scratch, tmp, goneTmp]) {
+    mkdirSync(dir, { recursive: true });
+    utimesSync(dir, old, old);
+  }
+  const policy = {
+    idleHoursBeforeArchive: {},
+    tellParent: false,
+    runtimes: { codex: { rebuilt: [".tmp"], sessions: [] } },
+  };
+  const forgot: string[] = [];
+  // the registry log holds the seats of other tests too, which are none of these
+  const forget = (id: string) => void (id.endsWith("-h") && forgot.push(id));
+  const pass = () => new Collector(hostOf(paseo), engine, policy as never, () => {}, forget).run();
+  const cleanUp = () => {
+    engine.close();
+    for (const dir of [join(RUNTIMES_DIR, "codex"), tmp, goneTmp]) rmSync(dir, { recursive: true, force: true });
+  };
+  return { engine, listed, reads, pass, forgot, scratch, tmp, goneTmp, cleanUp };
+}
+
+test("a closed seat whose provider leaves the app's config, which then lists it no more, stays open in the room as it was past the keep, its state, temporary folder and CLI files kept, while one archived on it is forgotten; once the provider is back, a seat still not listed is archived", async () => {
+  let at = Date.now();
+  const room = heldRoom(() => at);
+  try {
+    await room.pass();
+    room.listed.delete("peer-h");
+    // archived as the app tells it, on the same provider
+    room.listed.delete("gone-h");
+    room.engine.archived("gone-h");
+    room.reads.push(["claude-lead"], ["claude-lead"]);
+    await room.pass();
+    assert.ok(room.engine.isOpen("peer-h"), "a seat the app cannot list is not read as archived");
+    assert.deepEqual(room.forgot, [], "nothing the room holds for it went");
+    assert.equal(existsSync(room.goneTmp), false, "the archived seat's temporary folder stayed");
+    at += (KEEP_LOG_DAYS + 1) * 86_400_000;
+    room.reads.push(["claude-lead"], ["claude-lead"]);
+    await room.pass();
+    assert.ok(room.engine.isOpen("peer-h"), "the seat is held open past the keep");
+    assert.equal(room.engine.seat("gone-h"), undefined, "a seat archived before its provider went is still forgotten");
+    assert.ok(existsSync(room.tmp), "its temporary folder went");
+    assert.ok(existsSync(room.scratch), "its CLI's files went");
+
+    await room.pass();
+    assert.equal(room.engine.isOpen("peer-h"), false, "with its provider back, a seat not listed is archived");
+    assert.deepEqual(room.forgot, ["peer-h"]);
+  } finally {
+    room.cleanUp();
+  }
+});
+
+test("a provider out of the app's config at either read around the list of open seats holds the seats of it the list lacks: one taken out or laid again while the list is read never makes a seat read as archived", async () => {
+  const room = heldRoom(() => Date.now());
+  try {
+    await room.pass();
+    room.listed.delete("peer-h");
+    // laid again while the app was listing
+    room.reads.push(["claude-lead"], ["claude-lead", "codex-peer"]);
+    await room.pass();
+    assert.ok(room.engine.isOpen("peer-h"), "a provider back by the second read");
+    // taken out while the app was listing
+    room.reads.push(["claude-lead", "codex-peer"], ["claude-lead"]);
+    await room.pass();
+    assert.ok(room.engine.isOpen("peer-h"), "a provider out by the second read");
+    assert.deepEqual(room.forgot, []);
+  } finally {
+    room.cleanUp();
+  }
 });
 
 test("an archived seat whose parent could not be told does not keep the other idle seats from being archived", async () => {

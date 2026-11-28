@@ -41,7 +41,9 @@ function roomOf(handles: Record<string, object>, open: string[] | Error, options
     if (open instanceof Error) throw open;
     return openList(open)();
   };
-  return { room: mailRoom(engine, { host: { live }, taskKeys }), engine, asked };
+  // the app's config holds a provider for each seat the room knows
+  const configuredProviders = async () => new Set(engine.allSeats().map((seat) => seat.provider));
+  return { room: mailRoom(engine, { host: { live, configuredProviders }, taskKeys }), engine, asked };
 }
 
 /** A supervisor, its lead and the lead's peers, the seats all registered. */

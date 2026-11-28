@@ -626,16 +626,25 @@ export class MailEngine implements Directory {
     return [...this.seats.values()];
   }
 
-  /** Forgets the seats `listed`, the app's whole list of open seats, has lacked for `keepMs`, save those the room still needs: mail waiting, a seat below, the newest of a project; a seat it lacks that an earlier pass knew is archived and handed to `onArchived`, one it holds open; returns how many. */
-  forgetGone(listed: ReadonlySet<string>, keepMs: number, onArchived: (agentId: string) => void): number {
+  /** Forgets the seats `listed`, the app's whole list of open seats, has lacked for `keepMs`, save those the room still needs: mail waiting, a seat below, the newest of a project; a seat it lacks that an earlier pass knew is archived and handed to `onArchived`, one it holds open; a seat open on a provider out of `configured`, the app's config, which the app does not list, is held open as it was; returns how many. */
+  forgetGone(
+    listed: ReadonlySet<string>,
+    keepMs: number,
+    onArchived: (agentId: string) => void,
+    options: { configured: ReadonlySet<string> },
+  ): number {
     const now = this.now().getTime();
     const ids = [...this.seats.keys()];
     const known = new Set(this.listedAt.keys());
-    for (const id of ids) if (listed.has(id) || !this.listedAt.has(id)) this.listedAt.set(id, now);
+    const unlisted = (id: string) => {
+      const seat = this.seats.get(id)!;
+      return !seat.archived && !options.configured.has(seat.provider);
+    };
+    for (const id of ids) if (listed.has(id) || !this.listedAt.has(id) || unlisted(id)) this.listedAt.set(id, now);
     for (const id of ids) {
       const { archived, ...seat } = this.seats.get(id)!;
       // a seat registered since the last pass may not be listed yet
-      if (!archived && !listed.has(id) && known.has(id)) {
+      if (!archived && !listed.has(id) && known.has(id) && options.configured.has(seat.provider)) {
         this.archived(id);
         onArchived(id);
       } else if (archived && listed.has(id)) this.rememberSeat(seat);

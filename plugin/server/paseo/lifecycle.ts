@@ -3,7 +3,7 @@ import { ACP_AGENTS, acpAgent } from "../../shared/harness";
 import { join } from "node:path";
 import type { PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import callLimits from "../../shared/host.json";
-import { collectFiles } from "../gc";
+import { collectFiles, seatsListed } from "../gc";
 import { projectTables, writeProjectModels } from "../orchestration/onboard";
 import fork from "../../shared/seams.json";
 import { ROOM_ROLE } from "../../shared/workflow";
@@ -432,7 +432,7 @@ export class Lifecycle {
     const { made, failed } = layHomes(seats, loadPolicy());
     if (failed.length) throw new Error(`seatwork: a seat's home could not be laid: ${failed.join("; ")}`);
     const plan = await addSeats(await this.sourceFor(paseo), providers);
-    await applyWithSdk(paseo, plan, { daemonPolicy: false });
+    await this.host.whileConfiguring(() => applyWithSdk(paseo, plan, { daemonPolicy: false }));
     await this.reread(made);
   }
 
@@ -446,14 +446,11 @@ export class Lifecycle {
     }
   }
 
-  /** The file sweep, which runs with no room set up too; it trims the seat records only once the daemon says which seats are open. */
+  /** The file sweep, which runs with no room set up too; it trims the seat records only once the daemon says which seats are open, and not while a room set up is not running, whose seats are not known yet. */
   private async sweepFiles(): Promise<string[]> {
     try {
-      const open = await this.host.live().then(
-        (seats) => new Set(seats.keys()),
-        () => undefined,
-      );
-      const done = collectFiles(ROOM_HOME, new Date(), open);
+      const seats = isSetUp(ROOM_HOME) && this.room === null ? undefined : await seatsListed(this.host);
+      const done = collectFiles(ROOM_HOME, new Date(), seats);
       for (const line of done) console.log(`seatwork: gc: ${line}`);
       return done;
     } catch (error) {
@@ -491,10 +488,9 @@ export class Lifecycle {
       laid = layHomes(enabledSeats(), loadPolicy());
       // given back first: a setup Paseo took only part of leaves the note of what the room set true
       const back = await giveBack(paseo, last, roomSetOf(planned));
-      const { set, removed, voice, byHand } = await applyWithSdk(paseo, planned, {
-        daemonPolicy: true,
-        last: update ? last : null,
-      });
+      const { set, removed, voice, byHand } = await this.host.whileConfiguring(() =>
+        applyWithSdk(paseo, planned, { daemonPolicy: true, last: update ? last : null }),
+      );
       if (set) noteSet(set);
       applied = {
         removed,

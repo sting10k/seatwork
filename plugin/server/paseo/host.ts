@@ -187,10 +187,41 @@ function oneLine(text: string): string {
 }
 
 export class PaseoHost implements Host {
+  private configuring: Promise<void> | null = null;
+  private readonly readers = new Set<Promise<unknown>>();
+
   constructor(
     private readonly paseo: PaseoApi,
     private readonly limits: HostLimits = callLimits,
   ) {}
+
+  /** Runs `work`, a change of the app's providers, once the reads of open seats and providers under way have ended; a read asked meanwhile waits for it, so none sees the app between two parts of one change. */
+  whileConfiguring<T>(work: () => Promise<T>): Promise<T> {
+    const done = (this.configuring ?? Promise.resolve()).then(() => Promise.allSettled([...this.readers])).then(work);
+    const gate: Promise<void> = done.then(
+      () => this.opened(gate),
+      () => this.opened(gate),
+    );
+    this.configuring = gate;
+    return done;
+  }
+
+  /** Lets reads through once the last change queued has ended. */
+  private opened(gate: Promise<void>): void {
+    if (this.configuring === gate) this.configuring = null;
+  }
+
+  /** Runs a read of open seats or providers once no change of the app's providers is under way, and holds the next change until it ends. */
+  private async reading<T>(read: () => Promise<T>): Promise<T> {
+    while (this.configuring) await this.configuring;
+    const running = read();
+    this.readers.add(running);
+    try {
+      return await running;
+    } finally {
+      this.readers.delete(running);
+    }
+  }
 
   savedServers(agentId: string) {
     return savedServers(agentId);
@@ -365,7 +396,20 @@ export class PaseoHost implements Host {
   }
 
   async live(): Promise<Map<string, LiveSeat>> {
-    return within(this.limits.readSeconds, "the list of open seats", () => this.listOpen(this.paseo));
+    return this.reading(() =>
+      within(this.limits.readSeconds, "the list of open seats", () => this.listOpen(this.paseo)),
+    );
+  }
+
+  async configuredProviders(): Promise<ReadonlySet<string> | null> {
+    try {
+      const { config } = await this.reading(() =>
+        within(this.limits.readSeconds, "the configured providers", () => this.paseo.config.get()),
+      );
+      return new Set(Object.keys((config.providers ?? {}) as Record<string, unknown>));
+    } catch {
+      return null;
+    }
   }
 
   /** Every open agent, background ones and those of background workspaces too, page by page. */

@@ -183,3 +183,55 @@ test("the daemon's address is read from a Paseo config.json saved with a byte or
     if (listen !== undefined) process.env.PASEO_LISTEN = listen;
   }
 });
+
+test("a change of the app's providers waits for the reads under way, and a read asked during a change, or between two queued, waits for the last: none sees the app between a change's two parts", async () => {
+  const providers: Record<string, object> = { "claude-peer": {}, "codex-peer": {} };
+  const asked: (() => void)[] = [];
+  const paseo = {
+    agents: { list: () => new Promise((answer) => asked.push(() => answer({ entries: [] }))) },
+    config: {
+      get: () => new Promise((answer) => asked.push(() => answer({ config: { providers: { ...providers } } }))),
+    },
+  };
+  const host = new PaseoHost(paseo as never, { ...QUICK, readSeconds: 5 });
+  const opened = () => {
+    let open = () => {};
+    const shut = new Promise<void>((done) => (open = done));
+    return { shut, open };
+  };
+  /** A change in two parts, as a rewritten provider is taken out and laid again, with the app between them until `between` opens. */
+  const change = (between: Promise<void>) =>
+    host.whileConfiguring(async () => {
+      delete providers["codex-peer"];
+      await between;
+      providers["codex-peer"] = {};
+    });
+  const read = (providers: ReadonlySet<string> | null) => [...(providers ?? [])].sort();
+
+  const first = host.configuredProviders();
+  const one = opened();
+  const changed = change(one.shut);
+  await wait(5);
+  assert.ok(providers["codex-peer"], "the change waits for the read under way");
+  asked.shift()!();
+  assert.deepEqual(read(await first), ["claude-peer", "codex-peer"]);
+  await wait(5);
+  assert.equal(providers["codex-peer"], undefined, "the change begins once the read ends");
+
+  const second = host.configuredProviders();
+  const listed = host.live();
+  await wait(5);
+  assert.equal(asked.length, 0, "a read of providers or open seats asked during the change is not sent");
+  const two = opened();
+  const changedAgain = change(two.shut);
+  one.open();
+  await changed;
+  await wait(5);
+  assert.equal(asked.length, 0, "nor between the change and the one queued after it");
+  two.open();
+  await changedAgain;
+  await wait(5);
+  for (const answer of asked.splice(0)) answer();
+  assert.deepEqual(read(await second), ["claude-peer", "codex-peer"]);
+  assert.equal((await listed).size, 0);
+});
