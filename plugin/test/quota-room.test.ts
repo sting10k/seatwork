@@ -240,7 +240,7 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
   assert.ok(!lead.inbox.some((one) => /subject="FAILED/.test(one)), "the seat was given up");
 });
 
-test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list", async () => {
+test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list, the person notified only as its wait began", async () => {
   const lead = await seat("lead-quota-end", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-quota-end", "codex-peer", lead.agent.id, "[Peer] store");
   usage.codex = "full";
@@ -275,6 +275,12 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
   assert.equal(usageReads, reads + marks.length, "a read at the outage's end");
   assert.equal(await lineOf(peer.agent.id), "", "the person's line of a seat given up stayed");
   assert.deepEqual(peer.inbox, []);
+  assert.deepEqual(
+    (notified as { title: string; open?: { agentId: string } }[])
+      .filter((one) => one.open?.agentId === peer.agent.id)
+      .map((one) => one.title.split(" · ").at(-1)),
+    ["Quota limit"],
+  );
 });
 
 test("a seat whose reports nobody above reads, given up on its quota at the outage's end, is left FAILED on the person's list, and the person is notified as its wait begins and as it is given up", async () => {

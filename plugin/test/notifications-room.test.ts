@@ -97,7 +97,7 @@ function looks(who: TestSeat, state: { status?: string; pendingPermissions?: obj
   return () => void (handle.current = current);
 }
 
-test("a question a seat puts on its Owner's list notifies the person once, by its project and name, opening that seat; asking it again while it is open notifies nothing", async () => {
+test("a question a seat puts on its Owner's list notifies the person once, by its project and name, opening that seat; asking it again while it is open notifies nothing, and another question goes under a key of its own, as the app keeps one of a key at a time", async () => {
   const dir = projectFolder("notify-asks");
   const sup = await seat("sup-asks", "claude-supervisor", null, "[Supervisor] asks", dir);
   const before = sent().length;
@@ -109,7 +109,9 @@ test("a question a seat puts on its Owner's list notifies the person once, by it
   assert.equal(asked[0].body, "Ship the parser on Friday?");
   assert.deepEqual(asked[0].open, { type: "agent", agentId: sup.agent.id });
   await sup.call("seatwork_owner", { do: "ask", question: "Keep the old format?" });
-  assert.equal(titled(before, "Decision needed").length, 2, "a second question was not told");
+  const keys = titled(before, "Decision needed").map((one) => one.key);
+  assert.equal(keys.length, 2, "a second question was not told");
+  assert.notEqual(keys[0], keys[1], "two questions went under one key");
 });
 
 test("a notification names a seat with no title of its own by its role, hides a secret in a seat's title, names the project by the name it is registered under, else by its root's folder where the registry cannot be read, a seat in no project by the folder it works in, and a seat at home in the room by itself alone", async () => {
@@ -189,7 +191,7 @@ test("a seat stopped by its quota notifies the person once as its wait begins: n
     await call("agent.archive.after", { agent: peer.agent, archivedAt: new Date().toISOString() }, context);
 });
 
-test("a turn failed for good of a seat nobody above reads notifies the person once, its error one line with every secret hidden, or in the room's words where it has none; one under a seat that reads it by mail notifies nothing", async () => {
+test("a turn failed for good of a seat nobody above reads notifies the person once, its error one line with every secret hidden, or in the room's words where it has none, and its next one under a key of its own; one under a seat that reads it by mail notifies nothing", async () => {
   const { sup, lead } = await chain("failed");
   const before = sent().length;
   await fails(lead, "Not logged in · run /login");
@@ -200,6 +202,10 @@ test("a turn failed for good of a seat nobody above reads notifies the person on
   assert.deepEqual(failed[0].open, { type: "agent", agentId: sup.agent.id });
   assert.ok(!failed[0].body.includes(SECRET.slice(-16)), failed[0].body);
   assert.match(failed[0].body, /^Not logged in · run \/login Authorization: /);
+  mock.timers.tick(1000);
+  await fails(sup, "Not logged in · run /login");
+  const [first, next] = titled(before, "Turn failed");
+  assert.notEqual(first.key, next.key, "two turns failed for good went under one key");
   // a failure the app gave no words for is told in the room's
   const silent = await seat(
     "sup-failed-silent",
@@ -213,13 +219,14 @@ test("a turn failed for good of a seat nobody above reads notifies the person on
     titled(before, "Turn failed").map((one) => [one.open?.agentId, one.body]),
     [
       [sup.agent.id, failed[0].body],
+      [sup.agent.id, "Not logged in · run /login"],
       [silent.agent.id, "Stopped on an unrecovered error."],
     ],
   );
 });
 
-test("a Supervisor's run notifies Done once its Lead's DONE is read: not at the end of a turn while the DONE is on its way to it, and never again at a later turn", async () => {
-  const { sup, lead } = await chain("run");
+test("a Supervisor's run notifies Done once its Lead's DONE is read: not at the end of a turn while the DONE is on its way to it, and never again at a later turn; a later run of it is told in turn, under a key of its own", async () => {
+  const { dir, sup, lead } = await chain("run");
   const before = sent().length;
   // the Supervisor is in a turn of its own as its Lead closes its work
   const ends = await begins(sup);
@@ -238,6 +245,12 @@ test("a Supervisor's run notifies Done once its Lead's DONE is read: not at the 
   await restart();
   await turnEnds(sup, "Still done.");
   assert.equal(titled(before, "Done").length, 1, "a later turn told the same run again");
+  const next = await seat("lead-run-two", "claude-lead", sup.agent.id, "[Lead] run two", dir);
+  await done(next, "The printer prints every line.");
+  await turnEnds(sup, "The printer is done.");
+  const keys = titled(before, "Done").map((one) => one.key);
+  assert.equal(keys.length, 2, "a later run of the Supervisor was not told");
+  assert.notEqual(keys[0], keys[1], "two runs went under one key");
 });
 
 test("a Supervisor's turn that fails tells no Done, though its run is done; its next turn that completes does, in the room's words where it said none", async () => {

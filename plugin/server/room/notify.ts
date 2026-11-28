@@ -20,7 +20,7 @@ const SAID = {
 };
 
 /** Sends a notification to the person's devices where the policy has them notified, its title and body with every secret hidden; one the app does not take is kept for the digest, waking nobody, as there is nothing a seat can mend in it. */
-export async function notifyOwner(room: RoomContext, notification: OwnerNotification): Promise<void> {
+async function notifyOwner(room: RoomContext, notification: OwnerNotification): Promise<void> {
   if (!room.policy.owner.notify) return;
   try {
     await room.host.notify({
@@ -48,7 +48,7 @@ function projectOf(record: ReturnType<RoomContext["engine"]["seat"]>): string | 
 }
 
 /** A seat as a notification names it: as the room's screens show it, else by its role's label, after its project where its name does not hold it already; and the project, null for none. */
-export function notifyLabel(room: RoomContext, agentId: string): { label: string; project: string | null } {
+function notifyLabel(room: RoomContext, agentId: string): { label: string; project: string | null } {
   const record = room.engine.seat(agentId);
   const seat = appTitle(record) ?? (record ? traits(record.role).label || record.role : agentId);
   const project = projectOf(record);
