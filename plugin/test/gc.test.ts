@@ -369,6 +369,31 @@ test("a registered project with no seat open is swept as one with seats: its old
   assert.equal(engine.prune(new Date(Date.now() + 86_400_000).toISOString()), 1);
 });
 
+test("the mail prune keeps the record of whom a seat the room holds replaced, and drops a forgotten seat's", () => {
+  const cwd = join(PROJECT, "lineage");
+  const paseo = { agents: { list: async () => ({ entries: [] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
+    homeOf: (root: string) => root,
+    rootOf: (folder) => folder,
+  });
+  engine.rememberSeat({
+    agentId: "lead-l2",
+    parentAgentId: null,
+    role: "lead",
+    provider: "claude-lead",
+    title: null,
+    cwd,
+    project: cwd,
+  });
+  const store = engine.storeOf("lead-l2")!;
+  store.readdress("lead-l1", "lead-l2");
+  store.readdress("lead-f1", "lead-f2");
+  engine.prune(new Date(Date.now() + 86_400_000).toISOString());
+  assert.deepEqual(store.replaced("lead-l2"), ["lead-l1"], "the record of whom a held seat replaced went");
+  assert.deepEqual(store.replaced("lead-f2"), [], "the record of a seat the room forgot stayed");
+});
+
 test("one step of a GC pass that fails is logged and the others still run", async () => {
   const project = join(ROOM_HOME, "isolated-project");
   const handoffs = join(project, "handoffs");

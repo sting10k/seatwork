@@ -824,21 +824,6 @@ export class MailStore extends Sqlite {
     return out;
   }
 
-  /** The seats that took `seat`'s place, its successor first, on through the record this store still keeps. */
-  successors(seat: string): string[] {
-    const out: string[] = [];
-    for (let at = seat; out.length < LINEAGE_MOST;) {
-      const next = this.row<{ seat: string | null }>(
-        "SELECT seat FROM events INDEXED BY events_by_kind WHERE kind = 'readdressed' AND json_extract(detail, '$.from') = ? ORDER BY seq DESC LIMIT 1",
-        at,
-      )?.seat;
-      if (!next || next === seat || out.includes(next)) break;
-      out.push(next);
-      at = next;
-    }
-    return out;
-  }
-
   /** Keeps a wake-up, or answers with the one waiting that it repeats: of the same setter, seat, note and period, its time within `sameWithinMs`. */
   addWakeUp(input: Omit<WakeUp, "id">, sameWithinMs: number): WakeAdded {
     const added = this.transaction("write", (): WakeAdded => {
@@ -1210,8 +1195,39 @@ export class MailStore extends Sqlite {
     });
   }
 
-  /** Drops what is finished and older than `before`; returns how many mails, the files of those mails and the threads left empty. */
-  prune(before: string): {
+  /** The events `replaced` and `adoptedFrom` read for the seats `roots`: each one's line of predecessors, as far back as `replaced` walks, and the adoptions between seats of those lines. */
+  private lineageEvents(roots: ReadonlySet<string>): number[] {
+    const newest = new Map<string, { seq: number; from: unknown }>();
+    for (const row of this.rows<{ seq: number; seat: string | null; detail: string }>(
+      "SELECT seq, seat, detail FROM events INDEXED BY events_by_kind WHERE kind = 'readdressed' ORDER BY seq DESC",
+    ))
+      if (row.seat !== null && !newest.has(row.seat))
+        newest.set(row.seat, { seq: row.seq, from: (JSON.parse(row.detail) as { from?: unknown }).from });
+    const kept = new Set<number>();
+    const lineage = new Set(roots);
+    for (const root of roots)
+      for (let at = root, hops = 0; hops < LINEAGE_MOST; hops += 1) {
+        const step = newest.get(at);
+        if (typeof step?.from !== "string") break;
+        kept.add(step.seq);
+        lineage.add(step.from);
+        at = step.from;
+      }
+    for (const row of this.rows<{ seq: number; seat: string | null; detail: string }>(
+      "SELECT seq, seat, detail FROM events INDEXED BY events_by_kind WHERE kind = 'adopted'",
+    )) {
+      const previous = (JSON.parse(row.detail) as { previous?: unknown }).previous;
+      if (row.seat !== null && lineage.has(row.seat) && typeof previous === "string" && lineage.has(previous))
+        kept.add(row.seq);
+    }
+    return [...kept];
+  }
+
+  /** Drops what is finished and older than `before`, and the events older than it but those of a mail kept and those that name the line of seats one of `keptSeats`, or a seat a mail kept went to, replaced; returns how many mails, the files of those mails and the threads left empty. */
+  prune(
+    before: string,
+    keptSeats: ReadonlySet<string>,
+  ): {
     messages: number;
     files: Pick<Message, "id" | "at" | "signal">[];
     threads: string[];
@@ -1228,7 +1244,21 @@ export class MailStore extends Sqlite {
         this.run("DELETE FROM search WHERE rowid = ?", id);
         this.run("DELETE FROM messages WHERE id = ?", id);
       }
-      this.run("DELETE FROM events WHERE at < ?", before);
+      const roots = new Set([
+        ...keptSeats,
+        ...this.rows<{ seat: string }>(
+          `SELECT DISTINCT d.seat AS seat FROM messages m INDEXED BY messages_by_at
+             CROSS JOIN deliveries d ON d.message_id = m.id WHERE m.at < ?`,
+          before,
+        ).map((row) => row.seat),
+      ]);
+      this.run(
+        `DELETE FROM events INDEXED BY events_by_at WHERE at < ?
+           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = events.message_id)
+           AND seq NOT IN (SELECT value FROM json_each(?))`,
+        before,
+        JSON.stringify(this.lineageEvents(roots)),
+      );
       const threads = [...new Set(gone.map((row) => row.thread))].filter(
         (thread) => this.row("SELECT 1 AS found FROM messages WHERE thread = ? LIMIT 1", thread) === undefined,
       );

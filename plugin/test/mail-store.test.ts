@@ -183,7 +183,7 @@ test("mail that waits for a replaced seat waits for its successor; what it alrea
   assert.equal(store.deliveries(read.id)[0].seat, "old");
 });
 
-test("pruning drops finished mail and the posted lines older than the line, and keeps what still waits or is owed", () => {
+test("pruning drops finished mail and its posted line older than the line, and keeps what still waits or is owed, with its posted lines", () => {
   const { store } = fresh();
   const done = store.insert(mail("lead", "ACCEPT: store"), [{ seat: "p1", kind: "to", priority: "action" }]);
   store.revise(done.id, { file: "/tmp/a.md" });
@@ -193,7 +193,7 @@ test("pruning drops finished mail and the posted lines older than the line, and 
     { seat: "lead", kind: "to", priority: "action" },
   ]);
   store.mark("lead", [owed.id], "delivered", "idle");
-  const pruned = store.prune("2027-01-01T00:00:00Z");
+  const pruned = store.prune("2027-01-01T00:00:00Z", new Set());
   assert.deepEqual(
     pruned,
     {
@@ -206,13 +206,70 @@ test("pruning drops finished mail and the posted lines older than the line, and 
   );
   assert.equal(store.get(done.id), null);
   assert.ok(store.get(waiting.id) && store.get(owed.id));
-  assert.deepEqual(store.posted("2026-01-01"), []);
+  assert.deepEqual(
+    store.posted("2026-01-01").map((line) => line.id),
+    [String(waiting.id), String(owed.id)],
+  );
   assert.deepEqual(
     store
       .search("offset", null, { limit: 10 })
       .map((hit) => hit.id)
       .sort(),
     [waiting.id, owed.id],
+  );
+});
+
+test("pruning keeps the old events a kept mail or a seat the room holds still reads: each one's line of predecessors, the adoptions within those lines, and a kept mail's passing; the rest go", () => {
+  const { store } = fresh();
+  // the newest record of whom a seat replaced is the one read
+  store.readdress("stale", "a3");
+  store.readdress("a1", "a2");
+  store.readdress("a2", "a3");
+  store.readdress("x1", "x2");
+  store.note("adopted", "c", { adopter: "a3", previous: "a1" });
+  store.note("adopted", "c", { adopter: "a3", previous: "x1" });
+  store.note("adopted", "x2", { adopter: "x3", previous: "a1" });
+  const ask = store.insert(mail("lead", "DECISION_NEEDED: which unit", { needs: "reply" }), [
+    { seat: "q1", kind: "to", priority: "action" },
+  ]);
+  store.mark("q1", [ask.id], "delivered", "idle");
+  store.readdress("q1", "q2");
+  const queued = store.insert(mail("lead", "still queued"), [{ seat: "p1", kind: "to", priority: "action" }]);
+  store.passOn([queued.id], "p1", "p2");
+  const done = store.insert(mail("lead", "done"), [{ seat: "p3", kind: "to", priority: "action" }]);
+  store.passOn([done.id], "p3", "p4");
+  store.mark("p4", [done.id], "delivered", "idle");
+  // a cycle in the record ends the walk
+  store.readdress("y1", "y2");
+  store.readdress("y2", "y1");
+  store.prune("2027-01-01T00:00:00Z", new Set(["a3", "c", "y1"]));
+  assert.deepEqual(store.replaced("a3"), ["a2", "a1"], "a held seat's line of predecessors went");
+  assert.deepEqual(store.replaced("q2"), ["q1"], "the line of a seat a kept mail went to went");
+  assert.deepEqual(store.replaced("x2"), [], "the line of a seat nothing holds stayed");
+  assert.equal(store.adoptedFrom("c", "a1"), true, "an adoption within a held line went");
+  assert.equal(store.adoptedFrom("c", "x1"), false, "an adoption from a seat of no held line stayed");
+  assert.equal(store.adoptedFrom("x2", "a1"), false, "an adoption of a seat of no held line stayed");
+  assert.equal(store.passedFrom(queued.id, "p1"), "p2", "the passing of a kept mail went");
+  assert.equal(store.get(done.id), null);
+  const events = (store as unknown as { db: import("node:sqlite").DatabaseSync }).db
+    .prepare("SELECT kind, seat FROM events ORDER BY seq")
+    .all()
+    .map((row) => `${row.kind} ${row.seat}`);
+  assert.deepEqual(
+    events,
+    [
+      "readdressed a2",
+      "readdressed a3",
+      "adopted c",
+      "posted q1",
+      "delivered-idle q1",
+      "readdressed q2",
+      "posted p1",
+      "passed p2",
+      "readdressed y2",
+      "readdressed y1",
+    ],
+    "an event nothing reads stayed, or one read went",
   );
 });
 
@@ -265,7 +322,7 @@ test("every query the store runs is served by an index, but the rare whole-store
   ];
   store.replies("2026");
   store.threadsOf("lead", 5);
-  store.prune("2026");
+  store.prune("2026", new Set(["lead"]));
   const scans = plansOf(store)
     .filter(({ plan }) => /\bSCAN (messages|deliveries|events|m|d)\b(?! USING)/.test(plan))
     .filter(({ sql }) => !rare.some((known) => sql.replace(/\s+/g, " ").includes(known)));

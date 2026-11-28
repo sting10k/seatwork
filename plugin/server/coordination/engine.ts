@@ -2006,7 +2006,7 @@ export class MailEngine implements Directory {
   prune(before: string): number {
     return sum(
       this.across("pruning mail", (store) => {
-        const pruned = store.prune(before);
+        const pruned = store.prune(before, new Set(this.seats.keys()));
         dropFiles(store.folder, pruned.files, pruned.threads);
         forgetSettled(store.folder, pruned.ids);
         return pruned.messages;
