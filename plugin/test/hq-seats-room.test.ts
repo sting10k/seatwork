@@ -15,6 +15,7 @@ const BETA = join(base, "beta-src");
 const DELTA = join(base, "delta-src");
 const RING = join(base, "ring-src");
 const DEEP = join(base, "deep-src");
+const LATE = join(base, "late-src");
 const TREE = `${ALPHA}-wt`;
 const REGISTRY = join(ROOM_HOME, "projects.json");
 const homes: Record<string, string> = {};
@@ -223,4 +224,16 @@ test("seats whose records name each other as Owner are each shown once, and a tr
   assert.deepEqual(projects.find((group) => group.name === "deep")?.seats, deep);
   const own = await ring.call("seatwork_seats", {});
   assert.deepEqual(listed(own), ["0 lead-ring-2"], "a seat under itself is not listed again");
+});
+
+test("a seat handed over to an Owner opened after it is shown under that Owner, to HQ and on the Room screen", async () => {
+  repoWith(LATE, { "README.md": "late\n" });
+  registerProject(LATE, "late");
+  await seat("lead-early", "claude-lead", null, "[Lead] late", LATE);
+  const sup = await seat("sup-late", "claude-supervisor", null, "[Supervisor] late", LATE);
+  await sup.adopt("lead-early");
+  const shown = await shownTo(hq);
+  assert.deepEqual(shown.find((group) => group.name === "late")?.seats, ["0 sup-late", "1 lead-early"]);
+  const projects = await screen();
+  assert.deepEqual(projects.find((group) => group.name === "late")?.seats, ["sup-late", "lead-early"]);
 });
