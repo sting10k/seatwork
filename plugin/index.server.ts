@@ -56,7 +56,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(setupState, (_input, { paseo }) => life.state(paseo));
   server.handle(setupInit, (choices, { paseo }) => life.init(paseo, choices));
   server.handle(setupRemove, (_input, { paseo }) => life.remove(paseo));
-  server.handle(setupProject, ({ name, models }, { paseo }) => life.project(paseo, name, models));
+  server.handle(setupProject, ({ name, models, switches }, { paseo }) => life.project(paseo, name, models, switches));
   server.handle(setupAcpModels, ({ agent }, { paseo }) => life.acpModels(paseo, agent));
 
   return async () => {

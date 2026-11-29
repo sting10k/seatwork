@@ -268,7 +268,7 @@ export class Timeline {
   project(root: string): Project | null {
     if (this.closed) return null;
     if (this.modeAt(root) === "off") {
-      this.letGo(root);
+      void this.letGo(root);
       return null;
     }
     this.letGone.delete(root);
@@ -295,11 +295,16 @@ export class Timeline {
     return project;
   }
 
+  /** A project's own timeline mode was changed in its settings: turned off, it is let go now, not at its next use; turned on, it opens at its next. */
+  async modeChanged(root: string): Promise<void> {
+    if (this.modeAt(root) === "off") await this.letGo(root);
+  }
+
   /** A project whose mode is off: closed as one that left the registry, its narrator seats archived, once while it stays off. */
-  private letGo(root: string): void {
-    if (this.letGone.has(root)) return;
+  private letGo(root: string): Promise<unknown> {
+    if (this.letGone.has(root)) return Promise.resolve();
     this.letGone.add(root);
-    void this.retire(root).then(
+    return this.retire(root).then(
       (seats) => seats.length && this.deps.log(`timeline: the timeline of ${root} is off; let go ${seats.join(", ")}`),
       (error) => this.deps.log(`timeline: the narrators of ${root} were not let go: ${error}`),
     );
@@ -1214,13 +1219,13 @@ export class Timeline {
     });
   }
 
-  /** A project left the registry: its timeline is closed, so nothing of it is narrated, and every narrator seat of it that still stands is archived; the seats archived. */
+  /** A project left the registry: its timeline is closed, so nothing of it is narrated, and every narrator seat of it that still stands is archived, one its narrator was starting included; the seats archived. */
   async retire(root: string): Promise<string[]> {
     const project = this.projects.get(root);
     if (project) {
-      project.scribe.stop();
-      project.store.close();
       this.projects.delete(root);
+      await project.scribe.stop();
+      project.store.close();
     }
     const { scribe } = this.deps;
     const archived: string[] = [];
@@ -1273,7 +1278,7 @@ export class Timeline {
   close(): void {
     this.closed = true;
     for (const project of this.projects.values()) {
-      project.scribe.stop();
+      void project.scribe.stop();
       project.store.close();
     }
     this.projects.clear();

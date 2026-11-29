@@ -71,6 +71,7 @@ export class ScribeSeat {
   private timer: (() => void) | null = null;
   private sends = 0;
   private stopped = false;
+  private sending: Promise<void> | null = null;
 
   constructor(
     private readonly root: string,
@@ -125,8 +126,17 @@ export class ScribeSeat {
     await this.send(jobOf(this.queue.splice(0, take)));
   }
 
-  /** Sends a job's prompt, starting the narrator when none stands, or under `key` a start that was cut; a send that cannot go is the job's failure. */
-  private async send(job: Job, key?: string): Promise<void> {
+  /** Sends a job's prompt, held as the send under way until it settles, so that a stop waits for it. */
+  private send(job: Job, key?: string): Promise<void> {
+    const sent: Promise<void> = this.sendNow(job, key).finally(() => {
+      if (this.sending === sent) this.sending = null;
+    });
+    this.sending = sent;
+    return sent;
+  }
+
+  /** Sends a job's prompt, starting the narrator when none stands, or under `key` a start that was cut; a send that cannot go is the job's failure, and a narrator started after a stop is archived at once. */
+  private async sendNow(job: Job, key?: string): Promise<void> {
     const held = this.deps.held();
     if (held) return this.fail(job, `the project's budget holds its seats: ${held}`);
     const model = this.deps.host.model(this.root);
@@ -162,6 +172,13 @@ export class ScribeSeat {
           prompt,
           ...model,
         });
+        if (this.stopped) {
+          if (this.flight === flight) this.flight = null;
+          await this.deps.host
+            .archive(started)
+            .catch((error) => this.deps.log(`timeline: ${started} was not archived: ${error}`));
+          return;
+        }
         this.seat = started;
         flight.seat = started;
         if (this.flight === flight) this.deps.sent(job, started, null);
@@ -268,11 +285,12 @@ export class ScribeSeat {
     }
   }
 
-  /** Stops the batch timer; nothing more is sent. */
-  stop(): void {
+  /** Stops the batch timer; nothing more is sent, and the send under way, if any, has settled when this does. */
+  stop(): Promise<void> {
     this.stopped = true;
     this.timer?.();
     this.timer = null;
+    return this.sending ?? Promise.resolve();
   }
 }
 

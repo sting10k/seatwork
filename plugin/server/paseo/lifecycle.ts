@@ -31,7 +31,8 @@ import { applyWithSdk, roomSetOf } from "./setup/paseo-config";
 import { roomModels, type Setup } from "./setup/plan";
 import { GET_FORK, readAcpModels } from "./setup/acp-models";
 import { isSetUp, keepAcpModels, readSetup } from "./setup/room-home";
-import { parseJson } from "../persisted";
+import { parseJson, readJson } from "../persisted";
+import type { RoomSwitches, SwitchChoices } from "../../shared/project-switches";
 
 /** The room's life on one daemon: started once it is set up, on files of the plugin's version only, brought to it first after an update, and hooked to Paseo's events only while it runs; its tools given to each seat Paseo opens and answered by the room running at the call; set up and taken out from the screen, and Paseo left as it was found when the plugin is uninstalled. */
 
@@ -82,6 +83,21 @@ function decisionsIn(room: Room | null, cwd: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The room's four switches as its policy gives them, each as its district reads it: a section the policy leaves out is the district's own default. */
+function switchesInPolicy(policy: {
+  timeline?: { mode?: string };
+  acceptance?: { mode?: string };
+  knowledge?: { mode?: string; decisions?: string };
+}): RoomSwitches {
+  const timeline = policy.timeline?.mode;
+  return {
+    timeline: timeline === "shadow" || timeline === "on" ? timeline : "off",
+    acceptance: policy.acceptance?.mode === "off" ? "off" : "on",
+    knowledge: policy.knowledge?.mode === "on" ? "on" : "off",
+    decisions: policy.knowledge?.decisions === "on" ? "on" : "off",
+  };
 }
 
 /** The room on this daemon, from the plugin's start to its stop. */
@@ -279,6 +295,9 @@ export class Lifecycle {
       harnesses,
       projects: (setup ? projectTables() : []) as never,
       checks,
+      switches: switchesInPolicy(
+        room?.policy ?? readJson(setup ? join(ROOM_HOME, "policy.json") : join(pluginDir, "paseo", "policy.json"), {}),
+      ),
     };
   }
 
@@ -341,16 +360,17 @@ export class Lifecycle {
     });
   }
 
-  /** A project's own table of models; a role put on an agent CLI the room has no seat for sets that seat up first. */
-  async project(paseo: PaseoApi, name: string, models: Record<string, unknown> | null) {
+  /** A project's own table of models and switches; a role put on an agent CLI the room has no seat for sets that seat up first, and the running room follows what changed. */
+  async project(paseo: PaseoApi, name: string, models: Record<string, unknown> | null, switches?: SwitchChoices) {
     await this.bringUp(paseo, true);
     return this.oneAtATime(async () => {
       this.refuseWithoutFork();
       if (!isSetUp(ROOM_HOME)) throw new Error("no room is set up on this daemon");
       if (!this.room) throw new Error(`seatwork: ${this.whyRefused()}. Press Apply first`);
-      const written = await writeProjectModels(name, models, (providers) => this.addSeats(providers));
-      this.room?.tableChanged();
-      return written;
+      const written = await writeProjectModels(name, models, (providers) => this.addSeats(providers), switches);
+      if (written.changed.models) this.room?.tableChanged();
+      await this.room?.switchesChanged(written.root, written.changed);
+      return { own: written.own, seats: written.seats };
     });
   }
 
