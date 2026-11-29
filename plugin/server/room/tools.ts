@@ -1,15 +1,22 @@
 import { isAbsolute } from "node:path";
-import { inRoom, narrates, owns, shownAs, unaware } from "../../shared/workflow";
+import { inRoom, owns, shownAs, unaware } from "../../shared/workflow";
 import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
 import { describeProjects, registerProject, unregisterProject, type OwnWords } from "../orchestration/onboard";
-import { realOrSelf } from "../orchestration/registry";
+import { loadRegistry, realOrSelf, type Registry } from "../orchestration/registry";
 import { samePath } from "../files";
 import { retryNote, SEAT_CLOCKS } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
-import { describeHad, describeSeats, type HadSeat, type SeatRow } from "../orchestration/seats-view";
+import {
+  describeHad,
+  describeProjectSeats,
+  describeSeats,
+  type HadSeat,
+  type ProjectSeats,
+  type SeatRow,
+} from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
 import { leftOut, TOOL_NAMES } from "./tool-table";
 import { refusal } from "../refusal";
@@ -27,7 +34,7 @@ import { KEEP_LOG_DAYS } from "../gc";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
 import { openSeat } from "./open";
 import { successorRefusal } from "./launch";
-import { OwnerAskRefused } from "./status";
+import { OwnerAskRefused, projectGroups, seatTree, unlessUnwell } from "./status";
 import { notifyAsked } from "./notify";
 
 /** The room's tools, each answering for the seat that called it. */
@@ -131,29 +138,49 @@ async function acceptanceTool(room: RoomContext, me: string, args: Record<string
 function hadRows(room: RoomContext, root: string, open: ReadonlySet<string>): HadSeat[] {
   const { engine } = room;
   const seats = engine.allSeats().filter((seat) => engine.projectOf(seat.agentId) === root);
-  const ids = new Set(seats.map((seat) => seat.agentId));
-  const below = new Map<string | null, SeatRecord[]>();
-  for (const seat of seats) {
-    const up = engine.parentOf(seat.agentId);
-    const owner = up && ids.has(up) ? up : null;
-    below.set(owner, [...(below.get(owner) ?? []), seat]);
-  }
-  const walk = (owner: string | null, depth: number): HadSeat[] =>
-    (below.get(owner) ?? []).flatMap((seat) => [
-      {
-        role: seat.role,
-        ...(seat.name ? { name: seat.name } : {}),
-        title: seat.title,
-        depth,
-        open: open.has(seat.agentId),
-        ...(seat.archived ? { archived: seat.archived } : {}),
-      },
-      ...walk(seat.agentId, depth + 1),
-    ]);
-  return walk(null, 0);
+  return seatTree(seats, (id) => engine.parentOf(id)).map(({ seat, depth }) => ({
+    role: seat.role,
+    ...(seat.name ? { name: seat.name } : {}),
+    title: seat.title,
+    depth,
+    open: open.has(seat.agentId),
+    ...(seat.archived ? { archived: seat.archived } : {}),
+  }));
 }
 
-/** The open seats under `me`, each below its Owner, in the order the room registered them; to a seat at home in the room, each project's narrator as well, which has no Owner. */
+/** An open seat's line in a list of seats, at `depth`; what its mail store holds is left out where the store cannot be read. */
+function rowOf(room: RoomContext, live: ReadonlyMap<string, LiveSeat>, seat: SeatRecord, depth: number): SeatRow {
+  const { engine } = room;
+  const now = live.get(seat.agentId)!;
+  const usage = now.usage ?? room.lastUsage.get(seat.agentId);
+  const retry = room.recovery.pending(seat.agentId);
+  const held = unlessUnwell(() => engine.holding(seat.agentId));
+  const failed = lastTurnFailed(now);
+  return {
+    agentId: seat.agentId,
+    role: seat.role,
+    ...(seat.name ? { name: seat.name } : {}),
+    title: seat.title,
+    depth,
+    status: now.status,
+    waiting: now.waiting,
+    updatedAt: now.updatedAt || null,
+    turnStartedAt: now.turnStartedAt,
+    heldMail: held?.mails ?? 0,
+    ...(held?.oldestAt ? { heldSince: held.oldestAt } : {}),
+    ...(held?.later ? { heldForRound: { reports: held.later, dueAt: held.dueAt! } } : {}),
+    owes: unlessUnwell(() => engine.owes(seat.agentId)),
+    retry: retry ? retryNote(retry, SEAT_CLOCKS) : null,
+    failed,
+    error: failed ? (now.error ?? "").slice(0, 160) || null : null,
+    contextTokens: usage?.contextWindowUsedTokens ?? null,
+    costUsd: usage?.totalCostUsd ?? null,
+    lastSignal: room.lastSignal.get(seat.agentId) ?? null,
+    rejected: room.rounds.rejected(taskOf(room, seat.agentId)),
+  };
+}
+
+/** The open seats under `me`, each once, below its Owner, in the order the room registered them. */
 function seatRows(room: RoomContext, me: string, live: ReadonlyMap<string, LiveSeat>): SeatRow[] {
   const { engine } = room;
   const below = new Map<string | null, SeatRecord[]>();
@@ -162,49 +189,36 @@ function seatRows(room: RoomContext, me: string, live: ReadonlyMap<string, LiveS
     const owner = engine.parentOf(seat.agentId);
     below.set(owner, [...(below.get(owner) ?? []), seat]);
   }
-  const rowOf = (seat: SeatRecord, depth: number): SeatRow => {
-    const now = live.get(seat.agentId)!;
-    const usage = now.usage ?? room.lastUsage.get(seat.agentId);
-    const retry = room.recovery.pending(seat.agentId);
-    const held = engine.holding(seat.agentId);
-    const failed = lastTurnFailed(now);
-    return {
-      agentId: seat.agentId,
-      role: seat.role,
-      ...(seat.name ? { name: seat.name } : {}),
-      title: seat.title,
-      depth,
-      status: now.status,
-      waiting: now.waiting,
-      updatedAt: now.updatedAt || null,
-      turnStartedAt: now.turnStartedAt,
-      heldMail: held?.mails ?? 0,
-      ...(held?.oldestAt ? { heldSince: held.oldestAt } : {}),
-      ...(held?.later ? { heldForRound: { reports: held.later, dueAt: held.dueAt! } } : {}),
-      owes: engine.owes(seat.agentId),
-      retry: retry ? retryNote(retry, SEAT_CLOCKS) : null,
-      failed,
-      error: failed ? (now.error ?? "").slice(0, 160) || null : null,
-      contextTokens: usage?.contextWindowUsedTokens ?? null,
-      costUsd: usage?.totalCostUsd ?? null,
-      lastSignal: room.lastSignal.get(seat.agentId) ?? null,
-      rejected: room.rounds.rejected(taskOf(room, seat.agentId)),
-    };
-  };
   const rows: SeatRow[] = [];
+  const seen = new Set([me]);
   const walk = (owner: string, depth: number) => {
     if (depth > MOST_DEPTH) return;
     for (const seat of below.get(owner) ?? []) {
-      rows.push(rowOf(seat, depth));
+      if (seen.has(seat.agentId)) continue;
+      seen.add(seat.agentId);
+      rows.push(rowOf(room, live, seat, depth));
       walk(seat.agentId, depth + 1);
     }
   };
   walk(me, 0);
-  if (inRoom(engine.seat(me)?.role))
-    for (const seat of engine.allSeats())
-      if (narrates(seat.role) && live.has(seat.agentId) && !rows.some((row) => row.agentId === seat.agentId))
-        rows.push(rowOf(seat, 0));
   return rows;
+}
+
+/** Every open seat of a project, by project in the registry's order and each project's as a tree; by the folder of the project fixed for it where projects.json cannot be read. */
+function projectSeatGroups(room: RoomContext, live: ReadonlyMap<string, LiveSeat>): ProjectSeats[] {
+  let registry: Registry | null = null;
+  let unread = false;
+  try {
+    registry = loadRegistry();
+  } catch {
+    unread = true;
+  }
+  return projectGroups(live, room.engine, {
+    registry,
+    unread,
+    includeRoom: false,
+    mostDepth: MOST_DEPTH,
+  }).map(({ name, seats }) => ({ name, rows: seats.map(({ seat, depth }) => rowOf(room, live, seat, depth)) }));
 }
 
 /** A seat asks its Owner a question on the app's list, or settles one it asked; an answer or refusal names the ones it has open. */
@@ -341,11 +355,13 @@ export function roomTools(room: RoomContext): ToolCall {
   add("seatwork_open", async (args, me) => withTable(room, me, await openSeat(room, me, args)));
 
   add("seatwork_seats", async (_args, me) => {
-    const spend = room.operations.projectDay(me);
     const reader = room.engine.seat(me)?.role ?? "";
+    const live = await room.host.live();
+    if (inRoom(reader)) return describeProjectSeats(projectSeatGroups(room, live), Date.now());
+    const spend = room.operations.projectDay(me);
     // the spend of a role above the caller is in the project's sum, not named
     const shown = spend && { ...spend, byRole: spend.byRole.filter(({ role }) => shownAs(role, reader) === "role") };
-    return describeSeats(seatRows(room, me, await room.host.live()), Date.now(), shown);
+    return describeSeats(seatRows(room, me, live), Date.now(), shown);
   });
 
   add("seatwork_rotate", async (args, me) => {
