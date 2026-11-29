@@ -1,6 +1,5 @@
 {
   "$comment": "Where a policy key an earlier version had is set now, by its dotted path: setup says so when it leaves out an owner's change to that key, since the change is not carried over.",
   "codex.launch.options.project_trust_level": "codex.runtime.projectTrust in policy.json",
-  "daemon.bundledSkills": "Paseo's settings: this host's Agents page, Orchestration skills",
-  "owner.chime": "owner.notify in policy.json"
+  "daemon.bundledSkills": "Paseo's settings: this host's Agents page, Orchestration skills"
 }

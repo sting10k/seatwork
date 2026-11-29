@@ -165,6 +165,7 @@ export const REQUIRED_KEYS = [
   "gc",
   "gc.runtimes",
   "owner",
+  "owner.notify",
   "codex.launch",
   "codex.runtime",
   "pi.launch",
@@ -186,6 +187,8 @@ export function loadPolicy(): RuntimePolicy {
   const missing = REQUIRED_KEYS.find((key) => valueAt(parsed, key) == null);
   if (missing) throw new Error(`seatwork: ${POLICY_FILE} is missing "${missing}" (set the room up again)`);
   const { claude, room } = parsed;
+  if (typeof parsed.owner.notify !== "boolean")
+    throw new Error(`seatwork: ${POLICY_FILE} owner.notify must be true or false`);
   return {
     room: {
       params: room.params,
@@ -196,8 +199,7 @@ export function loadPolicy(): RuntimePolicy {
     },
     mail: parsed.mail,
     gc: parsed.gc,
-    // a policy laid before notifications names the switch "chime" until setup lays it again
-    owner: { notify: parsed.owner.notify ?? parsed.owner.chime ?? true },
+    owner: { notify: parsed.owner.notify },
     launch: {
       claude: claude.launch,
       codex: parsed.codex.launch,

@@ -1,34 +1,41 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
-import { ON_OFF, ROOM_VALUE, TIMELINE_MODES } from "./project-switches";
+import { ON_OFF, ROOM_VALUE, TIMELINE_MODES, type ProjectSwitches, type RoomSwitches } from "./project-switches";
 
 /** The setup screen's settings and questions to the plugin; model choices are differences from the room's table, in its own shape. */
 
 const modelChoices = z.record(z.string(), z.json());
 
+/** A project's own switches, flat; a key absent where it follows the room's. */
+const projectSwitches = z.object({
+  timeline: z.enum(TIMELINE_MODES).optional(),
+  acceptance: z.enum(ON_OFF).optional(),
+  knowledge: z.enum(ON_OFF).optional(),
+  decisions: z.enum(ON_OFF).optional(),
+});
+
+/** The room's switches, as its policy gives them. */
+const roomSwitches = z.object({
+  timeline: z.enum(TIMELINE_MODES),
+  acceptance: z.enum(ON_OFF),
+  knowledge: z.enum(ON_OFF),
+  decisions: z.enum(ON_OFF),
+});
+
+/** The screen's choices for the room; `switches` are differences from the policy the plugin ships, a key absent where the shipped value stands. */
 export const roomSettings = defineSettings({
   id: "room",
   scope: "host",
   version: 1,
-  // a choice saved as "chime" before notifications is read as "notify", the version kept so an older plugin still reads it
-  schema: z.preprocess(
-    (stored) =>
-      stored !== null &&
-      typeof stored === "object" &&
-      !("notify" in stored) &&
-      "chime" in stored &&
-      typeof stored.chime === "boolean"
-        ? { ...stored, notify: stored.chime }
-        : stored,
-    z.object({
-      models: modelChoices.default({}),
-      notify: z.boolean().default(true),
-    }),
-  ),
+  schema: z.object({
+    models: modelChoices.default({}),
+    notify: z.boolean().default(true),
+    switches: projectSwitches.default({}),
+  }),
 });
 export type RoomChoices = z.infer<typeof roomSettings.schema>;
 
-const choices = z.object({ models: modelChoices, notify: z.boolean() });
+const choices = z.object({ models: modelChoices, notify: z.boolean(), switches: projectSwitches.default({}) });
 
 const harness = z.object({
   id: z.string(),
@@ -59,22 +66,6 @@ const check = z.object({
   acp: acpCard.optional(),
 });
 export type SetupCheck = z.input<typeof check>;
-
-/** A project's own switches, flat; a key absent where it follows the room's. */
-const projectSwitches = z.object({
-  timeline: z.enum(TIMELINE_MODES).optional(),
-  acceptance: z.enum(ON_OFF).optional(),
-  knowledge: z.enum(ON_OFF).optional(),
-  decisions: z.enum(ON_OFF).optional(),
-});
-
-/** The room's switches, as its policy gives them. */
-const roomSwitches = z.object({
-  timeline: z.enum(TIMELINE_MODES),
-  acceptance: z.enum(ON_OFF),
-  knowledge: z.enum(ON_OFF),
-  decisions: z.enum(ON_OFF),
-});
 
 /** The switches the screen saves for a project: a value of its own, `room` to follow the room's again; a key absent leaves that switch as it is. */
 const switchChoices = z.object({
@@ -107,6 +98,7 @@ export const setupState = defineRpc({
     projects: z.array(project),
     checks: z.array(check),
     switches: roomSwitches,
+    shippedSwitches: roomSwitches,
   }),
 });
 
@@ -137,6 +129,20 @@ export const setupAcpModels = defineRpc({
   name: "setup.acp-models",
   input: z.object({ agent: z.string() }),
   output: z.object({ models: z.number(), at: z.string() }),
+});
+
+/** The switches of `live` that differ from `shipped`: what the screen keeps as its choices for the room. */
+export const diffSwitches = (live: RoomSwitches, shipped: RoomSwitches): ProjectSwitches =>
+  Object.fromEntries(
+    (Object.keys(shipped) as (keyof RoomSwitches)[]).flatMap((key) =>
+      live[key] !== shipped[key] ? [[key, live[key]]] : [],
+    ),
+  );
+
+/** The room's switches a draft of the screen's choices gives: the shipped value where it gives none. */
+export const draftSwitches = (shipped: RoomSwitches, chosen: ProjectSwitches): RoomSwitches => ({
+  ...shipped,
+  ...chosen,
 });
 
 /** A path as its owner writes it: the home folder, /Users/x, /home/x or C:\Users\x, as ~. */

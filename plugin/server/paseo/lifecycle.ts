@@ -33,7 +33,7 @@ import { roomModels, type Setup } from "./setup/plan";
 import { GET_FORK, readAcpModels } from "./setup/acp-models";
 import { isSetUp, keepAcpModels, readSetup } from "./setup/room-home";
 import { parseJson, readJson } from "../persisted";
-import type { RoomSwitches, SwitchChoices } from "../../shared/project-switches";
+import type { ProjectSwitches, RoomSwitches, SwitchChoices } from "../../shared/project-switches";
 
 /** The room's life on one daemon: started once it is set up, on files of the plugin's version only, brought to it first after an update, and hooked to Paseo's events only while it runs; its tools given to each seat Paseo opens and answered by the room running at the call; set up and taken out from the screen, and Paseo left as it was found when the plugin is uninstalled. */
 
@@ -289,6 +289,7 @@ export class Lifecycle {
       applied: setup && {
         models: (setup.models ?? {}) as Record<string, never>,
         notify: setup.notify ?? room?.policy.owner.notify ?? true,
+        switches: setup.switches ?? {},
         version: setup.version ?? "",
         seats,
       },
@@ -299,11 +300,12 @@ export class Lifecycle {
       switches: switchesInPolicy(
         room?.policy ?? readJson(setup ? join(ROOM_HOME, "policy.json") : join(pluginDir, "paseo", "policy.json"), {}),
       ),
+      shippedSwitches: switchesInPolicy(readJson(join(pluginDir, "paseo", "policy.json"), {})),
     };
   }
 
-  /** Sets the room up on the screen's choices with the daemon's own switches, and starts it on them. */
-  init(paseo: PaseoApi, choices: { models: Record<string, unknown>; notify: boolean }) {
+  /** Sets the room up on the screen's choices with the daemon's own switches, and starts it on them; the screen's room switches stand for all four, one left out at the shipped value. */
+  init(paseo: PaseoApi, choices: { models: Record<string, unknown>; notify: boolean; switches: ProjectSwitches }) {
     return this.oneAtATime(async () => {
       this.refuseWithoutFork();
       const before = readSetup(ROOM_HOME);
@@ -313,6 +315,7 @@ export class Lifecycle {
         ...(before.mailPort !== undefined ? { mailPort: before.mailPort } : {}),
         models: choices.models,
         notify: choices.notify,
+        switches: choices.switches,
       };
       const { plan, removed, notes } = await this.settle(paseo, setup, false);
       this.behind = null;

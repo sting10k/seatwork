@@ -48,6 +48,7 @@ import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/ind
 import { IDLE, seatRecord } from "./support/mail";
 import { FORK_SEAMS } from "./support/server";
 import { isSetUp, readSetup } from "../server/paseo/setup/room-home";
+import { ON_OFF, TIMELINE_MODES, type ProjectSwitches } from "../shared/project-switches";
 import {
   addOther,
   changedRoles,
@@ -98,6 +99,14 @@ function acpOptionsTaken(options: unknown, id: string): void {
 const plan = (setup: Setup = {}) => planRoom({ ...source, setup });
 
 beforeEach(() => rmSync(ROOM_HOME, { recursive: true, force: true }));
+
+/** Changes the room home's policy by hand, as its owner would. */
+function editPolicy(change: (policy: Record<string, any>) => void): void {
+  const file = join(ROOM_HOME, "policy.json");
+  const policy = JSON.parse(readFileSync(file, "utf8"));
+  change(policy);
+  writeFileSync(file, JSON.stringify(policy));
+}
 
 /** The warnings setup gave about the room's policy. */
 const policyWarnings = (warnings: string[]) => warnings.filter((w) => w.startsWith("policy.json:"));
@@ -819,56 +828,70 @@ test("an owner's change to a key this version holds elsewhere is left out, and i
   }
 });
 
-test("a room home laid while the Owner's switch was named chime is read and set up again with it as notify, off where the screen or the owner's hand turned it off, the screen's word over the hand's, and chime left nowhere", async () => {
-  for (const [screen, hand, after] of [
-    [false, undefined, false],
-    [undefined, false, false],
-    [undefined, undefined, true],
-    [true, false, true],
-  ]) {
-    await setUpRoom(source, {}, paseoAccepts);
-    // the room home as the earlier version laid it: the switch under its earlier name, set by the screen in setup.json, or changed by hand
-    for (const [name, value] of [
-      ["policy.shipped.json", screen ?? true],
-      ["policy.json", hand ?? screen ?? true],
-    ] as const) {
-      const file = join(ROOM_HOME, name);
-      const older = JSON.parse(readFileSync(file, "utf8"));
-      delete older.owner.notify;
-      older.owner.chime = value;
-      writeFileSync(file, JSON.stringify(older));
-    }
-    const setupFile = join(ROOM_HOME, "setup.json");
-    const { notify: _, ...setupBefore } = JSON.parse(readFileSync(setupFile, "utf8"));
-    writeFileSync(setupFile, JSON.stringify({ ...setupBefore, ...(screen === undefined ? {} : { chime: screen }) }));
-    assert.equal(loadPolicy().owner.notify, (hand ?? screen) !== false, "the policy before it is set up again");
+test("the screen's room switches are laid in the policy; one left at the shipped value takes back what an earlier Apply or the owner's hand set, and a setup that gives no switches keeps the hand's change", async () => {
+  const modes = () => {
+    const policy = loadPolicy();
+    return [policy.timeline?.mode, policy.acceptance?.mode, policy.knowledge?.mode, policy.decisions?.mode];
+  };
+  const shipped = [
+    shippedPolicy.timeline.mode,
+    shippedPolicy.acceptance.mode,
+    shippedPolicy.knowledge.mode,
+    shippedPolicy.decisions.mode,
+  ];
+  const other = (word: string, words: readonly string[]) => words.find((one) => one !== word)!;
+  const turned = {
+    timeline: other(shippedPolicy.timeline.mode, TIMELINE_MODES),
+    acceptance: other(shippedPolicy.acceptance.mode, ON_OFF),
+    knowledge: other(shippedPolicy.knowledge.mode, ON_OFF),
+    decisions: other(shippedPolicy.decisions.mode, ON_OFF),
+  } as ProjectSwitches;
 
-    const { warnings } = await setUpRoom(source, readSetup(ROOM_HOME), paseoAccepts);
+  await setUpRoom(source, { switches: turned }, paseoAccepts);
+  assert.deepEqual(modes(), Object.values(turned));
+  assert.deepEqual(readSetup(ROOM_HOME).switches, turned);
+  // what the screen laid is not taken for the owner's hand once setup.json gives the switches no more
+  await setUpRoom(source, {}, paseoAccepts);
+  assert.deepEqual(modes(), shipped, "the screen's switches read as the owner's hand");
+  await setUpRoom(source, { switches: turned }, paseoAccepts);
 
-    const laid = ["setup.json", "policy.json", "policy.shipped.json"].map((name) =>
-      readFileSync(join(ROOM_HOME, name), "utf8"),
-    );
-    assert.ok(
-      laid.every((text) => !text.includes("chime")),
-      laid.join("\n"),
-    );
-    assert.equal(JSON.parse(laid[1]).owner.notify, after);
-    assert.equal(loadPolicy().owner.notify, after);
-    assert.deepEqual(policyWarnings(warnings), []);
-  }
+  const { warnings } = await setUpRoom(source, { switches: {} }, paseoAccepts);
+  assert.deepEqual(modes(), shipped, "the screen's switches back at the shipped values");
+  assert.deepEqual(policyWarnings(warnings), []);
+
+  editPolicy((policy) => (policy.decisions.mode = turned.decisions));
+  await setUpRoom(source, readSetup(ROOM_HOME), paseoAccepts);
+  assert.equal(loadPolicy().decisions?.mode, shipped[3], "the screen spoke for every switch");
+
+  editPolicy((policy) => (policy.decisions.mode = turned.decisions));
+  const { switches: _, ...unspoken } = readSetup(ROOM_HOME);
+  await setUpRoom(source, unspoken, paseoAccepts);
+  assert.equal(loadPolicy().decisions?.mode, turned.decisions, "a setup from a terminal keeps the hand's change");
 });
 
-test("a setup.json edited by hand gives the switch as true or false under either name, notify read over chime where it holds both", async () => {
+test("a setup.json edited by hand gives notify as true or false and its switches as the room's, each one of its words", async () => {
   await setUpRoom(source, {}, paseoAccepts);
   const setupFile = join(ROOM_HOME, "setup.json");
-  const { notify: _, ...laid } = JSON.parse(readFileSync(setupFile, "utf8"));
-  writeFileSync(setupFile, JSON.stringify({ ...laid, notify: true, chime: false }));
-  assert.equal(readSetup(ROOM_HOME).notify, true);
+  const laid = JSON.parse(readFileSync(setupFile, "utf8"));
   writeFileSync(setupFile, JSON.stringify({ ...laid, notify: "yes" }));
   assert.throws(() => readSetup(ROOM_HOME), /"notify" must be true or false/);
-  writeFileSync(setupFile, JSON.stringify({ ...laid, chime: 1 }));
-  assert.throws(() => readSetup(ROOM_HOME), /"chime" must be true or false/);
+  writeFileSync(setupFile, JSON.stringify({ ...laid, switches: { timeline: TIMELINE_MODES.at(-1) } }));
+  assert.deepEqual(readSetup(ROOM_HOME).switches, { timeline: TIMELINE_MODES.at(-1) });
+  writeFileSync(setupFile, JSON.stringify({ ...laid, switches: { knowledge: TIMELINE_MODES[1] } }));
+  assert.throws(() => readSetup(ROOM_HOME), /"switches\.knowledge" takes/);
+  writeFileSync(setupFile, JSON.stringify({ ...laid, switches: { notify: ON_OFF[0] } }));
+  assert.throws(() => readSetup(ROOM_HOME), /"switches" has no switch notify/);
+  writeFileSync(setupFile, JSON.stringify({ ...laid, switches: [] }));
+  assert.throws(() => readSetup(ROOM_HOME), /"switches" must be an object/);
   writeFileSync(setupFile, JSON.stringify(laid));
+});
+
+test("a policy whose owner.notify is not true or false stops the room, which names the key", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  editPolicy((policy) => delete policy.owner.notify);
+  assert.throws(() => loadPolicy(), /missing "owner\.notify"/);
+  editPolicy((policy) => (policy.owner.notify = "yes"));
+  assert.throws(() => loadPolicy(), /owner\.notify must be true or false/);
 });
 
 test("a seat added to a running room is kept by every later setup, and adding it moves nothing else", async () => {
