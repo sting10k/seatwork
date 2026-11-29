@@ -173,7 +173,6 @@ export class ScribeSeat {
           ...model,
         });
         if (this.stopped) {
-          if (this.flight === flight) this.flight = null;
           await this.deps.host
             .archive(started)
             .catch((error) => this.deps.log(`timeline: ${started} was not archived: ${error}`));

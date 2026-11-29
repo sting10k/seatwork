@@ -368,7 +368,7 @@ export class Lifecycle {
       if (!isSetUp(ROOM_HOME)) throw new Error("no room is set up on this daemon");
       if (!this.room) throw new Error(`seatwork: ${this.whyRefused()}. Press Apply first`);
       const written = await writeProjectModels(name, models, (providers) => this.addSeats(providers), switches);
-      if (written.changed.models) this.room?.tableChanged();
+      if (written.changed.models || written.seats.length) this.room?.tableChanged();
       await this.room?.switchesChanged(written.root, written.changed);
       return { own: written.own, seats: written.seats };
     });

@@ -360,6 +360,25 @@ test("the screen refuses a project whose file gives the machine's hook, and a ta
   }
 });
 
+test("a project's table saved again on the screen to set up the seat it lacks is told to its open Supervisor where the Lead's next mail opens its turn", async () => {
+  const folder = projectFolder("resaved");
+  const supervisor = await seat("sup-resaved", "claude-supervisor", null, "[Supervisor] resaved", folder);
+  const lead = await seat("lead-resaved", "claude-lead", supervisor.agent.id, "[Lead] resaved", folder);
+  await opened(supervisor);
+  await turnEnds(supervisor, "Where things stand.");
+  // a table written by hand that names a seat the room has not set up, then saved unchanged from the screen
+  const table = { seats: { lead: { provider: "pi-lead/m", thinking: "default" } } };
+  writeFileSync(SETTINGS("resaved"), JSON.stringify({ models: table }));
+  assert.deepEqual((await saved("resaved", table)).seats, ["pi-lead"]);
+  const mails = supervisor.inbox.length;
+  await lead.mail({ to: supervisor.agent.id, subject: "Parser", body: "The parser is half done.", needs: "nothing" });
+  await until("the Lead's mail opening its Supervisor's turn", () => supervisor.inbox.length > mails);
+  const text = supervisor.inbox.at(-1)!;
+  await turnEnds(supervisor, "On it.");
+  assert.match(text, /The model table of your project changed\./, "the Supervisor was not told the table now in force");
+  assert.match(text, /pi-lead\/m/);
+});
+
 /** The narrators the app started in the project at `root`, once each stands. */
 const narratorsIn = (starts: SeatStart[], root: string): TestSeat[] =>
   starts
