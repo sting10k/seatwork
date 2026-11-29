@@ -33,6 +33,7 @@ import {
   registeredRoots,
   roomProjectDir,
 } from "../orchestration/registry";
+import type { SettingsChanged } from "../orchestration/onboard";
 import { findingLine, ProjectConfig, scanProjectConfig } from "../orchestration/project-config";
 import PROJECT_CONFIG from "../../shared/project-config.json";
 import { Recovery, resumeDue, rowOf, type QuotaReader } from "../orchestration/recovery";
@@ -55,7 +56,7 @@ import {
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
 import { capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
 import { HOOK_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../paths";
-import { followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
+import { decisionsOn, followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
 import { Operations, OperationsRefused, writePolicyKey } from "../operations/index";
 import { addSkill, listSkills, removeSkill, SkillRefused, type SkillSource } from "../orchestration/local-skills";
@@ -148,6 +149,7 @@ export interface Room {
   permissionAnswered(agentId: string, requestId: string): void;
   olderSeats(): Promise<string[]>;
   tableChanged(): void;
+  switchesChanged(root: string, change: Omit<SettingsChanged, "models">): Promise<void>;
   ownSeat(): ReturnType<typeof operatorState>;
   projectConfig(): { project: string; lines: string[] }[];
   waiting(): Promise<{
@@ -1308,6 +1310,14 @@ export function startRoom(input: {
     },
     /** A project's table of models changed with no restart of the room. */
     tableChanged: () => reloads.tableChanged(),
+    /** A project's own switches changed with no restart of the room: its decisions, where they turned, reach its open seats as a recorded decision does and its open Decisions screens, and its timeline follows its mode now. */
+    async switchesChanged(root, change) {
+      if (decisionsOn(policy, change.beforeKnowledge) !== decisionsOn(policy, change.afterKnowledge)) {
+        reloads.changed("");
+        input.changed("decisions", root);
+      }
+      if (change.timeline) await timeline.modeChanged(root);
+    },
     /** The open seats on an older prompt, but those the room reloads at its start or turn end. */
     async olderSeats() {
       return [...(await host.live()).values()]

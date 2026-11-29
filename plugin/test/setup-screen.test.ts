@@ -987,7 +987,7 @@ test("a project's own models are written into its home from the screen and taken
   const project = async () => ((await state()) as unknown as { projects: object[] }).projects[0];
   const marker = () => JSON.parse(readFileSync(file, "utf8")) as { models?: object };
   const write = (name: string, models: object | null) => call("rpc setup.project", { name, models }, context);
-  const shop = { name: "shop", root: realpathSync(PROJECT), file, error: null };
+  const shop = { name: "shop", root: realpathSync(PROJECT), file, switches: {}, error: null };
   assert.deepEqual(await project(), { ...shop, own: false, models: {} });
 
   // its Supervisor moves to an agent CLI the room has no seat for: the seat is set up first
