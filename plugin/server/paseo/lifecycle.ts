@@ -10,8 +10,9 @@ import { ROOM_ROLE } from "../../shared/workflow";
 import { acpModels, acpUnready, layHomes, type HomesLaid } from "../orchestration/runtimes";
 import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
-import { decisionsOn, loadPolicy } from "../policy";
-import { projectRootOf, projectSwitches } from "../orchestration/registry";
+import { loadPolicy } from "../policy";
+import { switchesFor } from "../room/launch";
+import type { ToolSwitches } from "../room/tool-table";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
 import { startRoom, type Room } from "../room/room";
 import type { Changed } from "../screens";
@@ -75,13 +76,12 @@ const acpForkLine = (lacking: Map<string, string[]>) =>
 const forkLine = (missing: readonly string[]) =>
   `This Paseo lacks ${missing.join(", ")}: the room runs only on the Seatwork fork of Paseo. ${GET_FORK}`;
 
-/** Whether a seat opening now in `cwd` is offered decisions: by its project's own value where it gives one, else by the running room's policy, else by the policy on file; off where neither reads. */
-function decisionsIn(room: Room | null, cwd: string): boolean {
+/** The switched tools a seat of `role` opening now in `cwd` is offered, as its prompt is rendered for them, by the running room's policy, else by the policy on file; none where neither reads. */
+function switchesIn(room: Room | null, role: string, cwd: string): ToolSwitches {
   try {
-    const root = projectRootOf(cwd);
-    return decisionsOn(room?.policy ?? loadPolicy(), root ? projectSwitches(root).knowledge : undefined);
+    return switchesFor(room?.policy ?? loadPolicy(), role, cwd);
   } catch {
-    return false;
+    return { knowledge: false, decisions: false };
   }
 }
 
@@ -89,14 +89,15 @@ function decisionsIn(room: Room | null, cwd: string): boolean {
 function switchesInPolicy(policy: {
   timeline?: { mode?: string };
   acceptance?: { mode?: string };
-  knowledge?: { mode?: string; decisions?: string };
+  knowledge?: { mode?: string };
+  decisions?: { mode?: string };
 }): RoomSwitches {
   const timeline = policy.timeline?.mode;
   return {
     timeline: timeline === "shadow" || timeline === "on" ? timeline : "off",
     acceptance: policy.acceptance?.mode === "off" ? "off" : "on",
     knowledge: policy.knowledge?.mode === "on" ? "on" : "off",
-    decisions: policy.knowledge?.decisions === "on" ? "on" : "off",
+    decisions: policy.decisions?.mode === "on" ? "on" : "off",
   };
 }
 
@@ -181,7 +182,7 @@ export class Lifecycle {
     const seat = parseSeat(request.provider);
     if (!seat || request.purpose === "history") return undefined;
     const room = await this.current(paseo);
-    const tools = [...request.tools, ...this.tools.of(seat.role, decisionsIn(room, request.cwd))];
+    const tools = [...request.tools, ...this.tools.of(seat.role, switchesIn(room, seat.role, request.cwd))];
     const opened = room?.opened(request.agentId, request.provider, request.cwd);
     return opened
       ? {

@@ -147,7 +147,7 @@ test("the screen reads the room's four switches from the policy the room runs on
   const own = (policy: Record<string, any>) => {
     policy.timeline.mode = "on";
     policy.acceptance.mode = "off";
-    policy.knowledge.decisions = "on";
+    policy.decisions.mode = "on";
   };
   try {
     editPolicy(own);
@@ -165,6 +165,7 @@ test("the screen reads the room's four switches from the policy the room runs on
       delete policy.timeline;
       delete policy.acceptance;
       delete policy.knowledge;
+      delete policy.decisions;
     });
     await restarted();
     assert.deepEqual((await screen()).switches, {
@@ -183,7 +184,7 @@ test("the screen reads the room's four switches from the policy the room runs on
       timeline: shipped.timeline.mode,
       acceptance: shipped.acceptance.mode,
       knowledge: shipped.knowledge.mode,
-      decisions: shipped.knowledge.decisions,
+      decisions: shipped.decisions.mode,
     });
   } finally {
     if (existsSync(aside)) renameSync(aside, seats);
@@ -203,7 +204,7 @@ test("on a daemon where the room is set up but does not run, the screen reads th
     editPolicy((policy) => {
       policy.timeline.mode = "on";
       policy.acceptance.mode = "off";
-      policy.knowledge.decisions = "on";
+      policy.decisions.mode = "on";
     });
     const { switches } = (await lacking.call("rpc setup.state", {}, context)) as Screen;
     assert.deepEqual(switches, { timeline: "on", acceptance: "off", knowledge: "on", decisions: "on" });
@@ -220,7 +221,8 @@ test("the screen lists each project's own switches flat, none where it gives non
     "project.json": JSON.stringify({
       timeline: { mode: "off" },
       acceptance: { mode: "on" },
-      knowledge: { mode: "off", decisions: "on" },
+      knowledge: { mode: "off" },
+      decisions: { mode: "on" },
     }),
   });
   assert.deepEqual((await listed("plain")).switches, {});
@@ -269,7 +271,8 @@ test("the screen writes a project's four switches beside its own table and gives
     models: LEAD_ROW,
     timeline: { mode: "on" },
     acceptance: { mode: "off" },
-    knowledge: { mode: "on", decisions: "on" },
+    knowledge: { mode: "on" },
+    decisions: { mode: "on" },
   };
   assert.deepEqual(file("writes"), all);
   assert.deepEqual((await listed("writes")).switches, {
@@ -601,7 +604,7 @@ async function said(who: TestSeat, text: string): Promise<void> {
   await endTurn(who, [{ type: "assistant_message", text }], turnId);
 }
 
-test("a project's knowledge the screen turns off, on or back to the room's holds from its next turn and search, and while its decisions stay off tells its Decisions screen nothing", async () => {
+test("a project's knowledge the screen turns off, on or back to the room's holds from its next turn, takes seatwork_knowledge from its open seat at rest and gives it back at once, and while its decisions stay off tells its Decisions screen nothing", async () => {
   const folder = projectFolder("kn");
   const other = projectFolder("kn-other");
   const lead = await seat("lead-kn", "claude-lead", null, "[Lead] kn", folder);
@@ -611,12 +614,11 @@ test("a project's knowledge the screen turns off, on or back to the room's holds
   const [marks, otherMarks] = [screenOf.events.length, otherScreen.events.length];
   try {
     await saved("kn", null, { knowledge: "off" });
+    assert.ok(!(await lead.listed()).includes("seatwork_knowledge"), "off: the seat at rest kept the tool");
+    assert.doesNotMatch(lead.prompt, /seatwork_knowledge/);
     await said(lead, "The lexer keeps its tokens in a ring.");
-    await assert.rejects(
-      lead.call("seatwork_knowledge", { do: "search", q: "lexer ring" }),
-      (error: Error) => error.message.includes("the knowledge district is off") && names(error, SETTINGS("kn")),
-    );
     await saved("kn", null, { knowledge: "on" });
+    assert.ok((await lead.listed()).includes("seatwork_knowledge"), "on: the seat at rest was not given the tool");
     await said(lead, "The printer pads each column.");
     assert.ok(hits(await searched(lead, "printer pads", (answer) => hits(answer) > 0)) > 0, "on: not found");
     assert.equal(hits(await lead.call("seatwork_knowledge", { do: "search", q: "lexer ring" })), 0);
@@ -649,7 +651,7 @@ const tab = async (folder: string) =>
     inForce: unknown[];
   };
 
-test("a project's decisions the screen turns on, off or back to the room's mark its open Decisions screen and tab at once, tell its open seats none stand once off, and lay no warm seat's prompt again; saving other switches or its table marks nothing", async () => {
+test("a project's decisions the screen turns on, off or back to the room's mark its open Decisions screen and tab at once, lay its open seats at rest the tools and prompt in force at once, tell them none stand once off; saving other switches or its table marks nothing", async () => {
   const folder = projectFolder("dec");
   const supervisor = await seat("sup-dec", "claude-supervisor", null, "[Supervisor] dec", folder);
   const lead = await seat("lead-dec", "claude-lead", supervisor.agent.id, "[Lead] dec", folder);
@@ -665,16 +667,22 @@ test("a project's decisions the screen turns on, off or back to the room's mark 
       !(await screen()).checks.some((check) => check.id === "older-seats"),
       "the open seats were said to be behind",
     );
+    assert.deepEqual(
+      done.map((count) => count()),
+      [1, 1],
+      "a seat at rest was not laid the tools and prompt in force at once",
+    );
+    for (const who of [supervisor, lead]) assert.ok((await who.listed()).includes("seatwork_decisions"), who.agent.id);
     await passes(settings.cacheColdMinutes - 2);
     assert.deepEqual(
       done.map((count) => count()),
-      [0, 0],
-      "a warm seat was laid again",
+      [1, 1],
+      "a seat laid at once was laid again while warm",
     );
 
     const fresh = await seat("sup-dec-new", "claude-supervisor", null, "[Supervisor] dec new", folder);
     const turnId = await opened(fresh, () =>
-      fresh.call("seatwork_knowledge", rule("Every change is merged with a passing run.")),
+      fresh.call("seatwork_decisions", rule("Every change is merged with a passing run.")),
     );
     await endTurn(fresh, [{ type: "assistant_message", text: "Recorded." }], turnId);
     assert.equal((await tab(folder)).inForce.length, 1);
@@ -688,7 +696,7 @@ test("a project's decisions the screen turns on, off or back to the room's mark 
     await saved("dec", null, { decisions: "off" });
     await until("the mark of decisions off", () => decisions.events.length > marks);
     assert.equal((await tab(folder)).off, true);
-    await assert.rejects(fresh.call("seatwork_knowledge", rule("Every change gets one review.")), /decisions are off/);
+    assert.ok(!(await fresh.listed()).includes("seatwork_decisions"), "off: the seat at rest kept the tool");
     await opened(supervisor);
     assert.match(await supervisor.hook("Bash", { command: "ls" }), /No decisions are in force now/);
     await turnEnds(supervisor, "Noted.");

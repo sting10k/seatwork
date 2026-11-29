@@ -128,7 +128,8 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
 export const OWN: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   timeline: { mode: TIMELINE_MODES },
   acceptance: { mode: ON_OFF },
-  knowledge: { mode: ON_OFF, decisions: ON_OFF },
+  knowledge: { mode: ON_OFF },
+  decisions: { mode: ON_OFF },
 };
 
 /** Keys a project's settings may not give, as they are the machine's: the room's hook, laid for every seat on the machine or for none, by the name its policy gives it now and the one it had before. */
@@ -138,7 +139,8 @@ const ROOM_ONLY = ["hook", "safety"];
 export interface OwnSwitches {
   timeline?: { mode: TimelineMode };
   acceptance?: { mode: OnOff };
-  knowledge?: { mode?: OnOff; decisions?: OnOff };
+  knowledge?: { mode: OnOff };
+  decisions?: { mode: OnOff };
 }
 
 /** Whether a project's settings give `key` in the shape the room reads: an object of some of its keys, each one of its words. */

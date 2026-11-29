@@ -19,6 +19,7 @@ import {
   homeFile,
   loadRegistry,
   projectBlock,
+  projectSwitches,
   switchesOf,
   type OwnSwitches,
 } from "../orchestration/registry";
@@ -49,7 +50,8 @@ import {
   type Seat,
 } from "../orchestration/seats";
 import { SEAT_TMP_DIR } from "../paths";
-import { decisionsOn, type RuntimePolicy } from "../policy";
+import { decisionsOn, knowledgeOn, type RuntimePolicy } from "../policy";
+import { toolNamesOf, type ToolSwitches } from "./tool-table";
 import type { SeatRecord } from "../coordination/engine";
 import { successorSeat, type RowSeatModel, type TableInForce } from "../orchestration/rotation";
 
@@ -102,9 +104,28 @@ function projectAt(cwd: string, role: string, provider: string): Project | null 
 const reviewsFolder = (project: Project | null): string =>
   project?.home ? homeFile(project.home, "reviews") : join(SEAT_TMP_DIR, "reviews");
 
-/** Whether decisions are on for a seat of `project`: its own value where its settings give one, else the room's. */
-const decisionsAt = (policy: RuntimePolicy, project: Project | null): boolean =>
-  decisionsOn(policy, project ? switchesOf(project.settings).knowledge : undefined);
+/** The switched tools a seat of `role` is offered where a project gives `own` switches: by the project's own values where it gives them, else the room's; a seat at home in the room is offered each where the room's or any registered project's is on. */
+function switchesAt(
+  policy: RuntimePolicy,
+  role: string,
+  own: Pick<OwnSwitches, "knowledge" | "decisions"> = {},
+): ToolSwitches {
+  if (inRoom(role)) {
+    const owns = (loadRegistry()?.projects ?? []).map((entry) => projectSwitches(entry.cwd));
+    return {
+      knowledge: knowledgeOn(policy) || owns.some((one) => knowledgeOn(policy, one.knowledge)),
+      decisions: decisionsOn(policy) || owns.some((one) => decisionsOn(policy, one.decisions)),
+    };
+  }
+  return { knowledge: knowledgeOn(policy, own.knowledge), decisions: decisionsOn(policy, own.decisions) };
+}
+
+/** The switches a project's own settings give, none for no project. */
+const ownOf = (project: Project | null): OwnSwitches => (project ? switchesOf(project.settings) : {});
+
+/** The switched tools a seat of `role` opening in `cwd` is offered, as its prompt is rendered for them; throws where its folder is in no registered project. */
+export const switchesFor = (policy: RuntimePolicy, role: string, cwd: string): ToolSwitches =>
+  switchesAt(policy, role, ownOf(projectAt(cwd, role, role)));
 
 /** The table in force at a project: the room's, with the project's own differences laid over it. */
 function tableOf(project: Project | null): { models: Models; own: string | null } {
@@ -199,7 +220,7 @@ function instructionsFor(
   return instructionText([roomInstructions(policy.room.instructions), ...own, ...(docs ? [docs] : [])], seat.role, log);
 }
 
-/** What the room writes into a seat's prompt of its own: its role, harness and spec prompt on the table in force at its folder, its skills, the list of them where its agent CLI lists it none, and the instruction files it reads; undefined where that cannot be worked out now. */
+/** What the room writes into a seat's prompt of its own: its role, harness and spec prompt on the table in force at its folder, its skills, the room's tools it is offered, the list of its skills where its agent CLI lists it none, and the instruction files it reads; undefined where that cannot be worked out now. */
 export function promptText(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
   policy: RuntimePolicy,
@@ -209,17 +230,20 @@ export function promptText(
   try {
     const project = projectAt(seat.cwd, parsed.role, parsed.provider);
     const { models } = tableOf(project);
+    const switches = switchesAt(policy, parsed.role, ownOf(project));
     return [
       rolePrompt(parsed.role, {
         harness: parsed.harness,
         agent: parsed.agent,
         spec: seat.spec,
         params: policy.room.params,
-        decisions: decisionsAt(policy, project),
+        ...switches,
         models,
         reviews: reviewsFolder(project),
       }),
       roleSkillNames(parsed.role).join(", "),
+      // the tools a seat is offered come with its prompt: a switch that offers or takes one lays it again
+      toolNamesOf(parsed.role, switches).join(","),
       skillsPrompt(parsed, seat.cwd, policy) ?? "",
       instructionsFor(parsed, seat.cwd, project, policy) ?? "",
     ].join("\n\n");
@@ -231,11 +255,11 @@ export function promptText(
 /** The mark of a prompt text: its hash, cut short. */
 const markOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-/** The mark of what the room ships of a seat's prompt, the same in every project that holds the decisions switch alike (`own`, the project's knowledge keys): its role page and spec on the room's table, its project's folders left as named, and its skills; undefined where it cannot be worked out now. */
+/** The mark of what the room ships of a seat's prompt, the same in every project that holds the knowledge and decisions switches alike (`own`, the project's own switches): its role page and spec on the room's table, its project's folders left as named, and its skills; undefined where it cannot be worked out now. */
 export function roomMark(
   seat: Pick<SeatRecord, "provider" | "spec">,
   policy: RuntimePolicy,
-  own?: OwnSwitches["knowledge"],
+  own?: Pick<OwnSwitches, "knowledge" | "decisions">,
 ): string | undefined {
   const parsed = parseSeat(seat.provider);
   if (!parsed) return undefined;
@@ -245,7 +269,7 @@ export function roomMark(
       agent: parsed.agent,
       spec: seat.spec,
       params: policy.room.params,
-      decisions: decisionsOn(policy, own),
+      ...switchesAt(policy, parsed.role, own),
       models: loadModels(),
       reviews: "{{reviews_folder}}",
     });
@@ -286,7 +310,7 @@ export function tableInForce(
       agent: parsed.agent,
       spec: seat.spec,
       params: policy.room.params,
-      decisions: decisionsAt(policy, project),
+      ...switchesAt(policy, parsed.role, ownOf(project)),
       models: tableOf(project).models,
     });
     return text ? { text, mark: markOf(text) } : undefined;
@@ -332,7 +356,7 @@ function seatPrompt(
     agent: seat.agent,
     spec,
     params: policy.room.params,
-    decisions: decisionsAt(policy, project),
+    ...switchesAt(policy, seat.role, ownOf(project)),
     models,
     reviews: reviewsFolder(project),
   });

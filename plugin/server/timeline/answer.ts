@@ -5,12 +5,12 @@ import { MORE_LINES, numbering, type Episode, type Item } from "./episodes";
 /** What a Lead did with an objection: took it, set it aside, or left it open. */
 export type Outcome = "taken" | "set aside" | "open";
 
-/** A line that holds: its episode and the addresses it rests on. */
+/** A line that holds: its episode, the items it rests on, and the addresses of those that open what they name; `truncated` where one of those was cut. */
 export interface CheckedLine {
   episode: number;
   text: string;
   sources: string[];
-  numbers: number[];
+  items: Item[];
   truncated: boolean;
 }
 
@@ -137,9 +137,9 @@ export function checkAnswer(
     lines.push({
       episode,
       text,
-      sources: items.map((item) => item.address),
-      numbers,
-      truncated: items.some((item) => item.truncated),
+      sources: items.filter((item) => !item.unkept).map((item) => item.address),
+      items,
+      truncated: items.some((item) => item.truncated && !item.unkept),
     });
   });
 

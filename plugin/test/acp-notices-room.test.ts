@@ -51,7 +51,7 @@ let turns = 0;
 async function records(who: TestSeat, statement: string): Promise<void> {
   const turnId = `records-${(turns += 1)}`;
   await call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
-  await who.call("seatwork_knowledge", {
+  await who.call("seatwork_decisions", {
     do: "decide",
     kind: bounds.decide.ruleKind,
     topic: statement.slice(0, 12),

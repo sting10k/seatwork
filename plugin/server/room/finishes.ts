@@ -2,17 +2,19 @@ import mailConfig from "../../shared/mail.json";
 import type { Mail } from "../coordination/engine";
 import type { TurnEvent, TurnOutcome } from "../host";
 import { readJson, writeJson } from "../persisted";
+import type { RecordEntry } from "../timeline/episodes";
 
 /** The turns each room seat ended since the app last reported it finished: a seat whose turn ends with work still running in the background stays at work, and what its finish sends is built once, from all of them. Kept on disk but their steps, so a restart neither loses a finish nor reports one twice. */
 
 const STEPS_MOST = 4000;
 const RECORDS_KEPT = 20;
 
-/** Where the room's record keeps one ended turn, and when it began and ended (ISO). */
+/** Where the room's record keeps one ended turn, and when it began and ended (ISO); `entries`: where the record is off, the steps of it a narration reads, carried here in its place. */
 export interface TurnRecord {
   ref: string;
   startedAt: string;
   endedAt: string;
+  entries?: readonly RecordEntry[];
 }
 
 /** A seat's turns since its last finish: when the first began (ISO, null where the room saw no start of it), the last one's id, words, outcome and the task its seat held then, the final words of each, oldest first and no more than one delivery holds, where the record keeps each, oldest first, since they were last handed to the timeline, the mail that started them, how many ended, whether one of them no mail started (`bare`: its brief, a person's words, its own background work), and whether mail its sender marked for now came inside one (`cutIn`). */

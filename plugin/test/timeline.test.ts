@@ -2234,3 +2234,74 @@ test("a wake lists the lines that woke it by their time, whatever order the narr
   );
   assert.ok(r.posted[0].subject.includes("TTL"), "the wake's subject is not its earliest line");
 });
+
+/** A Lead's turn the record did not keep ends, carrying the steps a narration reads, a second after the clock. */
+const unkeptTurn = (r: ReturnType<typeof room>, ref: string, entries: RecordEntry[]) => {
+  const startedAt = new Date(r.now).toISOString();
+  r.now += 1000;
+  const endedAt = new Date(r.now).toISOString();
+  r.timeline.leadTurnEnded({
+    seat: "lead-1",
+    turns: [{ ref, startedAt, endedAt, entries }],
+    startedAt,
+    endedAt,
+    report: null,
+  });
+};
+
+test("a Lead's turn the record did not keep reaches the narrator from its own steps: its brief as a brief, a long step cut with its length and no address, and a line on it neither marked cut nor sourced to the record", async () => {
+  const r = room({ episodeChars: 1000 });
+  unkeptTurn(r, "lead-1:u1", [
+    { ordinal: 0, kind: "prompt", text: "Split the parser work in two." },
+    { ordinal: 1, kind: "say", text: "x".repeat(5000) },
+  ]);
+  await r.fire();
+  const prompt = r.lastPrompt();
+  assert.match(prompt, /\[1\] step 0: Payments's brief: Split the parser work in two\./);
+  assert.match(prompt, /\[2\] step 1: Payments said: x{100,} \[truncated: 5000 chars\]$/m);
+  assert.doesNotMatch(prompt, /see turn:/, "an unkept step has no address to open");
+  await r.answer({ lines: [{ text: "Payments split the parser work.", sources: [1, 2] }], courses: [SET] });
+  const line = linesOf(r).find((one) => one.kind === "narrated")!;
+  assert.equal(line.truncated, false, "nothing kept was cut");
+  assert.deepEqual(
+    line.sources.filter((source) => source.startsWith("turn:")),
+    [],
+    "no source points into a record that holds nothing",
+  );
+});
+
+test("a turn the record did not keep, left unnarrated by an outage, is counted in the line that says the timeline is back, which names only what the record keeps", async () => {
+  const r = room({ mode: "on" }, { startFails: "the provider is down" });
+  unkeptTurn(r, "lead-1:u1", [{ ordinal: 0, kind: "say", text: "I split the work in two." }]);
+  await r.fire();
+  r.scribe.failing = null;
+  r.leadTurn(["The migration runs."]);
+  await r.fire();
+  await r.answer({ lines: [], courses: [SET] });
+  const back = linesOf(r).find((line) => line.kind === "back")!;
+  assert.match(back.text, /timeline back at \d\d:\d\d; 1 turn was not narrated/);
+  assert.deepEqual(back.sources, [], "an unkept step's address opens nothing");
+});
+
+test("a line is known to the seats that know every item it rests on: one on the Supervisor's mail alone is its, one that also rests on a step of a turn the record did not keep is not", async () => {
+  const r = room({ mode: "on" });
+  r.mail("sup-1", ["lead-1"], "Check the parser before the release.");
+  unkeptTurn(r, "lead-1:u1", [
+    { ordinal: 0, kind: "say", text: "I found the parser bug." },
+    { ordinal: 1, kind: "say", text: "I fixed it." },
+  ]);
+  await r.fire();
+  assert.match(r.lastPrompt(), /\[1\] step 0: Payments said: I found the parser bug\.\n/);
+  assert.match(r.lastPrompt(), /\[3\] [^\n]* mail m\d+ from Overseer \(supervisor\) to Payments: Check the parser/);
+  await r.answer({
+    lines: [
+      { text: "The Supervisor asked for a parser check.", sources: [3] },
+      { text: "Payments found the parser bug it was asked to check.", sources: [1, 3] },
+    ],
+    courses: [SET],
+  });
+  const lines = linesOf(r).filter((line) => line.kind === "narrated");
+  const known = (text: string) => lines.find((line) => line.text.startsWith(text))!.knownTo;
+  assert.ok(known("The Supervisor asked").includes("sup-1"), "the Supervisor's own mail is known to it");
+  assert.ok(!known("Payments found").includes("sup-1"), "the Supervisor was told nothing of the unkept step");
+});

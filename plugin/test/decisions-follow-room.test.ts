@@ -10,17 +10,20 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
 /** An open seat learns of a change to the decisions it reads where its next turn opens, at the end of its context, and its system prompt is laid again only when its provider's cache of it is cold: past the cache's time at rest, or after its own compaction. */
 
-const { seat, endTurn, agents, call, context } = pluginRoom(["claude-supervisor", "claude-lead", "codex-lead"], {
-  timers: "clock",
-  policy: decisionsOn,
-  // a Lead may sit on Codex too
-  before: () => {
-    const table = join(ROOM_HOME, "room", "models.json");
-    const models = JSON.parse(readFileSync(table, "utf8"));
-    models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
-    writeFileSync(table, JSON.stringify(models));
+const { seat, endTurn, agents, call, context } = pluginRoom(
+  ["claude-supervisor", "claude-lead", "codex-lead", "claude-peer"],
+  {
+    timers: "clock",
+    policy: decisionsOn,
+    // a Lead may sit on Codex too
+    before: () => {
+      const table = join(ROOM_HOME, "room", "models.json");
+      const models = JSON.parse(readFileSync(table, "utf8"));
+      models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
+      writeFileSync(table, JSON.stringify(models));
+    },
   },
-});
+);
 
 const settle = async () => {
   for (let waited = 0; waited < 10; waited += 1) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -47,7 +50,7 @@ async function records(who: TestSeat, calls: Record<string, unknown>[]): Promise
   const turnId = `records-${(turns += 1)}`;
   await call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
   for (const args of calls)
-    await who.call("seatwork_knowledge", { do: "decide", kind: bounds.decide.ruleKind, ...args });
+    await who.call("seatwork_decisions", { do: "decide", kind: bounds.decide.ruleKind, ...args });
   await endTurn(
     who,
     [
@@ -254,4 +257,52 @@ test("a Lead told a rule by a note and reloaded on that same rule at rest, whose
   assert.equal(blocks(opened), 1, "its next opening carries the block in force");
   assert.match(opened, /deploy-day: Deploys go out on Thursdays\./);
   assert.equal(blocks(await mailed(supervisor, lead, "Deploy the docs.")), 0);
+});
+
+test("a project's record turned off on the screen lays its open Supervisor and Lead at rest the tools in force at once, a Lead on a CLI that keeps the page it began on still told at its next opening the rule it has not read, and its Peer, whose tools and prompt stand, laid nothing", async () => {
+  const folder = projectFolder("follow-switch");
+  const supervisor = await seat("sup-switch", "claude-supervisor", null, "[Supervisor] switch", folder);
+  const lead = await seat("lead-switch", "codex-lead", supervisor.agent.id, "[Lead] switch", folder);
+  const peer = await seat("peer-switch", "claude-peer", lead.agent.id, "[Peer] switch", folder);
+  const done = [reloads(supervisor), reloads(lead), reloads(peer)];
+  await records(supervisor, [
+    { topic: "review depth", statement: "Every change gets one review from another family." },
+  ]);
+  assert.deepEqual(
+    done.map((count) => count()),
+    [0, 0, 0],
+  );
+  await call("rpc setup.project", { name: "follow-switch", models: null, switches: { knowledge: "off" } }, context);
+  await settle();
+  assert.deepEqual(
+    done.map((count) => count()),
+    [1, 1, 0],
+    "the seats whose tools changed were not laid them at once, or one whose tools stand was",
+  );
+  for (const who of [supervisor, lead]) assert.ok(!(await who.listed()).includes("seatwork_knowledge"), who.agent.id);
+  const opened = await mailed(supervisor, lead, "Take the parser next.");
+  assert.equal(blocks(opened), 1, "the Lead's page still holds the block it began on, so the note is owed");
+  assert.match(opened, /review-depth: Every change gets one review from another family\./);
+});
+
+test("a Lead on a CLI that keeps the page it began on, reloaded on a rule at rest past the cache's hour, is still told the rule by a note at its next opening, as the reload lays it no new block, and told it again where a compaction may have taken that note", async () => {
+  const folder = projectFolder("follow-page");
+  const supervisor = await seat("sup-page", "claude-supervisor", null, "[Supervisor] page", folder);
+  const lead = await seat("lead-page", "codex-lead", supervisor.agent.id, "[Lead] page", folder);
+  const leads = reloads(lead);
+  await records(supervisor, [{ topic: "merge rule", statement: "Every merge waits for a green run." }]);
+  await passes(settings.cacheColdMinutes + 1);
+  assert.equal(leads(), 1);
+  const opened = await mailed(supervisor, lead, "Merge the parser.");
+  assert.equal(blocks(opened), 1);
+  assert.match(opened, /merge-rule: Every merge waits for a green run\./);
+  await endTurn(lead, [
+    { type: "compaction", status: "completed" },
+    { type: "assistant_message", text: "still merging" },
+  ]);
+  await settle();
+  assert.equal(leads(), 1, "reloaded again after its compaction on the prompt it has");
+  const again = await mailed(supervisor, lead, "Merge the printer.");
+  assert.equal(blocks(again), 1, "the note the compaction may have taken is told again");
+  assert.equal(blocks(await mailed(supervisor, lead, "Merge the docs.")), 0, "and once");
 });

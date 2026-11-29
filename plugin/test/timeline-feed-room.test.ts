@@ -1,6 +1,8 @@
 import { PROJECT, registerProject } from "./support/room";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
@@ -11,13 +13,11 @@ import { until } from "./support/until";
 
 const LIMIT = "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)";
 
-const { call, context, endTurn, fails, inBackground, interrupted, restart, seat, startsSeats, turnEnds } = pluginRoom(
-  ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
-  {
+const { call, context, endTurn, fails, inBackground, interrupted, restart, seat, startsSeats, turnEnds, typed } =
+  pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"], {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 60 }),
     timers: "timeouts",
-  },
-);
+  });
 
 /** One test's project: the folder its narrators work in, and the room's record of the turns it gave them, read to know what a move of the clock set going there has happened. */
 interface Desk {
@@ -450,4 +450,38 @@ test("a restart between the turns a Lead's long run gave so far and its rest tel
   const told = await everyPrompt(desk, "The guide is done.");
   for (let n = 1; n <= 22; n += 1)
     assert.equal(holding(told, stepOf(n)), 1, `turn ${n}'s step was not given once across the restart${shown(told)}`);
+});
+
+test("with the record off in its project and the timeline on, a Lead's turn reaches the narrator from the turn itself: its first prompt as its brief and what it said, none of it kept in the record", async () => {
+  const name = "unkept";
+  const root = `${PROJECT}-${name}`;
+  const home = registerProject(root, name, { "project.json": JSON.stringify({ knowledge: { mode: "off" } }) });
+  const desk: Desk = { folder: join(home, "timeline"), kept: new TimelineStore(join(home, "knowledge"), 1000) };
+  desks.push(desk);
+  const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
+  const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
+  desk.kept.setCourse(lead.agent.id, "the docs site", new Date().toISOString(), null);
+  narratorStarts();
+  await typed(lead, "Write the install page of the docs site.");
+  await endTurn(lead, saying("I read the old install page.", "The install page is written."));
+  const prompts = await promptsAfter(desk, 0);
+  count(prompts, 1, "the unkept turn reached no narrator");
+  holds(
+    prompts[0],
+    ["'s brief: Write the install page of the docs site.", " said: I read the old install page."],
+    "the unkept turn's episode lacks",
+  );
+  assert.doesNotMatch(prompts[0], /the owner typed/, `the brief read as a person's words${shown(prompts)}`);
+  assert.doesNotMatch(prompts[0], /see turn:/, `an unkept step has no address${shown(prompts)}`);
+  const file = join(home, "knowledge", "knowledge.db");
+  if (existsSync(file)) {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const kept = db.prepare("SELECT count(*) AS n FROM sources WHERE agent = ?").get(lead.agent.id) as { n: number };
+      assert.equal(kept.n, 0, "the Lead's turn was kept in a record that is off");
+    } finally {
+      db.close();
+    }
+  }
+  await answered(desk);
 });

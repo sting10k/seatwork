@@ -17,7 +17,7 @@ Is this work heading to the outcome your Owner asked for, and is there a cheaper
 - `seatwork_seats`: a seat at rest with work open, context near the line, rejections climbing, mail held for a busy seat, answers owed.
 - Commits: is anything moving?
 - The mail of seats under you: the same question twice, a challenge raised again, a brief revised again and again.
-- The record (`seatwork_knowledge`): what was tried before on the same task.
+- The record (`seatwork_knowledge`, when on): what was tried before on the same task.
 
 ## Blind spots
 

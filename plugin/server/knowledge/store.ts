@@ -535,6 +535,11 @@ export class KnowledgeStore extends Sqlite {
     return gone;
   }
 
+  /** Gives freed pages back, a bounded run, for a pass that expires no entries. */
+  freePages(): void {
+    this.reclaim(RECLAIM_PAGES);
+  }
+
   /** Deletes up to `count` entries, those of the oldest sources first but the `kept` sources (a JSON list of ids), a slice at a time. */
   private dropOldest(count: number, kept: string): number {
     let gone = 0;

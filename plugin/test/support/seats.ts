@@ -280,6 +280,12 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
             code: "agent_running",
           });
         systemPrompt = options.systemPrompt;
+        // as the fork's reload: a live session is opened again at once, its tools the ones its opening answers; a closed one at its next opening
+        if (closed.has(id)) {
+          stale.add(id);
+          return { appliedTo: "stored_agent" };
+        }
+        await reopen(id);
         return { appliedTo: "live_session" };
       },
     };

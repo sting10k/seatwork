@@ -6,7 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { Message } from "../server/coordination/store";
 import type { TurnEvent } from "../server/host";
-import { Knowledge, type KnowledgePolicy } from "../server/knowledge/index";
+import { Knowledge, type DecisionsPolicy, type KnowledgePolicy } from "../server/knowledge/index";
+import type { OwnSwitches } from "../server/orchestration/registry";
 import { KnowledgeRefused } from "../server/knowledge/refused";
 import { withoutMail } from "../server/coordination/envelope";
 import { lintStatement, promptBlock, topicOf } from "../server/knowledge/decisions";
@@ -18,14 +19,15 @@ import { SQL_DIR } from "../server/paths";
 import { Sqlite } from "../server/sqlite";
 import { BRIEF } from "./support/timeline";
 import { ROLES, ROOM_ROLE, rolesWhere, traits } from "../shared/workflow";
-import { toolNamesOf, toolsOf } from "../server/room/tool-table";
+import { ALL_SWITCHES, toolNamesOf, toolsOf } from "../server/room/tool-table";
 import settings from "../shared/settings.json";
 import bounds from "../shared/knowledge.json";
 import { pagesWritten, plansOf } from "./support/plans";
 
 shipSql();
 
-const POLICY: KnowledgePolicy = { mode: "on", decisions: "on", keepDays: 60 };
+const POLICY: KnowledgePolicy = { mode: "on", keepDays: 60 };
+const DECISIONS: DecisionsPolicy = { mode: "on", keepDays: 60 };
 /** A role whose prompt carries the room's and its project's decisions, and roles whose prompt carries neither: one aware of the room, one not. */
 const TOLD = rolesWhere((traits) => traits.told?.includes("project") === true)[0];
 const UNAWARE = rolesWhere((traits) => traits.unaware === true && !traits.narrates)[0];
@@ -37,13 +39,14 @@ let homes = 0;
 function district(
   options: {
     policy?: KnowledgePolicy;
+    decisions?: DecisionsPolicy;
     mail?: (Message & { to: string[] })[];
     now?: () => Date;
     taskOf?: (agent: string) => string;
     threadsOf?: (agent: string) => string[];
     roleOf?: (agent: string) => string | undefined;
     decides?: (agent: string) => readonly ("room" | "project")[];
-    own?: (root: string) => { mode?: "on" | "off"; decisions?: "on" | "off" } | undefined;
+    own?: (root: string) => Pick<OwnSwitches, "knowledge" | "decisions">;
   } = {},
 ) {
   const home = join(ROOM_HOME, `knowledge-${(homes += 1)}`);
@@ -54,7 +57,8 @@ function district(
   const knowledge = new Knowledge({
     roomDir: join(home, "room"),
     policy: () => options.policy ?? POLICY,
-    own: options.own ?? (() => undefined),
+    decisions: () => options.decisions ?? DECISIONS,
+    own: options.own ?? (() => ({})),
     projectOf: (agent) => (agent.startsWith("hq") ? null : project),
     projects: () => [project],
     projectsNamed: (word) => (word === project || word === "project" ? [project] : []),
@@ -95,7 +99,10 @@ const turn = (
 });
 
 const ask = (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
-  knowledge.recall(agent, args) as Record<string, unknown>;
+  (args.do === "list" ? knowledge.actDecisions(agent, args) : knowledge.actKnowledge(agent, args)) as Record<
+    string,
+    unknown
+  >;
 
 /** A turn source started at `at`. */
 const sourceAt = (ref: string, at: string, task = "T-1", agent = "peer"): Source => ({
@@ -275,8 +282,8 @@ test("search reads words in any form, finds more with other phrasings, and keeps
     ["any"],
     "no entry has both words: any of them is tried",
   );
-  assert.throws(() => knowledge.recall("peer-b", { do: "search", q: "x", kinds: ["poem"] }), KnowledgeRefused);
-  assert.throws(() => knowledge.recall("peer-b", { do: "nothing" }), KnowledgeRefused);
+  assert.throws(() => knowledge.actKnowledge("peer-b", { do: "search", q: "x", kinds: ["poem"] }), KnowledgeRefused);
+  assert.throws(() => knowledge.actKnowledge("peer-b", { do: "nothing" }), KnowledgeRefused);
   assert.throws(() => ask(knowledge, "peer-b", { do: "search", q: "login", since: "yesterday" }), /`since` is/);
   knowledge.close();
 });
@@ -301,7 +308,7 @@ test("view and expand read by address; an address whose turn is past its days sa
     (around.entries as { text: string }[]).map((entry) => entry.text),
     ["line 2", "line 3", "line 4", "line 5", "line 6"],
   );
-  assert.throws(() => knowledge.recall("peer-c", { do: "view", address: "nowhere" }), KnowledgeRefused);
+  assert.throws(() => knowledge.actKnowledge("peer-c", { do: "view", address: "nowhere" }), KnowledgeRefused);
 
   now = new Date("2026-12-15T00:00:00Z");
   assert.equal(knowledge.expire([]), 12);
@@ -469,7 +476,7 @@ test("a seat reads what it and the seats under it saw: a reviewer does not read 
   assert.deepEqual(hits("lead-1").sort(), ["mail", "say"], "the lead reads the turn under it and the mail it sent");
   assert.deepEqual(hits("lens-1"), ["mail"], "the reviewer reads the mail sent to it, not the turn it reviews");
   assert.throws(
-    () => knowledge.recall("lens-1", { do: "view", address: "turn:peer-g:turn-peer-g#0" }),
+    () => knowledge.actKnowledge("lens-1", { do: "view", address: "turn:peer-g:turn-peer-g#0" }),
     /not yours to read/,
   );
   knowledge.close();
@@ -524,7 +531,10 @@ test("past its entry cap a store gives up its oldest entries first, and no more 
 
 /** A `decide` call of a rule, or the call and kind `args` name. */
 const decide = async (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
-  (await knowledge.act(agent, { do: "decide", kind: bounds.decide.ruleKind, ...args })) as Record<string, unknown>;
+  (await knowledge.actDecisions(agent, { do: "decide", kind: bounds.decide.ruleKind, ...args })) as Record<
+    string,
+    unknown
+  >;
 
 /** A project's decision the Supervisor `sup-<name>` records. */
 const supSays = (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
@@ -550,9 +560,9 @@ test("a seat records the decisions of the scopes its role records only, and of i
 test("a seat of a role that records no decisions is told so at decide and withdraw and pointed to `list`, which shows it those in force for it", async () => {
   const recorder = rolesWhere((traits) => traits.decides?.includes("project") === true && !traits.home)[0];
   const recordsNone = ROLES.filter(
-    (role) => !traits(role).decides?.length && toolNamesOf(role).includes("seatwork_knowledge"),
+    (role) => !traits(role).decides?.length && toolNamesOf(role).includes("seatwork_decisions"),
   );
-  assert.ok(recordsNone.length > 0, "no role is given the knowledge tool and records no decisions");
+  assert.ok(recordsNone.length > 0, "no role is given the decisions tool and records no decisions");
   for (const role of recordsNone) {
     const roleOf = (agent: string) => (agent === "recorder" ? recorder : role);
     const { knowledge } = district({ roleOf, decides: (agent) => traits(roleOf(agent)).decides ?? [] });
@@ -560,7 +570,7 @@ test("a seat of a role that records no decisions is told so at decide and withdr
     for (const action of ["decide", "withdraw"])
       await assert.rejects(
         async () =>
-          knowledge.act("seat", {
+          knowledge.actDecisions("seat", {
             do: action,
             scope: "project",
             topic: "logs",
@@ -577,22 +587,22 @@ test("a seat of a role that records no decisions is told so at decide and withdr
 });
 
 test("a seat whose tools offered decisions before they were turned off is refused decide, withdraw and list in one plain fact, and what it recorded is kept for when they are on", async () => {
-  const policy: KnowledgePolicy = { ...POLICY };
-  const { knowledge, project } = district({ policy });
+  const decisions: DecisionsPolicy = { ...DECISIONS };
+  const { knowledge, project } = district({ decisions });
   await decide(knowledge, "sup-x", { topic: "logs", statement: "Keep every log for a week." });
-  policy.decisions = "off";
+  decisions.mode = "off";
   for (const args of [
     { do: "decide", kind: bounds.decide.ruleKind, topic: "logs", statement: "Keep every log for a day." },
     { do: "withdraw", kind: bounds.decide.ruleKind, topic: "logs" },
     { do: "list" },
   ])
     await assert.rejects(
-      async () => knowledge.act("sup-x", args),
+      async () => knowledge.actDecisions("sup-x", args),
       (error: Error) => error instanceof KnowledgeRefused && /decisions are off in this room/.test(error.message),
       String(args.do),
     );
   assert.equal(knowledge.promptFor(project, "supervisor"), null);
-  policy.decisions = "on";
+  decisions.mode = "on";
   assert.match((ask(knowledge, "sup-x", { do: "list" }).inForce as string[]).join("\n"), /Keep every log for a week/);
   knowledge.close();
 });
@@ -649,8 +659,9 @@ test("a closed decision is kept as long as the record, then goes; one in force s
   knowledge.close();
 });
 
-test("seatwork_knowledge tells a seat the most characters a decision's statement, a withdrawal's reason and a topic take, the bound the room holds them to (the real project: a Supervisor learned it from a refusal)", async () => {
-  const { properties } = toolsOf(TOLD, true).find((tool) => tool.name === "seatwork_knowledge")!.inputSchema as {
+test("seatwork_decisions tells a seat the most characters a decision's statement, a withdrawal's reason and a topic take, the bound the room holds them to (the real project: a Supervisor learned it from a refusal)", async () => {
+  const { properties } = toolsOf(TOLD, ALL_SWITCHES).find((tool) => tool.name === "seatwork_decisions")!
+    .inputSchema as {
     properties: Record<string, { description: string }>;
   };
   const most = (field: string) => {
@@ -706,7 +717,7 @@ test("a decision is one line with no secret, in the words the deciding seat chos
   })) as never[];
   const block = promptBlock(many.slice(0, 1), many.slice(1))!;
   assert.ok(block.length <= settings.decisionsChars, `${block.length} characters`);
-  assert.match(block, /Also in force, by topic: [^\n]*\.\n\d+ more: seatwork_knowledge do=list\.$/);
+  assert.match(block, /Also in force, by topic: [^\n]*\.\n\d+ more: seatwork_decisions do=list\.$/);
   const tool = JSON.parse(readFileSync(join(__dirname, "..", "shared", "tools.json"), "utf8")).tools.seatwork_knowledge;
   assert.ok(JSON.stringify(tool).length <= 4000, "every seat reads the tool's text at every step");
 });
@@ -805,7 +816,7 @@ test("the room's own notes in a prompt are never read as a person's words; a pol
     [],
   );
   const { knowledge, lines } = district({ policy: { ...POLICY, keepDays: 0 } });
-  assert.throws(() => knowledge.recall("peer-v7", { do: "search", q: "x" }), /off in this room's policy/);
+  assert.throws(() => knowledge.actKnowledge("peer-v7", { do: "search", q: "x" }), /off in this room's policy/);
   assert.ok(lines.some((line) => /knowledge\.keepDays is out of range/.test(line)));
   knowledge.close();
 });
@@ -814,7 +825,7 @@ test("the district is silent when the policy turns it off", () => {
   const { knowledge } = district({ policy: { ...POLICY, mode: "off" } });
   assert.equal(knowledge.turnEnded(turn("peer-e", [{ kind: "say", text: "hello" }])), false);
   assert.equal(knowledge.readMail(), 0);
-  assert.throws(() => knowledge.recall("peer-e", { do: "search", q: "hello" }), /off in this room's policy/);
+  assert.throws(() => knowledge.actKnowledge("peer-e", { do: "search", q: "hello" }), /off in this room's policy/);
 });
 
 const rowsOf = (knowledge: Knowledge, root: string | null, sql: string) =>
@@ -828,7 +839,7 @@ test("what a store holds still goes after keepDays where the district is off, th
     let now = new Date("2026-11-01T00:00:00Z");
     const policy: KnowledgePolicy = { ...POLICY };
     let own: "off" | undefined;
-    const { knowledge } = district({ policy, now: () => now, own: () => (own ? { mode: own } : undefined) });
+    const { knowledge } = district({ policy, now: () => now, own: () => (own ? { knowledge: { mode: own } } : {}) });
     knowledge.turnEnded(turn("peer-k", [{ kind: "say", text: "kept a while" }]));
     if (off === "room") policy.mode = "off";
     else own = "off";
@@ -933,8 +944,8 @@ test("a search is kept with every hit it ranked, and what the seat reads in its 
   assert.equal((found.hits as unknown[]).length, 1, "the seat is shown its limit");
   for (const args of [
     { do: "view", address: "turn:peer-s:turn-peer-s#1" },
-    { do: "list" },
-    { do: "list" },
+    { do: "pack", task: "T-1" },
+    { do: "pack", task: "T-1" },
     { do: "view", address: "turn:peer-s:turn-peer-s#0" },
   ])
     ask(knowledge, "peer-s", args);
@@ -999,7 +1010,7 @@ test("every statement the knowledge store runs uses an index", async () => {
     { do: "expand", address: "turn:peer-f:turn-peer-f#0" },
     { do: "pack", task: "T-1" },
   ])
-    knowledge.recall("peer-f", args);
+    knowledge.actKnowledge("peer-f", args);
   await decide(knowledge, "hq-9", { scope: "room", topic: "push", statement: "Push through a pull request only." });
   await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store." });
   await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store, one file a project." });
@@ -1272,5 +1283,120 @@ test("an entry that alone is past the size is still answered whole when it is th
   assert.equal(answer.entries[0].text.length, 45_000);
   assert.equal(answer.cut?.entries, 2);
   assert.match(answer.cut!.note, /1 before it \(#0\) and 1 after it \(#2\)/);
+  knowledge.close();
+});
+
+test("with the record off, a compaction is still followed where the seat's decisions are on, and only there; nothing is kept or told again", () => {
+  const off: KnowledgePolicy = { ...POLICY, mode: "off" };
+  const decisions: DecisionsPolicy = { ...DECISIONS };
+  let role = TOLD;
+  const { knowledge } = district({ policy: off, decisions, roleOf: () => role });
+  const followed: string[] = [];
+  knowledge.follow = { ...knowledge.follow, compacted: (agent) => followed.push(agent) };
+  const compacting = (agent: string) =>
+    knowledge.turnEnded(
+      turn(agent, [{ kind: "say", text: "Still here." }, eventOf({ type: "compaction", status: "completed" })!]),
+    );
+  assert.equal(compacting("sup-c"), false, "the turn is not kept");
+  assert.deepEqual(followed, ["sup-c"]);
+  assert.equal(knowledge.noticesFor("sup-c"), null, "nothing of the record is told again");
+  decisions.mode = "off";
+  compacting("sup-d");
+  decisions.mode = "on";
+  role = UNAWARE;
+  compacting("peer-u");
+  assert.deepEqual(followed, ["sup-c"], "not with the decisions off, nor for a seat that knows nothing of the room");
+  knowledge.close();
+});
+
+test("with the record's policy out of range, the decisions closed past their own days still go, the day counts with them, and their pages go back", async () => {
+  let now = new Date("2026-10-15T00:00:00.000Z");
+  const { knowledge, lines } = district({ policy: { ...POLICY, keepDays: -1 }, now: () => now });
+  await decide(knowledge, "hq-r", { scope: "room", topic: "line width", statement: "Wrap code at 120 columns." });
+  await decide(knowledge, "hq-r", { do: "withdraw", scope: "room", topic: "line width", reason: "Dropped." });
+  await decide(knowledge, "hq-r", { scope: "room", topic: "pm", statement: "Use pnpm for every install." });
+  knowledge.storeOf(null).tally("seat-compacted");
+  assert.ok(lines.some((line) => /knowledge: off, the policy's knowledge\.keepDays is out of range/.test(line)));
+  now = new Date(Date.parse("2026-10-15T00:00:00.000Z") + (DECISIONS.keepDays + 1) * 86_400_000);
+  assert.ok(knowledge.expire([]) >= 2, "the closed decision and the day count went");
+  assert.deepEqual(rowsOf(knowledge, null, "SELECT topic, state FROM decisions"), [{ topic: "pm", state: "active" }]);
+  assert.deepEqual(knowledge.storeOf(null).tallies("2000-01-01"), {});
+  knowledge.close();
+});
+
+test("with the room's decisions off and a project's on, a room seat lists that project's when it names it or asks for all, a Supervisor lists its project's, and the room's are in no answer or prompt", async () => {
+  const decisions: DecisionsPolicy = { ...DECISIONS };
+  const { knowledge, project } = district({
+    policy: { ...POLICY, mode: "off" },
+    decisions,
+    own: () => ({ decisions: { mode: "on" } }),
+    decides: (agent) => (agent.startsWith("hq") ? ["room", "project"] : agent.startsWith("sup") ? ["project"] : []),
+  });
+  await decide(knowledge, "hq-d", { scope: "room", topic: "push", statement: "Push through a pull request only." });
+  await supSays(knowledge, "sup-d", { topic: "tables", statement: "Tables are out of scope for v1." });
+  decisions.mode = "off";
+  const listed = (agent: string, args: Record<string, unknown> = {}) =>
+    (ask(knowledge, agent, { do: "list", ...args }).inForce as string[]).join("\n");
+  for (const [agent, args] of [
+    ["hq-d", { project: "project" }],
+    ["hq-d", { all: true }],
+    ["sup-d", {}],
+  ] as const) {
+    const answer = listed(agent, args);
+    assert.match(answer, /Tables are out of scope/, `${agent} ${JSON.stringify(args)}`);
+    assert.doesNotMatch(answer, /pull request/, `${agent} ${JSON.stringify(args)}`);
+  }
+  assert.throws(() => listed("hq-d"), /decisions are off in this room/, "the room's own list is off");
+  assert.deepEqual(
+    knowledge.decisionsAt(project, false).inForce.map((one) => one.topic),
+    ["tables"],
+    "the app shows the project's alone",
+  );
+  await assert.rejects(
+    async () => decide(knowledge, "hq-d", { do: "withdraw", scope: "project", project: "project", topic: "logs" }),
+    (error: KnowledgeRefused) =>
+      /nothing is in force/.test(error.message) &&
+      JSON.stringify(error.next?.args) === JSON.stringify({ do: "list", project }),
+    "a room seat is pointed to that project's list",
+  );
+  assert.match(knowledge.promptFor(project, "supervisor")!, /Tables are out of scope/);
+  assert.doesNotMatch(knowledge.promptFor(project, "supervisor")!, /pull request/);
+  assert.equal(knowledge.promptFor(project, "hq"), null);
+  knowledge.close();
+});
+
+test("the operator reads the decisions apart from the record: with the record off and the decisions on, the room's day counts still show", async () => {
+  const { knowledge } = district({ policy: { ...POLICY, mode: "off" } });
+  await decide(knowledge, "hq-o", { scope: "room", topic: "push", statement: "Push through a pull request only." });
+  knowledge.storeOf(null).tally("seat-compacted");
+  const reading = knowledge.reading();
+  assert.deepEqual([reading.on, reading.decisionsOn], [false, true]);
+  assert.deepEqual(reading.lastDay, { "decision-active": 1, "seat-compacted": 1 });
+  knowledge.close();
+});
+
+test("with the record off, a turn of a seat that knows the room is handed on unkept with the time its opening words came and whether they were its brief; a seat that knows nothing of the room is handed on with the turn's own time", () => {
+  let now = new Date("2026-11-01T10:00:00.000Z");
+  let role = TOLD;
+  const { knowledge } = district({ policy: { ...POLICY, mode: "off" }, now: () => now, roleOf: () => role });
+  const handed: [string, string, boolean][] = [];
+  const end = (agent: string) =>
+    knowledge.turnEnded(
+      { ...turn(agent, [{ kind: "say", text: "Done." }]), startedAt: "2026-11-01T10:05:00.000Z" },
+      undefined,
+      (_ref, startedAt, endedAt, briefed) => handed.push([startedAt, endedAt, briefed]),
+    );
+  knowledge.briefed("lead-b");
+  knowledge.turnStarted("lead-b");
+  now = new Date("2026-11-01T10:10:00.000Z");
+  end("lead-b");
+  role = UNAWARE;
+  knowledge.briefed("peer-b");
+  knowledge.turnStarted("peer-b");
+  end("peer-b");
+  assert.deepEqual(handed, [
+    ["2026-11-01T10:00:00.000Z", "2026-11-01T10:10:00.000Z", true],
+    ["2026-11-01T10:05:00.000Z", "2026-11-01T10:10:00.000Z", false],
+  ]);
   knowledge.close();
 });

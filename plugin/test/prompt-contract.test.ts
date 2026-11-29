@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { basename, dirname, join } from "node:path";
 import { envFor, roleSkillNames, runtimeDir } from "../server/orchestration/runtimes";
 import { parseToml } from "../server/toml";
-import { toolNamesOf, toolsOf } from "../server/room/tool-table";
+import { ALL_SWITCHES, toolNamesOf, toolsOf, type ToolSwitches } from "../server/room/tool-table";
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import signals from "../shared/signals.json";
@@ -23,28 +23,36 @@ import { launch } from "../server/room/launch";
 before(() => installRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"]));
 
 const params = () => loadPolicy().room.params;
-// each prompt with the room's decisions off, as a room starts, and on
+// every pair of the switched tools, each off and on, as a project may set them
+const SWITCHES: ToolSwitches[] = [false, true].flatMap((knowledge) =>
+  [false, true].map((decisions) => ({ knowledge, decisions })),
+);
+const said = (switches: ToolSwitches) =>
+  `knowledge ${switches.knowledge ? "on" : "off"}, decisions ${switches.decisions ? "on" : "off"}`;
+// each prompt with each pair of switches
 const prompts = () =>
-  [false, true].flatMap((decisions) => [
+  SWITCHES.flatMap((switches) => [
     ...ROLES.flatMap((role) =>
       HARNESSES.map((harness) => ({
         role,
-        harness: `${harness}, decisions ${decisions ? "on" : "off"}`,
-        text: rolePrompt(role, { harness, agent: undefined, params: params(), decisions }),
+        switches,
+        harness: `${harness}, ${said(switches)}`,
+        text: rolePrompt(role, { harness, agent: undefined, params: params(), ...switches }),
       })),
     ),
     // each spec sheet, as a seat of every role started on it with its reviews folder reads it
     ...knownSpecs().flatMap((spec) =>
       ROLES.map((role) => ({
         role,
-        harness: `claude on the ${spec} spec, decisions ${decisions ? "on" : "off"}`,
+        switches,
+        harness: `claude on the ${spec} spec, ${said(switches)}`,
         text: rolePrompt(role, {
           harness: "claude",
           agent: undefined,
           spec,
           params: params(),
           reviews: "/home/ann/reviews",
-          decisions,
+          ...switches,
         }),
       })),
     ),
@@ -52,23 +60,27 @@ const prompts = () =>
 
 const given = toolNamesOf;
 
-// the text of each role's room tools, with the room's decisions off and on
+// the text of each role's room tools, with each pair of switches
 const toolTexts = () =>
-  [false, true].flatMap((decisions) =>
+  SWITCHES.flatMap((switches) =>
     ROLES.map((role) => ({
       role,
-      where: `${role}'s room tools, decisions ${decisions ? "on" : "off"}`,
-      text: JSON.stringify(toolsOf(role, decisions)),
+      switches,
+      where: `${role}'s room tools, ${said(switches)}`,
+      text: JSON.stringify(toolsOf(role, switches)),
     })),
   );
 
 test("every role's prompt on every agent CLI is filled in and names only the room's real tools", () => {
   const known = new Set(Object.keys(tools.tools));
-  for (const { role, harness, text } of prompts()) {
+  for (const { role, switches, harness, text } of prompts()) {
     assert.doesNotMatch(text, /\{\{/, `${role} on ${harness}`);
     for (const [name] of text.matchAll(/\bseatwork_[a-z_]+\b/g)) {
       assert.ok(known.has(name), `${role} on ${harness} names ${name}, which the room does not serve`);
-      assert.ok(given(role).includes(name), `${role} is told of ${name}, which its seat is not given`);
+      assert.ok(
+        given(role, switches).includes(name),
+        `${role} on ${harness} is told of ${name}, which its seat is not given`,
+      );
     }
   }
 });
@@ -117,7 +129,13 @@ test("a role's prompt names as a skill only one that role is given, so a skill g
   assert.ok(shipped.size > 0, "the room ships skills");
   for (const role of ROLES) {
     const own = new Set(roleSkillNames(role));
-    const text = rolePrompt(role, { harness: "claude", agent: undefined, params: params(), decisions: true });
+    const text = rolePrompt(role, {
+      harness: "claude",
+      agent: undefined,
+      params: params(),
+      knowledge: true,
+      decisions: true,
+    });
     for (const [, name] of text.matchAll(/`([a-z][a-z-]*)` skill\b/g))
       assert.ok(own.has(name), `the ${role} prompt names the ${name} skill, which the ${role} is not given`);
     // lint: a skill the room ships is named as one, so the check above reads it
@@ -137,7 +155,7 @@ test("lint: every notice, line name or room word a prompt, skill, spec or room t
   const texts: [string, string][] = [
     ...ROLES.map((role): [string, string] => [
       role,
-      rolePrompt(role, { harness: "claude", agent: undefined, params: params(), decisions: true }),
+      rolePrompt(role, { harness: "claude", agent: undefined, params: params(), knowledge: true, decisions: true }),
     ]),
     ...filesUnder("room/skills", ".md"),
     ...filesUnder("room/specs", ".md"),
@@ -179,7 +197,7 @@ test("an argument or action a prompt or skill quotes after a room tool's name is
     for (const one of [schema.items, ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]) walk(one, into);
   };
   for (const role of ROLES)
-    for (const tool of toolsOf(role, true)) {
+    for (const tool of toolsOf(role, ALL_SWITCHES)) {
       const into = takes.get(tool.name) ?? { names: new Set<string>(), words: new Map<string, Set<string>>() };
       takes.set(tool.name, into);
       walk(tool.inputSchema as Field, into);
@@ -187,7 +205,7 @@ test("an argument or action a prompt or skill quotes after a room tool's name is
   const texts: [string, string][] = [
     ...ROLES.map((role): [string, string] => [
       role,
-      rolePrompt(role, { harness: "claude", agent: undefined, params: params(), decisions: true }),
+      rolePrompt(role, { harness: "claude", agent: undefined, params: params(), knowledge: true, decisions: true }),
     ]),
     ...filesUnder("room/skills", ".md"),
   ];
@@ -246,7 +264,13 @@ test("a room word's placeholder is no other variable's name, so a word added to 
 });
 
 test("the specs the Lead may open all have a sheet, and a seat on a spec the room lacks is refused with the ones it has", async () => {
-  const lead = rolePrompt("lead", { harness: "claude", agent: undefined, params: params(), decisions: true });
+  const lead = rolePrompt("lead", {
+    harness: "claude",
+    agent: undefined,
+    params: params(),
+    knowledge: true,
+    decisions: true,
+  });
   const named = /the spec ((?:`[a-z-]+`(?:, | or )?)+)/.exec(lead)?.[1] ?? "";
   const specs = [...named.matchAll(/`([a-z-]+)`/g)].map((m) => m[1]);
   assert.ok(specs.length > 0, "the Lead's prompt names its specs");

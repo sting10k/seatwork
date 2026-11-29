@@ -1,5 +1,5 @@
 {
-  "$comment": "The room's tools, written once, which Paseo gives each seat at its opening as agent tools. Placeholders: `{{name}}`, filled by toolsOf in server/room/tool-table.ts; a list there is the whole value where it stands alone, as an enum. callers: \"any\" seat, \"spawners\" (roles the workflow lets create seats), \"project spawners\" (spawners not at home in the room, whose seats each work in a project: for tools of a project's own store), \"room\" (roles the workflow puts at home in the room), \"watchers\" (roles that watch a project's timeline, and the room's roles, which only read it), \"personal\" (roles only a person reads: no role creates them with a route up open) or \"narrators\" (roles that narrate, which call no other tool: what a narrator reads is others' words); a seat is given only the tools its role may call, and one told nothing of the room (an unaware role) only those it answers through. A field a call may leave out takes null too, read as left out, as models send null for none. decisions: what a tool adds while the room's decisions are on (the policy's knowledge.decisions), part by part in order: a sentence after its description, actions after its `do`, and fields over its own; a `recorders` part only for a role with a `decides` scope (workflow.json), as the room refuses a decision from any other.",
+  "$comment": "The room's tools, written once, which Paseo gives each seat at its opening as agent tools. Placeholders: `{{name}}`, filled by toolsOf in server/room/tool-table.ts; a list there is the whole value where it stands alone, as an enum. callers: \"any\" seat, \"spawners\" (roles the workflow lets create seats), \"project spawners\" (spawners not at home in the room, whose seats each work in a project: for tools of a project's own store), \"room\" (roles the workflow puts at home in the room), \"watchers\" (roles that watch a project's timeline, and the room's roles, which only read it), \"personal\" (roles only a person reads: no role creates them with a route up open) or \"narrators\" (roles that narrate, which call no other tool: what a narrator reads is others' words); a seat is given only the tools its role may call, and one told nothing of the room (an unaware role) only those it answers through. A field a call may leave out takes null too, read as left out, as models send null for none. parts: what a tool adds for some roles, part by part in order: a sentence after its description, actions after its `do`, and fields over its own; a part `to` recorders only for a role with a `decides` scope (workflow.json), as the room refuses a decision from any other, `to` room only for a role at home in the room. seatwork_knowledge is offered only where the policy's knowledge.mode is on for the seat, seatwork_decisions only where decisions.mode is (a project's own value in place of the room's; for a seat at home in the room, where the room's or any project's is).",
   "tools": {
     "seatwork_mail": {
       "callers": "any",
@@ -157,7 +157,7 @@
     },
     "seatwork_register_project": {
       "callers": "room",
-      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its purpose is a project decision, not a file. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or knowledge.decisions, in place of the room's; room: the room's again.",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its purpose is a project decision, not a file. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -548,17 +548,30 @@
           }
         },
         "required": ["do"]
+      }
+    },
+    "seatwork_decisions": {
+      "callers": "any",
+      "description": "The decisions in force for you: what people with the authority set that later work follows; `do` is the action. list: the decisions in force for you.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "do": {
+            "type": "string",
+            "enum": ["list"]
+          }
+        },
+        "required": ["do"]
       },
-      "decisions": [
-        { "description": "It holds the decisions in force too." },
+      "parts": [
         {
-          "recorders": true,
+          "to": "recorders",
           "description": "decide: record what a person set that later work follows, by its `kind`; what the product is lives in the project's own files. Only where your prompt says to; in force at once. To change one, decide again: a purpose or a done by its kind, a rule by its topic. withdraw: end one, named the same way.",
           "do": ["decide", "withdraw"],
           "properties": {
             "project": {
               "type": "string",
-              "description": "Another project by folder or name, or room; decide: the bound project."
+              "description": "decide, withdraw: the bound project, by folder or name."
             },
             "kind": {
               "type": "string",
@@ -585,12 +598,15 @@
           }
         },
         {
-          "description": "list: the decisions in force for you.",
-          "do": ["list"],
+          "to": "room",
           "properties": {
+            "project": {
+              "type": "string",
+              "description": "list: one project's decisions, by folder or name, or room; decide, withdraw: the bound project."
+            },
             "all": {
               "type": "boolean",
-              "description": "list: every room and project decision, for the room's own seat."
+              "description": "list: every active room and project decision."
             }
           }
         }
@@ -598,7 +614,7 @@
     },
     "seatwork_timeline": {
       "callers": "watchers",
-      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about Leads still open as a {{timeline}} digest once enough gather, when a Lead states its plan for new work, or before your cache goes cold, and adds them to a turn of yours that opens for another reason; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. course: each Lead's course as the narrator read it (`closed`: when the report that closed its work went up, so new work sets a new one) and its changes. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
+      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them when on) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about Leads still open as a {{timeline}} digest once enough gather, when a Lead states its plan for new work, or before your cache goes cold, and adds them to a turn of yours that opens for another reason; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. course: each Lead's course as the narrator read it (`closed`: when the report that closed its work went up, so new work sets a new one) and its changes. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
       "inputSchema": {
         "type": "object",
         "properties": {

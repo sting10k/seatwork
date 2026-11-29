@@ -56,7 +56,7 @@ import {
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
 import { capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
 import { HOOK_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../paths";
-import { decisionsOn, followOwned, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
+import { decisionsOn, followOwned, knowledgeOn, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
 import { Operations, OperationsRefused, writePolicyKey } from "../operations/index";
 import { addSkill, listSkills, removeSkill, SkillRefused, type SkillSource } from "../orchestration/local-skills";
@@ -87,7 +87,7 @@ import {
   type Launched,
   type SeatLaunch,
 } from "./launch";
-import { PromptReloads } from "./reloads";
+import { followsSwitchesOf, PromptReloads } from "./reloads";
 import { mailHealth, roomTools, type ToolCall } from "./tools";
 import {
   handOver,
@@ -195,7 +195,8 @@ function startKnowledge(
   return new Knowledge({
     roomDir: KNOWLEDGE_DIR,
     policy: () => policy.knowledge,
-    own: (root) => projectSwitches(root).knowledge,
+    decisions: () => policy.decisions,
+    own: (root) => projectSwitches(root),
     projectOf: (id) => engine.projectOf(id),
     projects: registeredRoots,
     projectsNamed,
@@ -632,6 +633,8 @@ async function seatCreated(
     ...(predecessor?.name ? { name: predecessor.name } : {}),
   };
   room.engine.rememberSeat(record);
+  // a seat another opened starts on that seat's brief, which the timeline reads whether the record keeps it or not
+  if (agent.parentId !== null) room.knowledge.briefed(agent.id);
   // a worktree the room made belongs to the seat that starts in it
   try {
     const works = room.works.existing(record.project);
@@ -811,7 +814,7 @@ function startOperations(
       roomMark: (id) => {
         const seat = room().engine.seat(id);
         const root = room().engine.projectOf(id);
-        return (seat && roomMark(seat, policy, root ? projectSwitches(root).knowledge : undefined)) ?? null;
+        return (seat && roomMark(seat, policy, root ? projectSwitches(root) : undefined)) ?? null;
       },
       version,
       seams,
@@ -1310,9 +1313,13 @@ export function startRoom(input: {
     },
     /** A project's table of models changed with no restart of the room. */
     tableChanged: () => reloads.tableChanged(),
-    /** A project's own switches changed with no restart of the room: its decisions, where they turned, reach its open seats as a recorded decision does and its open Decisions screens, and its timeline follows its mode now. */
+    /** A project's own switches changed with no restart of the room: where its knowledge or decisions turned, its open seats and the room's own are laid the tools and prompt in force now, a seat in a turn at its end, and where its decisions turned, they reach its open seats as a recorded decision does and its open Decisions screens; its timeline follows its mode now. */
     async switchesChanged(root, change) {
-      if (decisionsOn(policy, change.beforeKnowledge) !== decisionsOn(policy, change.afterKnowledge)) {
+      const turned = (on: boolean, off: boolean) => on !== off;
+      const knowledge = turned(knowledgeOn(policy, change.beforeKnowledge), knowledgeOn(policy, change.afterKnowledge));
+      const decisions = turned(decisionsOn(policy, change.beforeDecisions), decisionsOn(policy, change.afterDecisions));
+      if (knowledge || decisions) await reloads.switchesChanged(followsSwitchesOf(root));
+      if (decisions) {
         reloads.changed("");
         input.changed("decisions", root);
       }
