@@ -845,7 +845,6 @@ function RoomSetup({
   );
 }
 
-/** The room's four switches as the project's screen offers them: the word each takes, as its label shows it. */
 const SWITCHES: { key: keyof RoomSwitches; label: string; words: readonly string[] }[] = [
   { key: "timeline", label: "Timeline", words: TIMELINE_MODES },
   { key: "acceptance", label: "Acceptance", words: ON_OFF },

@@ -232,7 +232,7 @@ export class Lifecycle {
     return { lines: [...(pass ?? []).map((line) => line.replace(/^gc: /, "")), ...files], running: pass === null };
   }
 
-  /** What the setup screen shows: the choices applied, the harnesses and their models, the projects' tables and the checks. */
+  /** What the setup screen shows: the choices applied, the harnesses and their models, the projects' tables and switches, the checks, and the room's switches. */
   async state(paseo: PaseoApi) {
     await this.bringUp(paseo, true);
     const pluginDir = await this.ownFolder(paseo);

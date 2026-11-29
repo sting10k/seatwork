@@ -8,7 +8,10 @@ import bounds from "../shared/knowledge.json";
 import settings from "../shared/settings.json";
 import { databaseIn } from "../server/acceptance/store";
 import { ACCEPTANCE_DIR } from "../server/paths";
+import { roomProjectDir } from "../server/orchestration/registry";
+import contribute from "../index.server";
 import { editPolicy, pluginRoom } from "./support/plugin";
+import { FORK_SEAMS, fakeServer } from "./support/server";
 import { git } from "./support/git";
 import { parserRepo, projectFolder, turnOf, type SeatStart, type StartRequest, type TestSeat } from "./support/seats";
 import { startsNoted, turnHeadNoted } from "./support/start";
@@ -186,6 +189,28 @@ test("the screen reads the room's four switches from the policy the room runs on
     if (existsSync(aside)) renameSync(aside, seats);
     writeFileSync(policyFile, kept);
     await restarted();
+  }
+});
+
+test("on a daemon where the room is set up but does not run, the screen reads the room's four switches from the policy it will start on", async () => {
+  const policyFile = join(ROOM_HOME, "policy.json");
+  const kept = readFileSync(policyFile, "utf8");
+  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S3"));
+  const output = { log: console.log, error: console.error };
+  console.log = console.error = () => {};
+  const dispose = contribute(lacking.server);
+  try {
+    editPolicy((policy) => {
+      policy.timeline.mode = "on";
+      policy.acceptance.mode = "off";
+      policy.knowledge.decisions = "on";
+    });
+    const { switches } = (await lacking.call("rpc setup.state", {}, context)) as Screen;
+    assert.deepEqual(switches, { timeline: "on", acceptance: "off", knowledge: "on", decisions: "on" });
+  } finally {
+    await dispose();
+    Object.assign(console, output);
+    writeFileSync(policyFile, kept);
   }
 });
 
@@ -417,6 +442,44 @@ test("a project's timeline the screen turns off lets its narrator go at once, on
   } finally {
     editPolicy((policy) => (policy.timeline.mode = "shadow"));
     await restarted();
+  }
+});
+
+test("a project HQ removes while the screen's turning its timeline off waits on its narrator's start is removed", async () => {
+  const folder = projectFolder("tl-gone");
+  let release = () => {};
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  const starts = startsSeats({
+    before: (request: StartRequest) => (request.config.provider.startsWith("codex-scribe/") ? hold : null),
+  });
+  const hq = await seat("hq-tl-gone", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const lead = await seat("lead-tl-gone", "claude-lead", null, "[Lead] tl-gone", folder);
+  const asked = starts.length;
+  await planTurn(lead);
+  await until("the narrator's start", () => starts.length > asked);
+  // the app archives the Lead, so that no seat of the project stands in the way of its removal
+  const handle = agents[lead.agent.id] as { current(): object };
+  const now = handle.current.bind(handle);
+  const at = new Date().toISOString();
+  handle.current = () => ({ ...now(), archivedAt: at });
+  await call("agent.archive.after", { agent: lead.agent, archivedAt: at }, context);
+
+  try {
+    const turnedOff = saved("tl-gone", null, { timeline: "off" });
+    await until(
+      "the switch written",
+      () => existsSync(SETTINGS("tl-gone")) && file("tl-gone").timeline?.mode === "off",
+    );
+    const removed = hq.call("seatwork_unregister_project", { project: "tl-gone" });
+    const registered = () => JSON.parse(readFileSync(join(ROOM_HOME, "projects.json"), "utf8")).projects;
+    await until("the project taken out of the registry", () =>
+      registered().every((entry: { name: string }) => entry.name !== "tl-gone"),
+    );
+    release();
+    await turnedOff;
+    assert.match(await removed, /^unregistered: tl-gone at /);
+  } finally {
+    release();
   }
 });
 
