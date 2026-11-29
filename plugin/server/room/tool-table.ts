@@ -33,16 +33,28 @@ interface ToolRow {
   callers: "any" | "spawners" | "project spawners" | "room" | "watchers" | "narrators" | "personal";
   description: string;
   inputSchema: Record<string, unknown>;
-  decisions?: DecisionsPart[];
+  parts?: ToolPart[];
 }
 
-/** One part of what a tool adds while the room's decisions are on; `recorders`: only for a role that records decisions. */
-interface DecisionsPart {
-  description: string;
+/** One part of what a tool adds for some roles: `recorders`, a role that records decisions; `room`, a role at home in the room. */
+interface ToolPart {
+  to: "recorders" | "room";
+  description?: string;
   do?: string[];
   properties?: Record<string, unknown>;
-  recorders?: boolean;
 }
+
+/** Which of the room's switched tools a seat is offered: the knowledge record's and the decisions'. */
+export interface ToolSwitches {
+  knowledge: boolean;
+  decisions: boolean;
+}
+
+/** The tools a switch offers, by the switch. */
+const SWITCHED: Readonly<Record<keyof ToolSwitches, string>> = {
+  knowledge: "seatwork_knowledge",
+  decisions: "seatwork_decisions",
+};
 
 /** A room tool as a seat is shown it: its name, its description and its arguments' JSON Schema. */
 export interface RoomTool {
@@ -98,13 +110,13 @@ function nullable(schema: Schema): Schema {
   return shown;
 }
 
-/** A tool's text and arguments, with what it adds while the room's decisions are on (`decisions`), to a role that records them (`records`) or not. */
-function laid(row: ToolRow, decisions: boolean, records: boolean): Pick<ToolRow, "description" | "inputSchema"> {
-  const parts = decisions ? (row.decisions ?? []).filter((part) => records || !part.recorders) : [];
+/** A tool's text and arguments, with the parts it adds for the roles a part is `to`: those of `takes`. */
+function laid(row: ToolRow, takes: (part: ToolPart) => boolean): Pick<ToolRow, "description" | "inputSchema"> {
+  const parts = (row.parts ?? []).filter(takes);
   if (parts.length === 0) return row;
   const schema = row.inputSchema as Schema;
   return {
-    description: [row.description, ...parts.map((part) => part.description)].join(" "),
+    description: [row.description, ...parts.flatMap((part) => part.description ?? [])].join(" "),
     inputSchema: {
       ...schema,
       properties: {
@@ -119,11 +131,12 @@ function laid(row: ToolRow, decisions: boolean, records: boolean): Pick<ToolRow,
   };
 }
 
-/** A tool as a seat is shown it, its `{{placeholders}}` filled from `vars`. */
-function roomTool(name: string, vars: Vars, decisions: boolean, records: boolean): RoomTool {
+/** A tool as a seat of `role` is shown it, its `{{placeholders}}` filled from `vars`. */
+function roomTool(name: string, vars: Vars, role: string): RoomTool {
   const row = TOOLS[name];
   if (!row) throw new Error(`seatwork: shared/tools.json defines no tool ${name}`);
-  const { description, inputSchema } = laid(row, decisions, records);
+  const records = (traits(role).decides ?? []).length > 0;
+  const { description, inputSchema } = laid(row, (part) => (part.to === "room" ? inRoom(role) : records));
   const shown = fill({ description, inputSchema: nullable(inputSchema) }, vars) as Omit<RoomTool, "name">;
   return { name, ...shown };
 }
@@ -142,7 +155,7 @@ function bare(value: unknown, schema: Schema): unknown {
 
 /** A call's arguments as the room reads them: a null in a field the tool takes no null in is left out, as the seat meant. */
 export const leftOut = (name: string, args: Record<string, unknown>): Record<string, unknown> =>
-  TOOLS[name] ? (bare(args, laid(TOOLS[name], true, true).inputSchema) as Record<string, unknown>) : args;
+  TOOLS[name] ? (bare(args, laid(TOOLS[name], () => true).inputSchema) as Record<string, unknown>) : args;
 
 /** The room's tools a seat of this role calls to answer the room, unasked: a narrator's, its only ones. */
 export const answerTools = (role: string | undefined): string[] =>
@@ -179,12 +192,19 @@ function signalsOf(role: string): { signals: string[]; signal_routes: string } {
   };
 }
 
-/** The names of the tools a seat of `role` is given, in the order shared/tools.json lists them: those its role may call, and to a seat told nothing of the room only those it answers through. */
-export const toolNamesOf = (role: string): string[] =>
-  unaware(role) ? answerTools(role) : TOOL_NAMES.filter((name) => mayCall(name, role));
+/** Every switched tool offered. */
+const ALL_SWITCHES: ToolSwitches = { knowledge: true, decisions: true };
 
-/** The tools a seat of `role` is given, as its role is shown them with the room's decisions on or off, the actions that record one only to a role with a `decides` scope: the same whether the room runs or not. */
-export function toolsOf(role: string, decisions: boolean): RoomTool[] {
+/** The names of the tools a seat of `role` is given, in the order shared/tools.json lists them: those its role may call but a switched one its switch leaves off, and to a seat told nothing of the room only those it answers through. */
+export const toolNamesOf = (role: string, switches: ToolSwitches = ALL_SWITCHES): string[] => {
+  const off = new Set(
+    (Object.keys(SWITCHED) as (keyof ToolSwitches)[]).flatMap((key) => (switches[key] ? [] : [SWITCHED[key]])),
+  );
+  return unaware(role) ? answerTools(role) : TOOL_NAMES.filter((name) => !off.has(name) && mayCall(name, role));
+};
+
+/** The tools a seat of `role` is given with its switches, as its role is shown them, a part only to the roles it is `to`: the same whether the room runs or not. */
+export function toolsOf(role: string, switches: ToolSwitches): RoomTool[] {
   const vars = {
     ...SIGNAL_VARS,
     ...KNOWLEDGE_VARS,
@@ -210,6 +230,5 @@ export function toolsOf(role: string, decisions: boolean): RoomTool[] {
     stats_days_most: String(timeline.statsDaysMost),
     objection_outcomes: OUTCOMES,
   };
-  const records = (traits(role).decides ?? []).length > 0;
-  return toolNamesOf(role).map((name) => roomTool(name, vars, decisions, records));
+  return toolNamesOf(role, switches).map((name) => roomTool(name, vars, role));
 }

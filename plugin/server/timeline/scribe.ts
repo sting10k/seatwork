@@ -27,7 +27,7 @@ export interface ScribeModel {
   thinking?: string;
 }
 
-/** What the room does for the narrator: start it in its folder, send to it, archive it, see whether it still stands, name the narrator seats it knows in a project, oldest first; `refused` says why a model's harness may not hold it, null when it may; `seatOf` the seat a start under a key makes, known before it is made. */
+/** What the room does for the narrator: start it in its folder, send to it, archive it, see whether it still stands, and whether in its project's narrator folder (`placed`: null when it stands no more), name the narrator seats it knows in a project, oldest first; `refused` says why a model's harness may not hold it, null when it may; `seatOf` the seat a start under a key makes, known before it is made. */
 export interface ScribeHost {
   model(root: string): ScribeModel | null;
   refused(model: ScribeModel): string | null;
@@ -36,6 +36,7 @@ export interface ScribeHost {
   send(seat: string, text: string, id: string): Promise<void>;
   archive(seat: string): Promise<void>;
   alive(seat: string): Promise<boolean>;
+  placed(root: string, seat: string): Promise<boolean | null>;
   narrators(root: string): string[];
 }
 
@@ -194,13 +195,27 @@ export class ScribeSeat {
     }
   }
 
-  /** The narrator seat that stands: the one in use, or after a restart the newest the room knows in the project, if the app still has it. */
+  /** The narrator seat that stands: the one in use, or after a restart the newest the room knows in the project, if the app still has it; at its first look, a narrator that stands outside the project's narrator folder, as one a release before started where the timeline's store now is, is archived, never taken up. */
   private async standing(): Promise<string | null> {
-    if (!this.seat && !this.looked) {
-      this.looked = true;
-      const known = this.deps.host.narrators(this.root).at(-1);
-      if (known && (await this.deps.host.alive(known).catch(() => false))) this.seat = known;
+    if (this.looked) return this.seat;
+    this.looked = true;
+    let newest: string | null = null;
+    let kept = false;
+    const known = this.deps.host.narrators(this.root);
+    for (const one of this.seat && !known.includes(this.seat) ? [...known, this.seat] : known) {
+      const placed = await this.deps.host.placed(this.root, one).catch(() => null);
+      if (placed === false) {
+        this.deps.log(`timeline: the narrator ${one} of ${this.root} stands outside its folder and is let go`);
+        await this.deps.host
+          .archive(one)
+          .catch((error) => this.deps.log(`timeline: ${one} was not archived: ${error}`));
+      } else if (placed) {
+        newest = one;
+        if (one === this.seat) kept = true;
+      }
     }
+    // the seat a start or a restored prompt gave this run stays in use while it stands in its folder
+    if (!kept) this.seat = newest;
     return this.seat;
   }
 

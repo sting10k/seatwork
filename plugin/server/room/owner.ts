@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import vocabulary from "../../shared/work.json";
 import { traits } from "../../shared/workflow";
-import type { Decision } from "../knowledge/store";
+import type { Decision } from "../knowledge/decisions-store";
 import { projectRootOf } from "../orchestration/registry";
 import { redact } from "../redact";
 import { WorkError, type Followup } from "../work/store";

@@ -16,12 +16,14 @@ import SECRETS from "../../../shared/secrets.json";
 import { ROLES, toolless, traits } from "../../../shared/workflow";
 import { keptChanges, layOver, putBackRequired } from "./policy-changes";
 import { parseJson } from "../../persisted";
+import { ON_OFF, TIMELINE_MODES, type ProjectSwitches } from "../../../shared/project-switches";
 
 /** This machine's own choices, kept in ROOM_HOME/setup.json and never in the repo; the room's own seat is in `models` like any seat. */
 export interface Setup {
   seats?: string[];
   models?: Record<string, unknown>;
   notify?: boolean;
+  switches?: ProjectSwitches;
   mailPort?: number;
   version?: string;
 }
@@ -100,12 +102,11 @@ function readJson(file: string): any {
   return parseJson(readFileSync(file, "utf8"));
 }
 
-/** setup.json, checked: it may have been edited by hand; a switch saved as "chime" before notifications is read as "notify", so the next write keeps the one name. */
+/** setup.json, checked: it may have been edited by hand. */
 export function checkSetup(setup: unknown, where: string): Setup {
   if (typeof setup !== "object" || setup === null || Array.isArray(setup))
     throw new Error(`${where} must hold an object`);
-  const { chime, ...checked } = setup as Record<string, unknown>;
-  const { seats = [], models, notify, mailPort } = checked;
+  const { seats = [], models, notify, switches, mailPort } = setup as Record<string, unknown>;
   if (!Array.isArray(seats) || !seats.every((seat) => parseSeat(String(seat)))) {
     throw new Error(
       `${where}: "seats" must list <harness>-<role> ids; harnesses are ${HARNESSES.join(", ")}, roles are ${ROLES.join(", ")}`,
@@ -114,14 +115,34 @@ export function checkSetup(setup: unknown, where: string): Setup {
   if (models !== undefined && (typeof models !== "object" || models === null || Array.isArray(models)))
     throw new Error(`${where}: "models" must be an object shaped like room/models.json`);
   if (notify !== undefined && typeof notify !== "boolean") throw new Error(`${where}: "notify" must be true or false`);
-  if (chime !== undefined && typeof chime !== "boolean") throw new Error(`${where}: "chime" must be true or false`);
+  if (switches !== undefined) checkSwitches(switches, where);
   if (
     mailPort !== undefined &&
     !(Number.isInteger(mailPort) && (mailPort as number) >= 0 && (mailPort as number) <= 65535)
   )
     throw new Error(`${where}: "mailPort" must be a port number`);
-  const switched = notify ?? chime;
-  return { ...checked, ...(switched !== undefined ? { notify: switched } : {}) } as Setup;
+  return setup as Setup;
+}
+
+/** The words each of the room's switches takes, by its key in setup.json. */
+const SWITCH_WORDS: Record<keyof ProjectSwitches, readonly string[]> = {
+  timeline: TIMELINE_MODES,
+  acceptance: ON_OFF,
+  knowledge: ON_OFF,
+  decisions: ON_OFF,
+};
+
+/** Refuses switches in setup.json that are not an object of the room's switches, each one of its words. */
+function checkSwitches(switches: unknown, where: string): void {
+  if (typeof switches !== "object" || switches === null || Array.isArray(switches))
+    throw new Error(`${where}: "switches" must be an object of the room's switches`);
+  for (const [key, word] of Object.entries(switches)) {
+    const words = Object.hasOwn(SWITCH_WORDS, key) ? SWITCH_WORDS[key as keyof ProjectSwitches] : undefined;
+    if (!words)
+      throw new Error(`${where}: "switches" has no switch ${key}; they are ${Object.keys(SWITCH_WORDS).join(", ")}`);
+    if (!words.includes(word as string))
+      throw new Error(`${where}: "switches.${key}" takes ${words.map((one) => `"${one}"`).join(", ")}`);
+  }
 }
 
 /** The room's model table as the plugin ships it. */
@@ -479,13 +500,15 @@ export function machinePolicy(
   const policy = readJson(join(pluginDir, "paseo", "policy.json")) as Record<string, any>;
   if (setup.notify !== undefined) policy.owner.notify = setup.notify;
   if (setup.mailPort !== undefined) policy.mail.port = setup.mailPort;
+  for (const [key, word] of Object.entries(setup.switches ?? {})) policy[key] = { ...policy[key], mode: word };
   const shipped = structuredClone(policy);
-  const bySetup = [setup.notify !== undefined && "owner.notify", setup.mailPort !== undefined && "mail.port"];
-  const kept = keptChanges(roomHome);
-  // the switch changed by hand under its name before notifications, "chime", carries over as "notify" where the screen set none
-  const chime = kept.find((change) => change.path.join(".") === "owner.chime" && typeof change.value === "boolean");
-  if (chime && setup.notify === undefined) policy.owner.notify = chime.value;
-  const changes = kept.filter((change) => change !== chime && !bySetup.includes(change.path.join(".")));
+  // the screen speaks for all four switches at once: one it leaves at the shipped value takes back a change made before
+  const bySetup = [
+    setup.notify !== undefined && "owner.notify",
+    setup.mailPort !== undefined && "mail.port",
+    ...(setup.switches !== undefined ? Object.keys(SWITCH_WORDS).map((key) => `${key}.mode`) : []),
+  ];
+  const changes = keptChanges(roomHome).filter((change) => !bySetup.includes(change.path.join(".")));
   return { policy, shipped, warnings: [...layOver(policy, changes), ...putBackRequired(policy, shipped)] };
 }
 

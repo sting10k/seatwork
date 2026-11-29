@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { SQL_DIR } from "../paths";
 import { keptOutOfGit, Sqlite } from "../sqlite";
 
-/** A project's timeline in its knowledge store: lines, courses, paces, wakes, flags and the turns waiting for the narrator. */
+/** A project's timeline in its own store: lines, courses, paces, wakes, flags and the turns waiting for the narrator. */
 
 /** What a line does: now, it shows the work going other than its Lead said and wakes the watching seat that does not know it, at the pace that seat set; store, it is kept to be read. */
 export type Tier = "store" | "now";
@@ -122,17 +122,17 @@ const toWake = (row: Record<string, unknown>): Wake => ({
   mailId: row.mail_id === null ? null : Number(row.mail_id),
 });
 
-/** The timeline's tables in a project's knowledge.db, opened beside the Knowledge district's own connection to it. */
+/** A project's timeline store, in its home's timeline folder. */
 export class TimelineStore extends Sqlite {
   constructor(
     dir: string,
     busyTimeoutMs: number,
     private readonly now: () => Date = () => new Date(),
   ) {
-    super(join(keptOutOfGit(dir), "knowledge.db"), {
+    super(join(keptOutOfGit(dir), "timeline.db"), {
       busyTimeoutMs,
-      scripts: join(SQL_DIR, "knowledge"),
-      name: "the timeline in the knowledge store",
+      scripts: join(SQL_DIR, "timeline"),
+      name: "the timeline store",
       now,
       reclaims: true,
     });

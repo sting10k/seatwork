@@ -8,7 +8,7 @@ import CARDS from "../shared/cards.json";
 import { cardsOf } from "./support/cards";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { git } from "./support/git";
-import { registerProject, ROOM_HOME } from "./support/room";
+import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { parserRepo, projectFolder, turnOf, type TestSeat } from "./support/seats";
 import { until } from "./support/until";
 import { startsNoted, turnHeadNoted } from "./support/start";
@@ -434,4 +434,33 @@ test("a card closed done keeps the writers its ACCEPTs took, the base their work
   acceptance.prepare("DELETE FROM accepts WHERE accepter = ?").run(lead.agent.id);
   acceptance.close();
   assert.deepEqual(kept(), [["done", 1, accepted, 0]]);
+});
+
+test("a Lead's mark of what the room ships of its prompt, on its run's card, follows its project's own knowledge switch: alike where two projects turn the record off, apart from one that follows the room's", async () => {
+  const markOf = async (name: string, settings: object): Promise<string | null> => {
+    const dir = join(PROJECT, "..", `cards-${name}`);
+    registerProject(dir, name, { "project.json": JSON.stringify(settings) });
+    const sup = await seat(`sup-${name}`, "claude-supervisor", null, `[Supervisor] ${name}`, dir);
+    const lead = await seat(`lead-${name}`, "claude-lead", sup.agent.id, `[Lead] ${name}`, dir);
+    await sup.mail(brief(lead, "the parser"));
+    await done(lead, "the parser reads every line");
+    const [card] = cardsOf(lead.agent.id);
+    const db = new DatabaseSync(join(ROOM_HOME, "operations", "operations.db"), { readOnly: true });
+    try {
+      const row = db
+        .prepare("SELECT room_mark FROM run_card_seats WHERE card = ? AND seat = ?")
+        .get(card.id, lead.agent.id) as { room_mark: string | null };
+      return row.room_mark;
+    } finally {
+      db.close();
+    }
+  };
+  const off = await markOf("mark-off", { knowledge: { mode: "off" } });
+  assert.ok(off, "the Lead's row carries no mark");
+  assert.equal(await markOf("mark-off-too", { knowledge: { mode: "off" } }), off);
+  assert.notEqual(
+    await markOf("mark-room", {}),
+    off,
+    "a project with the record off was marked as one that follows the room's",
+  );
 });

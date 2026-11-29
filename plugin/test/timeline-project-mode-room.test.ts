@@ -95,7 +95,7 @@ async function minutes(count: number): Promise<void> {
 
 /** The wakes and digests the timeline of the project whose home is `at` recorded and did not send. */
 function recorded(at: string): number {
-  const store = new TimelineStore(join(at, "knowledge"), 1000);
+  const store = new TimelineStore(join(at, "timeline"), 1000);
   try {
     return store.stats("2000-01-01").wakes.reduce((sum, wake) => sum + wake.shadow, 0);
   } finally {
@@ -105,7 +105,7 @@ function recorded(at: string): number {
 
 /** A line written past any keep into the timeline of the project whose home is `at`. */
 function oldLine(at: string): void {
-  const store = new TimelineStore(join(at, "knowledge"), 1000);
+  const store = new TimelineStore(join(at, "timeline"), 1000);
   try {
     store.addLine({
       at: "2000-01-01T00:00:00.000Z",
@@ -127,7 +127,7 @@ function oldLine(at: string): void {
 
 /** Whether the timeline of the project whose home is `at` still keeps the old line. */
 function keepsOld(at: string): boolean {
-  const store = new TimelineStore(join(at, "knowledge"), 1000);
+  const store = new TimelineStore(join(at, "timeline"), 1000);
   try {
     return store.lines({ afterId: 0, limit: 500 }).some((line) => line.text === "an old line");
   } finally {

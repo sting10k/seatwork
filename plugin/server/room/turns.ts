@@ -18,6 +18,8 @@ import { ROOM_SENDER } from "../coordination/address";
 import { worktreesLine } from "./worktrees";
 import { notifyDone, notifyFailed, notifyQuota, rowWaits } from "./notify";
 import type { Run, TurnRecord } from "./finishes";
+import { entriesOf } from "../knowledge/record";
+import { NARRATED_KINDS } from "../timeline/episodes";
 
 /** The end of a seat's turn: its report goes up, a hand-in may be sent back, a review round is held, a rotation is answered. */
 
@@ -667,7 +669,7 @@ async function gather(
   };
 }
 
-/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept; where the record keeps it, null where it did not. */
+/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept; where the record keeps it, or for a seat whose turns the timeline narrates where the record is off, the steps of it a narration reads; null where neither holds it. */
 function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, startedAt: string): TurnRecord | null {
   try {
     room.operations.skillsLoaded(role, skillsLoaded(end.events));
@@ -687,6 +689,13 @@ function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, s
       startedAt,
     },
     (ref, at, endedAt) => (kept = { ref, startedAt: at, endedAt }),
+    (ref, at, endedAt, briefed) => {
+      if (!traits(role).briefs || !room.timeline.activeAt(room.engine.projectOf(end.seat.id))) return;
+      const entries = entriesOf(end.events, briefed)
+        .filter((entry) => NARRATED_KINDS.includes(entry.kind))
+        .map(({ ordinal, kind, text }) => ({ ordinal, kind, text }));
+      kept = { ref, startedAt: at, endedAt, entries };
+    },
   );
   return kept;
 }

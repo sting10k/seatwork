@@ -1,12 +1,16 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { RecoveryPolicy } from "./orchestration/recovery";
-import type { KnowledgePolicy } from "./knowledge/index";
+import { decisionsInRange, knowledgeInRange, type DecisionsPolicy, type KnowledgePolicy } from "./knowledge/index";
 import type { OwnSwitches } from "./orchestration/registry";
 
-/** Whether decisions are on where a project gives `own` of the knowledge district's keys (none: the room's): the district on and its `decisions` key on, each the project's value where it gives one. */
-export const decisionsOn = (policy: Pick<RuntimePolicy, "knowledge">, own?: OwnSwitches["knowledge"]): boolean =>
-  (own?.mode ?? policy.knowledge?.mode) === "on" && (own?.decisions ?? policy.knowledge?.decisions) === "on";
+/** Whether the knowledge record is on where a project gives `own` (none: the room's): the policy's numbers in range and the mode in force there on. */
+export const knowledgeOn = (policy: Pick<RuntimePolicy, "knowledge">, own?: OwnSwitches["knowledge"]): boolean =>
+  knowledgeInRange(policy.knowledge) && (own?.mode ?? policy.knowledge?.mode) === "on";
+
+/** Whether decisions are on where a project gives `own` (none: the room's): the policy's numbers in range and the mode in force there on. */
+export const decisionsOn = (policy: Pick<RuntimePolicy, "decisions">, own?: OwnSwitches["decisions"]): boolean =>
+  decisionsInRange(policy.decisions) && (own?.mode ?? policy.decisions?.mode) === "on";
 import type { TimelinePolicy } from "./timeline/index";
 import type { BudgetPolicy } from "./operations/budget";
 import type { McpPolicy } from "./orchestration/role-mcp";
@@ -124,6 +128,7 @@ export interface RuntimePolicy {
   hook: HookPolicy;
   acceptance?: AcceptancePolicy;
   knowledge?: KnowledgePolicy;
+  decisions?: DecisionsPolicy;
   budget?: BudgetPolicy;
   mcp?: McpPolicy;
   timeline?: TimelinePolicy;
@@ -160,6 +165,7 @@ export const REQUIRED_KEYS = [
   "gc",
   "gc.runtimes",
   "owner",
+  "owner.notify",
   "codex.launch",
   "codex.runtime",
   "pi.launch",
@@ -181,6 +187,8 @@ export function loadPolicy(): RuntimePolicy {
   const missing = REQUIRED_KEYS.find((key) => valueAt(parsed, key) == null);
   if (missing) throw new Error(`seatwork: ${POLICY_FILE} is missing "${missing}" (set the room up again)`);
   const { claude, room } = parsed;
+  if (typeof parsed.owner.notify !== "boolean")
+    throw new Error(`seatwork: ${POLICY_FILE} owner.notify must be true or false`);
   return {
     room: {
       params: room.params,
@@ -191,8 +199,7 @@ export function loadPolicy(): RuntimePolicy {
     },
     mail: parsed.mail,
     gc: parsed.gc,
-    // a policy laid before notifications names the switch "chime" until setup lays it again
-    owner: { notify: parsed.owner.notify ?? parsed.owner.chime ?? true },
+    owner: { notify: parsed.owner.notify },
     launch: {
       claude: claude.launch,
       codex: parsed.codex.launch,
@@ -207,6 +214,7 @@ export function loadPolicy(): RuntimePolicy {
     hook: parsed.hook,
     acceptance: parsed.acceptance,
     knowledge: parsed.knowledge,
+    decisions: parsed.decisions,
     budget: parsed.budget,
     mcp: parsed.mcp,
     timeline: parsed.timeline,

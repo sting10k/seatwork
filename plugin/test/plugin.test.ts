@@ -19,7 +19,7 @@ import {
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { incidentOf } from "../server/operations/lines";
-import { decisionsOn, loadPolicy } from "../server/policy";
+import { decisionsOn, knowledgeOn, loadPolicy } from "../server/policy";
 import { HARNESSES, rolePrompt } from "../server/orchestration/seats";
 import { acpAgent, capabilitiesOf } from "../shared/harness";
 import { addSkill, removeSkill } from "../server/orchestration/local-skills";
@@ -1476,7 +1476,9 @@ test("a seat refused a fourth question, or a settle of a number it has not open,
 test("a question to the Owner as long as the tool's text allows goes on the Owner's list whole; one character more is refused with its length", async () => {
   const supervisor = await seat("supervisor-long-q", "claude-supervisor", null, "[Supervisor] project");
   await startTurn(supervisor, "q1");
-  const { properties } = toolsOf("supervisor", false).find((tool) => tool.name === "seatwork_owner")!.inputSchema as {
+  const { properties } = toolsOf("supervisor", { knowledge: true, decisions: true }).find(
+    (tool) => tool.name === "seatwork_owner",
+  )!.inputSchema as {
     properties: Record<string, { description: string }>;
   };
   const most = Number(/at most (\d+) characters/.exec(properties.question.description)?.[1]);
@@ -1714,6 +1716,7 @@ test("a seat's prompt opens with its agent CLI's system prompt, filled in, and a
       harness,
       agent: undefined,
       params: loadPolicy().room.params,
+      knowledge: knowledgeOn(loadPolicy()),
       decisions: decisionsOn(loadPolicy()),
     });
     assert.match(shared(prompt), /^# The room\n[\s\S]*\n## This runtime: /);
@@ -1734,7 +1737,13 @@ test("a Peer's prompt holds no room law: its page and its spec, naming no room, 
   );
   const params = loadPolicy().room.params;
   const page = (harness: (typeof HARNESSES)[number] | "acp", agent?: string) =>
-    rolePrompt("peer", { harness, agent, params, decisions: decisionsOn(loadPolicy()) });
+    rolePrompt("peer", {
+      harness,
+      agent,
+      params,
+      knowledge: knowledgeOn(loadPolicy()),
+      decisions: decisionsOn(loadPolicy()),
+    });
   const plain = page("claude");
   const held = page("codex");
   const added = held.split("\n").filter((line) => !plain.split("\n").includes(line));
@@ -2931,7 +2940,14 @@ test("a seat is given the tools its role may call, each loaded up front; a Peer 
     string,
     { callers: "any" | "spawners" | "project spawners" | "room" | "watchers" | "narrators" | "personal" }
   >;
-  const of = (...callers: string[]) => Object.keys(defined).filter((name) => callers.includes(defined[name].callers));
+  // a switched tool is offered only where its switch is on, as the room's policy has it here
+  const policy = loadPolicy();
+  const off = new Set([
+    ...(knowledgeOn(policy) ? [] : ["seatwork_knowledge"]),
+    ...(decisionsOn(policy) ? [] : ["seatwork_decisions"]),
+  ]);
+  const of = (...callers: string[]) =>
+    Object.keys(defined).filter((name) => callers.includes(defined[name].callers) && !off.has(name));
   const hq = await seat("hq-tools", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
   const sup = await seat("sup-tools", "claude-supervisor", null, "[Supervisor] tools");
   const lead = await seat("lead-tools", "claude-lead", null, "[Lead] stream");

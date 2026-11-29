@@ -19,6 +19,7 @@ import {
 } from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
 import { leftOut, TOOL_NAMES } from "./tool-table";
+import { followsSwitchesOf } from "./reloads";
 import { refusal } from "../refusal";
 import { WorkError } from "../work/store";
 import { followups } from "../work/tool";
@@ -313,9 +314,10 @@ export function roomTools(room: RoomContext): ToolCall {
     return JSON.stringify(placed);
   });
 
-  add("seatwork_knowledge", async (args, me) => {
+  /** A call of the knowledge district's tools, its refusals said as the room says one. */
+  const knowledgeCall = async (act: () => unknown): Promise<string> => {
     try {
-      return JSON.stringify(await room.knowledge.act(me, args));
+      return JSON.stringify(await act());
     } catch (error) {
       if (error instanceof KnowledgeRefused) throw new Error(refusal(error));
       if (error instanceof StoreError)
@@ -324,7 +326,9 @@ export function roomTools(room: RoomContext): ToolCall {
         );
       throw error;
     }
-  });
+  };
+  add("seatwork_knowledge", async (args, me) => knowledgeCall(() => room.knowledge.actKnowledge(me, args)));
+  add("seatwork_decisions", async (args, me) => knowledgeCall(() => room.knowledge.actDecisions(me, args)));
 
   add("seatwork_acceptance", (args, me) => acceptanceTool(room, me, args));
 
@@ -448,15 +452,19 @@ export function roomTools(room: RoomContext): ToolCall {
         decisions: args.decisions as OwnWords["decisions"],
       },
       room.addSeats,
+      // its open seats and the room's own are laid the tools in force, and its decisions reach them as a recorded decision does
+      async (root) => {
+        if (args.decisions === undefined && args.knowledge === undefined) return;
+        await room.reloads.switchesChanged(followsSwitchesOf(root));
+        room.knowledge.follow.decided(me);
+      },
     );
-    // a project's decisions turned on or off reach its open seats as a recorded decision does
-    if (args.decisions !== undefined || args.knowledge !== undefined) room.knowledge.follow.decided(me);
     if (args.models !== undefined) room.reloads.tableChanged();
     return answer;
   });
-  add("seatwork_unregister_project", (args) => {
+  add("seatwork_unregister_project", async (args) => {
     let listed: ReadonlySet<string> = new Set();
-    return unregisterProject(
+    const answer = await unregisterProject(
       String(args.project ?? ""),
       async () => {
         const live = await room.host.live();
@@ -468,6 +476,7 @@ export function roomTools(room: RoomContext): ToolCall {
       // the narrator works in the room home, not the project's folder, so the room lets it go itself
       async (root, name) => {
         const gone = await room.timeline.retire(root);
+        room.knowledge.retire(root);
         const one = gone.length === 1;
         const scribes = gone.length
           ? ` Its Scribe${one ? "" : "s"} ${gone.join(", ")} ${one ? "is" : "are"} archived.`
@@ -481,6 +490,9 @@ export function roomTools(room: RoomContext): ToolCall {
         }
       },
     );
+    // the room's own seat may have been offered a tool for that project alone
+    await room.reloads.switchesChanged((record) => inRoom(record.role), listed);
+    return answer;
   });
   add("seatwork_room", (args, me) => {
     try {

@@ -667,7 +667,7 @@ class SlowKnowledge extends KnowledgeStore {
   }
 }
 
-/** The timeline's tables in the knowledge store, with one statement made slow on purpose. */
+/** A timeline store with one statement made slow on purpose. */
 class SlowTimeline extends TimelineStore {
   slowCall(): void {
     this.row(
@@ -694,12 +694,12 @@ test("a slow statement is told once, whether its file is held by one handle or t
       .filter((line) => line.startsWith("sqlite: the knowledge store was slow"));
   vitals.minute();
   let knowledge = new SlowKnowledge(dir, 1000);
-  const timeline = new TimelineStore(dir, 1000);
+  const other = new KnowledgeStore(dir, 1000);
   knowledge.slowCall();
   assert.deepEqual(
     [slow(), slow(), slow()].map((lines) => lines.length),
     [1, 0, 0],
-    "the timeline's handle on the same file does not make it new again each minute",
+    "another handle on the same file does not make it new again each minute",
   );
   knowledge.close();
   knowledge = new SlowKnowledge(dir, 1000);
@@ -711,7 +711,7 @@ test("a slow statement is told once, whether its file is held by one handle or t
   assert.equal(closed.length, 1, "slow calls of a handle closed within the minute are told");
   assert.match(closed[0], /was slow 2 times in the last minute/);
   assert.deepEqual(slow(), []);
-  timeline.close();
+  other.close();
   vitals.close();
 });
 
@@ -731,7 +731,7 @@ test("a large write-ahead log is told once while it stays large, again after it 
   // two projects' knowledge stores share a name; the first file is held by a second handle too
   const stats = () => [
     store("the knowledge store", "/a/knowledge.db", wal, 10),
-    store("the timeline in the knowledge store", "/a/knowledge.db", wal, 10),
+    store("the knowledge store", "/a/knowledge.db", wal, 10),
     store("the knowledge store", "/b/knowledge.db", 0, 500),
   ];
   const vitals = new Vitals(stats);
@@ -765,7 +765,7 @@ test("an event loop held under the host's load waits for the digest and wakes no
   });
   await holdLoop();
   // another store was slow in the same minute, as one under the host's load may be
-  const elsewhere = new SlowTimeline(join(ROOM_HOME, "vitals-wakes-elsewhere", "knowledge"), 1000);
+  const elsewhere = new SlowTimeline(join(ROOM_HOME, "vitals-wakes-elsewhere", "timeline"), 1000);
   elsewhere.slowCall();
   elsewhere.close();
   await ops.tick();

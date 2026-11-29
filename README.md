@@ -34,8 +34,8 @@ Antigravity's `agy acp`, offered on the Seatwork screen as the four CLIs are).
 What the plugin adds to Paseo:
 
 - **Roles.** Each agent gets the room's law, its role's prompt and skills,
-  and the project's law; with `knowledge.decisions` on in the policy (off
-  as shipped), a Supervisor also gets the room's and the project's
+  and the project's law; with `decisions.mode` on in the policy (off
+  as shipped, and switched on the Seatwork screen), a Supervisor also gets the room's and the project's
   decisions in force and a Lead the project's, the project's purpose and
   what done looks like first; the workspace's Decisions tab shows them. A Peer is told
   nothing of the room: it gets its agent CLI's own prompt, a short role page,

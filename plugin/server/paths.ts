@@ -50,6 +50,7 @@ export const PROJECT_FILES = {
   handoffs: "handoffs",
   reviews: "reviews",
   timeline: "timeline",
+  narrator: "narrator",
   harnessConfig: "harness-config.json",
 } as const;
 
@@ -64,4 +65,5 @@ export const USER_AGENTS_SKILLS = join(USER_HOME, ".agents", "skills");
 export const ACCEPTANCE_DIR = join(ROOM_HOME, "acceptance");
 export const HOOK_DIR = join(ROOM_HOME, "hook");
 export const KNOWLEDGE_DIR = join(ROOM_HOME, "knowledge");
+export const DECISIONS_DIR = join(ROOM_HOME, "decisions");
 export const OPERATIONS_DIR = join(ROOM_HOME, "operations");

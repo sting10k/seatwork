@@ -5,7 +5,7 @@ import { roomProjectDir } from "../server/orchestration/registry";
 import { pluginRoom } from "./support/plugin";
 import { projectFolder, type TestSeat } from "./support/seats";
 
-/** HQ's change of a project's own decisions, to on, to off or back to the room's, reaches the project's open seats as a recorded decision does: their prompt is laid again once its provider's cache of it is cold, not before. */
+/** HQ's change of a project's own decisions, to on, to off or back to the room's, lays the project's open seats at rest the prompt and tools in force at once, and not again once its provider's cache of it is cold. */
 
 const { seat, agents, client } = pluginRoom(["claude-hq", "claude-supervisor"], { timers: "clock" });
 
@@ -38,7 +38,7 @@ function reloads(who: TestSeat): () => number {
 // the room's first minute holds its start's look, a reload of its own
 before(() => passes(1));
 
-test("a project's own decisions HQ turns on, off and back to the room's, each time, lay an open Supervisor's prompt again once its cache is cold, on the prompt a new Supervisor of that project starts on", async () => {
+test("a project's own decisions HQ turns on, off and back to the room's, each time, lay an open Supervisor at rest the prompt and tools a new Supervisor of that project starts on at once, and not again once its cache is cold", async () => {
   const folder = projectFolder("switching");
   client.projects.list = async () => ({ projects: [{ projectDisplayName: "switching", projectRootPath: folder }] });
   const hq = await seat("hq-switch", "claude-hq", null, "[HQ] room", roomProjectDir());
@@ -53,12 +53,13 @@ test("a project's own decisions HQ turns on, off and back to the room's, each ti
   ] as const) {
     const before = done();
     await hq.call("seatwork_register_project", { path: folder, name: "switching", decisions: word });
-    await passes(settings.cacheColdMinutes - 2);
-    assert.equal(done(), before, `${word}: reloaded while its cache may be warm`);
-    await passes(3);
-    assert.equal(done(), before + 1, `${word}: not reloaded once cold`);
+    assert.equal(done(), before + 1, `${word}: not reloaded at once`);
     assert.equal(/`decide`/.test(supervisor.prompt), offers, word);
+    assert.equal((await supervisor.listed()).includes("seatwork_decisions"), offers, word);
     const started = await seat(`sup-new-${(fresh += 1)}`, "claude-supervisor", hq.agent.id, "[Supervisor] new", folder);
     assert.equal(supervisor.prompt, started.prompt, word);
+    assert.deepEqual(await supervisor.listed(), await started.listed(), word);
+    await passes(settings.cacheColdMinutes + 1);
+    assert.equal(done(), before + 1, `${word}: reloaded again once cold`);
   }
 });

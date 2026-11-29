@@ -75,7 +75,7 @@ async function ownerDecides(who: TestSeat, topic: string | { kind: string }, sta
   const named = typeof topic === "string" ? { kind: bounds.decide.ruleKind, topic } : topic;
   const turnId = `${who.agent.id}-${named.kind}-${typeof topic === "string" ? topic : ""}`;
   await paseo.call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
-  await who.call("seatwork_knowledge", { do: "decide", scope: "project", ...named, statement });
+  await who.call("seatwork_decisions", { do: "decide", scope: "project", ...named, statement });
   await endTurn(
     who,
     [
@@ -115,7 +115,7 @@ test("a Supervisor opened in a project with more decisions than its prompt holds
   ];
   assert.deepEqual(named, newest.slice(0, named.length), "newest first");
   assert.ok(named.length > 30, `named ${named.length}: the room's bound is its characters, not a count`);
-  const rest = Number(/^(\d+) more: seatwork_knowledge do=list/m.exec(supervisor.prompt)?.[1]);
+  const rest = Number(/^(\d+) more: seatwork_decisions do=list/m.exec(supervisor.prompt)?.[1]);
   assert.equal(rest, topics.length - named.length, "the cut is said, and where the rest are read");
   const block = supervisor.prompt.slice(supervisor.prompt.indexOf("## Decisions in force"));
   assert.ok(block.length <= settings.decisionsChars, `${block.length} characters`);
@@ -131,7 +131,7 @@ test("a Supervisor opened in a project with more decisions than its prompt holds
 
 /** What a seat of the project is shown as in force, one line a decision. */
 const inForce = async (who: TestSeat): Promise<string> =>
-  (JSON.parse(await who.call("seatwork_knowledge", { do: "list" })) as { inForce: string[] }).inForce.join("\n");
+  (JSON.parse(await who.call("seatwork_decisions", { do: "list" })) as { inForce: string[] }).inForce.join("\n");
 
 test("a Supervisor whose turn a mail opened, with no person's words in it, records a decision and it is in force at once", async () => {
   const supervisor = await seat("sup-beta-m", "claude-supervisor", null, "[Supervisor] beta m", beta);
@@ -147,7 +147,7 @@ test("a Supervisor whose turn a mail opened, with no person's words in it, recor
     { agent: supervisor.agent, turnId: "mail-t1", turn: turnOf("mail-t1") },
     context,
   );
-  await supervisor.call("seatwork_knowledge", {
+  await supervisor.call("seatwork_decisions", {
     do: "decide",
     kind: bounds.decide.ruleKind,
     scope: "project",
@@ -169,7 +169,7 @@ test("a Supervisor whose turn a mail opened, with no person's words in it, recor
 test("a decision on a topic in force replaces it, and the call's answer carries the statement it replaced", async () => {
   const supervisor = await seat("sup-beta-r", "claude-supervisor", null, "[Supervisor] beta r", beta);
   const decide = (statement: string) =>
-    supervisor.call("seatwork_knowledge", {
+    supervisor.call("seatwork_decisions", {
       do: "decide",
       kind: "rule",
       scope: "project",
@@ -187,7 +187,7 @@ test("a decision on a topic in force replaces it, and the call's answer carries 
 test("a withdrawal names the topic alone, ends it, and brings back none it had replaced", async () => {
   const supervisor = await seat("sup-beta-w", "claude-supervisor", null, "[Supervisor] beta w", beta);
   const decide = (statement: string) =>
-    supervisor.call("seatwork_knowledge", {
+    supervisor.call("seatwork_decisions", {
       do: "decide",
       kind: "rule",
       scope: "project",
@@ -196,7 +196,7 @@ test("a withdrawal names the topic alone, ends it, and brings back none it had r
     });
   await decide("Log at info in production.");
   await decide("Log at debug in production.");
-  await supervisor.call("seatwork_knowledge", { do: "withdraw", kind: "rule", scope: "project", topic: "log level" });
+  await supervisor.call("seatwork_decisions", { do: "withdraw", kind: "rule", scope: "project", topic: "log level" });
   assert.ok(!(await inForce(supervisor)).includes("log-level"));
   const lead = await seat("lead-beta-w", "claude-lead", supervisor.agent.id, "[Lead] beta w", beta);
   assert.ok(!lead.prompt.includes("Log at"), "a withdrawn topic reached a new seat's prompt");
@@ -204,7 +204,7 @@ test("a withdrawal names the topic alone, ends it, and brings back none it had r
 
 test("a Supervisor, whose role decides for its project alone, records a decision without naming the scope", async () => {
   const supervisor = await seat("sup-beta-s", "claude-supervisor", null, "[Supervisor] beta s", beta);
-  await supervisor.call("seatwork_knowledge", {
+  await supervisor.call("seatwork_decisions", {
     do: "decide",
     kind: "rule",
     topic: "issue labels",
@@ -215,7 +215,7 @@ test("a Supervisor, whose role decides for its project alone, records a decision
 
 test("a statement written on several lines, or with runs of spaces, is recorded as one line", async () => {
   const supervisor = await seat("sup-beta-l", "claude-supervisor", null, "[Supervisor] beta l", beta);
-  await supervisor.call("seatwork_knowledge", {
+  await supervisor.call("seatwork_decisions", {
     do: "decide",
     kind: bounds.decide.ruleKind,
     scope: "project",
@@ -228,7 +228,7 @@ test("a statement written on several lines, or with runs of spaces, is recorded 
 test("a project's purpose is recorded by its kind, with no topic: a second replaces the one in force, and it leads a new seat's decisions", async () => {
   const supervisor = await seat("sup-beta-p", "claude-supervisor", null, "[Supervisor] beta p", beta);
   const purpose = (statement: string) =>
-    supervisor.call("seatwork_knowledge", { do: "decide", kind: bounds.decide.purposeKind, statement });
+    supervisor.call("seatwork_decisions", { do: "decide", kind: bounds.decide.purposeKind, statement });
   await ownerDecides(supervisor, "commit style", "Write each commit message in the imperative.");
   await purpose("Beta counts the words of every page a person uploads.");
   const answer = await purpose("Beta counts the words and the sentences of every page a person uploads.");
@@ -246,7 +246,7 @@ test("a decision given with no kind is refused, and the refusal names each kind"
   const supervisor = await seat("sup-beta-k", "claude-supervisor", null, "[Supervisor] beta k", beta);
   const kinds = [bounds.decide.purposeKind, bounds.decide.doneKind, bounds.decide.ruleKind];
   await assert.rejects(
-    supervisor.call("seatwork_knowledge", {
+    supervisor.call("seatwork_decisions", {
       do: "decide",
       topic: "output format",
       statement: "Every result prints with one decimal.",
@@ -265,7 +265,7 @@ test("a compaction is followed by no retelling of the decisions: the seat's prom
     { type: "compaction", status: "completed" },
     { type: "assistant_message", text: "still working" },
   ]);
-  const told = JSON.parse(await lead.call("seatwork_knowledge", { do: "list" })) as { notices?: string[] };
+  const told = JSON.parse(await lead.call("seatwork_decisions", { do: "list" })) as { notices?: string[] };
   assert.doesNotMatch((told.notices ?? []).join("\n"), /decision|review-size|300 changed lines/i);
   assert.equal(await lead.hook("Bash", { command: "ls" }, beta), "");
 });

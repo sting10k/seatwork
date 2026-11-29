@@ -111,14 +111,12 @@ export function decisionsPanel(client: PluginClientContext) {
         ) : data?.off && data.project ? (
           <Text style={muted}>
             Decisions are off in this room: no seat records one and no prompt carries them. Those recorded are kept. To
-            turn them on for this project, open Seatwork → Projects; for every project, set knowledge.decisions to "on"
-            in the room's policy.json, read at its next start.
+            turn them on for this project, open Seatwork → Projects; for every project, open Seatwork → Settings.
           </Text>
         ) : data?.off ? (
           <Text style={muted}>
             Decisions are off in this room: no seat records one and no prompt carries them. Those recorded are kept. To
-            turn them on, set knowledge.decisions to "on" in the room's policy.json; the room reads it at its next
-            start.
+            turn them on, open Seatwork → Settings.
           </Text>
         ) : null}
         {data && !data.off && data.inForce.length === 0 ? <Text style={muted}>Nothing decided yet.</Text> : null}

@@ -18,10 +18,12 @@ import {
   type Table,
 } from "../shared/model-choices";
 import settings from "../shared/settings.json";
-import { ROOM_PROJECT, ROOM_ROLE, traits } from "../shared/workflow";
+import { narrates, ROLES, ROOM_PROJECT, ROOM_ROLE, traits } from "../shared/workflow";
 import { roomClean } from "../shared/room";
 import { shownOf } from "../shared/harness";
 import {
+  diffSwitches,
+  draftSwitches,
   ownerPath as short,
   roomSettings,
   setupAcpModels,
@@ -136,7 +138,14 @@ export function SetupScreen({ theme, layout, params, open }: PluginScreenProps &
           </Text>
         ) : params.project ? (
           <View key={params.project} style={{ gap: fit.narrow ? 16 : 24 }}>
-            <ProjectModels data={data} name={params.project} open={open} fit={fit} colors={c} />
+            <ProjectModels
+              data={data}
+              name={params.project}
+              open={open}
+              fit={fit}
+              compact={layout.compact}
+              colors={c}
+            />
           </View>
         ) : (
           <RoomSetup
@@ -648,7 +657,10 @@ function RoomSetup({
   const unsaved = settings.status === "ready" && settings.revision === "missing";
   useEffect(() => {
     if (unsaved && applied && settings.status === "ready")
-      void settings.save({ models: applied.models, notify: applied.notify }, settings.revision);
+      void settings.save(
+        { models: applied.models, notify: applied.notify, switches: diffSwitches(data.switches, data.shippedSwitches) },
+        settings.revision,
+      );
   }, [unsaved, applied !== null]);
 
   if (!values) {
@@ -664,6 +676,7 @@ function RoomSetup({
   const table = merge(shipped, values.models) as Table;
   const running = applied ? runningTable(data) : null;
   const busy = init.isPending || remove.isPending;
+  const draft = draftSwitches(data.shippedSwitches, values.switches);
 
   const waiting =
     !applied || !running
@@ -673,6 +686,7 @@ function RoomSetup({
             (role) => `${traits(role).label} ${TIER_ROLES.includes(role) ? "models" : "model"}`,
           ),
           ...(values.notify !== applied.notify ? ["Notify"] : []),
+          ...SWITCHES.filter(({ key }) => draft[key] !== data.switches[key]).map(({ label }) => label),
         ];
   const stale = data.checks.find((check) => check.applies && check.ok === false) ?? null;
   const sharing = data.projects.filter((project) => !project.own).length;
@@ -691,7 +705,13 @@ function RoomSetup({
       pending={init.isPending}
       busy={busy}
       onApply={apply}
-      onDiscard={() => save({ models: applied!.models, notify: applied!.notify })}
+      onDiscard={() =>
+        save({
+          models: applied!.models,
+          notify: applied!.notify,
+          switches: diffSwitches(data.switches, data.shippedSwitches),
+        })
+      }
       error={init.error}
       notes={done?.notes ?? []}
       moved={moved ? removedLine(moved) : null}
@@ -700,7 +720,7 @@ function RoomSetup({
   );
 
   const pad = fit.narrow ? 12 : 20;
-  const main = (
+  const models = (
     <Card colors={c}>
       <CardHead
         title="Models"
@@ -722,6 +742,7 @@ function RoomSetup({
           onChange={(models) => save({ ...values, models: models as RoomChoices["models"] })}
           where="the room's table"
           compact={fit.narrow}
+          dimRoles={draft.timeline === "off" ? narratorNotes("Unused unless a project turns Timeline on") : undefined}
           colors={c}
         />
       </View>
@@ -744,6 +765,52 @@ function RoomSetup({
         colors={c}
       />
     </Card>
+  );
+
+  const switches = (
+    <Card colors={c}>
+      <CardHead title="Switches" sub="The room's own, which every project follows unless it sets its own." colors={c} />
+      <View style={{ paddingHorizontal: pad, paddingBottom: 18, gap: 12 }}>
+        {SWITCHES.map((row) => (
+          <SwitchRow
+            key={row.key}
+            row={row}
+            options={row.words.map((word) => ({ label: wordLabel(word), value: word }))}
+            value={draft[row.key]}
+            onChange={(word) =>
+              save({ ...values, switches: diffSwitches({ ...draft, [row.key]: word }, data.shippedSwitches) })
+            }
+            fit={fit}
+            colors={c}
+          />
+        ))}
+      </View>
+      <TableFoot
+        text={
+          applied
+            ? "Holds on Apply for new and idle seats; a seat in a turn takes a tool change when its turn ends."
+            : "Press a switch to change it. You can change it again later."
+        }
+        right={
+          SWITCHES.some(({ key }) => draft[key] !== data.shippedSwitches[key]) ? (
+            <Link
+              label="Back to the shipped switches"
+              icon="RotateCcw"
+              onPress={() => save({ ...values, switches: {} })}
+              colors={c}
+            />
+          ) : undefined
+        }
+        colors={c}
+      />
+    </Card>
+  );
+
+  const main = (
+    <>
+      {models}
+      {switches}
+    </>
   );
 
   const projects =
@@ -845,12 +912,58 @@ function RoomSetup({
   );
 }
 
-const SWITCHES: { key: keyof RoomSwitches; label: string; words: readonly string[] }[] = [
-  { key: "timeline", label: "Timeline", words: TIMELINE_MODES },
-  { key: "acceptance", label: "Acceptance", words: ON_OFF },
-  { key: "knowledge", label: "Knowledge", words: ON_OFF },
-  { key: "decisions", label: "Decisions", words: ON_OFF },
+/** On and off in the order the timeline's modes run, from off up to on, as every switch shows its words. */
+const OFF_ON: readonly string[] = TIMELINE_MODES.filter((word) => (ON_OFF as readonly string[]).includes(word));
+
+/** The room's four switches as the screen shows them: each its words from off up to on, and a line on what it does. */
+const SWITCHES: { key: keyof RoomSwitches; label: string; words: readonly string[]; sub: string }[] = [
+  {
+    key: "timeline",
+    label: "Timeline",
+    words: TIMELINE_MODES,
+    sub: "Summarizes work for the Supervisor; Shadow records without waking",
+  },
+  {
+    key: "acceptance",
+    label: "Acceptance",
+    words: OFF_ON,
+    sub: "Checks clean git state and evidence before a hand-in",
+  },
+  { key: "knowledge", label: "Knowledge", words: OFF_ON, sub: "Saves turns and mail so seats can search past work" },
+  { key: "decisions", label: "Decisions", words: OFF_ON, sub: "Keeps project goals and rules in seats' prompts" },
 ];
+
+/** A note for each narrating role, as a role tree dims the roles the switches leave unused. */
+const narratorNotes = (note: string): Record<string, string> =>
+  Object.fromEntries(ROLES.filter((role) => narrates(role)).map((role) => [role, note]));
+
+/** One switch as a row: its label and what it does, and its words to press. */
+function SwitchRow(props: {
+  row: (typeof SWITCHES)[number];
+  options: { label: string; value: string }[];
+  value: string;
+  onChange(word: string): void;
+  fit: Fit;
+  colors: Colors;
+  key?: string;
+}) {
+  const { row, options, value, onChange, fit, colors: c } = props;
+  return (
+    <View
+      style={{
+        flexDirection: fit.narrow ? "column" : "row",
+        alignItems: fit.narrow ? "flex-start" : "center",
+        gap: 10,
+      }}
+    >
+      <View style={{ gap: 1, flex: fit.narrow ? undefined : 1, minWidth: 140 }}>
+        <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 19, fontWeight: "500" }}>{row.label}</Text>
+        <Text style={small(c)}>{row.sub}</Text>
+      </View>
+      <Seg options={options} value={value} onChange={onChange} colors={c} />
+    </View>
+  );
+}
 
 /** Every switch a project may give, `room` where it gives none of its own. */
 type Switches = Record<keyof RoomSwitches, string>;
@@ -947,12 +1060,14 @@ function ProjectModels({
   name,
   open,
   fit,
+  compact,
   colors: c,
 }: {
   data: State;
   name: string;
   open: Open;
   fit: Fit;
+  compact: boolean;
   colors: Colors;
 }) {
   const project = data.projects.find((entry) => entry.name === name);
@@ -987,7 +1102,10 @@ function ProjectModels({
     save.reset();
     setSwitches(next);
   };
-  const back = <Link label="Projects" icon="ArrowLeft" onPress={() => open({ part: "projects" })} colors={c} />;
+  // on a compact screen the app's own header holds the way back
+  const back = compact ? null : (
+    <Link label="Projects" icon="ArrowLeft" onPress={() => open({ part: "projects" })} colors={c} />
+  );
   if (!project || !data.applied) {
     return (
       <>
@@ -1005,7 +1123,7 @@ function ProjectModels({
   const owned = [...ownSwitches, ...roles];
   const saved = save.data as RpcOutput<typeof setupProject> | undefined;
   const pad = fit.narrow ? 12 : 20;
-  const knowledgeOff = (switches.knowledge === ROOM_VALUE ? data.switches.knowledge : switches.knowledge) === "off";
+  const timelineOff = (switches.timeline === ROOM_VALUE ? data.switches.timeline : switches.timeline) === "off";
   const useRoomSwitches = ownSwitches.length ? (
     <Link label="Use the room's switches" icon="RotateCcw" onPress={() => editSwitches(switchesOf({}))} colors={c} />
   ) : undefined;
@@ -1018,35 +1136,23 @@ function ProjectModels({
         colors={c}
       />
       <View style={{ paddingHorizontal: pad, paddingBottom: 18, gap: 12 }}>
-        {SWITCHES.map(({ key, label, words }) => (
-          <View
-            key={key}
-            style={{
-              flexDirection: fit.narrow ? "column" : "row",
-              alignItems: fit.narrow ? "flex-start" : "center",
-              gap: 10,
-            }}
-          >
-            <View style={{ gap: 1, ...(fit.narrow ? {} : { width: 140 }) }}>
-              <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 19, fontWeight: "500" }}>{label}</Text>
-              {key === "decisions" && knowledgeOff ? (
-                <Text style={small(c)}>Inactive while Knowledge is off.</Text>
-              ) : null}
-            </View>
-            <Seg
-              options={[
-                { label: `Room (${data.switches[key]})`, value: ROOM_VALUE },
-                ...words.map((word) => ({ label: wordLabel(word), value: word })),
-              ]}
-              value={switches[key]}
-              onChange={(word: string) => editSwitches({ ...switches, [key]: word })}
-              colors={c}
-            />
-          </View>
+        {SWITCHES.map((row) => (
+          <SwitchRow
+            key={row.key}
+            row={row}
+            options={[
+              { label: `Room (${data.switches[row.key]})`, value: ROOM_VALUE },
+              ...row.words.map((word) => ({ label: wordLabel(word), value: word })),
+            ]}
+            value={switches[row.key]}
+            onChange={(word) => editSwitches({ ...switches, [row.key]: word })}
+            fit={fit}
+            colors={c}
+          />
         ))}
       </View>
       <TableFoot
-        text="Timeline, Acceptance, Knowledge, and turning Decisions off hold at once. Turning Decisions on reaches seats opened from now on, and an open Supervisor once it has rested an hour."
+        text="Holds at once for new and idle seats; a seat in a turn takes a tool change when its turn ends."
         right={useRoomSwitches}
         colors={c}
       />
@@ -1077,11 +1183,22 @@ function ProjectModels({
           onChange={editDraft}
           where={name}
           compact={fit.narrow}
+          dimRoles={timelineOff ? narratorNotes("Unused while Timeline is off") : undefined}
           colors={c}
         />
       </View>
       <TableFoot
         text="Reaches the seats opened in this project from now on. Seats already open keep their model."
+        right={
+          roles.length ? (
+            <Link
+              label="Use the room's table for every role"
+              icon="RotateCcw"
+              onPress={() => editDraft({})}
+              colors={c}
+            />
+          ) : undefined
+        }
         colors={c}
       />
     </Card>
@@ -1158,10 +1275,6 @@ function ProjectModels({
       {!dirty && project.error ? <Text style={{ ...small(c), color: c.statusWarning }}>{project.error}</Text> : null}
       {!dirty && saved && saved.seats.length ? (
         <Text style={small(c)}>Seats set up for it: {saved.seats.join(", ")}.</Text>
-      ) : null}
-      {useRoomSwitches}
-      {roles.length ? (
-        <Link label="Use the room's table for every role" icon="RotateCcw" onPress={() => editDraft({})} colors={c} />
       ) : null}
     </Card>
   );
