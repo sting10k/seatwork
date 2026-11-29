@@ -35,7 +35,7 @@ const settle = async (until: () => boolean, ms = 5_000) => {
 let starts: SeatStart[] | null = null;
 let from = 0;
 
-/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the workspace the room opens on the project's scribe folder, and any other seat the room starts. */
+/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the workspace the room opens on the project's narrator folder, and any other seat the room starts. */
 function narratorStarts(): void {
   starts ??= startsSeats();
   from = starts.length;
@@ -203,7 +203,7 @@ test("a turn of another of the room's texts the standing narrator ends while the
   assert.equal(scribe(), narrator, "the narrator was let go");
 });
 
-test("after a restart, a narrator the app holds outside its project's scribe folder, as one started where the timeline's store now lies, is archived and not taken up: the next prompt starts a narrator in the scribe folder", async () => {
+test("after a restart, a narrator the app holds outside its project's narrator folder, as one started where the timeline's store now lies, is archived and not taken up: the next prompt starts a narrator in the narrator folder", async () => {
   const { lead } = await leadOn("moved-scribe", "the parser in two passes");
   mock.timers.tick(1000);
   await progressTurn(lead, "m1", "We stream the parser instead.");
@@ -226,7 +226,7 @@ test("after a restart, a narrator the app holds outside its project's scribe fol
   assert.equal(archived, true, "the narrator outside its folder stands");
   const fresh = scribe()!;
   assert.notEqual(fresh, old, "the narrator outside its folder was taken up");
-  assert.equal(starts!.findLast((one) => one.seat === fresh)?.cwd, join(home, "scribe"));
+  assert.equal(starts!.findLast((one) => one.seat === fresh)?.cwd, join(home, "narrator"));
 });
 
 /** The Supervisor sets itself a wake-up; once it falls due, it opens the Supervisor's turn, and the mail waiting for it, quiet reports among it, rides along. */
@@ -404,13 +404,13 @@ async function ownProject(name: string, timeline: string): Promise<string> {
 /** HQ registers the quiet project with `timeline`; its answer. */
 const quietProject = (timeline: string) => ownProject("quiet", timeline);
 
-/** The narrators the app started in the scribe folder of the project whose home is `at` since `since`. */
+/** The narrators the app started in the narrator folder of the project whose home is `at` since `since`. */
 const narratorsIn = (at: string, since: number): SeatStart[] =>
   starts!
     .slice(since)
     .filter((one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(at));
 
-/** The narrators the app started in the quiet project's scribe folder since `since`. */
+/** The narrators the app started in the quiet project's narrator folder since `since`. */
 const quietNarrators = (since: number): SeatStart[] => narratorsIn(QUIET_HOME, since);
 
 /** What the timeline of the project whose home is `at` keeps: its last line, and the wakes and digests it recorded and did not send. */

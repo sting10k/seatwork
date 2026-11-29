@@ -128,7 +128,7 @@ const itemNumber = (prompt: string, text: string): number => {
 async function team(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat; peer: TestSeat; desk: Desk }> {
   const root = `${PROJECT}-${name}`;
   const home = registerProject(root, name);
-  const desk: Desk = { folder: join(home, "scribe"), kept: new TimelineStore(join(home, "timeline"), 1000) };
+  const desk: Desk = { folder: join(home, "narrator"), kept: new TimelineStore(join(home, "timeline"), 1000) };
   desks.push(desk);
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
@@ -455,7 +455,7 @@ test("with the record off in its project and the timeline on, a Lead's turn reac
   const name = "unkept";
   const root = `${PROJECT}-${name}`;
   const home = registerProject(root, name, { "project.json": JSON.stringify({ knowledge: { mode: "off" } }) });
-  const desk: Desk = { folder: join(home, "scribe"), kept: new TimelineStore(join(home, "timeline"), 1000) };
+  const desk: Desk = { folder: join(home, "narrator"), kept: new TimelineStore(join(home, "timeline"), 1000) };
   desks.push(desk);
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);

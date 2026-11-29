@@ -25,7 +25,7 @@ import type { ScribeHost } from "../timeline/scribe";
 import type { MailItem } from "../timeline/episodes";
 import { seatModelAt } from "./launch";
 
-/** The Timeline district over the room's seats, mail, record and app: the narrator is started in its project's scribe folder and prompted through the app. */
+/** The Timeline district over the room's seats, mail, record and app: the narrator is started in its project's narrator folder and prompted through the app. */
 
 const RECORD_MOST = 5000;
 const NARRATOR: string | undefined = rolesWhere((role) => role.narrates === true)[0];
@@ -107,12 +107,12 @@ function timelineMail(engine: MailEngine): TimelineMail {
   };
 }
 
-/** The app as the narrator needs it: the model the table gives the narrating role at a project, a start in the project's scribe folder and the seat it makes, a prompt, an archive. */
+/** The app as the narrator needs it: the model the table gives the narrating role at a project, a start in the project's narrator folder and the seat it makes, a prompt, an archive. */
 function scribeHost(room: TimelineRoom): ScribeHost {
   const { host, engine } = room;
   const folderOf = (root: string): string | null => {
     const home = projectHomeOf(root);
-    return home ? join(home, PROJECT_FILES.scribe) : null;
+    return home ? join(home, PROJECT_FILES.narrator) : null;
   };
   return {
     model(root) {

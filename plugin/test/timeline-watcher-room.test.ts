@@ -38,7 +38,7 @@ const settle = async (until: () => boolean, ms = 5_000) => {
 /** The starts the app made since a test first let the narrator start, the narrators of every test among them. */
 let starts: SeatStart[] | null = null;
 
-/** Has the app start the narrator as a seat of the room, in the workspace the room opens on the project's scribe folder. */
+/** Has the app start the narrator as a seat of the room, in the workspace the room opens on the project's narrator folder. */
 function narratorStarts(): void {
   starts ??= startsSeats();
 }

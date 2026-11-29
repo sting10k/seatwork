@@ -50,7 +50,7 @@ export const PROJECT_FILES = {
   handoffs: "handoffs",
   reviews: "reviews",
   timeline: "timeline",
-  scribe: "scribe",
+  narrator: "narrator",
   harnessConfig: "harness-config.json",
 } as const;
 

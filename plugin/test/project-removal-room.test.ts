@@ -29,9 +29,9 @@ const hq = () => (hqSeat ??= seat("hq-removal", "claude-hq", null, "[HQ] room", 
 const under = (provider: string, parent: TestSeat | null, title: string, cwd: string) =>
   seat(`removal-${(made += 1)}`, provider, parent?.agent.id ?? null, title, cwd);
 
-/** A narrator of the project registered as `name`, in its home's scribe folder. */
+/** A narrator of the project registered as `name`, in its home's narrator folder. */
 function scribeOf(name: string): Promise<TestSeat> {
-  const folder = join(ROOM_HOME, "projects", name, "scribe");
+  const folder = join(ROOM_HOME, "projects", name, "narrator");
   mkdirSync(folder, { recursive: true });
   return under("codex-scribe", null, `Scribe - ${name}`, folder);
 }

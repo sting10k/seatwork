@@ -103,8 +103,8 @@ test("HQ sees every open seat of each project, by project in the registry's orde
   archive("lead-gone");
   await seat("lead-solo", "claude-lead", null, "[Lead] beta", BETA);
   for (const name of ["alpha", "beta"]) {
-    mkdirSync(join(homes[name], "scribe"), { recursive: true });
-    await seat(`scribe-${name}`, "codex-scribe", null, `Scribe - ${name}`, join(homes[name], "scribe"));
+    mkdirSync(join(homes[name], "narrator"), { recursive: true });
+    await seat(`scribe-${name}`, "codex-scribe", null, `Scribe - ${name}`, join(homes[name], "narrator"));
   }
   const text = await hq.call("seatwork_seats", {});
   assert.deepEqual(groups(text), [
