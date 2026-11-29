@@ -15,7 +15,7 @@ import { AcceptanceStore } from "../server/acceptance/store";
 import { WorkStore } from "../server/work/store";
 import { TimelineStore } from "../server/timeline/store";
 import { turnOf } from "./support/seats";
-import operationsTable from "../shared/operations.json";
+import cardsTable from "../shared/cards.json";
 
 /** The room's own GC pass over every district it hands the collector, each holding one record from long ago. */
 
@@ -122,7 +122,7 @@ function seedLongAgo(home: string): void {
 }
 
 let home = "";
-const { call, context, seat } = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"], {
+const { call, context, seat, turnEnds } = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"], {
   before: () => {
     home = registerProject(PROJECT, "demo");
     seedLongAgo(home);
@@ -190,8 +190,8 @@ test("a run card left open past its days is closed stale by the clean-up, and ke
   );
 });
 
-test("a Lead and its Peer idle past the spend keep and the cards' days, the Peer now in a turn, keep the Lead's card open and their last totals, from which their turns are costed", async () => {
-  const opened = Date.now() - (operationsTable.spendKeepDays + 9) * 86_400_000;
+test("a Lead and its Peer idle past the cards' days, the Peer now in a turn, keep the Lead's card open", async () => {
+  const opened = Date.now() - (cardsTable.bounds.openDaysMost + 9) * 86_400_000;
   mock.timers.enable({ apis: ["Date"], now: opened });
   let lead, peer;
   try {
@@ -210,15 +210,26 @@ test("a Lead and its Peer idle past the spend keep and the cards' days, the Peer
     [null],
     "the card of a Lead whose Peer is in a turn was closed stale",
   );
-  const operations = new OperationsStore(OPERATIONS_DIR, 5000);
+});
+
+test("of two Leads' cards open past their days, the one whose Peer ended a turn on it since stays open at the clean-up, and the other closes stale", async () => {
+  const opened = Date.now() - (cardsTable.bounds.openDaysMost + 9) * 86_400_000;
+  mock.timers.enable({ apis: ["Date"], now: opened });
+  let worked, quiet, peer;
   try {
-    const read = (operations as unknown as { db: import("node:sqlite").DatabaseSync }).db.prepare(
-      "SELECT total FROM spend_seats WHERE seat = ?",
-    );
-    const kept = read.get(lead.agent.id);
-    assert.ok(kept, "the last total of an open seat went past the spend keep");
-    assert.ok(read.get(peer.agent.id), "the last total of an open Peer went past the spend keep");
+    worked = await seat("lead-worked", "claude-lead", null, "[Lead] worked");
+    peer = await seat("peer-worked", "claude-peer", worked.agent.id, "[Peer] worked");
+    quiet = await seat("lead-quiet", "claude-lead", null, "[Lead] quiet");
+    await seat("peer-quiet", "claude-peer", quiet.agent.id, "[Peer] quiet");
   } finally {
-    operations.close();
+    mock.timers.reset();
   }
+  await turnEnds(peer, "DONE: the parser takes hours too.");
+  await clean();
+  const closedBy = (lead: string) =>
+    readCards()
+      .filter((card) => card.lead === lead)
+      .map((card) => card.closed_by);
+  assert.deepEqual(closedBy(worked.agent.id), [null], "a card its Peer ended a turn on since was closed stale");
+  assert.deepEqual(closedBy(quiet.agent.id), ["stale"]);
 });

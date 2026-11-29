@@ -2118,7 +2118,7 @@ test("a seat not at work is told of the stop before the seats under it are stopp
   await stopping;
 });
 
-test("seatwork_seats shows an orchestrating seat every open seat under it: its state, its context, its cost, its last signal, its rounds and what it owes", async () => {
+test("seatwork_seats shows an orchestrating seat every open seat under it: its state, its context, its last signal, its rounds and what it owes", async () => {
   const lead = await seat("lead-view", "claude-lead", null, "[Lead] stream");
   const writer = await seat("peer-view-a", "claude-peer", lead.agent.id, "[Peer] store");
   const scout = await seat("peer-view-b", "claude-peer", lead.agent.id, "[Peer] scout-01", PROJECT, "scout");
@@ -2138,7 +2138,7 @@ test("seatwork_seats shows an orchestrating seat every open seat under it: its s
     needs: "reply",
   });
   Object.assign(agents[writer.agent.id], {
-    current: () => ({ status: "running", lastUsage: { contextWindowUsedTokens: 267_241, totalCostUsd: 6.133 } }),
+    current: () => ({ status: "running", lastUsage: { contextWindowUsedTokens: 267_241 } }),
   });
   Object.assign(agents[scout.agent.id], { current: () => ({ status: "idle", pendingPermissions: [{}] }) });
   Object.assign(agents[gone.agent.id], { current: () => ({ status: "idle", archivedAt: "2026-10-13T12:00:00Z" }) });
@@ -2152,7 +2152,6 @@ test("seatwork_seats shows an orchestrating seat every open seat under it: its s
   assert.deepEqual(fields[0].slice(0, 3), ["- peer [Peer] store", "peer-view-a", "at work"]);
   for (const [field, shown] of [
     ["context", /^context 267K tokens$/],
-    ["cost", /^\$6\.13$/],
     ["rounds", /^1 rejection\b/],
     ["what it owes", /^owes an answer\b/],
   ] as const)

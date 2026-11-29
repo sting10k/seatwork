@@ -3,7 +3,7 @@ import { rolesWhere, traits } from "../../shared/workflow";
 import { isInside } from "../files";
 import type { CardTurn, OperationsStore } from "./store";
 
-/** Run cards: what each Lead run cost and how it ended, counted by code from facts the room holds as they happen, for the Maintainer's measures. */
+/** Run cards: the work of each Lead run and how it ended, counted by code from facts the room holds as they happen, for the Maintainer's measures. */
 
 /** A seat as the cards read it: its role, the seat above it, its project (the folder it works in where it is in no registered one), and its stamp: provider, spec and the mark of its prompt. */
 export interface CardSeatInfo {
@@ -292,7 +292,7 @@ export class RunCards {
     });
   }
 
-  /** A turn of a seat ended: the person's words in it count once, but on the Lead of a card the person owns, whose Owner they are, once on each Lead card its mail took them down to, and mark the cards of its project closed done within the hours before the turn began; the model it ran on is kept; where its spend goes on its card, null for none. */
+  /** A turn of a seat ended: the person's words in it count once, but on the Lead of a card the person owns, whose Owner they are, once on each Lead card its mail took them down to, and mark the cards of its project closed done within the hours before the turn began; the model it ran on is kept; where its turn goes on its card, null for none. */
   turnEnded(
     seat: string,
     personWrote: boolean,

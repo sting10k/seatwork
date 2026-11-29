@@ -2,9 +2,9 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import settings from "../../shared/operations.json";
 import { USER_HOME } from "../paths";
-import type { CardTurn, HoldRow, OperationsStore, Sums } from "./store";
+import type { CardTurn, HoldRow, OperationsStore } from "./store";
 
-/** The room's budget: what each project's seats spend in a UTC day, the caps the machine's policy sets, and the breaker that holds a project past its cap. */
+/** The room's budget: the turns each project's seats end in a UTC day, the caps the machine's policy sets, and the breaker that holds a project past its cap. */
 
 /** How a mail of the district differs from the room's usual: it starts no turn, it carries a key that keeps it from being sent twice, it is a notice. */
 export interface MailMore {
@@ -28,7 +28,6 @@ interface BudgetDeps {
 }
 
 interface Cap {
-  dailyUsd?: number;
   dailyTurns?: number;
 }
 
@@ -40,7 +39,6 @@ export interface BudgetPolicy {
 
 const NO_PROJECT = "(no project)";
 const DAY_MS = 86_400_000;
-const ROUND = 10_000;
 
 const positive = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
@@ -48,11 +46,8 @@ const positive = (value: unknown): number | undefined =>
 /** The cap an entry of the policy holds; null when it holds none that is a number above zero. */
 function capIn(entry: unknown): Cap | null {
   if (!entry || typeof entry !== "object") return null;
-  const { dailyUsd, dailyTurns } = entry as Record<string, unknown>;
-  const cap: Cap = {};
-  if (positive(dailyUsd) !== undefined) cap.dailyUsd = positive(dailyUsd);
-  if (positive(dailyTurns) !== undefined) cap.dailyTurns = positive(dailyTurns);
-  return cap.dailyUsd === undefined && cap.dailyTurns === undefined ? null : cap;
+  const dailyTurns = positive((entry as Record<string, unknown>).dailyTurns);
+  return dailyTurns === undefined ? null : { dailyTurns };
 }
 
 const turnsOf = (n: number): string => `${n} turn${n === 1 ? "" : "s"}`;
@@ -79,24 +74,20 @@ function keysByFolder(projects: Record<string, unknown>): Map<string, string> {
   return byFolder;
 }
 
-/** Why a day's sums have reached a cap, or null when they have not. */
-function reached(cap: Cap, sums: Sums): string | null {
-  const reasons: string[] = [];
-  if (cap.dailyUsd !== undefined && sums.usd >= cap.dailyUsd)
-    reasons.push(`$${sums.usd.toFixed(2)} spent of its $${cap.dailyUsd.toFixed(2)} a day`);
-  if (cap.dailyTurns !== undefined && sums.turns >= cap.dailyTurns)
-    reasons.push(`${turnsOf(sums.turns)} ended of its ${cap.dailyTurns} a day`);
-  return reasons.length > 0 ? reasons.join(" and ") : null;
+/** Why a day's turns have reached a cap, or null when they have not. */
+function reached(cap: Cap, turns: number): string | null {
+  return cap.dailyTurns !== undefined && turns >= cap.dailyTurns
+    ? `${turnsOf(turns)} ended of its ${cap.dailyTurns} a day`
+    : null;
 }
 
 const dayOf = (at: Date): string => at.toISOString().slice(0, 10);
 const shiftDay = (day: string, days: number): string => dayOf(new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS));
-const rounded = (n: number): number => Math.round(n * ROUND) / ROUND;
 
-/** Counts what each project's seats spend and holds a project past its cap; the store keeps it all, memory only mirrors today's sums and the holds. */
+/** Counts the turns each project's seats end and holds a project past its cap; the store keeps it all, memory only mirrors today's turns and the holds. */
 export class Budget {
   private readonly held = new Map<string, HoldRow>();
-  private readonly mirror = new Map<string, Sums>();
+  private readonly mirror = new Map<string, number>();
   private mirrorDay = "";
 
   constructor(private readonly deps: BudgetDeps) {
@@ -107,11 +98,11 @@ export class Budget {
     return dayOf(this.deps.now());
   }
 
-  /** Today's sums per project; read from the store once a day. */
-  private today(day: string): Map<string, Sums> {
+  /** Today's turns per project; read from the store once a day. */
+  private today(day: string): Map<string, number> {
     if (this.mirrorDay !== day) {
       this.mirror.clear();
-      for (const { project, usd, turns } of this.deps.store.spendOn(day)) this.mirror.set(project, { usd, turns });
+      for (const { project, turns } of this.deps.store.spendOn(day)) this.mirror.set(project, turns);
       this.mirrorDay = day;
     }
     return this.mirror;
@@ -140,66 +131,38 @@ export class Budget {
     return this.capOf(project)?.[field];
   }
 
-  /** What a project spent today, in all and by role (the most first), and its cap. */
-  projectDay(project: string): {
-    usd: number;
-    turns: number;
-    byRole: { role: string; usd: number }[];
-    cap: Cap | null;
-  } {
-    const day = this.day();
-    const sums = this.today(day).get(project);
-    const byRole = this.deps.store
-      .spendByRole(day, [project])
-      .map(({ role, usd }) => ({ role, usd: rounded(usd) }))
-      .sort((a, b) => b.usd - a.usd || a.role.localeCompare(b.role));
-    return { usd: rounded(sums?.usd ?? 0), turns: sums?.turns ?? 0, byRole, cap: this.capOf(project) };
-  }
-
-  /** Whether a project is one the room knows: it is registered, has a cap of its own, or has spent. */
+  /** Whether a project is one the room knows: it is registered, has a cap of its own, or has run turns. */
   knows(project: string): boolean {
     return this.deps.registered(project) || this.keyOf(project) !== null || this.deps.store.knowsProject(project);
   }
 
-  /** A seat is new: the first cost it reports counts whole. */
-  opened(seat: string): void {
-    this.deps.store.baseline(seat);
-  }
-
-  /** A seat is gone: its last total goes once no open card counts its turns. */
-  forget(seat: string): void {
-    this.deps.store.dropSeat(seat);
-  }
-
-  /** A turn of a seat of `role` ended with its total cost so far and output tokens, when known, filed on its run card where `card` names one; a project past its cap is held. */
-  spent(seat: string, total: number | undefined, role?: string, outTokens?: number, card?: CardTurn): void {
+  /** A turn of a seat of `role` ended with its output tokens, when known, filed on its run card where `card` names one; a project past its cap is held. */
+  spent(seat: string, role?: string, outTokens?: number, card?: CardTurn): void {
     const project = this.deps.projectOf(seat) ?? "";
     const day = this.day();
     const today = this.today(day);
-    const known = typeof total === "number" && Number.isFinite(total) && total >= 0 ? total : null;
     const out = typeof outTokens === "number" && Number.isFinite(outTokens) ? outTokens : undefined;
-    const sums = this.deps.store.spend(project, day, seat, known, role, out, card);
-    today.set(project, sums);
-    this.review(project, sums, day);
+    const turns = this.deps.store.spend(project, day, role, out, card);
+    today.set(project, turns);
+    this.review(project, turns, day);
   }
 
   /** Holds a project whose day has reached its cap and that nothing holds today. */
-  private review(project: string, sums: Sums, day: string): void {
+  private review(project: string, turns: number, day: string): void {
     if (!project || this.held.get(project)?.day === day) return;
     const cap = this.capOf(project);
-    const reason = cap && reached(cap, sums);
+    const reason = cap && reached(cap, turns);
     if (!reason) return;
     const hold = { project, day, since: this.deps.now().toISOString(), reason, told: false };
     this.deps.store.addHold(hold);
     this.held.set(project, hold);
   }
 
-  /** Whether a hold stands: it is today's, and the project's sums still reach the cap now in force. */
+  /** Whether a hold stands: it is today's, and the project's turns still reach the cap now in force. */
   private stands(hold: HoldRow, day: string): boolean {
     if (hold.day !== day) return false;
     const cap = this.capOf(hold.project);
-    const sums = this.today(day).get(hold.project);
-    return !!cap && !!sums && reached(cap, sums) !== null;
+    return !!cap && reached(cap, this.today(day).get(hold.project) ?? 0) !== null;
   }
 
   /** Whether any project may be held: the one check a delivery makes before it looks for a seat's project. */
@@ -214,7 +177,7 @@ export class Budget {
     return `${hold.reason}; held until ${shiftDay(hold.day, 1)} 00:00 UTC or until the cap is raised`;
   }
 
-  /** The minute's pass: holds that ended are lifted and their mail started, caps lowered under a day's sums hold, new holds are told. */
+  /** The minute's pass: holds that ended are lifted and their mail started, caps lowered under a day's turns hold, new holds are told. */
   async minute(): Promise<void> {
     const day = this.day();
     for (const hold of [...this.held.values()]) {
@@ -226,7 +189,7 @@ export class Budget {
         .lifted(hold.project)
         .catch((error) => this.deps.log(`budget: the mail of ${hold.project} could not be started: ${error.message}`));
     }
-    for (const [project, sums] of this.today(day)) this.review(project, sums, day);
+    for (const [project, turns] of this.today(day)) this.review(project, turns, day);
     for (const hold of this.held.values()) if (!hold.told) await this.announce(hold);
   }
 
@@ -254,51 +217,53 @@ export class Budget {
     this.deps.store.toldHold(hold.project);
   }
 
-  /** The reading: today's sums of each project that spent, in all and by role, its last days, ranked by today's dollars, with its cap, the projects held and how many rows of older days it left out. */
+  /** The reading: today's turns of each project that ran any, in all and by role, its last days, ranked by today's turns, with its cap, the projects held and how many rows of older days it left out. */
   reading(): Record<string, unknown> {
     const day = this.day();
     const today = this.today(day);
-    const days = new Map<string, { day: string; usd: number; turns: number }[]>();
+    const days = new Map<string, { day: string; turns: number }[]>();
     const ledger = this.deps.store.spendFrom(shiftDay(day, 1 - settings.spendRecentDays));
     for (const row of ledger.rows) {
       const rows = days.get(row.project) ?? [];
       rows.push(row);
       days.set(row.project, rows);
     }
-    const total = (project: string) => (days.get(project) ?? []).reduce((sum, row) => sum + row.usd, 0);
-    const spent = (project: string) => today.get(project)?.usd ?? 0;
-    const ranked = [...days.keys()].sort((a, b) => spent(b) - spent(a) || total(b) - total(a) || a.localeCompare(b));
+    const total = (project: string) => (days.get(project) ?? []).reduce((sum, row) => sum + row.turns, 0);
+    const todayTurns = (project: string) => today.get(project) ?? 0;
+    const ranked = [...days.keys()].sort(
+      (a, b) => todayTurns(b) - todayTurns(a) || total(b) - total(a) || a.localeCompare(b),
+    );
     const shown = ranked.slice(0, settings.spendProjectsShown);
-    const roles = new Map<string, Record<string, { usd: number; turns: number; outputTokens: number }>>();
+    const roles = new Map<string, Record<string, { turns: number; outputTokens: number }>>();
     for (const row of this.deps.store.spendByRole(day, shown))
       roles.set(row.project, {
         ...roles.get(row.project),
-        [row.role]: { usd: rounded(row.usd), turns: row.turns, outputTokens: row.outTokens },
+        [row.role]: { turns: row.turns, outputTokens: row.outTokens },
       });
     const projects = shown.map((project) => {
       const cap = project ? this.capOf(project) : null;
       const now = today.get(project);
       return {
         project: project || NO_PROJECT,
-        today: { usd: rounded(now?.usd ?? 0), turns: now?.turns ?? 0 },
+        today: { turns: now ?? 0 },
         ...(roles.has(project) ? { byRole: roles.get(project) } : {}),
         cap,
         recent: (days.get(project) ?? [])
           .filter((row) => row.day !== day)
           .sort((a, b) => b.day.localeCompare(a.day))
-          .map((row) => `${row.day} $${row.usd.toFixed(2)} ${turnsOf(row.turns)}`),
+          .map((row) => `${row.day} ${turnsOf(row.turns)}`),
       };
     });
     return {
       day,
       ...(ledger.leftOut > 0
         ? {
-            leftOut: `${ledger.leftOut} rows of daily spend, the oldest days of the last ${settings.spendRecentDays}, are not in this reading`,
+            leftOut: `${ledger.leftOut} rows of daily turns, the oldest days of the last ${settings.spendRecentDays}, are not in this reading`,
           }
         : {}),
       ...(ranked.length > shown.length
         ? {
-            projectsLeftOut: `${ranked.length - shown.length} more projects spent in the last ${settings.spendRecentDays} days`,
+            projectsLeftOut: `${ranked.length - shown.length} more projects ran turns in the last ${settings.spendRecentDays} days`,
           }
         : {}),
       held: [...this.held.values()]
@@ -308,13 +273,8 @@ export class Budget {
     };
   }
 
-  /** Drops what is kept past its days but the last totals of the `openSeats`; how many rows went. */
-  expire(openSeats: readonly string[]): number {
-    const now = this.deps.now();
-    return this.deps.store.expireSpend(
-      shiftDay(dayOf(now), -settings.spendKeepDays),
-      new Date(now.getTime() - settings.spendKeepDays * DAY_MS).toISOString(),
-      openSeats,
-    );
+  /** Drops what is kept past its days; how many rows went. */
+  expire(): number {
+    return this.deps.store.expireSpend(shiftDay(dayOf(this.deps.now()), -settings.spendKeepDays));
   }
 }

@@ -16,7 +16,7 @@ import {
   type Tune,
 } from "./store";
 
-/** The Operations district: the room's log and incidents told to its operator seat, the traces of their causes, the policy that seat tunes, and each project's spend against its cap. */
+/** The Operations district: the room's log and incidents told to its operator seat, the traces of their causes, the policy that seat tunes, and each project's turns against its cap. */
 
 /** What the district takes from the room: its folder and policy, the operators and mail, the districts' readings, vitals, what the budget needs of seats and projects, and what the run cards need. */
 interface OperationsDeps {
@@ -57,9 +57,9 @@ export class OperationsRefused extends Error {
 /** A policy key the operator may tune, with its range, `only` "lower" when it may only be lowered; `[*]` in a path stands for every project's folder. */
 interface Tunable {
   district: string;
-  type: "integer" | "number";
-  min?: number;
-  max?: number;
+  type: "integer";
+  min: number;
+  max: number;
   only?: "lower";
 }
 
@@ -125,13 +125,10 @@ export function writePolicyKey(file: string, path: string, value: unknown): void
 }
 
 /** A value an operator gave for a key, checked against the key's type and range. */
-function checked(path: string, tunable: Tunable, raw: unknown): unknown {
+function checked(path: string, tunable: Tunable, raw: unknown): number {
   const n = typeof raw === "number" ? raw : Number.NaN;
-  const whole = tunable.type === "integer" ? Number.isInteger(n) : Number.isFinite(n);
-  if (!whole || n < (tunable.min ?? -Infinity) || n > (tunable.max ?? Infinity))
-    throw new OperationsRefused(
-      `${path} is ${tunable.type === "integer" ? "a whole number" : "a number"} from ${tunable.min} to ${tunable.max}`,
-    );
+  if (!Number.isInteger(n) || n < tunable.min || n > tunable.max)
+    throw new OperationsRefused(`${path} is a whole number from ${tunable.min} to ${tunable.max}`);
   return n;
 }
 
@@ -570,7 +567,7 @@ export class Operations {
       );
     const before = valueAt(this.deps.policy(), path);
     const inForce = this.inForce(path, project, before);
-    if (tunable.only && typeof inForce === "number" && (value as number) >= inForce)
+    if (tunable.only && typeof inForce === "number" && value >= inForce)
       throw new OperationsRefused(`${path} is ${inForce}: you may only lower it; the person raises it`);
     if (JSON.stringify(before) === JSON.stringify(value))
       throw new OperationsRefused(`${path} is ${JSON.stringify(value)} already`);
@@ -597,7 +594,7 @@ export class Operations {
 
   /** What a key holds now as its district reads it: a project with no cap of its own is held to the default's. */
   private inForce(path: string, project: string | undefined, before: unknown): unknown {
-    if (project !== undefined) return this.budget.limitOf(project, pathKeys(path).at(-1) as "dailyUsd");
+    if (project !== undefined) return this.budget.limitOf(project, pathKeys(path).at(-1) as "dailyTurns");
     return before;
   }
 
@@ -629,8 +626,8 @@ export class Operations {
     return { id: kept.id, line: `Reverted: ${tuneLine(kept)}` };
   }
 
-  /** Drops log lines, incidents, closed traces and days of spend past their keep, but the last totals of the `openSeats`, and closes the open traces nobody touched for the incidents' days; the GC calls it. */
-  expire(openSeats: readonly string[]): number {
+  /** Drops log lines, incidents, closed traces and days of turns past their keep, and closes the open traces nobody touched for the incidents' days; the GC calls it. */
+  expire(): number {
     const now = this.now().getTime();
     this.store.closeIdleTraces(
       new Date(now - settings.incidentDays * DAY),
@@ -642,31 +639,19 @@ export class Operations {
         most: settings.logMost,
         incidents: new Date(now - settings.incidentDays * DAY),
         traces: new Date(now - settings.traceKeepDays * DAY),
-      }) + this.budget.expire(openSeats)
+      }) + this.budget.expire()
     );
   }
 
-  /** A seat is gone: an operator reads nothing more, and the last cost it reported is not kept. */
+  /** A seat is gone: an operator reads nothing more. */
   forget(agent: string): void {
     this.readThisTurn.delete(agent);
-    this.counting(`the cost of ${agent} was not forgotten`, () => this.budget.forget(agent));
   }
 
-  /** A seat of the room is new: the first cost it reports counts whole. */
-  opened(seat: string): void {
-    this.counting(`the cost of ${seat} was not marked`, () => this.budget.opened(seat));
-  }
-
-  /** A turn of a seat of `role` ended with its total cost so far and output tokens, when known; the budget counts it, and its run card where `card` names one. */
-  spent(
-    seat: string,
-    totalUsd: number | undefined,
-    role?: string,
-    outputTokens?: number,
-    card?: CardTurn | null,
-  ): void {
+  /** A turn of a seat of `role` ended with its output tokens, when known; the budget counts it, and its run card where `card` names one. */
+  spent(seat: string, role?: string, outputTokens?: number, card?: CardTurn | null): void {
     this.counting(`the spend of a turn of ${seat} was not kept`, () =>
-      this.budget.spent(seat, totalUsd, role, outputTokens, card ?? undefined),
+      this.budget.spent(seat, role, outputTokens, card ?? undefined),
     );
   }
 
@@ -675,17 +660,6 @@ export class Operations {
     if (!this.budget.anyHeld()) return null;
     try {
       return this.budget.holds(this.deps.projectOf?.(seat) ?? null);
-    } catch {
-      return null;
-    }
-  }
-
-  /** What the project of a seat spent today and its cap; null when the seat has no project or the store cannot be read. */
-  projectDay(seat: string): ReturnType<Budget["projectDay"]> | null {
-    const project = this.deps.projectOf?.(seat);
-    if (!project) return null;
-    try {
-      return this.budget.projectDay(project);
     } catch {
       return null;
     }

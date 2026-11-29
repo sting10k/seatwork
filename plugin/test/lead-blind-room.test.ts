@@ -137,17 +137,6 @@ test("after its Owner is replaced, the old Owner's mail and wake-ups read to a L
   assert.equal(revealsAbove(wakes), null, wakes);
 });
 
-test("a Lead's view of its seats sums what its project spent, naming the spend of no role above it", async () => {
-  const { owner, led } = await lead("spend");
-  const handle = agents[owner.agent.id] as { current(): object };
-  const now = handle.current.bind(handle);
-  Object.assign(handle, { current: () => ({ ...now(), lastUsage: { totalCostUsd: 1.25 } }) });
-  await turnEnds(owner, "Started the work.");
-  const seats = await led.call("seatwork_seats", {});
-  assert.match(seats.split("\n").at(-1)!, /spent \$1\.25/);
-  assert.equal(revealsAbove(seats), null, seats);
-});
-
 /** Every file a text names by its whole path, as a seat would open it. */
 const filesNamed = (text: string): string[] =>
   [...text.matchAll(/(\/[^\s"'`)\]]+\.md)\b/g)].map((match) => match[1]).filter((file) => existsSync(file));

@@ -442,7 +442,7 @@
     },
     "seatwork_seats": {
       "callers": "spawners",
-      "description": "The open seats under you, one line each: role, title and id; its state and for how long; context held and cost; the signal its last turn ended with; the rejections of its task since its last {{accept}}; mail held for it and the answers it owes; then what your project spent today, in all and by role, beside its daily cap.",
+      "description": "The open seats under you, one line each: role, title and id; its state and for how long; context held; the signal its last turn ended with; the rejections of its task since its last {{accept}}; mail held for it and the answers it owes.",
       "inputSchema": {
         "type": "object",
         "properties": {},

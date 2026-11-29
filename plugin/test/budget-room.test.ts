@@ -22,23 +22,15 @@ const {
 } = pluginRoom(["claude-hq", "claude-lead", "claude-peer"], {
   // the owner's spelling of the folder, not the registry's: a trailing slash, the path before its links
   policy: (policy) =>
-    void (policy.budget = { projects: { [`${join(PROJECT, "..", "budget-capped")}/`]: { dailyUsd: 1 } } }),
+    void (policy.budget = { projects: { [`${join(PROJECT, "..", "budget-capped")}/`]: { dailyTurns: 1 } } }),
   timers: "minute",
 });
 
-const costs: Record<string, number> = {};
-
-/** A seat the room knows, whose turns the app reports with what they cost so far. */
+/** A seat the room knows, at rest between its turns, whose app reports the output tokens of its last turn. */
 async function seat(id: string, provider: string, parent: string | null, title: string, cwd: string) {
   const one = await open(id, provider, parent, title, cwd);
-  Object.assign(agents[id], {
-    current: () => ({ status: "idle", provider, ...(id in costs ? { lastUsage: { totalCostUsd: costs[id] } } : {}) }),
-  });
-  const endsTurn = (message: string, cost: number) => {
-    costs[id] = cost;
-    return turnEnds(one, message);
-  };
-  return { ...one, endsTurn };
+  Object.assign(agents[id], { current: () => ({ status: "idle", provider, lastUsage: { outputTokens: 1200 } }) });
+  return { ...one, endsTurn: (message: string) => turnEnds(one, message) };
 }
 
 const createRequest = (provider: string, cwd: string) => agentCreate({ provider, cwd, title: "[Peer] more" }, null);
@@ -50,24 +42,27 @@ test("a project past its cap takes no mail and no new seat; the room's operator 
   const peer = await seat("peer-budget", "claude-peer", "lead-budget", "[Peer] capped", capped);
   const elsewhere = await seat("peer-budget-free", "claude-peer", null, "[Peer] free", free);
 
-  // the first turn of a new seat counts whole; the report it sends up waits behind the hold the turn's cost caused
-  await peer.endsTurn("DONE: a first pass.", 1.4);
+  // the report a turn sends up waits behind the hold that turn caused
+  await peer.endsTurn("DONE: a first pass.");
   assert.deepEqual(lead.inbox, [], "the Lead's mail waits");
-  await elsewhere.endsTurn("DONE: elsewhere.", 30);
+  await elsewhere.endsTurn("DONE: elsewhere.");
 
   const view = JSON.parse(await hq.call("seatwork_room", { do: "budget" })) as {
-    budget: { held: { project: string }[]; projects: { project: string; today: { usd: number; turns: number } }[] };
+    budget: { held: { project: string }[]; projects: { project: string; today: { turns: number }; byRole?: object }[] };
   };
   assert.deepEqual(
     view.budget.held.map((one) => one.project),
     [capped],
   );
-  assert.deepEqual(view.budget.projects.find((one) => one.project === capped)?.today, { usd: 1.4, turns: 1 });
-  assert.deepEqual(view.budget.projects.find((one) => one.project === free)?.today, { usd: 30, turns: 1 });
+  assert.deepEqual(view.budget.projects.find((one) => one.project === capped)?.today, { turns: 1 });
+  assert.deepEqual(view.budget.projects.find((one) => one.project === capped)?.byRole, {
+    peer: { turns: 1, outputTokens: 1200 },
+  });
+  assert.deepEqual(view.budget.projects.find((one) => one.project === free)?.today, { turns: 1 });
 
   await assert.rejects(
     async () => call("agent.create.before", createRequest("claude-peer", capped), context),
-    /claude-peer refused: .*budget-capped is held by the room's budget: \$1\.40 spent of its \$1\.00 a day/,
+    /claude-peer refused: .*budget-capped is held by the room's budget: 1 turn ended of its 1 a day/,
   );
   await call("agent.create.before", createRequest("claude-peer", free), context);
 
@@ -94,40 +89,21 @@ test("a worktree of a held project outside its folder starts no seat; a cap the 
     /claude-peer refused: .*budget-capped is held by the room's budget/,
   );
 
-  editPolicy((policy) => void (policy.budget.projects = { [capped]: { dailyUsd: 10 } }));
+  editPolicy((policy) => void (policy.budget.projects = { [capped]: { dailyTurns: 10 } }));
   mock.timers.tick(60_000);
   await settle();
   await call("agent.create.before", createRequest("claude-peer", capped), context);
   await call("agent.create.before", createRequest("claude-peer", outside), context);
 });
 
-test("an orchestrating seat reads what its project spent today, in all and by role, beside its daily cap", async () => {
-  const read = project("budget-read");
-  editPolicy((policy) => void (policy.budget.projects[read] = { dailyUsd: 50, dailyTurns: 400 }));
-  mock.timers.tick(60_000);
-  await settle();
-  const lead = await seat("lead-read", "claude-lead", null, "[Lead] read", read);
-  const peer = await seat("peer-read", "claude-peer", "lead-read", "[Peer] read", read);
-  /** The numbers of the spend line, in the order it gives them: spent, turns, the caps, then each role's dollars. */
-  const spend = async () =>
-    (await lead.call("seatwork_seats", {}))
-      .split("\n")
-      .at(-1)
-      ?.match(/\d+(\.\d+)?/g);
-  assert.deepEqual(await spend(), ["0.00", "0", "50.00", "400"]);
-  await peer.endsTurn("DONE: a pass.", 2.5);
-  await lead.endsTurn("DONE: the plan stands.", 0.75);
-  assert.deepEqual(await spend(), ["3.25", "2", "50.00", "400", "2.50", "0.75"]);
-});
-
 test("a mail for now to a seat of a held project waits like the rest: the seat's tool calls read nothing, and its sender is told it is held", async () => {
   const held = project("budget-now");
-  editPolicy((policy) => void (policy.budget.projects[held] = { dailyUsd: 1 }));
+  editPolicy((policy) => void (policy.budget.projects[held] = { dailyTurns: 1 }));
   mock.timers.tick(60_000);
   await settle();
   const lead = await seat("lead-budget-now", "claude-lead", null, "[Lead] held", held);
   const peer = await seat("peer-budget-now", "claude-peer", "lead-budget-now", "[Peer] held", held);
-  await peer.endsTurn("A first pass.", 1.4);
+  await peer.endsTurn("A first pass.");
   await call("agent.turn.before", { agent: peer.agent, turnId: "held-now", turn: turnOf("held-now") }, context);
   const sent = JSON.parse(
     await lead.mail({ to: peer.agent.id, now: true, subject: "port", body: "Use port 9876.", needs: "nothing" }),

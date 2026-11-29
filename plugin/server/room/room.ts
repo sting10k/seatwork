@@ -652,7 +652,6 @@ async function seatCreated(
     room.log(`the worktree ${agent.cwd} was not bound to ${agent.id}: ${errorText(error)}`);
   }
   room.operations.cards.created(agent.id, predecessor?.agentId ?? null);
-  room.operations.opened(agent.id);
   if (parent && room.policy.mail.gatherReviews && reviews(record)) room.gate.launched(parent.agentId, agent.id);
   try {
     await room.acceptance.started(agent.id, agent.cwd);
@@ -1141,7 +1140,7 @@ export function startRoom(input: {
         keepDays: KEEP_CLOSED_FOLLOWUPS_DAYS,
         expire: (before) => room.works.expire(before, engine.swept()),
       },
-      { what: "operations rows (log, spend, holds)", expire: () => operations.expire(openSeatIds()) },
+      { what: "operations rows (log, spend, holds)", expire: () => operations.expire() },
       // a card open past its days is closed stale first
       {
         what: "run cards (with their seats and counts)",

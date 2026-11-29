@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { inRoom, owns, shownAs, unaware } from "../../shared/workflow";
+import { inRoom, owns, unaware } from "../../shared/workflow";
 import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
@@ -175,7 +175,6 @@ function rowOf(room: RoomContext, live: ReadonlyMap<string, LiveSeat>, seat: Sea
     failed,
     error: failed ? (now.error ?? "").slice(0, 160) || null : null,
     contextTokens: usage?.contextWindowUsedTokens ?? null,
-    costUsd: usage?.totalCostUsd ?? null,
     lastSignal: room.lastSignal.get(seat.agentId) ?? null,
     rejected: room.rounds.rejected(taskOf(room, seat.agentId)),
   };
@@ -362,10 +361,7 @@ export function roomTools(room: RoomContext): ToolCall {
     const reader = room.engine.seat(me)?.role ?? "";
     const live = await room.host.live();
     if (inRoom(reader)) return describeProjectSeats(projectSeatGroups(room, live), Date.now());
-    const spend = room.operations.projectDay(me);
-    // the spend of a role above the caller is in the project's sum, not named
-    const shown = spend && { ...spend, byRole: spend.byRole.filter(({ role }) => shownAs(role, reader) === "role") };
-    return describeSeats(seatRows(room, me, live), Date.now(), shown);
+    return describeSeats(seatRows(room, me, live), Date.now());
   });
 
   add("seatwork_rotate", async (args, me) => {
