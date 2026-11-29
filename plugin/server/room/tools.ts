@@ -476,6 +476,7 @@ export function roomTools(room: RoomContext): ToolCall {
       // the narrator works in the room home, not the project's folder, so the room lets it go itself
       async (root, name) => {
         const gone = await room.timeline.retire(root);
+        room.knowledge.retire(root);
         const one = gone.length === 1;
         const scribes = gone.length
           ? ` Its Scribe${one ? "" : "s"} ${gone.join(", ")} ${one ? "is" : "are"} archived.`

@@ -142,6 +142,7 @@ function room(
         live.delete(seat);
       },
       alive: async (seat) => live.has(seat),
+      placed: async (_root, seat) => (live.has(seat) ? true : null),
       narrators: () => scribe.standing,
     },
   };
@@ -215,7 +216,7 @@ function room(
     await narrate(value);
     await end(contextTokens);
   };
-  const store = () => new TimelineStore(join(home, "knowledge"), 1000, () => new Date(now));
+  const store = () => new TimelineStore(join(home, "timeline"), 1000, () => new Date(now));
   /** The Lead's course as if an earlier narration had set it. */
   const course = (text: string) => {
     const kept = store();

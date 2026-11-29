@@ -358,7 +358,7 @@ test("a seat whose agent CLI reads no AGENTS.md itself, a Claude seat or a Codex
   const models = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8"));
   models.seats[narrator].provider = `claude-${narrator}/claude-haiku-5-5`;
   const home = registerProject(root, "app", { [PROJECT_FILES.settings]: JSON.stringify({ models }) });
-  const cwd = join(home, PROJECT_FILES.timeline);
+  const cwd = join(home, PROJECT_FILES.scribe);
   mkdirSync(cwd, { recursive: true });
   writeFileSync(join(cwd, "AGENTS.md"), "NARRATOR-RULE: never read.");
   const told = (await start(`claude-${narrator}`, cwd)).systemPrompt;

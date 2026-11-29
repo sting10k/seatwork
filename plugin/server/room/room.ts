@@ -55,7 +55,15 @@ import {
 } from "../orchestration/runtimes";
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
 import { capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
-import { HOOK_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../paths";
+import {
+  HOOK_DIR,
+  KNOWLEDGE_DIR,
+  DECISIONS_DIR,
+  OPERATIONS_DIR,
+  ROOM_HOME,
+  ACCEPTANCE_DIR,
+  SEAT_TMP_DIR,
+} from "../paths";
 import { decisionsOn, followOwned, knowledgeOn, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
 import { Operations, OperationsRefused, writePolicyKey } from "../operations/index";
@@ -194,6 +202,7 @@ function startKnowledge(
 ): Knowledge {
   return new Knowledge({
     roomDir: KNOWLEDGE_DIR,
+    decisionsDir: DECISIONS_DIR,
     policy: () => policy.knowledge,
     decisions: () => policy.decisions,
     own: (root) => projectSwitches(root),
@@ -1124,6 +1133,7 @@ export function startRoom(input: {
         expire: () => acceptance.expireGates(new Date(), openOwnerTasks()),
       },
       { what: "knowledge record", expire: () => knowledge.expire(openSeatIds()) },
+      { what: "closed decisions", expire: () => knowledge.expireDecisions() },
       { what: "task rounds", expire: (before) => room.rounds.expire(before, new Set(openOwnerTasks())) },
       { what: "task keys", expire: () => room.taskKeys.expire((seat) => engine.seat(seat) !== undefined) },
       {

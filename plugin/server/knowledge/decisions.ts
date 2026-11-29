@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { lintSentence } from "./lint";
 import { KnowledgeRefused } from "./refused";
 import type { NextCall } from "../refusal";
-import type { Decision, KnowledgeStore } from "./store";
+import type { Decision, DecisionStore } from "./decisions-store";
 import settings from "../../shared/settings.json";
 import bounds from "../../shared/knowledge.json";
 
@@ -104,9 +104,12 @@ export function promptBlock(
 /** The project root a scope's key names; null for the room's own, which binds every project. */
 const projectOfScope = (key: string) => (key.startsWith("project:") ? key.slice("project:".length) : null);
 
-/** What the book takes from the district: its stores, the room's seats and projects, and `decided`, told of each decision recorded or withdrawn, by its project. */
+/** What the book takes from the district: its store, the room's seats and projects, and `decided`, told of each decision recorded or withdrawn, by its project. */
 interface DecisionDeps {
-  book(): KnowledgeStore;
+  /** The decisions store, made on first use. */
+  book(): DecisionStore;
+  /** The decisions store where it exists: a read or a refused call makes none. */
+  existing(): DecisionStore | null;
   isRoomSeat(agent: string): boolean;
   told(agent: string): readonly string[];
   decides(agent: string): readonly ("room" | "project")[];
@@ -182,7 +185,6 @@ export class DecisionBook {
 
   /** One `decide` or `withdraw` call, in force when it returns: what is recorded, what it replaced, or what ended. */
   record(agent: string, args: Record<string, unknown>, action: "decide" | "withdraw"): Record<string, unknown> {
-    const book = this.deps.book();
     const kind = KINDS.get(String(args.kind ?? ""));
     const key = this.scopeFor(agent, args, kind);
     this.deps.open(projectOfScope(key));
@@ -196,16 +198,18 @@ export class DecisionBook {
       const reason = oneLine(args.reason);
       const why = lintSentence(reason, 0, DECISION_LIMITS.statement);
       if (why) throw new KnowledgeRefused(`reason: ${why}`);
-      const ended = book.withdraw(key, topic, agent, reason);
+      // with no store, nothing was ever in force: a refused call makes none
+      const ended = this.deps.existing()?.withdraw(key, topic, agent, reason);
       if (!ended)
         throw new KnowledgeRefused(`nothing is in force on ${name} to withdraw`, this.inForceCall(agent, key));
       this.deps.decided(projectOfScope(key));
-      book.tally("decision-applied");
+      this.deps.book().tally("decision-applied");
       return { state: "withdrawn", ...named, line: `Withdrawn: ${name} v${ended.version}: ${ended.statement}` };
     }
     const statement = oneLine(args.statement);
     const why = lintStatement(statement);
     if (why) throw new KnowledgeRefused(`statement: ${why}`);
+    const book = this.deps.book();
     if (!book.inForce(key, topic) && book.countActive(key) >= DECISION_LIMITS.inForce)
       throw new KnowledgeRefused(
         `${DECISION_LIMITS.inForce} decisions are in force for the ${scopeLabel(key)}, the most one scope holds: replace or withdraw one first`,
@@ -229,8 +233,9 @@ export class DecisionBook {
     const scopes = this.onOf(
       ["room", ...(root ? [`project:${root}`] : [])].filter((key) => told.includes(scopeLabel(key))),
     );
-    if (scopes.length === 0) return null;
-    const active = this.deps.book().activeIn(scopes, DECISION_LIMITS.inForce * scopes.length);
+    const book = scopes.length === 0 ? null : this.deps.existing();
+    if (!book) return null;
+    const active = book.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length);
     const pinnedOf = (decision: Decision) =>
       decision.scopeKey.startsWith("project:") ? PINNED.indexOf(decision.topic) : -1;
     const pinned = active.filter((one) => pinnedOf(one) >= 0).sort((a, b) => pinnedOf(a) - pinnedOf(b));
@@ -254,10 +259,11 @@ export class DecisionBook {
     if (room && scopes.length === 0) this.deps.open(ask.project ?? null);
     return {
       now: this.now(),
-      inForce: this.deps
-        .book()
-        .activeIn(scopes, DECISION_LIMITS.inForce * scopes.length)
-        .map(lineOf),
+      inForce:
+        this.deps
+          .existing()
+          ?.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length)
+          .map(lineOf) ?? [],
     };
   }
 }

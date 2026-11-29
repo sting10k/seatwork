@@ -8,7 +8,8 @@ import { DecisionBook } from "./decisions";
 import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
 import { ftsQueries, fuse, pack, QUERY_CHARS } from "./search";
-import { KnowledgeStore, type Decision, type Filters, type Found, type Source } from "./store";
+import { KnowledgeStore, type Filters, type Found, type Source } from "./store";
+import { DecisionStore, type Decision } from "./decisions-store";
 import { PROJECT_FILES } from "../paths";
 import type { OwnSwitches } from "../orchestration/registry";
 import { ROLES, shownAs, toldOf, unaware } from "../../shared/workflow";
@@ -30,9 +31,10 @@ export interface DecisionsPolicy {
   keepDays: number;
 }
 
-/** What the district takes from the room: its seats, projects, mail and tasks. */
+/** What the district takes from the room: its seats, projects, mail and tasks; `roomDir` the folder of the room's own record, `decisionsDir` that of the decisions. */
 interface KnowledgeDeps {
   roomDir: string;
+  decisionsDir: string;
   policy(): KnowledgePolicy | undefined;
   decisions(): DecisionsPolicy | undefined;
   own(root: string): Pick<OwnSwitches, "knowledge" | "decisions">;
@@ -255,6 +257,8 @@ export type OpeningLine = (agent: string, opening: boolean) => { line: string; t
 /** The district: turns and mail kept as a record seats search, decisions kept for the prompts and lists of the seats they bind. */
 export class Knowledge {
   private readonly stores = new Map<string, KnowledgeStore>();
+  private readonly projectDirs = new Map<string, string>();
+  private decisionStore: DecisionStore | null = null;
   private closed = false;
   private readonly started = new Map<string, string>();
   private readonly briefedSeats = new Set<string>();
@@ -269,7 +273,8 @@ export class Knowledge {
 
   constructor(private readonly deps: KnowledgeDeps) {
     this.decisions = new DecisionBook({
-      book: () => this.storeOf(null),
+      book: () => this.decisionStoreOf(),
+      existing: () => this.existingDecisions(),
       isRoomSeat: deps.isRoomSeat,
       told: (agent) => toldOf(deps.roleOf(agent)),
       decides: deps.decides,
@@ -370,11 +375,12 @@ export class Knowledge {
   }
 
   /** The store of a project, or of the room's own seats for `null`, made on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
-  storeOf(root: string | null): KnowledgeStore {
+  private storeOf(root: string | null): KnowledgeStore {
     if (this.closed) throw new Error("knowledge: the district is closed: the room stopped");
     const dir = this.dirOf(root);
     let store = this.stores.get(dir);
     if (!store) this.stores.set(dir, (store = new KnowledgeStore(dir, this.deps.busyTimeoutMs, () => this.now())));
+    if (root && dir !== this.deps.roomDir) this.projectDirs.set(root, dir);
     return store;
   }
 
@@ -383,6 +389,40 @@ export class Knowledge {
     if (this.closed) return null;
     const dir = this.dirOf(root);
     return this.stores.has(dir) || existsSync(join(dir, "knowledge.db")) ? this.storeOf(root) : null;
+  }
+
+  /** The decisions store, made on first use; refused once the district is closed. */
+  private decisionStoreOf(): DecisionStore {
+    if (this.closed) throw new Error("knowledge: the district is closed: the room stopped");
+    this.decisionStore ??= new DecisionStore(this.deps.decisionsDir, this.deps.busyTimeoutMs, () => this.now());
+    return this.decisionStore;
+  }
+
+  /** The decisions store when it exists: reading never makes one, nor reopens one once closed. */
+  private existingDecisions(): DecisionStore | null {
+    if (this.closed) return null;
+    return this.decisionStore || existsSync(join(this.deps.decisionsDir, "decisions.db"))
+      ? this.decisionStoreOf()
+      : null;
+  }
+
+  /** The entries of a turn the record of `root` keeps (the room's for null), up to `limit`, in their order; none where it keeps no store. */
+  entriesOfTurn(root: string | null, ref: string, limit: number): { ordinal: number; kind: EntryKind; text: string }[] {
+    return (this.existing(root)?.slice("turn", ref, 0, limit) ?? []).map((entry) => ({
+      ordinal: entry.ordinal,
+      kind: entry.kind,
+      text: entry.text,
+    }));
+  }
+
+  /** A project left the registry: its record's store, found where it was opened, as its home is no longer read from the registry, is closed, so no file of its home stays open. */
+  retire(root: string): void {
+    const dir = this.projectDirs.get(root);
+    this.projectDirs.delete(root);
+    const store = dir && this.stores.get(dir);
+    if (!dir || !store) return;
+    store.close();
+    this.stores.delete(dir);
   }
 
   /** The decisions the app shows for a folder: its project's and the room's in force, how many ended, and those too when asked. */
@@ -394,7 +434,7 @@ export class Knowledge {
     const scopes = (project ? [`project:${project}`, "room"] : ["room"]).filter((scope) =>
       this.decisionsOnAt(scope === "room" ? null : project),
     );
-    const book = this.decisionsOnAt(project) ? this.existing(null) : null;
+    const book = this.decisionsOnAt(project) ? this.existingDecisions() : null;
     if (!book) return { project, inForce: [], ended: 0, endedList: [] };
     return {
       project,
@@ -472,8 +512,10 @@ export class Knowledge {
       this.attempt(`the compaction of ${agent} was not followed`, () => this.follow.compacted(agent));
     if (!this.onFor(agent)) return;
     this.attempt(`${agent} is not told again after its compaction`, () => {
-      this.existing(null)?.tally("seat-compacted");
-      this.retell(agent, this.existing(this.deps.projectOf(agent)));
+      const store = this.existing(this.deps.projectOf(agent));
+      // counted in the room's record where it runs, else in the seat's project's, which the room's reading sums
+      (this.onAt(null) ? this.storeOf(null) : store)?.tally("seat-compacted");
+      this.retell(agent, store);
     });
   }
 
@@ -822,27 +864,24 @@ export class Knowledge {
     };
   }
 
-  /** Drops what is past the policy's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads, and the decisions closed past theirs; the GC calls it. */
+  /** Drops what is past the record's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads; the GC calls it. */
   expire(openSeats: readonly string[]): number {
     const policy = this.kept;
-    const now = this.now().getTime();
-    const gone = this.expireDecisions(now, policy === undefined);
-    if (!policy) return gone;
-    return gone + this.expireRecord(policy, now, openSeats);
+    if (!policy) return 0;
+    return this.expireRecord(policy, this.now().getTime(), openSeats);
   }
 
-  /** Drops the decisions closed past the decisions' days from the room's store, and where no record pass follows, its day counts too and a run of its freed pages. */
-  private expireDecisions(now: number, alone: boolean): number {
+  /** Drops the decisions closed past the decisions' days, and their day counts, then gives back a run of freed pages; the GC calls it. */
+  expireDecisions(): number {
     const policy = this.keptDecisions;
     if (!policy) return 0;
     try {
-      const store = this.existing(null);
+      const store = this.existingDecisions();
       if (!store) return 0;
-      const before = new Date(now - policy.keepDays * 86_400_000);
-      const ended = store.expireDecisions(before);
+      const before = new Date(this.now().getTime() - policy.keepDays * 86_400_000);
+      const ended = store.expire(before);
       if (ended > 0) this.deps.decided(null);
-      if (!alone) return ended;
-      const gone = ended + store.expireMeasures(before);
+      const gone = ended + store.expireTallies(before);
       store.freePages();
       return gone;
     } catch (error) {
@@ -861,25 +900,43 @@ export class Knowledge {
     }
     let gone = 0;
     // one store that fails is said and passed over: the others are still kept small
-    for (const root of [null, ...this.deps.projects()])
+    for (const root of [null, ...this.deps.projects()]) {
+      const dir = this.dirOf(root);
+      const wasOpen = this.stores.has(dir);
+      let store: KnowledgeStore | null = null;
       try {
-        const store = this.existing(root);
+        store = this.existing(root);
         if (!store) continue;
         gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES, byRoot.get(root) ?? []);
         // a search lives as long as the entries it found
         gone += store.expireMeasures(before);
       } catch (error) {
         this.deps.log(`knowledge: the store of ${root ?? "the room"} was not expired: ${(error as Error).message}`);
+      } finally {
+        // a store the record no longer runs for is swept, then closed again, so it holds no file open between passes
+        if (store && !wasOpen && !this.onAt(root)) {
+          store.close();
+          this.stores.delete(dir);
+          if (root) this.projectDirs.delete(root);
+        }
       }
+    }
     return gone;
   }
 
-  /** What the room's operator reads of the district: whether the record and the decisions run, and the room store's counts of the last day. */
+  /** What the room's operator reads of the district: whether the record and the decisions run in the room, and the counts of the last day of each store that runs, the room's and its projects', summed by name; a store that does not run is not opened. */
   reading(): Record<string, unknown> {
     const since = new Date(this.now().getTime() - 86_400_000).toISOString();
     const on = this.onAt(null);
     const decisionsOn = this.decisionsOnAt(null);
-    return { on, decisionsOn, lastDay: on || decisionsOn ? (this.existing(null)?.tallies(since) ?? {}) : {} };
+    const lastDay: Record<string, number> = {};
+    const add = (counts: Record<string, number> | undefined) => {
+      for (const [name, n] of Object.entries(counts ?? {})) lastDay[name] = (lastDay[name] ?? 0) + n;
+    };
+    for (const root of [null, ...this.deps.projects()]) if (this.onAt(root)) add(this.existing(root)?.tallies(since));
+    if (decisionsOn || this.deps.projects().some((root) => this.decisionsOnAt(root)))
+      add(this.existingDecisions()?.tallies(since));
+    return { on, decisionsOn, lastDay };
   }
 
   /** A runtime closed and took its turn with it: no end comes for the turn that started. */
@@ -902,5 +959,8 @@ export class Knowledge {
     this.searched.clear();
     for (const store of this.stores.values()) store.close();
     this.stores.clear();
+    this.projectDirs.clear();
+    this.decisionStore?.close();
+    this.decisionStore = null;
   }
 }

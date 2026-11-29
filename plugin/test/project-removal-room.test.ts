@@ -5,13 +5,15 @@ import { mock, test } from "node:test";
 import { MailEngine } from "../server/coordination/engine";
 import { KEEP_LOG_DAYS } from "../server/gc";
 import { roomProjectDir } from "../server/orchestration/registry";
+import { KNOWLEDGE_DIR } from "../server/paths";
+import { storeStats } from "../server/sqlite";
 import { pluginRoom } from "./support/plugin";
 import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { projectFolder, type TestSeat } from "./support/seats";
 
 /** What HQ is told of a project's seats when it removes the project: the seats the room's records hold of it, archived or not, each under the seat it reported to. */
 
-const { agents, call, client, context, seat } = pluginRoom(
+const { agents, call, client, context, seat, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   { policy: (policy) => void (policy.timeline.mode = "on") },
 );
@@ -27,9 +29,9 @@ const hq = () => (hqSeat ??= seat("hq-removal", "claude-hq", null, "[HQ] room", 
 const under = (provider: string, parent: TestSeat | null, title: string, cwd: string) =>
   seat(`removal-${(made += 1)}`, provider, parent?.agent.id ?? null, title, cwd);
 
-/** A narrator of the project registered as `name`, in its home's timeline folder. */
+/** A narrator of the project registered as `name`, in its home's scribe folder. */
 function scribeOf(name: string): Promise<TestSeat> {
-  const folder = join(ROOM_HOME, "projects", name, "timeline");
+  const folder = join(ROOM_HOME, "projects", name, "scribe");
   mkdirSync(folder, { recursive: true });
   return under("codex-scribe", null, `Scribe - ${name}`, folder);
 }
@@ -66,7 +68,13 @@ function listed(answer: string): string[] | null {
   return head < 0 ? null : lines.slice(head + 1);
 }
 
-test("a Lead with Peers and a Scribe: every seat of the project the records hold is named, archived or not, each under the seat it reported to, with the words the app shows, and no seat of another project", async () => {
+/** The files of the record stores the room holds open. */
+const recordsOpen = () =>
+  storeStats()
+    .map((store) => store.file)
+    .filter((file) => file.endsWith("knowledge.db"));
+
+test("a Lead with Peers and a Scribe: every seat of the project the records hold is named, archived or not, each under the seat it reported to, with the words the app shows, and no seat of another project; the project's record is closed, the room's stays open", async () => {
   const root = projectFolder("orchard");
   const other = projectFolder("quarry");
   const boss = await hq();
@@ -78,9 +86,20 @@ test("a Lead with Peers and a Scribe: every seat of the project the records hold
   const scribe = await scribeOf("orchard");
   archivedWhenAsked(scribe);
   const elsewhere = await under("claude-supervisor", boss, "[Supervisor] quarry", other);
+  // a turn of each kept in its record: the project's store and the room's are open
+  await turnEnds(boss, "Ready.");
+  await turnEnds(supervisor, "Ready.");
+  const record = join(ROOM_HOME, "projects", "orchard", "knowledge", "knowledge.db");
+  const room = join(KNOWLEDGE_DIR, "knowledge.db");
+  assert.deepEqual(
+    [room, record].map((file) => recordsOpen().includes(file)),
+    [true, true],
+  );
   for (const one of [tester, reviewer, docs, lead, supervisor, elsewhere]) await archive(one);
 
   const answer = await boss.call("seatwork_unregister_project", { project: "orchard" });
+  assert.equal(recordsOpen().includes(record), false, "the record of a project gone holds its file open");
+  assert.equal(recordsOpen().includes(room), true, "the room's record was closed with it");
 
   assert.match(answer, /^unregistered: orchard at /);
   assert.match(answer, new RegExp(`Its Scribe ${scribe.agent.id} is archived\\.`));

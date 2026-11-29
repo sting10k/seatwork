@@ -35,7 +35,7 @@ const settle = async (until: () => boolean, ms = 5_000) => {
 let starts: SeatStart[] | null = null;
 let from = 0;
 
-/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the workspace the room opens on the project's timeline folder, and any other seat the room starts. */
+/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the workspace the room opens on the project's scribe folder, and any other seat the room starts. */
 function narratorStarts(): void {
   starts ??= startsSeats();
   from = starts.length;
@@ -86,7 +86,7 @@ async function endsAsProgress(lead: TestSeat, report: string): Promise<void> {
 async function leadOn(name: string, course: string): Promise<{ supervisor: TestSeat; lead: TestSeat }> {
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo");
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Payments");
-  const known = new TimelineStore(join(home, "knowledge"), 1000);
+  const known = new TimelineStore(join(home, "timeline"), 1000);
   known.setCourse(lead.agent.id, course, new Date().toISOString(), null);
   known.close();
   narratorStarts();
@@ -105,7 +105,7 @@ function wakesIn(who: TestSeat, at: string): number {
   const ids = who.inbox.flatMap((text) =>
     [...text.matchAll(/<mail id="(\d+)"[^>]*subject="TIMELINE: /g)].map((found) => Number(found[1])),
   );
-  const store = new TimelineStore(join(at, "knowledge"), 1000);
+  const store = new TimelineStore(join(at, "timeline"), 1000);
   try {
     return ids.filter((id) => store.wakesByMail(id).some((wake) => wake.tier === "now")).length;
   } finally {
@@ -203,6 +203,32 @@ test("a turn of another of the room's texts the standing narrator ends while the
   assert.equal(scribe(), narrator, "the narrator was let go");
 });
 
+test("after a restart, a narrator the app holds outside its project's scribe folder, as one started where the timeline's store now lies, is archived and not taken up: the next prompt starts a narrator in the scribe folder", async () => {
+  const { lead } = await leadOn("moved-scribe", "the parser in two passes");
+  mock.timers.tick(1000);
+  await progressTurn(lead, "m1", "We stream the parser instead.");
+  await narrated("a streaming parser");
+  const old = scribe()!;
+  const handle = agents[old.agent.id] as { current(): object; archive?: () => Promise<void> };
+  const shown = handle.current.bind(handle);
+  const elsewhere = { cwd: join(home, "timeline") };
+  handle.current = () => ({ ...shown(), ...elsewhere });
+  let archived = false;
+  handle.archive = async () => {
+    archived = true;
+    Object.assign(elsewhere, { archivedAt: new Date().toISOString() });
+  };
+  await restart();
+  narratorStarts();
+  mock.timers.tick(1000);
+  await progressTurn(lead, "m2", "The streaming parser reads the first file.");
+  await narrated("a streaming parser");
+  assert.equal(archived, true, "the narrator outside its folder stands");
+  const fresh = scribe()!;
+  assert.notEqual(fresh, old, "the narrator outside its folder was taken up");
+  assert.equal(starts!.findLast((one) => one.seat === fresh)?.cwd, join(home, "scribe"));
+});
+
 /** The Supervisor sets itself a wake-up; once it falls due, it opens the Supervisor's turn, and the mail waiting for it, quiet reports among it, rides along. */
 const wakesItselfSoon = (supervisor: TestSeat) =>
   supervisor.mail({ action: "wake", in_minutes: 1, note: "look at the work" });
@@ -272,7 +298,7 @@ test("a report re-addressed to the Supervisor that took its rotated predecessor'
   const hq = await seat("hq-rotates", "claude-hq", null, "[HQ] room", roomProjectDir());
   const old = await seat("sup-rotated", "claude-supervisor", hq.agent.id, "[Supervisor] report-rotated", dir);
   const lead = await seat("lead-rotated", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "knowledge"), 1000);
+  const known = new TimelineStore(join(at, "timeline"), 1000);
   known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
   known.close();
   narratorStarts();
@@ -304,7 +330,7 @@ test("a report its Supervisor, archived since, never read goes to the Supervisor
   const at = registerProject(dir, "report-adopted");
   const old = await seat("sup-adopted-from", "claude-supervisor", null, "[Supervisor] report-adopted", dir);
   const lead = await seat("lead-adopted", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "knowledge"), 1000);
+  const known = new TimelineStore(join(at, "timeline"), 1000);
   known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
   known.close();
   narratorStarts();
@@ -329,7 +355,7 @@ test("a course a Lead sets after its DONE on work the Supervisor gave just befor
   const hq = await seat("hq-gives", "claude-hq", null, "[HQ] room", roomProjectDir());
   const old = await seat("sup-gives", "claude-supervisor", hq.agent.id, "[Supervisor] given-rotated", dir);
   const lead = await seat("lead-given", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "knowledge"), 1000);
+  const known = new TimelineStore(join(at, "timeline"), 1000);
   known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
   known.close();
   narratorStarts();
@@ -378,18 +404,18 @@ async function ownProject(name: string, timeline: string): Promise<string> {
 /** HQ registers the quiet project with `timeline`; its answer. */
 const quietProject = (timeline: string) => ownProject("quiet", timeline);
 
-/** The narrators the app started in the timeline folder of the project whose home is `at` since `since`. */
+/** The narrators the app started in the scribe folder of the project whose home is `at` since `since`. */
 const narratorsIn = (at: string, since: number): SeatStart[] =>
   starts!
     .slice(since)
     .filter((one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(at));
 
-/** The narrators the app started in the quiet project's timeline folder since `since`. */
+/** The narrators the app started in the quiet project's scribe folder since `since`. */
 const quietNarrators = (since: number): SeatStart[] => narratorsIn(QUIET_HOME, since);
 
 /** What the timeline of the project whose home is `at` keeps: its last line, and the wakes and digests it recorded and did not send. */
 function keptIn(at: string): { line: number; shadow: number } {
-  const store = new TimelineStore(join(at, "knowledge"), 1000);
+  const store = new TimelineStore(join(at, "timeline"), 1000);
   try {
     return {
       line: store.lastId(),
@@ -430,9 +456,10 @@ test("a project whose own settings turn its timeline off: its Lead's first repor
     );
   const told = () => demoNarrators().reduce((sum, one) => sum + one.seat!.inbox.length, 0);
   const before = told();
+  const had = new Map(demoNarrators().map((one) => [one.seat!, one.seat!.inbox.length]));
   await progressTurn(beside.lead, "b1", "Plan: stream the parser.");
   await settle(() => told() > before);
-  const narrator = demoNarrators().find((one) => one.seat!.inbox.length > 0 && told() > before)?.seat;
+  const narrator = demoNarrators().find((one) => one.seat!.inbox.length > (had.get(one.seat!) ?? 0))?.seat;
   assert.ok(told() > before && narrator, "the project beside it was not narrated");
   await narrator.call("seatwork_narrate", {
     lines: [],
@@ -442,7 +469,7 @@ test("a project whose own settings turn its timeline off: its Lead's first repor
 
   await minutes(2);
   assert.deepEqual(quietNarrators(since), [], "a narrator started for the quiet project");
-  const store = new TimelineStore(join(QUIET_HOME, "knowledge"), 1000);
+  const store = new TimelineStore(join(QUIET_HOME, "timeline"), 1000);
   try {
     assert.equal(store.lastId(), 0, "a line was kept for the quiet project");
     assert.deepEqual(store.waiting(10), [], "a turn waits for a narrator");
@@ -461,7 +488,7 @@ test("the Supervisor of a project whose own settings turn its timeline off is re
     supervisor.call("seatwork_timeline", { do: "read" }),
     /the timeline of quiet is off in its own settings \(`timeline` in [^)]*project\.json\)/,
   );
-  const store = new TimelineStore(join(QUIET_HOME, "knowledge"), 1000);
+  const store = new TimelineStore(join(QUIET_HOME, "timeline"), 1000);
   const old = () => store.lines({ afterId: 0, limit: 500 }).some((line) => line.text === "an old line");
   try {
     store.addLine({

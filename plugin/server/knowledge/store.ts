@@ -1,9 +1,9 @@
 import { join } from "node:path";
 import { SQL_DIR } from "../paths";
-import { keptOutOfGit, Sqlite, type Param } from "../sqlite";
+import { keptOutOfGit, Sqlite } from "../sqlite";
 import { addressOf, type Entry, type EntryKind, type SourceKind } from "./record";
 
-/** One store of the Knowledge district: the record of a project, or the record and the decisions of the room's own seats. */
+/** One store of the Knowledge district: the record of a project, or of the room's own seats. */
 
 /** One turn of a seat or one mail, as the record keeps it; `endedAt` when a turn ended, null for a mail. */
 export interface Source {
@@ -37,50 +37,6 @@ export interface Filters {
   kinds?: readonly EntryKind[];
   since?: string;
 }
-
-/** A decision's state: an active one ends superseded or withdrawn, the call that withdrew it kept as applied; dropped and expired ones ended before a decision took effect at its call. */
-type DecisionState = "active" | "applied" | "dropped" | "superseded" | "expired" | "withdrawn";
-
-/** A decision of a scope and topic, with its version; `createdAt` is when it was recorded. */
-export interface Decision {
-  id: number;
-  action: "decide" | "withdraw";
-  scopeKey: string;
-  topic: string;
-  statement: string;
-  version: number;
-  state: DecisionState;
-  recordedBy: string;
-  supersedes: number | null;
-  supersededBy: number | null;
-  reason: string;
-  createdAt: string;
-  closedAt: string | null;
-}
-
-/** A decision as a seat records it, before the store gives it a version and a time. */
-type NewDecision = Pick<Decision, "scopeKey" | "topic" | "statement" | "recordedBy">;
-
-/** A decision's columns under a table alias, named as `Decision` names them. */
-const decisionColumns = (alias: string) =>
-  [
-    "id",
-    "action",
-    "scope_key AS scopeKey",
-    "topic",
-    "statement",
-    "version",
-    "state",
-    "recorded_by AS recordedBy",
-    "supersedes",
-    "superseded_by AS supersededBy",
-    "reason",
-    "created_at AS createdAt",
-    "closed_at AS closedAt",
-  ]
-    .map((column) => `${alias}.${column}`)
-    .join(", ");
-const DECISION = decisionColumns("decisions");
 
 /** One search as the measures keep it. */
 interface SearchLog {
@@ -127,7 +83,7 @@ function toFound(row: Record<string, unknown>): Found {
   };
 }
 
-/** The store of a project or of the room: record, decisions and the measures. */
+/** The store of a project or of the room: its record and the measures. */
 export class KnowledgeStore extends Sqlite {
   constructor(
     dir: string,
@@ -322,113 +278,6 @@ export class KnowledgeStore extends Sqlite {
     return first.length < limit ? [...first, ...read("NOT IN", limit - first.length)] : first;
   }
 
-  /** Decision rows as plain objects. */
-  private decisions(sql: string, ...params: Param[]): Decision[] {
-    return this.rows<Decision>(sql, ...params).map((row) => ({ ...row }));
-  }
-
-  decision(id: number): Decision | null {
-    return this.decisions(`SELECT ${DECISION} FROM decisions WHERE id = ?`, id)[0] ?? null;
-  }
-
-  /** The decision in force on a topic of a scope. */
-  inForce(scopeKey: string, topic: string): Decision | null {
-    return (
-      this.decisions(
-        `SELECT ${DECISION} FROM decisions WHERE scope_key = ? AND topic = ? AND state = 'active'`,
-        scopeKey,
-        topic,
-      )[0] ?? null
-    );
-  }
-
-  /** The decisions in force in any of these scopes, newest first, at most `limit`. */
-  activeIn(scopeKeys: readonly string[], limit: number): Decision[] {
-    return this.decisions(
-      `SELECT ${DECISION} FROM decisions WHERE state = 'active' AND scope_key IN (SELECT value FROM json_each(?))
-         ORDER BY created_at DESC, id DESC LIMIT ?`,
-      JSON.stringify(scopeKeys),
-      limit,
-    );
-  }
-
-  /** The decisions of these scopes that were in force and ended, newest first. */
-  endedIn(scopeKeys: readonly string[], limit: number): Decision[] {
-    return this.decisions(
-      `SELECT ${DECISION} FROM decisions
-         WHERE state IN ('superseded', 'expired', 'withdrawn') AND scope_key IN (SELECT value FROM json_each(?))
-         ORDER BY closed_at DESC, id DESC LIMIT ?`,
-      JSON.stringify(scopeKeys),
-      limit,
-    );
-  }
-
-  /** How many decisions of these scopes were in force and ended. */
-  countEnded(scopeKeys: readonly string[]): number {
-    return this.row<{ n: number }>(
-      `SELECT count(*) AS n FROM decisions
-         WHERE state IN ('superseded', 'expired', 'withdrawn') AND scope_key IN (SELECT value FROM json_each(?))`,
-      JSON.stringify(scopeKeys),
-    )!.n;
-  }
-
-  countActive(scopeKey: string): number {
-    return this.row<{ n: number }>(
-      "SELECT count(*) AS n FROM decisions WHERE state = 'active' AND scope_key = ?",
-      scopeKey,
-    )!.n;
-  }
-
-  /** Makes a decision the one in force on its topic in one write, the one it replaces, if any, superseded. */
-  decide(decision: NewDecision): { decision: Decision; replaced: Decision | null } {
-    const at = this.now().toISOString();
-    return this.transaction("write", () => {
-      const current = this.inForce(decision.scopeKey, decision.topic);
-      if (current) this.run("UPDATE decisions SET state = 'superseded', closed_at = ? WHERE id = ?", at, current.id);
-      const { lastInsertRowid } = this.run(
-        `INSERT INTO decisions (action, scope_key, topic, statement, version, state, recorded_by, supersedes, reason,
-           created_at) VALUES ('decide', ?, ?, ?, ?, 'active', ?, ?, '', ?)`,
-        decision.scopeKey,
-        decision.topic,
-        decision.statement,
-        (current?.version ?? 0) + 1,
-        decision.recordedBy,
-        current?.id ?? null,
-        at,
-      );
-      if (current) this.run("UPDATE decisions SET superseded_by = ? WHERE id = ?", lastInsertRowid, current.id);
-      return { decision: this.decision(lastInsertRowid)!, replaced: current && this.decision(current.id) };
-    });
-  }
-
-  /** Ends the decision in force on a topic in one write, keeping the call that ended it; null when none is in force. */
-  withdraw(scopeKey: string, topic: string, recordedBy: string, reason: string): Decision | null {
-    const at = this.now().toISOString();
-    return this.transaction("write", () => {
-      const current = this.inForce(scopeKey, topic);
-      if (!current) return null;
-      const { lastInsertRowid } = this.run(
-        `INSERT INTO decisions (action, scope_key, topic, statement, version, state, recorded_by, reason, created_at,
-           closed_at) VALUES ('withdraw', ?, ?, ?, ?, 'applied', ?, ?, ?, ?)`,
-        scopeKey,
-        topic,
-        reason,
-        current.version,
-        recordedBy,
-        reason,
-        at,
-        at,
-      );
-      this.run(
-        "UPDATE decisions SET state = 'withdrawn', superseded_by = ?, closed_at = ? WHERE id = ?",
-        lastInsertRowid,
-        at,
-        current.id,
-      );
-      return this.decision(current.id);
-    });
-  }
-
   /** Counts one more of `name` today. */
   tally(name: string): void {
     this.run(
@@ -473,16 +322,6 @@ export class KnowledgeStore extends Sqlite {
       how,
       this.now().toISOString(),
       searchId,
-    );
-  }
-
-  /** Drops decisions closed before `before`. */
-  expireDecisions(before: Date): number {
-    return this.deleteInSlices(
-      "DELETE FROM decisions WHERE id IN (SELECT id FROM decisions WHERE closed_at < ? LIMIT ?)",
-      [before.toISOString()],
-      SLICE,
-      PASS_SLICES,
     );
   }
 
@@ -533,11 +372,6 @@ export class KnowledgeStore extends Sqlite {
     // freed pages go back a bounded run at a time, every pass, until none are left
     this.reclaim(RECLAIM_PAGES);
     return gone;
-  }
-
-  /** Gives freed pages back, a bounded run, for a pass that expires no entries. */
-  freePages(): void {
-    this.reclaim(RECLAIM_PAGES);
   }
 
   /** Deletes up to `count` entries, those of the oldest sources first but the `kept` sources (a JSON list of ids), a slice at a time. */

@@ -2,7 +2,6 @@ import { PROJECT, registerProject } from "./support/room";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { after, mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
@@ -129,7 +128,7 @@ const itemNumber = (prompt: string, text: string): number => {
 async function team(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat; peer: TestSeat; desk: Desk }> {
   const root = `${PROJECT}-${name}`;
   const home = registerProject(root, name);
-  const desk: Desk = { folder: join(home, "timeline"), kept: new TimelineStore(join(home, "knowledge"), 1000) };
+  const desk: Desk = { folder: join(home, "scribe"), kept: new TimelineStore(join(home, "timeline"), 1000) };
   desks.push(desk);
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
@@ -456,7 +455,7 @@ test("with the record off in its project and the timeline on, a Lead's turn reac
   const name = "unkept";
   const root = `${PROJECT}-${name}`;
   const home = registerProject(root, name, { "project.json": JSON.stringify({ knowledge: { mode: "off" } }) });
-  const desk: Desk = { folder: join(home, "timeline"), kept: new TimelineStore(join(home, "knowledge"), 1000) };
+  const desk: Desk = { folder: join(home, "scribe"), kept: new TimelineStore(join(home, "timeline"), 1000) };
   desks.push(desk);
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
@@ -473,15 +472,6 @@ test("with the record off in its project and the timeline on, a Lead's turn reac
   );
   assert.doesNotMatch(prompts[0], /the owner typed/, `the brief read as a person's words${shown(prompts)}`);
   assert.doesNotMatch(prompts[0], /see turn:/, `an unkept step has no address${shown(prompts)}`);
-  const file = join(home, "knowledge", "knowledge.db");
-  if (existsSync(file)) {
-    const db = new DatabaseSync(file, { readOnly: true });
-    try {
-      const kept = db.prepare("SELECT count(*) AS n FROM sources WHERE agent = ?").get(lead.agent.id) as { n: number };
-      assert.equal(kept.n, 0, "the Lead's turn was kept in a record that is off");
-    } finally {
-      db.close();
-    }
-  }
+  assert.equal(existsSync(join(home, "knowledge", "knowledge.db")), false, "a record that is off was made a store");
   await answered(desk);
 });

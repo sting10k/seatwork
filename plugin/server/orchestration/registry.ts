@@ -296,27 +296,27 @@ export function roomProjectDir(): string {
   return roomProjectIn(loadRegistry());
 }
 
-/** The project whose timeline folder in the room home holds a folder: its narrator works there, and nothing else does. */
-function timelineOwner(registry: Registry | null, cwd: string): ProjectEntry | undefined {
+/** The project whose scribe folder in the room home holds a folder: its narrator works there, and nothing else does. */
+function scribeOwner(registry: Registry | null, cwd: string): ProjectEntry | undefined {
   const real = realOrSelf(cwd);
   if (!registry || !isInside(real, realOrSelf(PROJECTS_DIR))) return undefined;
   return registry.projects.find((entry) => {
     const home = projectHome(entry.name);
-    return home !== null && isInside(real, realOrSelf(join(home, PROJECT_FILES.timeline)));
+    return home !== null && isInside(real, realOrSelf(join(home, PROJECT_FILES.scribe)));
   });
 }
 
-/** A seat at home in the room is created in the room's project, and nothing else is created there; a project's narrator is created in its timeline folder, and nothing else is created there. */
+/** A seat at home in the room is created in the room's project, and nothing else is created there; a project's narrator is created in its scribe folder, and nothing else is created there. */
 export function checkPlacement(role: string, provider: string, cwd: string): void {
-  const timeline = narrates(role) || isInside(realOrSelf(cwd), realOrSelf(PROJECTS_DIR));
-  const owner = timeline ? timelineOwner(loadRegistry(), cwd) : undefined;
+  const scribe = narrates(role) || isInside(realOrSelf(cwd), realOrSelf(PROJECTS_DIR));
+  const owner = scribe ? scribeOwner(loadRegistry(), cwd) : undefined;
   if (narrates(role) && !owner)
     throw new Error(
-      `seatwork: ${provider} refused: the room starts it itself, in a project's timeline folder, not in ${cwd}`,
+      `seatwork: ${provider} refused: the room starts it itself, in a project's scribe folder, not in ${cwd}`,
     );
   if (!narrates(role) && owner)
     throw new Error(
-      `seatwork: ${provider} refused: ${cwd} is the timeline folder of ${owner.name}, it holds only its narrator`,
+      `seatwork: ${provider} refused: ${cwd} is the scribe folder of ${owner.name}, it holds only its narrator`,
     );
   const dir = roomProjectDir();
   const inside = isInside(realOrSelf(cwd), dir);
@@ -328,11 +328,11 @@ export function checkPlacement(role: string, provider: string, cwd: string): voi
     );
 }
 
-/** The registered project a folder lies in, a project's timeline folder its own; a project inside another is the one a folder in it belongs to. */
+/** The registered project a folder lies in, a project's scribe folder its own; a project inside another is the one a folder in it belongs to. */
 function entryFor(registry: Registry, cwd: string): ProjectEntry | undefined {
   const real = realOrSelf(cwd);
-  const timeline = timelineOwner(registry, real);
-  if (timeline) return timeline;
+  const scribe = scribeOwner(registry, real);
+  if (scribe) return scribe;
   return registry.projects
     .filter((p) => isInside(real, p.cwd))
     .reduce<ProjectEntry | undefined>((best, p) => (!best || p.cwd.length > best.cwd.length ? p : best), undefined);

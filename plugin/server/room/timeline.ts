@@ -4,6 +4,7 @@ import { narrates, rolesWhere, traits } from "../../shared/workflow";
 import { ROOM_SENDER } from "../coordination/address";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import type { Message } from "../coordination/store";
+import { isInside } from "../files";
 import type { Host } from "../host";
 import type { Knowledge } from "../knowledge/index";
 import type { Operations } from "../operations/index";
@@ -12,6 +13,7 @@ import {
   projectHomeOf,
   projectsNamed,
   projectSwitches,
+  realOrSelf,
   registeredRoots,
 } from "../orchestration/registry";
 import { toollessRefusal } from "../orchestration/runtimes";
@@ -23,7 +25,7 @@ import type { ScribeHost } from "../timeline/scribe";
 import type { MailItem } from "../timeline/episodes";
 import { seatModelAt } from "./launch";
 
-/** The Timeline district over the room's seats, mail, record and app: the narrator is started in its project's timeline folder and prompted through the app. */
+/** The Timeline district over the room's seats, mail, record and app: the narrator is started in its project's scribe folder and prompted through the app. */
 
 const RECORD_MOST = 5000;
 const NARRATOR: string | undefined = rolesWhere((role) => role.narrates === true)[0];
@@ -105,12 +107,12 @@ function timelineMail(engine: MailEngine): TimelineMail {
   };
 }
 
-/** The app as the narrator needs it: the model the table gives the narrating role at a project, a start in the project's timeline folder and the seat it makes, a prompt, an archive. */
+/** The app as the narrator needs it: the model the table gives the narrating role at a project, a start in the project's scribe folder and the seat it makes, a prompt, an archive. */
 function scribeHost(room: TimelineRoom): ScribeHost {
   const { host, engine } = room;
   const folderOf = (root: string): string | null => {
     const home = projectHomeOf(root);
-    return home ? join(home, PROJECT_FILES.timeline) : null;
+    return home ? join(home, PROJECT_FILES.scribe) : null;
   };
   return {
     model(root) {
@@ -146,6 +148,12 @@ function scribeHost(room: TimelineRoom): ScribeHost {
     },
     archive: (seat) => host.archive(seat),
     alive: async (seat) => (await host.seat(seat)) !== null,
+    async placed(root, seat) {
+      const live = await host.seat(seat);
+      if (!live) return null;
+      const folder = folderOf(root);
+      return folder !== null && isInside(realOrSelf(live.cwd), realOrSelf(folder));
+    },
     narrators: (root) =>
       engine
         .allSeats()
@@ -191,11 +199,7 @@ export function startTimeline(room: TimelineRoom): Timeline {
         .filter((seat) => engine.projectOf(seat.agentId) === root && !narrates(seat.role))
         .map(info),
     running: (seat) => engine.runs?.(seat) === true,
-    record: (root, ref) =>
-      knowledge
-        .storeOf(root)
-        .slice("turn", ref, 0, RECORD_MOST)
-        .map((entry) => ({ ordinal: entry.ordinal, kind: entry.kind, text: entry.text })),
+    record: (root, ref) => knowledge.entriesOfTurn(root, ref, RECORD_MOST),
     mail: timelineMail(engine),
     held: (root) => operations.holdsProject(root),
     scribe: scribeHost(room),

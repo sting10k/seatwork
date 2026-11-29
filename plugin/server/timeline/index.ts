@@ -281,7 +281,7 @@ export class Timeline {
     if (known) return known;
     const home = this.deps.homeOf(root);
     if (!home) return null;
-    const store = new TimelineStore(join(home, PROJECT_FILES.knowledge), this.deps.busyTimeoutMs, () => this.now());
+    const store = new TimelineStore(join(home, PROJECT_FILES.timeline), this.deps.busyTimeoutMs, () => this.now());
     const project: Project = {
       root,
       store,
@@ -1263,8 +1263,8 @@ export class Timeline {
     const open = this.projects.get(root);
     if (open) return open.store.expire(before);
     const home = this.deps.homeOf(root);
-    if (this.closed || !home || !existsSync(join(home, PROJECT_FILES.knowledge, "knowledge.db"))) return 0;
-    const store = new TimelineStore(join(home, PROJECT_FILES.knowledge), this.deps.busyTimeoutMs, () => this.now());
+    if (this.closed || !home || !existsSync(join(home, PROJECT_FILES.timeline, "timeline.db"))) return 0;
+    const store = new TimelineStore(join(home, PROJECT_FILES.timeline), this.deps.busyTimeoutMs, () => this.now());
     try {
       return store.expire(before);
     } finally {

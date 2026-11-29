@@ -20,6 +20,7 @@ function recorded(texts: string[]) {
   const project = join(home, "project");
   const knowledge = new Knowledge({
     roomDir: join(home, "room"),
+    decisionsDir: join(home, "decisions"),
     policy: () => ({ mode: "on", keepDays: 60 }),
     decisions: () => undefined,
     own: () => ({}),

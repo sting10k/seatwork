@@ -275,7 +275,7 @@
     "maxEntries": 300000
   },
   "decisions": {
-    "$comment": "The room's and each project's decisions: what a person with the authority set that later work follows (a project's purpose, what done looks like, and rules for how the work is done), recorded with seatwork_decisions in <room home>/knowledge/knowledge.db and carried at the head of the prompts of the seats they bind. mode: on offers seatwork_decisions and carries them; off offers none and carries none, keeping those recorded for when it is on again. keepDays: how long closed decisions stay before GC clears them. A project may give its own mode, which replaces the room's for it: `decisions` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project or the Seatwork screen sets.",
+    "$comment": "The room's and each project's decisions: what a person with the authority set that later work follows (a project's purpose, what done looks like, and rules for how the work is done), recorded with seatwork_decisions in <room home>/decisions/decisions.db and carried at the head of the prompts of the seats they bind. mode: on offers seatwork_decisions and carries them; off offers none and carries none, keeping those recorded for when it is on again. keepDays: how long closed decisions stay before GC clears them. A project may give its own mode, which replaces the room's for it: `decisions` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project or the Seatwork screen sets.",
     "mode": "off",
     "keepDays": 60
   },
