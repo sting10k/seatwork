@@ -1461,6 +1461,15 @@ test("the operator reads the day counts of each store where it runs, and opens n
   assert.deepEqual(kept.knowledge.reading().lastDay, { "seat-compacted": 1 }, "a project's own record counts");
   assert.equal(existsSync(join(kept.home, "room", "knowledge.db")), false, "the room's record off makes no store");
   assert.equal(existsSync(join(kept.home, "decisions", "decisions.db")), false, "nor do the decisions off");
+  const book = kept.decisionStore();
+  book.tally("decision-active");
+  book.close();
+  assert.deepEqual(kept.knowledge.reading().lastDay, { "seat-compacted": 1 }, "decisions that are off are not read");
+  assert.deepEqual(
+    storeStats().filter((store) => store.file.startsWith(join(kept.home, "decisions"))),
+    [],
+    "decisions that are off are not opened",
+  );
   kept.knowledge.close();
 });
 
