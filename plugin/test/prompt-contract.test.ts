@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { basename, dirname, join } from "node:path";
 import { envFor, roleSkillNames, runtimeDir } from "../server/orchestration/runtimes";
 import { parseToml } from "../server/toml";
-import { ALL_SWITCHES, toolNamesOf, toolsOf, type ToolSwitches } from "../server/room/tool-table";
+import { toolNamesOf, toolsOf, type ToolSwitches } from "../server/room/tool-table";
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import signals from "../shared/signals.json";
@@ -197,7 +197,7 @@ test("an argument or action a prompt or skill quotes after a room tool's name is
     for (const one of [schema.items, ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]) walk(one, into);
   };
   for (const role of ROLES)
-    for (const tool of toolsOf(role, ALL_SWITCHES)) {
+    for (const tool of toolsOf(role, { knowledge: true, decisions: true })) {
       const into = takes.get(tool.name) ?? { names: new Set<string>(), words: new Map<string, Set<string>>() };
       takes.set(tool.name, into);
       walk(tool.inputSchema as Field, into);

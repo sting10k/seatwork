@@ -86,7 +86,7 @@ test("a project whose own settings turn knowledge off keeps none of its Lead's t
   );
 });
 
-test("HQ at rest is laid at once the tools and prompt a new HQ starts on as the only project with its decisions on gives them back to the room's, which has them off, turns them on again, and is taken out of the registry", async () => {
+test("HQ at rest is laid at once the tools and prompt a new HQ starts on as the only project with its decisions on gives them back to the room's, which has them off, turns them on again, and is taken out of the registry, which asks the app for its agents once", async () => {
   const folder = own("leaving", { decisions: { mode: "on" } });
   client.projects.list = async () => ({ projects: [{ projectDisplayName: "leaving", projectRootPath: folder }] });
   const hq = await seat("hq-leaving", "claude-hq", null, "[HQ] room", roomProjectDir());
@@ -95,7 +95,16 @@ test("HQ at rest is laid at once the tools and prompt a new HQ starts on as the 
   assert.deepEqual(await offered(hq), [], "HQ kept the decisions tool of a project that gave them back");
   await hq.call("seatwork_register_project", { path: folder, name: "leaving", decisions: "on" });
   assert.ok((await offered(hq)).includes("decide"), "HQ was not given the decisions tool back");
-  await hq.call("seatwork_unregister_project", { project: "leaving" });
+  const list = client.agents.list;
+  let asked = 0;
+  client.agents.list = (options?: { subscribe?: object }) => {
+    if (!options?.subscribe) asked += 1;
+    return list(options);
+  };
+  await hq.call("seatwork_unregister_project", { project: "leaving" }).finally(() => {
+    client.agents.list = list;
+  });
+  assert.equal(asked, 1, "the app was asked for its agents more than once");
   assert.deepEqual(await offered(hq), [], "HQ kept the decisions tool of a project gone from the registry");
   const fresh = await seat("hq-left", "claude-hq", null, "[HQ] room", roomProjectDir());
   assert.equal(hq.prompt, fresh.prompt);

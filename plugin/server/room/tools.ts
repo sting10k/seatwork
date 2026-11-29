@@ -490,7 +490,7 @@ export function roomTools(room: RoomContext): ToolCall {
       },
     );
     // the room's own seat may have been offered a tool for that project alone
-    await room.reloads.switchesChanged((record) => inRoom(record.role));
+    await room.reloads.switchesChanged((record) => inRoom(record.role), listed);
     return answer;
   });
   add("seatwork_room", (args, me) => {

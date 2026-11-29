@@ -213,16 +213,23 @@ export class PromptReloads {
     if (behind) behind.compacted = behind.reload;
   }
 
-  /** A project's knowledge or decisions switch turned: each open seat that `follows` it is laid the prompt and tools in force now, at once where it rests and at its turn's end where it runs, and every open seat is marked again on what it reads. */
-  async switchesChanged(follows: (record: SeatRecord) => boolean): Promise<void> {
+  /** A project's knowledge or decisions switch turned: each open seat that `follows` it whose prompt in force moved is laid it and its tools now, at once where it rests and at its turn's end where it runs, the app asked for its open seats only where one moved and the caller holds none (`live`); every open seat is marked again on what it reads. */
+  async switchesChanged(follows: (record: SeatRecord) => boolean, live?: ReadonlySet<string>): Promise<void> {
     const { engine, log } = this.deps;
     const change = (this.changes += 1);
     try {
-      for (const id of (await this.deps.host.live()).keys()) {
-        const record = engine.seat(id);
-        if (!record || record.archived || !follows(record)) continue;
-        if (await this.reload(id)) log(`reloaded ${id} on its project's switches`);
-      }
+      const moved = engine
+        .allSeats()
+        .filter(
+          (record) =>
+            !record.archived &&
+            follows(record) &&
+            record.prompt !== undefined &&
+            this.deps.prompt(record)?.mark !== record.prompt,
+        );
+      const open = moved.length ? (live ?? new Set((await this.deps.host.live()).keys())) : new Set<string>();
+      for (const { agentId } of moved)
+        if (open.has(agentId) && (await this.reload(agentId))) log(`reloaded ${agentId} on its project's switches`);
       for (const record of engine.allSeats())
         if (!record.archived) this.mark(engine.seat(record.agentId) ?? record, change, false);
     } catch (error) {

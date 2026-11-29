@@ -167,3 +167,26 @@ test("with the record off and the decisions on in the room's policy, no seat is 
     policy.knowledge.mode = "on";
   });
 });
+
+test("with the room's decisions on, a call of seatwork_decisions the room refuses is answered as the room answers a refusal: its code, and the call to make next, the list of those in force", async () => {
+  const folder = projectFolder("switch-refused");
+  await restartedWith(decisionsOn);
+  const supervisor = await seat("sup-refused", "claude-supervisor", null, "[Supervisor] refused", folder);
+  await call("agent.turn.before", { agent: supervisor.agent, turnId: "gone", turn: turnOf("gone") }, context);
+  const refused = await supervisor
+    .call("seatwork_decisions", {
+      do: "withdraw",
+      kind: bounds.decide.ruleKind,
+      topic: "line width",
+      reason: "Dropped.",
+    })
+    .then(
+      () => "",
+      (error: Error) => error.message,
+    );
+  await endTurn(supervisor, [{ type: "assistant_message", text: "Nothing to withdraw." }], "gone");
+  const { error } = JSON.parse(refused) as { error: { code: string; next?: { tool: string; args?: object } } };
+  assert.equal(error.code, "BAD_REQUEST");
+  assert.deepEqual(error.next, { tool: "seatwork_decisions", args: { do: "list" } });
+  await restartedWith(off);
+});

@@ -734,3 +734,22 @@ test("a project's decisions the screen turns on, off or back to the room's mark 
     await saved("dec", null, ROOM);
   }
 });
+
+test("a project's knowledge the screen turns while no open seat's prompt or tools follow it asks the app nothing of its open seats: none of the project's is open, and HQ keeps the record the room has on", async () => {
+  projectFolder("unseated");
+  const hq = await seat("hq-unseated", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const list = client.agents.list;
+  let asked = 0;
+  client.agents.list = (options?: { subscribe?: object }) => {
+    if (!options?.subscribe) asked += 1;
+    return list(options);
+  };
+  try {
+    await saved("unseated", null, { knowledge: "off" });
+    await saved("unseated", null, { knowledge: "room" });
+  } finally {
+    client.agents.list = list;
+  }
+  assert.ok((await hq.listed()).includes("seatwork_knowledge"));
+  assert.equal(asked, 0, "the app was asked for its open seats for a change no open seat follows");
+});

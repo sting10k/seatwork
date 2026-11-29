@@ -193,7 +193,7 @@ function signalsOf(role: string): { signals: string[]; signal_routes: string } {
 }
 
 /** Every switched tool offered. */
-export const ALL_SWITCHES: ToolSwitches = { knowledge: true, decisions: true };
+const ALL_SWITCHES: ToolSwitches = { knowledge: true, decisions: true };
 
 /** The names of the tools a seat of `role` is given, in the order shared/tools.json lists them: those its role may call but a switched one its switch leaves off, and to a seat told nothing of the room only those it answers through. */
 export const toolNamesOf = (role: string, switches: ToolSwitches = ALL_SWITCHES): string[] => {

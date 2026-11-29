@@ -19,7 +19,7 @@ import { SQL_DIR } from "../server/paths";
 import { Sqlite } from "../server/sqlite";
 import { BRIEF } from "./support/timeline";
 import { ROLES, ROOM_ROLE, rolesWhere, traits } from "../shared/workflow";
-import { ALL_SWITCHES, toolNamesOf, toolsOf } from "../server/room/tool-table";
+import { toolNamesOf, toolsOf } from "../server/room/tool-table";
 import settings from "../shared/settings.json";
 import bounds from "../shared/knowledge.json";
 import { pagesWritten, plansOf } from "./support/plans";
@@ -660,8 +660,9 @@ test("a closed decision is kept as long as the record, then goes; one in force s
 });
 
 test("seatwork_decisions tells a seat the most characters a decision's statement, a withdrawal's reason and a topic take, the bound the room holds them to (the real project: a Supervisor learned it from a refusal)", async () => {
-  const { properties } = toolsOf(TOLD, ALL_SWITCHES).find((tool) => tool.name === "seatwork_decisions")!
-    .inputSchema as {
+  const { properties } = toolsOf(TOLD, { knowledge: true, decisions: true }).find(
+    (tool) => tool.name === "seatwork_decisions",
+  )!.inputSchema as {
     properties: Record<string, { description: string }>;
   };
   const most = (field: string) => {
@@ -1315,12 +1316,18 @@ test("with the record's policy out of range, the decisions closed past their own
   await decide(knowledge, "hq-r", { scope: "room", topic: "line width", statement: "Wrap code at 120 columns." });
   await decide(knowledge, "hq-r", { do: "withdraw", scope: "room", topic: "line width", reason: "Dropped." });
   await decide(knowledge, "hq-r", { scope: "room", topic: "pm", statement: "Use pnpm for every install." });
-  knowledge.storeOf(null).tally("seat-compacted");
+  // enough day counts that their going frees whole pages
+  for (let n = 0; n < 2000; n += 1) knowledge.storeOf(null).tally(`seat-compacted-${n}-${"x".repeat(80)}`);
   assert.ok(lines.some((line) => /knowledge: off, the policy's knowledge\.keepDays is out of range/.test(line)));
   now = new Date(Date.parse("2026-10-15T00:00:00.000Z") + (DECISIONS.keepDays + 1) * 86_400_000);
   assert.ok(knowledge.expire([]) >= 2, "the closed decision and the day count went");
   assert.deepEqual(rowsOf(knowledge, null, "SELECT topic, state FROM decisions"), [{ topic: "pm", state: "active" }]);
   assert.deepEqual(knowledge.storeOf(null).tallies("2000-01-01"), {});
+  assert.equal(
+    (dbOf(knowledge.storeOf(null)).prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count,
+    0,
+    "freed pages go back",
+  );
   knowledge.close();
 });
 

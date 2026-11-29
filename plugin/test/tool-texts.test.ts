@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import { ROLES, ROOM_ROLE } from "../shared/workflow";
 import { AgentTools } from "../server/paseo/agent-tools";
-import { ALL_SWITCHES, toolsOf } from "../server/room/tool-table";
+import { toolsOf } from "../server/room/tool-table";
 import { installRoom } from "./support/room";
 
 /** What a seat is given of the room's tools: each text filled in, each schema one a harness takes. */
@@ -20,8 +20,9 @@ function enums(schema: unknown, path = ""): [string, unknown][] {
 
 test("every room tool a role is given is filled in, with its switched tools off and on: no placeholder left in its text, and each enum a list of words", () => {
   const off = { knowledge: false, decisions: false };
+  const on = { knowledge: true, decisions: true };
   for (const role of ROLES)
-    for (const tool of [...toolsOf(role, off), ...toolsOf(role, ALL_SWITCHES)]) {
+    for (const tool of [...toolsOf(role, off), ...toolsOf(role, on)]) {
       assert.doesNotMatch(JSON.stringify(tool), /\{\{/, `${role}: ${tool.name}`);
       for (const [path, value] of enums(tool.inputSchema))
         assert.ok(
@@ -34,7 +35,7 @@ test("every room tool a role is given is filled in, with its switched tools off 
 test("a seat at home in the room, which has no project, is offered no tool of a project's work; a Lead is offered them", () => {
   const offered = (role: string) =>
     new AgentTools(async () => "")
-      .of(role, ALL_SWITCHES)
+      .of(role, { knowledge: true, decisions: true })
       .map((tool) => tool.name)
       .filter((name) => name === "seatwork_followups" || name === "seatwork_worktree");
   assert.ok(ROOM_ROLE);
