@@ -79,9 +79,10 @@ export function RoleTree(props: {
   onChange(choices: Choices): void;
   where: string;
   compact: boolean;
+  dimRoles?: Readonly<Record<string, string>>;
   colors: Colors;
 }) {
-  const { mode, base, choices, running, harnesses, onChange, where, compact, colors: c } = props;
+  const { mode, base, choices, running, harnesses, onChange, where, compact, dimRoles, colors: c } = props;
   // the host's modal: its type leans on React's, which this plugin does not install
   const Sheet = Modal as any;
   const [opened, setOpen] = useState(null as Role | null);
@@ -101,6 +102,7 @@ export function RoleTree(props: {
       mode={mode}
       own={own.includes(role)}
       row={beside(role)}
+      dim={dimRoles?.[role]}
       harnesses={harnesses}
       onPress={() => setOpen(role)}
       colors={c}
@@ -205,7 +207,7 @@ export function RoleTree(props: {
   );
 }
 
-/** One role as a row: what it is, and the model or models it runs on. */
+/** One role as a row: what it is, and the model or models it runs on; `dim` the note of a role the switches leave unused, shown faded in place of its count. */
 function RoleNode(props: {
   role: Role;
   table: Table;
@@ -213,11 +215,12 @@ function RoleNode(props: {
   mode: "room" | "project";
   own: boolean;
   row: boolean;
+  dim?: string;
   harnesses: Harness[];
   onPress(): void;
   colors: Colors;
 }) {
-  const { role, table, running, mode, own, row, harnesses, onPress, colors: c } = props;
+  const { role, table, running, mode, own, row, dim, harnesses, onPress, colors: c } = props;
   const narrow = !row;
   const pending = mode === "room";
   let changed = false;
@@ -325,8 +328,8 @@ function RoleNode(props: {
         <Text style={{ color: c.foreground, fontSize: 14, lineHeight: 19, fontWeight: "600" }}>
           {traits(role).label}
         </Text>
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
-          {traits(role).count}
+        <Text numberOfLines={dim ? undefined : 1} style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
+          {dim ?? traits(role).count}
         </Text>
       </View>
     </View>
@@ -365,6 +368,7 @@ function RoleNode(props: {
             ? tint(c.statusSuccess, 0.4)
             : c.border,
         backgroundColor: waits ? tint(c.statusWarning, 0.08) : c.surface2,
+        ...(dim ? { opacity: 0.55 } : {}),
         ...(narrow ? { gap: 10 } : { flexDirection: "row", alignItems: "center", gap: 14 }),
       }}
     >

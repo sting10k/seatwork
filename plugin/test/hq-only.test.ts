@@ -16,7 +16,7 @@ test("with its own seat alone the room starts, the seat runs it, records the roo
   for (const reading of health.readings) assert.ok(JSON.parse(await hq.call("seatwork_room", { do: reading })));
   await call("agent.turn.before", { agent: hq.agent, turnId: "t1", turn: turnOf("t1") }, context);
   const decided = JSON.parse(
-    await hq.call("seatwork_knowledge", {
+    await hq.call("seatwork_decisions", {
       do: "decide",
       kind: "rule",
       scope: "room",
@@ -33,7 +33,7 @@ test("with its own seat alone the room starts, the seat runs it, records the roo
     ],
     "t1",
   );
-  const list = JSON.parse(await hq.call("seatwork_knowledge", { do: "list" }));
+  const list = JSON.parse(await hq.call("seatwork_decisions", { do: "list" }));
   assert.match(list.inForce[0], /project-spend: Keep each project under five dollars a day/);
   Object.assign(context.paseo.projects, {
     list: async () => ({ projects: [{ projectDisplayName: "Shop", projectRootPath: PROJECT }] }),

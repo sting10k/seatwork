@@ -130,7 +130,7 @@ function flatSwitches(settings: Record<string, unknown>): ProjectSwitches {
     timeline: own.timeline?.mode,
     acceptance: own.acceptance?.mode,
     knowledge: own.knowledge?.mode,
-    decisions: own.knowledge?.decisions,
+    decisions: own.decisions?.mode,
   };
   return Object.fromEntries(Object.entries(flat).filter(([, value]) => value !== undefined));
 }
@@ -174,12 +174,14 @@ export function projectTables(): ProjectTable[] {
   });
 }
 
-/** What a write of a project's settings changed that the running room follows: its model table, its timeline's mode, and its knowledge keys before and after, from which the room tells whether its decisions turned. */
+/** What a write of a project's settings changed that the running room follows: its model table, its timeline's mode, and its knowledge and decisions switches before and after, from which the room tells whether either turned. */
 export interface SettingsChanged {
   models: boolean;
   timeline: boolean;
   beforeKnowledge: OwnSwitches["knowledge"];
   afterKnowledge: OwnSwitches["knowledge"];
+  beforeDecisions: OwnSwitches["decisions"];
+  afterDecisions: OwnSwitches["decisions"];
 }
 
 /** A project's settings with the screen's choices laid in: its own table, or none, and the switches given, those not given left as they are. */
@@ -233,6 +235,8 @@ export async function writeProjectModels(
       timeline: was.timeline?.mode !== now.timeline?.mode,
       beforeKnowledge: was.knowledge,
       afterKnowledge: now.knowledge,
+      beforeDecisions: was.decisions,
+      afterDecisions: now.decisions,
     },
   };
 }
@@ -290,7 +294,7 @@ const OWN_WORDS = [
   { word: "timeline", section: "timeline", key: "mode" },
   { word: "acceptance", section: "acceptance", key: "mode" },
   { word: "knowledge", section: "knowledge", key: "mode" },
-  { word: "decisions", section: "knowledge", key: "decisions" },
+  { word: "decisions", section: "decisions", key: "mode" },
 ] as const;
 
 /** A project's settings with the words given laid in: a value set in its section, `room` taking it out, a key of a section given that the room does not read dropped, and a section left empty taken out; throws for a word the key does not take. */
@@ -316,11 +320,12 @@ function withOwn(settings: Record<string, unknown>, words: OwnWords): Record<str
   return laid;
 }
 
-/** Registers a project the app knows (its home's project.json, law, own table and switches, then its registry line), repeatably; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
+/** Registers a project the app knows (its home's project.json, law, own table and switches, then its registry line), repeatably, `registered` told its root once it is in the registry; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
 export async function registerProject(
   list: ProjectList,
   args: { path: string; name?: string; law?: string; models?: unknown } & OwnWords,
   setUpSeats: (providers: string[]) => Promise<void>,
+  registered?: (root: string) => Promise<void>,
 ): Promise<string> {
   const wanted = realOrSelf(args.path.trim());
   const project = (await appProjects(list)).find((p) => samePath(p.path, wanted) || p.name === args.path.trim());
@@ -344,6 +349,7 @@ export async function registerProject(
   if (!known) writeRegistryFile({ ...raw, projects: [...registryEntries(raw), { name, cwd: project.path }] });
   // set up again once the project is registered, since setup reads the tables of the registered projects
   if (beyond) await setUpSeats([]);
+  await registered?.(project.path);
   const seats = added.length ? ` Seats set up for this table: ${added.join(", ")}.` : "";
   const lawLine = existsSync(homeFile(home, "law"))
     ? "Its law is in place."

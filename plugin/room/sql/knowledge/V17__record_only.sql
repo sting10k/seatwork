@@ -1,0 +1,30 @@
+-- Decisions live in decisions/decisions.db and timelines in projects/<name>/timeline/timeline.db: the knowledge store
+-- keeps only the searchable record of turns and mail, its mail cursor, its search measures, and its own day counts.
+DROP INDEX IF EXISTS decisions_by_scope;
+DROP INDEX IF EXISTS decisions_closed;
+DROP INDEX IF EXISTS decisions_in_force;
+DROP INDEX IF EXISTS decisions_superseded_by;
+DROP INDEX IF EXISTS decisions_supersedes;
+DROP TABLE IF EXISTS decisions;
+DROP TABLE IF EXISTS timeline_closes;
+DROP TABLE IF EXISTS timeline_courses;
+DROP INDEX IF EXISTS timeline_flags_by_at;
+DROP TABLE IF EXISTS timeline_flags;
+DROP TABLE IF EXISTS timeline_flushed;
+DROP INDEX IF EXISTS timeline_lines_by_at;
+DROP INDEX IF EXISTS timeline_lines_by_kind;
+DROP INDEX IF EXISTS timeline_lines_by_seat;
+DROP TABLE IF EXISTS timeline_lines;
+DROP TABLE IF EXISTS timeline_paces;
+DROP INDEX IF EXISTS timeline_unread_by_at;
+DROP TABLE IF EXISTS timeline_unread;
+DROP INDEX IF EXISTS timeline_waiting_by_at;
+DROP INDEX IF EXISTS timeline_waiting_by_lead;
+DROP INDEX IF EXISTS timeline_waiting_by_state;
+DROP TABLE IF EXISTS timeline_waiting;
+DROP INDEX IF EXISTS timeline_wakes_by_at;
+DROP INDEX IF EXISTS timeline_wakes_by_mail;
+DROP INDEX IF EXISTS timeline_wakes_by_tier;
+DROP TABLE IF EXISTS timeline_wakes;
+DELETE FROM cursors WHERE name != 'mail';
+DELETE FROM tallies WHERE name LIKE 'decision-%';

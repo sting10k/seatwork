@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import { readCards } from "./support/cards";
 import { pluginRoom } from "./support/plugin";
-import { KNOWLEDGE_DIR, OPERATIONS_DIR, ACCEPTANCE_DIR } from "../server/paths";
+import { DECISIONS_DIR, KNOWLEDGE_DIR, OPERATIONS_DIR, ACCEPTANCE_DIR } from "../server/paths";
 import { KnowledgeStore } from "../server/knowledge/store";
+import { DecisionStore } from "../server/knowledge/decisions-store";
+import { storeStats } from "../server/sqlite";
 import { OperationsStore } from "../server/operations/store";
 import { Rounds } from "../server/orchestration/rounds";
 import { TaskKeys } from "../server/orchestration/task-keys";
@@ -44,6 +46,12 @@ function seedLongAgo(home: string): void {
     const knowledge = new KnowledgeStore(KNOWLEDGE_DIR, 5000);
     knowledge.logSearch({ seat: "gone-seat", task: "gone-seat", phrases: ["x"], matched: [], hits: [], shown: 0 });
     knowledge.close();
+    // a room rule replaced long ago: the one it replaced is closed, the one in force stays
+    const decisions = new DecisionStore(DECISIONS_DIR, 5000);
+    const rule = { scopeKey: "room", topic: "push", recordedBy: "gone-hq" };
+    decisions.decide({ ...rule, statement: "Push through a pull request only." });
+    decisions.decide({ ...rule, statement: "Push through a pull request, reviewed." });
+    decisions.close();
     // the first turn of the seat the test opens in the project, which holds its brief while it is open
     const record = new KnowledgeStore(join(home, "knowledge"), 5000);
     record.add(
@@ -84,7 +92,7 @@ function seedLongAgo(home: string): void {
     operations.record("room", "an old line", null);
     operations.closeCard(operations.openCard(goneCard("gone-lead")), "done");
     operations.close();
-    const timeline = new TimelineStore(join(home, "knowledge"), 5000);
+    const timeline = new TimelineStore(join(home, "timeline"), 5000);
     timeline.addLine({
       at: new Date().toISOString(),
       seat: "gone-seat",
@@ -130,6 +138,7 @@ test("the room's clean-up empties every district of what is past its keep, and s
   // a seat in the project: the project's stores are among those the pass reads
   await seat("sup-gc", "claude-supervisor", null, "[Supervisor] demo");
   assert.deepEqual((await clean()).sort(), [
+    "1 closed decisions past their keep left the room",
     "1 closed follow-ups past their keep left the room",
     "1 knowledge record past their keep left the room",
     "1 operations rows (log, spend, holds) past their keep left the room",
@@ -147,6 +156,30 @@ test("the room's clean-up empties every district of what is past its keep, and s
   } finally {
     record.close();
   }
+});
+
+test("a project whose own settings turn its record off has what its record kept past its keep go at the clean-up, and holds no store open after it", async () => {
+  const quiet = registerProject(join(PROJECT, "..", "quiet-gc"), "quiet-gc", {
+    "project.json": JSON.stringify({ knowledge: { mode: "off" } }),
+  });
+  mock.timers.enable({ apis: ["Date"], now: LONG_AGO });
+  try {
+    const record = new KnowledgeStore(join(quiet, "knowledge"), 5000);
+    const at = new Date().toISOString();
+    const source = { kind: "turn", ref: "quiet-old", agent: "gone-quiet", role: "lead", task: "gone-quiet" } as const;
+    record.add({ ...source, startedAt: at, endedAt: at, outcome: "completed", audience: ["gone-quiet"] }, [
+      { ordinal: 0, kind: "say", text: "an old turn of a quiet project", exitCode: null },
+    ]);
+    record.close();
+  } finally {
+    mock.timers.reset();
+  }
+  assert.deepEqual(await clean(), ["1 knowledge record past their keep left the room"]);
+  assert.deepEqual(
+    storeStats().filter((store) => store.file.startsWith(quiet)),
+    [],
+    "the store of a record that is off is closed again",
+  );
 });
 
 test("a run card left open past its days is closed stale by the clean-up, and kept", async () => {

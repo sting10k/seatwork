@@ -97,10 +97,11 @@ export function knownSpecs(): string[] {
     .sort();
 }
 
-/** What a seat's prompt is rendered from: its agent CLI (`harness`, and `agent` for a seat on an ACP agent), its specialization, the room's numbers, the table in force, the folder a reviewing seat writes the long part of its report in, and whether the room's decisions are on. */
+/** What a seat's prompt is rendered from: its agent CLI (`harness`, and `agent` for a seat on an ACP agent), its specialization, the room's numbers, the table in force, the folder a reviewing seat writes the long part of its report in, and whether the seat is offered the knowledge record and the decisions. */
 interface PromptContext {
   harness: Harness;
   agent: string | undefined;
+  knowledge: boolean;
   decisions: boolean;
   spec?: string;
   params: RoomParams;
@@ -112,13 +113,16 @@ interface PromptContext {
 const oneOf = (words: readonly string[]): string =>
   words.length > 1 ? `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}` : words.join("");
 
-/** The mark of a prompt line read only while the room's decisions are on. */
+/** The mark of a prompt line read only by a seat offered the decisions. */
 const WITH_DECISIONS = "with_decisions";
+
+/** The mark of a prompt line read only by a seat offered the knowledge record. */
+const WITH_KNOWLEDGE = "with_knowledge";
 
 /** The mark of a prompt line read only by a seat whose CLI's providers hold it at work while a command it left running runs (`holdBackgroundCommands`). */
 const WITH_BACKGROUND_HOLD = "with_background_hold";
 
-/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out while the room's decisions are off, and one marked `{{with_background_hold}}` for a seat whose CLI's row does not carry `holdBackgroundCommands`. */
+/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out for a seat not offered the decisions, one marked `{{with_knowledge}}` for one not offered the knowledge record, and one marked `{{with_background_hold}}` for a seat whose CLI's row does not carry `holdBackgroundCommands`. */
 export function rolePrompt(role: string, context: PromptContext): string {
   const vars = pageVars(context);
   const [shared, cli, own, spec] = pageSources(role, context).map(({ file, lines }) => {
@@ -167,11 +171,12 @@ function pageVars(context: PromptContext): Record<string, string> {
     reviewing_specs: oneOf(REVIEWING_SPECS.map((spec) => `\`${spec}\``)),
     ...(context.reviews ? { reviews_folder: context.reviews } : {}),
     [WITH_DECISIONS]: "",
+    [WITH_KNOWLEDGE]: "",
     [WITH_BACKGROUND_HOLD]: "",
   };
 }
 
-/** The files a seat's page is made of, in its order, the room's layer, its agent CLI's part, its role's and its spec's, each with the lines it keeps: one read only while the room's decisions are on is left out while they are off, and one read only where the seat's CLI holds a command left running is left out on any other. */
+/** The files a seat's page is made of, in its order, the room's layer, its agent CLI's part, its role's and its spec's, each with the lines it keeps: one read only by a seat offered the decisions, or the knowledge record, is left out for a seat not offered it, and one read only where the seat's CLI holds a command left running is left out on any other. */
 function pageSources(role: string, context: PromptContext): { file: string; lines: string[] }[] {
   const texts = [
     join(ROOM_DIR, "harness", "room.md"),
@@ -184,13 +189,19 @@ function pageSources(role: string, context: PromptContext): { file: string; line
   });
   const sheet = specSheet(context.spec);
   const marked = new RegExp(`\\{\\{\\s*${WITH_DECISIONS}\\s*\\}\\}`);
+  const recorded = new RegExp(`\\{\\{\\s*${WITH_KNOWLEDGE}\\s*\\}\\}`);
   const held = new RegExp(`\\{\\{\\s*${WITH_BACKGROUND_HOLD}\\s*\\}\\}`);
   const holds = capabilitiesOf(cliOf(context))?.holdBackgroundCommands === true;
   return [...texts, ...(sheet ? [sheet] : [])].map(({ file, text }) => {
     const lines = text.trim().split("\n");
     return {
       file,
-      lines: lines.filter((line) => (context.decisions || !marked.test(line)) && (holds || !held.test(line))),
+      lines: lines.filter(
+        (line) =>
+          (context.decisions || !marked.test(line)) &&
+          (context.knowledge || !recorded.test(line)) &&
+          (holds || !held.test(line)),
+      ),
     };
   });
 }

@@ -190,6 +190,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       send: async (_seat, text) => void prompts.push(text),
       archive: async () => {},
       alive: async () => true,
+      placed: async () => true,
       narrators: () => [],
     },
   });
@@ -274,7 +275,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       await settle();
     }
   }
-  const store = new TimelineStore(join(home, "knowledge"), 1000, () => new Date(now));
+  const store = new TimelineStore(join(home, "timeline"), 1000, () => new Date(now));
   try {
     const mailed = wakeMails.filter((mail) => mail.to === run.watcher).map((mail) => store.wakesByMail(mail.id));
     assert.ok(

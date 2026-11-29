@@ -38,7 +38,7 @@ const settle = async (until: () => boolean, ms = 5_000) => {
 /** The starts the app made since a test first let the narrator start, the narrators of every test among them. */
 let starts: SeatStart[] | null = null;
 
-/** Has the app start the narrator as a seat of the room, in the workspace the room opens on the project's timeline folder. */
+/** Has the app start the narrator as a seat of the room, in the workspace the room opens on the project's narrator folder. */
 function narratorStarts(): void {
   starts ??= startsSeats();
 }
@@ -88,7 +88,7 @@ async function startsOwnWork(
   now: string,
   between: () => Promise<void> = async () => {},
 ): Promise<void> {
-  const known = new TimelineStore(join(home, "knowledge"), 1000);
+  const known = new TimelineStore(join(home, "timeline"), 1000);
   known.setCourse(lead.agent.id, course, new Date().toISOString(), null);
   known.close();
   narratorStarts();
@@ -229,7 +229,7 @@ test("a digest of more lines than one mail shows whole goes as the lines it show
   }
   /** The ids of the lines the store counts as shown to the Supervisor. */
   const shown = (): Set<number> => {
-    const known = new TimelineStore(join(home, "knowledge"), 1000);
+    const known = new TimelineStore(join(home, "timeline"), 1000);
     try {
       const unshown = new Set(known.lines({ afterId: 0, limit: 500, unshownTo: sup.agent.id }).map((line) => line.id));
       return new Set(
@@ -325,7 +325,7 @@ for (const harness of ["claude", "codex"])
       assert.ok(!rest.some((one) => one.includes(told)), `the turn was told twice: ${told}`);
     }
     assert.match(first, /with this turn/, "the digest does not say it came with this turn");
-    const store = new TimelineStore(join(home, "knowledge"), 1000);
+    const store = new TimelineStore(join(home, "timeline"), 1000);
     const digests = store.stats("2000-01-01").wakes.find((wake) => wake.tier === "digest");
     store.close();
     assert.deepEqual(

@@ -99,7 +99,7 @@ export interface TimelineDeps {
 /** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `closes` when it closed the Lead's work; none when no report went. */
 export interface LeadTurn {
   seat: string;
-  turns: readonly { ref: string; startedAt: string; endedAt: string }[];
+  turns: readonly { ref: string; startedAt: string; endedAt: string; entries?: readonly RecordEntry[] }[];
   startedAt: string;
   endedAt: string;
   report: number | null;
@@ -224,6 +224,11 @@ export class Timeline {
     return this.ownMode(root) ?? this.mode;
   }
 
+  /** Whether the timeline runs at the project at `root`, narrating or on: what the turns of its Leads are read for. */
+  activeAt(root: string | null): boolean {
+    return root !== null && this.modeAt(root) !== "off";
+  }
+
   /** Whether a Lead's report of progress in the project at `root` goes up quiet: the timeline keeps it, and wakes the watching seat for what matters. */
   silencesStatus(root: string | null): boolean {
     return this.modeAt(root) === "on";
@@ -276,7 +281,7 @@ export class Timeline {
     if (known) return known;
     const home = this.deps.homeOf(root);
     if (!home) return null;
-    const store = new TimelineStore(join(home, PROJECT_FILES.knowledge), this.deps.busyTimeoutMs, () => this.now());
+    const store = new TimelineStore(join(home, PROJECT_FILES.timeline), this.deps.busyTimeoutMs, () => this.now());
     const project: Project = {
       root,
       store,
@@ -393,7 +398,7 @@ export class Timeline {
       const reportedTo = [...new Set([...reports].flatMap((mail) => mail.to))];
       const quiet = turn.up?.quiet === true;
       const known = toldBy(reportedTo, quiet);
-      const turns = turn.turns.map(({ ref, startedAt, endedAt }) => ({ ref, startedAt, endedAt }));
+      const turns = turn.turns;
       // a mail the Lead sent is of the last turn begun by its time; one sent before any is of the first
       const sentIn = (mail: MailItem) =>
         Math.max(
@@ -406,13 +411,15 @@ export class Timeline {
         ...(quiet && reports.has(mail) ? { unread: true } : {}),
       });
       const parts = turns.map((one, index) => [
+        // a turn the record did not keep carries the steps a narration reads itself
         ...turnItems(
           lead,
           one.ref,
-          this.deps.record(root, one.ref),
+          one.entries ?? this.deps.record(root, one.ref),
           one.startedAt,
           known,
           index === turns.length - 1 && reportedTo.length > 0,
+          one.entries !== undefined,
         ),
         ...sentAll.filter((mail) => sentIn(mail) === index).map((mail) => sent(mail, one.ref)),
       ]);
@@ -432,7 +439,8 @@ export class Timeline {
         startedAt: turn.startedAt,
         endedAt: turn.endedAt,
         closes: turn.up?.closes === true,
-        turns,
+        // the episode keeps where each turn is and when, not its steps, which its items hold
+        turns: turns.map(({ ref, startedAt, endedAt }) => ({ ref, startedAt, endedAt })),
         ...(turn.goesOn ? { goesOn: true } : {}),
       };
       const episode = raw.length ? this.episode(project, lead, raw, span, false) : null;
@@ -619,18 +627,14 @@ export class Timeline {
       keep(
         episode,
         {
-          at: this.atOf(episode, line.sources),
+          at: line.items.reduce((latest, item) => (item.at > latest ? item.at : latest), "") || episode.at,
           text: line.text,
           sources: line.sources,
           kind: "narrated",
           tier: "store",
           truncated: line.truncated,
         },
-        (reached) =>
-          knownTo(
-            episode.items.filter((item) => line.sources.includes(item.address)),
-            reached,
-          ),
+        (reached) => knownTo(line.items, reached),
       );
     }
     const heldTo = new Map<string, string | null>();
@@ -654,7 +658,7 @@ export class Timeline {
         this.unaskedSince(lead.seat, episode.closed, episode.turn?.endedAt ?? episode.at);
       // beside the narrator's reading the line says only what the room holds: the Lead's own words, claiming no cause
       const reason = course.quote ? ` Its words: "${course.quote}".` : "";
-      const since = this.atOf(episode, []);
+      const since = episode.at;
       const id = keep(
         episode,
         {
@@ -691,12 +695,6 @@ export class Timeline {
         (reached) => knownTo([item], reached),
       );
     }
-  }
-
-  /** When a line happened: its newest source, else its episode's time. */
-  private atOf(episode: Episode, sources: readonly string[]): string {
-    const times = episode.items.filter((item) => sources.includes(item.address)).map((item) => item.at);
-    return times.length ? times.sort().at(-1)! : episode.at;
   }
 
   /** The narrator's model in force at a project, as `provider/model`. */
@@ -1265,8 +1263,8 @@ export class Timeline {
     const open = this.projects.get(root);
     if (open) return open.store.expire(before);
     const home = this.deps.homeOf(root);
-    if (this.closed || !home || !existsSync(join(home, PROJECT_FILES.knowledge, "knowledge.db"))) return 0;
-    const store = new TimelineStore(join(home, PROJECT_FILES.knowledge), this.deps.busyTimeoutMs, () => this.now());
+    if (this.closed || !home || !existsSync(join(home, PROJECT_FILES.timeline, "timeline.db"))) return 0;
+    const store = new TimelineStore(join(home, PROJECT_FILES.timeline), this.deps.busyTimeoutMs, () => this.now());
     try {
       return store.expire(before);
     } finally {

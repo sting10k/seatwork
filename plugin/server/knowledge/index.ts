@@ -8,29 +8,36 @@ import { DecisionBook } from "./decisions";
 import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
 import { ftsQueries, fuse, pack, QUERY_CHARS } from "./search";
-import { KnowledgeStore, type Decision, type Filters, type Found, type Source } from "./store";
+import { KnowledgeStore, type Filters, type Found, type Source } from "./store";
+import { DecisionStore, type Decision } from "./decisions-store";
 import { PROJECT_FILES } from "../paths";
 import type { OwnSwitches } from "../orchestration/registry";
 import { ROLES, shownAs, toldOf, unaware } from "../../shared/workflow";
 import mailConfig from "../../shared/mail.json";
 import bounds from "../../shared/knowledge.json";
 
-/** The Knowledge district: the room's record of turns and mail for seats to search, and its decisions for seats to read. */
+/** The Knowledge district: the room's record of turns and mail for seats to search, and its decisions for seats to read, each on its own switch. */
 
 /** The policy's knowledge section: `mode`, and the record's `keepDays` and `maxEntries`. */
 export interface KnowledgePolicy {
   mode: "on" | "off";
-  /** Whether decisions are recorded and carried in prompts; off where left out. */
-  decisions?: "on" | "off";
   keepDays: number;
   maxEntries?: number;
 }
 
-/** What the district takes from the room: its seats, projects, mail and tasks. */
+/** The policy's decisions section: `mode`, and `keepDays`, how long a closed decision is kept. */
+export interface DecisionsPolicy {
+  mode: "on" | "off";
+  keepDays: number;
+}
+
+/** What the district takes from the room: its seats, projects, mail and tasks; `roomDir` the folder of the room's own record, `decisionsDir` that of the decisions. */
 interface KnowledgeDeps {
   roomDir: string;
+  decisionsDir: string;
   policy(): KnowledgePolicy | undefined;
-  own(root: string): OwnSwitches["knowledge"];
+  decisions(): DecisionsPolicy | undefined;
+  own(root: string): Pick<OwnSwitches, "knowledge" | "decisions">;
   projectOf(agentId: string): string | null;
   projects(): string[];
   projectsNamed(word: string): string[];
@@ -88,6 +95,7 @@ const TELLING_MS = 30_000;
 const DECISIONS_SHOWN = 100;
 
 const DECISIONS_OFF = "decisions are off in this room";
+const RECORD_ACTIONS: readonly string[] = ["search", "view", "expand", "pack"];
 const DECISIONS_NOW = "The decisions in force now, in place of any you were given before:";
 const DECISIONS_NONE = "No decisions are in force now: any you were given before no longer stand.";
 const OWNER_WORDS = new Set<string>(mailConfig.owner);
@@ -157,14 +165,28 @@ function cutNote(left: readonly Found[], ordinal: number, address: string): stri
   return `To hold the answer to ${ANSWER_CHARS} characters, the entries farthest from ${address} were left out: ${spans.join(" and ")}. do=view with the address of one reads it alone; do=expand with a smaller \`around\` reads fewer.`;
 }
 
-/** The first number of the policy the district could not run with, by its name; null when all are in range. */
+/** Whether a number of the policy is whole and within its bounds. */
+const whole = (value: unknown, least: number, most: number) =>
+  Number.isInteger(value) && (value as number) >= least && (value as number) <= most;
+
+/** The first number of the record's policy the district could not run with, by its name; null when all are in range. */
 function outOfRange(policy: KnowledgePolicy): string | null {
-  const whole = (value: unknown, least: number, most: number) =>
-    Number.isInteger(value) && (value as number) >= least && (value as number) <= most;
   if (!whole(policy.keepDays, 1, 3650)) return "keepDays";
   if (policy.maxEntries !== undefined && !whole(policy.maxEntries, 1000, 100_000_000)) return "maxEntries";
   return null;
 }
+
+/** The first number of the decisions' policy they could not run with, by its name; null when all are in range. */
+const decisionsOutOfRange = (policy: DecisionsPolicy): string | null =>
+  whole(policy.keepDays, 1, 3650) ? null : "keepDays";
+
+/** Whether the record's policy is given with its numbers in range. */
+export const knowledgeInRange = (policy: KnowledgePolicy | undefined): boolean =>
+  policy !== undefined && outOfRange(policy) === null;
+
+/** Whether the decisions' policy is given with its numbers in range. */
+export const decisionsInRange = (policy: DecisionsPolicy | undefined): boolean =>
+  policy !== undefined && decisionsOutOfRange(policy) === null;
 
 /** A whole number a seat gave, held to `most`; `fallback` when it gave none. */
 const bounded = (value: unknown, fallback: number, most: number): number => {
@@ -235,10 +257,13 @@ export type OpeningLine = (agent: string, opening: boolean) => { line: string; t
 /** The district: turns and mail kept as a record seats search, decisions kept for the prompts and lists of the seats they bind. */
 export class Knowledge {
   private readonly stores = new Map<string, KnowledgeStore>();
+  private readonly projectDirs = new Map<string, string>();
+  private decisionStore: DecisionStore | null = null;
   private closed = false;
   private readonly started = new Map<string, string>();
   private readonly briefedSeats = new Set<string>();
   private refused: string | null = null;
+  private refusedDecisions: string | null = null;
   private readonly notes = new Map<string, { key: string; line: string }[]>();
   private readonly telling = new Map<string, { at: number; lost: boolean }>();
   private readonly searched = new Map<string, { store: KnowledgeStore; id: number; hits: string[]; left: number }>();
@@ -248,7 +273,8 @@ export class Knowledge {
 
   constructor(private readonly deps: KnowledgeDeps) {
     this.decisions = new DecisionBook({
-      book: () => this.storeOf(null),
+      book: () => this.decisionStoreOf(),
+      existing: () => this.existingDecisions(),
       isRoomSeat: deps.isRoomSeat,
       told: (agent) => toldOf(deps.roleOf(agent)),
       decides: deps.decides,
@@ -258,6 +284,7 @@ export class Knowledge {
       rootOf: deps.rootOf,
       decided: deps.decided,
       open: (root) => this.refuseOff(root, true),
+      isOn: (root) => this.decisionsOnAt(root),
       now: () => this.now(),
     });
   }
@@ -282,20 +309,32 @@ export class Knowledge {
     return bad === null ? policy : undefined;
   }
 
-  /** The project's own value of a key of the district at `root`, undefined where it gives none or for the room's own seats. */
-  private ownAt(root: string | null, key: "mode" | "decisions"): "on" | "off" | undefined {
-    return root ? this.deps.own(root)?.[key] : undefined;
+  /** The decisions' policy whose numbers are in range; undefined where there is none or a number is out of range. */
+  private get keptDecisions(): DecisionsPolicy | undefined {
+    const policy = this.deps.decisions();
+    if (!policy) return undefined;
+    const bad = decisionsOutOfRange(policy);
+    if (bad && bad !== this.refusedDecisions)
+      this.deps.log(`knowledge: decisions off, the policy's decisions.${bad} is out of range`);
+    this.refusedDecisions = bad;
+    return bad === null ? policy : undefined;
   }
 
-  /** Whether the district runs for the store at `root` (the room's for null): its numbers in range and the mode in force there on, the project's own where it gives one. */
+  /** The project's own mode of the record or of its decisions at `root`, undefined where it gives none or for the room's own seats. */
+  private ownAt(root: string | null, switched: "knowledge" | "decisions"): "on" | "off" | undefined {
+    return root ? this.deps.own(root)[switched]?.mode : undefined;
+  }
+
+  /** Whether the record runs for the store at `root` (the room's for null): its numbers in range and the mode in force there on, the project's own where it gives one. */
   onAt(root: string | null): boolean {
     const policy = this.kept;
-    return policy !== undefined && (this.ownAt(root, "mode") ?? policy.mode) === "on";
+    return policy !== undefined && (this.ownAt(root, "knowledge") ?? policy.mode) === "on";
   }
 
-  /** Whether decisions are on at `root` (the room's for null): the district runs there and the decisions key in force there is on. */
+  /** Whether decisions are on at `root` (the room's for null): their numbers in range and the mode in force there on, the project's own where it gives one, whatever the record's. */
   decisionsOnAt(root: string | null): boolean {
-    return this.onAt(root) && (this.ownAt(root, "decisions") ?? this.deps.policy()?.decisions) === "on";
+    const policy = this.keptDecisions;
+    return policy !== undefined && (this.ownAt(root, "decisions") ?? policy.mode) === "on";
   }
 
   /** Whether the district runs for a seat: at its project's store, the room's for a seat in none. */
@@ -303,30 +342,26 @@ export class Knowledge {
     return this.onAt(this.deps.projectOf(agent));
   }
 
-  /** The home of the project at `root` whose own settings turn `key` off; null where they do not. */
-  private offBy(root: string | null, key: "mode" | "decisions"): string | null {
-    return root && this.ownAt(root, key) === "off" ? this.deps.homeOf(root) : null;
+  /** The home of the project at `root` whose own settings turn `switched` off; null where they do not. */
+  private offBy(root: string | null, switched: "knowledge" | "decisions"): string | null {
+    return root && this.ownAt(root, switched) === "off" ? this.deps.homeOf(root) : null;
   }
 
   /** The settings file of the project at `root` whose own value turns its decisions off; null where they are on or the room's policy turns them off. */
   decisionsOffBy(root: string | null): string | null {
     if (this.decisionsOnAt(root)) return null;
-    const home = this.offBy(root, "mode") ?? (this.onAt(root) ? this.offBy(root, "decisions") : null);
+    const home = this.offBy(root, "decisions");
     return home && join(home, PROJECT_FILES.settings);
   }
 
-  /** Refuses a call at `root` while the district, or with `decisions` its decisions, is off there, saying where it is off: the project's own settings, or the room's policy. */
+  /** Refuses a call at `root` while the record, or with `decisions` the decisions, is off there, saying where it is off: the project's own settings, or the room's policy. */
   private refuseOff(root: string | null, decisions: boolean): void {
-    const own = (home: string) =>
-      `${basename(home)}'s own settings (\`knowledge\` in ${join(home, PROJECT_FILES.settings)})`;
-    if (!this.onAt(root)) {
-      const home = this.offBy(root, "mode");
-      throw new KnowledgeRefused(`the knowledge district is off in ${home ? own(home) : "this room's policy"}`);
-    }
-    if (decisions && !this.decisionsOnAt(root)) {
-      const home = this.offBy(root, "decisions");
-      throw new KnowledgeRefused(home ? `decisions are off in ${own(home)}` : DECISIONS_OFF);
-    }
+    const switched = decisions ? "decisions" : "knowledge";
+    if (decisions ? this.decisionsOnAt(root) : this.onAt(root)) return;
+    const home = this.offBy(root, switched);
+    const own = home && `${basename(home)}'s own settings (\`${switched}\` in ${join(home, PROJECT_FILES.settings)})`;
+    if (decisions) throw new KnowledgeRefused(own ? `decisions are off in ${own}` : DECISIONS_OFF);
+    throw new KnowledgeRefused(`the knowledge district is off in ${own || "this room's policy"}`);
   }
 
   private now(): Date {
@@ -340,11 +375,12 @@ export class Knowledge {
   }
 
   /** The store of a project, or of the room's own seats for `null`, made on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
-  storeOf(root: string | null): KnowledgeStore {
+  private storeOf(root: string | null): KnowledgeStore {
     if (this.closed) throw new Error("knowledge: the district is closed: the room stopped");
     const dir = this.dirOf(root);
     let store = this.stores.get(dir);
     if (!store) this.stores.set(dir, (store = new KnowledgeStore(dir, this.deps.busyTimeoutMs, () => this.now())));
+    if (root && dir !== this.deps.roomDir) this.projectDirs.set(root, dir);
     return store;
   }
 
@@ -355,14 +391,50 @@ export class Knowledge {
     return this.stores.has(dir) || existsSync(join(dir, "knowledge.db")) ? this.storeOf(root) : null;
   }
 
+  /** The decisions store, made on first use; refused once the district is closed. */
+  private decisionStoreOf(): DecisionStore {
+    if (this.closed) throw new Error("knowledge: the district is closed: the room stopped");
+    this.decisionStore ??= new DecisionStore(this.deps.decisionsDir, this.deps.busyTimeoutMs, () => this.now());
+    return this.decisionStore;
+  }
+
+  /** The decisions store when it exists: reading never makes one, nor reopens one once closed. */
+  private existingDecisions(): DecisionStore | null {
+    if (this.closed) return null;
+    return this.decisionStore || existsSync(join(this.deps.decisionsDir, "decisions.db"))
+      ? this.decisionStoreOf()
+      : null;
+  }
+
+  /** The entries of a turn the record of `root` keeps (the room's for null), up to `limit`, in their order; none where it keeps no store. */
+  entriesOfTurn(root: string | null, ref: string, limit: number): { ordinal: number; kind: EntryKind; text: string }[] {
+    return (this.existing(root)?.slice("turn", ref, 0, limit) ?? []).map((entry) => ({
+      ordinal: entry.ordinal,
+      kind: entry.kind,
+      text: entry.text,
+    }));
+  }
+
+  /** A project left the registry: its record's store, found where it was opened, as its home is no longer read from the registry, is closed, so no file of its home stays open. */
+  retire(root: string): void {
+    const dir = this.projectDirs.get(root);
+    this.projectDirs.delete(root);
+    const store = dir && this.stores.get(dir);
+    if (!dir || !store) return;
+    store.close();
+    this.stores.delete(dir);
+  }
+
   /** The decisions the app shows for a folder: its project's and the room's in force, how many ended, and those too when asked. */
   decisionsAt(
     folder: string,
     ended: boolean,
   ): { project: string | null; inForce: Decision[]; ended: number; endedList: Decision[] } {
     const project = this.deps.rootOf(folder);
-    const scopes = project ? [`project:${project}`, "room"] : ["room"];
-    const book = this.decisionsOnAt(project) ? this.existing(null) : null;
+    const scopes = (project ? [`project:${project}`, "room"] : ["room"]).filter((scope) =>
+      this.decisionsOnAt(scope === "room" ? null : project),
+    );
+    const book = this.decisionsOnAt(project) ? this.existingDecisions() : null;
     if (!book) return { project, inForce: [], ended: 0, endedList: [] };
     return {
       project,
@@ -372,23 +444,35 @@ export class Knowledge {
     };
   }
 
-  /** A turn began: its start time is the time of the words that opened it. */
+  /** A turn of a seat that knows the room began: its start time is the time of the words that opened it, whether the record keeps the turn or the timeline reads it unkept. */
   turnStarted(agent: string): void {
-    if (this.onFor(agent)) this.started.set(agent, this.now().toISOString());
+    if (!unaware(this.deps.roleOf(agent))) this.started.set(agent, this.now().toISOString());
   }
 
-  /** The room started this seat with a brief of its own: its first prompt is not a person's words. */
+  /** A seat that knows the room starts with a brief of another's: its first prompt is not a person's words. */
   briefed(agent: string): void {
-    if (this.onFor(agent)) this.briefedSeats.add(agent);
+    if (!unaware(this.deps.roleOf(agent))) this.briefedSeats.add(agent);
   }
 
-  /** Keeps an ended turn once; a turn that cannot be kept is logged and passed over; `kept` is told where a kept turn is and when it began and ended. */
-  turnEnded(turn: EndedTurn, kept?: (ref: string, startedAt: string, endedAt: string) => void): boolean {
+  /** Keeps an ended turn once; a turn that cannot be kept is logged and passed over; `kept` is told where a kept turn is and when it began and ended, and where the record is off, `unkept` is told the same of the turn and whether its first prompt is its brief; a compaction in it is followed either way. */
+  turnEnded(
+    turn: EndedTurn,
+    kept?: (ref: string, startedAt: string, endedAt: string) => void,
+    unkept?: (ref: string, startedAt: string, endedAt: string, briefed: boolean) => void,
+  ): boolean {
     const startedAt = this.started.get(turn.agent) ?? turn.startedAt;
     this.started.delete(turn.agent);
     const roomBriefed = this.briefedSeats.delete(turn.agent);
-    if (!this.onFor(turn.agent)) return false;
     const ref = turnRef(turn.agent, turn.turnId, turn.events, startedAt);
+    const compacted = turn.events.some((event) => event.kind === "compaction");
+    if (!this.onFor(turn.agent)) {
+      try {
+        unkept?.(ref, startedAt, this.now().toISOString(), roomBriefed);
+      } finally {
+        if (compacted) this.compacted(turn.agent);
+      }
+      return false;
+    }
     try {
       const store = this.storeOf(this.deps.projectOf(turn.agent));
       // a seat opened by another seat starts with that seat's brief, whatever the room remembers after a restart
@@ -414,21 +498,24 @@ export class Knowledge {
       this.deps.log(`knowledge: the turn ${ref} was not kept: ${(error as Error).message}`);
       return false;
     } finally {
-      if (turn.events.some((event) => event.kind === "compaction")) this.compacted(turn.agent);
+      if (compacted) this.compacted(turn.agent);
     }
   }
 
-  /** A seat's context was compacted, as its timeline or its reported context size shows: where its brief is kept, the mail threads it is in and its project's open follow-ups are told it again, and the room hears of it, as a seat whose prompt holds other decisions than those in force is laid the one in force while its context is small. */
+  /** A seat's context was compacted, as its timeline or its reported context size shows: a notice on its way is held lost, the room hears of it where its decisions are on, as a seat whose prompt holds other decisions than those in force is laid the one in force while its context is small, and where the record runs for it, where its brief is kept, the mail threads it is in and its project's open follow-ups are told it again. */
   compacted(agent: string): void {
-    if (!this.onFor(agent)) return;
+    if (unaware(this.deps.roleOf(agent))) return;
+    // a notice on its way may have reached the seat before the compaction, so it says nothing of the new context
+    const flight = this.telling.get(agent);
+    if (flight) flight.lost = true;
     if (this.decisionsOnAt(this.deps.projectOf(agent)))
       this.attempt(`the compaction of ${agent} was not followed`, () => this.follow.compacted(agent));
+    if (!this.onFor(agent)) return;
     this.attempt(`${agent} is not told again after its compaction`, () => {
-      this.existing(null)?.tally("seat-compacted");
-      // a notice on its way may have reached the seat before the compaction, so it says nothing of the new context
-      const flight = this.telling.get(agent);
-      if (flight) flight.lost = true;
-      this.retell(agent, this.existing(this.deps.projectOf(agent)));
+      const store = this.existing(this.deps.projectOf(agent));
+      // counted in the room's record where it runs, else in the seat's project's, which the room's reading sums
+      (this.onAt(null) ? this.storeOf(null) : store)?.tally("seat-compacted");
+      this.retell(agent, store);
     });
   }
 
@@ -540,13 +627,33 @@ export class Knowledge {
     this.readMail();
   }
 
-  /** One call of the knowledge tool; `decide` and `withdraw` are checked and kept, the rest answered. */
-  act(agent: string, args: Record<string, unknown>): unknown {
-    if (args.do !== "decide" && args.do !== "withdraw") return this.recall(agent, args);
+  /** One call of the knowledge tool, answered with what the seat should be told added: refused while the record is off where it reads. */
+  actKnowledge(agent: string, args: Record<string, unknown>): unknown {
+    if (!RECORD_ACTIONS.includes(String(args.do ?? "")))
+      throw new KnowledgeRefused(`\`do\` is ${RECORD_ACTIONS.join(", ")}`);
+    this.refuseOff(this.rootFor(agent, args.project), false);
     this.followed(agent, args);
-    const recorded = this.decisions.record(agent, args, args.do);
-    this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent));
-    return this.withNotices(agent, recorded);
+    return this.withNotices(agent, this.answer(agent, args) as Record<string, unknown>);
+  }
+
+  /** One call of the decisions tool: `decide` and `withdraw` checked and kept, `list` answered, each with what the seat should be told added; a room seat lists one project's (`project`) or every scope's in force (`all`). */
+  actDecisions(agent: string, args: Record<string, unknown>): unknown {
+    const action = String(args.do ?? "");
+    if (action === "decide" || action === "withdraw") {
+      const recorded = this.decisions.record(agent, args, action);
+      this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent));
+      return this.withNotices(agent, recorded);
+    }
+    if (action !== "list") throw new KnowledgeRefused("`do` is list, decide or withdraw");
+    const room = this.deps.isRoomSeat(agent);
+    const named = room && typeof args.project === "string" && args.project.trim() !== "";
+    return this.withNotices(
+      agent,
+      this.decisions.list(agent, {
+        ...(named ? { project: this.rootFor(agent, args.project) } : {}),
+        all: room && args.all === true,
+      }),
+    );
   }
 
   /** What a seat reads in its next few calls after a search is kept beside that search: the hits that served it. */
@@ -627,14 +734,6 @@ export class Knowledge {
     return this.existing(this.rootFor(agent, project));
   }
 
-  /** One read call of the knowledge tool, with what the seat should be told added to its answer. */
-  recall(agent: string, args: Record<string, unknown>): unknown {
-    const list = args.do === "list";
-    this.refuseOff(list ? this.deps.projectOf(agent) : this.rootFor(agent, args.project), list);
-    this.followed(agent, args);
-    return this.withNotices(agent, this.answer(agent, args) as Record<string, unknown>);
-  }
-
   /** An answer with what the seat should be told added, marked told. */
   private withNotices(agent: string, answer: Record<string, unknown>): Record<string, unknown> {
     const notices = this.noticesFor(agent);
@@ -643,12 +742,9 @@ export class Knowledge {
     return { ...answer, notices: notices.text.split("\n") };
   }
 
-  /** The answer to one read call: `list`, `search`, `view`, `expand` or `pack`. */
+  /** The answer to one read call: `search`, `view`, `expand` or `pack`. */
   private answer(agent: string, args: Record<string, unknown>): unknown {
     const action = String(args.do ?? "");
-    if (action === "list") {
-      return this.decisions.list(agent, args);
-    }
     const store = this.storeFor(agent, args.project);
     // a seat reads what it and the seats under it saw, as it reads mail; the store filters before any limit
     const seen = this.deps.seen(agent);
@@ -670,9 +766,7 @@ export class Knowledge {
         return pack(task, found, budget);
       }
       default:
-        throw new KnowledgeRefused(
-          `\`do\` is search, view, expand${this.decisionsOnAt(this.deps.projectOf(agent)) ? ", pack, decide, withdraw or list" : " or pack"}`,
-        );
+        throw new KnowledgeRefused(`\`do\` is ${RECORD_ACTIONS.join(", ")}`);
     }
   }
 
@@ -770,11 +864,34 @@ export class Knowledge {
     };
   }
 
-  /** Drops what is past the policy's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads; the GC calls it. */
+  /** Drops what is past the record's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads; the GC calls it. */
   expire(openSeats: readonly string[]): number {
-    const policy = this.deps.policy();
-    if (!policy || outOfRange(policy)) return 0;
-    const now = this.now().getTime();
+    const policy = this.kept;
+    if (!policy) return 0;
+    return this.expireRecord(policy, this.now().getTime(), openSeats);
+  }
+
+  /** Drops the decisions closed past the decisions' days, and their day counts, then gives back a run of freed pages; the GC calls it. */
+  expireDecisions(): number {
+    const policy = this.keptDecisions;
+    if (!policy) return 0;
+    try {
+      const store = this.existingDecisions();
+      if (!store) return 0;
+      const before = new Date(this.now().getTime() - policy.keepDays * 86_400_000);
+      const ended = store.expire(before);
+      if (ended > 0) this.deps.decided(null);
+      const gone = ended + store.expireTallies(before);
+      store.freePages();
+      return gone;
+    } catch (error) {
+      this.deps.log(`knowledge: the decisions were not expired: ${(error as Error).message}`);
+      return 0;
+    }
+  }
+
+  /** Drops the record's entries past its days or size from every store, but what an open seat still reads. */
+  private expireRecord(policy: KnowledgePolicy, now: number, openSeats: readonly string[]): number {
     const before = new Date(now - policy.keepDays * 86_400_000);
     const byRoot = new Map<string | null, string[]>();
     for (const agent of openSeats) {
@@ -783,30 +900,43 @@ export class Knowledge {
     }
     let gone = 0;
     // one store that fails is said and passed over: the others are still kept small
-    for (const root of [null, ...this.deps.projects()])
+    for (const root of [null, ...this.deps.projects()]) {
+      const dir = this.dirOf(root);
+      const wasOpen = this.stores.has(dir);
+      let store: KnowledgeStore | null = null;
       try {
-        const store = this.existing(root);
+        store = this.existing(root);
         if (!store) continue;
-        // a closed decision is kept as long as the record
-        if (root === null) {
-          const ended = store.expireDecisions(before);
-          if (ended > 0) this.deps.decided(null);
-          gone += ended;
-        }
         gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES, byRoot.get(root) ?? []);
         // a search lives as long as the entries it found
         gone += store.expireMeasures(before);
       } catch (error) {
         this.deps.log(`knowledge: the store of ${root ?? "the room"} was not expired: ${(error as Error).message}`);
+      } finally {
+        // a store the record no longer runs for is swept, then closed again, so it holds no file open between passes
+        if (store && !wasOpen && !this.onAt(root)) {
+          store.close();
+          this.stores.delete(dir);
+          if (root) this.projectDirs.delete(root);
+        }
       }
+    }
     return gone;
   }
 
-  /** What the room's operator reads of the district: whether it runs, and the room store's counts of the last day. */
+  /** What the room's operator reads of the district: whether the record and the decisions run in the room, and the counts of the last day of each store that runs, the room's and its projects', summed by name; a store that does not run is not opened. */
   reading(): Record<string, unknown> {
     const since = new Date(this.now().getTime() - 86_400_000).toISOString();
     const on = this.onAt(null);
-    return { on, lastDay: on ? (this.existing(null)?.tallies(since) ?? {}) : {} };
+    const decisionsOn = this.decisionsOnAt(null);
+    const lastDay: Record<string, number> = {};
+    const add = (counts: Record<string, number> | undefined) => {
+      for (const [name, n] of Object.entries(counts ?? {})) lastDay[name] = (lastDay[name] ?? 0) + n;
+    };
+    for (const root of [null, ...this.deps.projects()]) if (this.onAt(root)) add(this.existing(root)?.tallies(since));
+    if (decisionsOn || this.deps.projects().some((root) => this.decisionsOnAt(root)))
+      add(this.existingDecisions()?.tallies(since));
+    return { on, decisionsOn, lastDay };
   }
 
   /** A runtime closed and took its turn with it: no end comes for the turn that started. */
@@ -829,5 +959,8 @@ export class Knowledge {
     this.searched.clear();
     for (const store of this.stores.values()) store.close();
     this.stores.clear();
+    this.projectDirs.clear();
+    this.decisionStore?.close();
+    this.decisionStore = null;
   }
 }

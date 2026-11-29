@@ -128,7 +128,8 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
 export const OWN: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   timeline: { mode: TIMELINE_MODES },
   acceptance: { mode: ON_OFF },
-  knowledge: { mode: ON_OFF, decisions: ON_OFF },
+  knowledge: { mode: ON_OFF },
+  decisions: { mode: ON_OFF },
 };
 
 /** Keys a project's settings may not give, as they are the machine's: the room's hook, laid for every seat on the machine or for none, by the name its policy gives it now and the one it had before. */
@@ -138,7 +139,8 @@ const ROOM_ONLY = ["hook", "safety"];
 export interface OwnSwitches {
   timeline?: { mode: TimelineMode };
   acceptance?: { mode: OnOff };
-  knowledge?: { mode?: OnOff; decisions?: OnOff };
+  knowledge?: { mode: OnOff };
+  decisions?: { mode: OnOff };
 }
 
 /** Whether a project's settings give `key` in the shape the room reads: an object of some of its keys, each one of its words. */
@@ -294,27 +296,27 @@ export function roomProjectDir(): string {
   return roomProjectIn(loadRegistry());
 }
 
-/** The project whose timeline folder in the room home holds a folder: its narrator works there, and nothing else does. */
-function timelineOwner(registry: Registry | null, cwd: string): ProjectEntry | undefined {
+/** The project whose narrator folder in the room home holds a folder: its narrator works there, and nothing else does. */
+function narratorOwner(registry: Registry | null, cwd: string): ProjectEntry | undefined {
   const real = realOrSelf(cwd);
   if (!registry || !isInside(real, realOrSelf(PROJECTS_DIR))) return undefined;
   return registry.projects.find((entry) => {
     const home = projectHome(entry.name);
-    return home !== null && isInside(real, realOrSelf(join(home, PROJECT_FILES.timeline)));
+    return home !== null && isInside(real, realOrSelf(join(home, PROJECT_FILES.narrator)));
   });
 }
 
-/** A seat at home in the room is created in the room's project, and nothing else is created there; a project's narrator is created in its timeline folder, and nothing else is created there. */
+/** A seat at home in the room is created in the room's project, and nothing else is created there; a project's narrator is created in its narrator folder, and nothing else is created there. */
 export function checkPlacement(role: string, provider: string, cwd: string): void {
-  const timeline = narrates(role) || isInside(realOrSelf(cwd), realOrSelf(PROJECTS_DIR));
-  const owner = timeline ? timelineOwner(loadRegistry(), cwd) : undefined;
+  const narrator = narrates(role) || isInside(realOrSelf(cwd), realOrSelf(PROJECTS_DIR));
+  const owner = narrator ? narratorOwner(loadRegistry(), cwd) : undefined;
   if (narrates(role) && !owner)
     throw new Error(
-      `seatwork: ${provider} refused: the room starts it itself, in a project's timeline folder, not in ${cwd}`,
+      `seatwork: ${provider} refused: the room starts it itself, in a project's narrator folder, not in ${cwd}`,
     );
   if (!narrates(role) && owner)
     throw new Error(
-      `seatwork: ${provider} refused: ${cwd} is the timeline folder of ${owner.name}, it holds only its narrator`,
+      `seatwork: ${provider} refused: ${cwd} is the narrator folder of ${owner.name}, it holds only its narrator`,
     );
   const dir = roomProjectDir();
   const inside = isInside(realOrSelf(cwd), dir);
@@ -326,11 +328,11 @@ export function checkPlacement(role: string, provider: string, cwd: string): voi
     );
 }
 
-/** The registered project a folder lies in, a project's timeline folder its own; a project inside another is the one a folder in it belongs to. */
+/** The registered project a folder lies in, a project's narrator folder its own; a project inside another is the one a folder in it belongs to. */
 function entryFor(registry: Registry, cwd: string): ProjectEntry | undefined {
   const real = realOrSelf(cwd);
-  const timeline = timelineOwner(registry, real);
-  if (timeline) return timeline;
+  const narrator = narratorOwner(registry, real);
+  if (narrator) return narrator;
   return registry.projects
     .filter((p) => isInside(real, p.cwd))
     .reduce<ProjectEntry | undefined>((best, p) => (!best || p.cwd.length > best.cwd.length ? p : best), undefined);

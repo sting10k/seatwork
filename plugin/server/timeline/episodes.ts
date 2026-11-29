@@ -15,6 +15,9 @@ export interface MailItem {
   to: string[];
 }
 
+/** The kinds of a turn's entries a narration reads: what the seat said, what a person typed, and its brief. */
+export const NARRATED_KINDS: readonly string[] = ["say", "owner", "prompt"];
+
 /** One entry of a turn as the record keeps it. */
 export interface RecordEntry {
   ordinal: number;
@@ -29,7 +32,7 @@ export interface Named {
   role: string;
 }
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `known` the seats besides its sender and recipients that know it: what a seat said in a turn, and mail it sent in it, is known to whom the turn's report went; `reportTo` the seats that report went to quiet, which know it once the report reached them. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `known` the seats besides its sender and recipients that know it: what a seat said in a turn, and mail it sent in it, is known to whom the turn's report went; `reportTo` the seats that report went to quiet, which know it once the report reached them; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
 export interface RawItem {
   address: string;
   at: string;
@@ -42,6 +45,7 @@ export interface RawItem {
   unread?: boolean;
   known?: string[];
   reportTo?: string[];
+  unkept?: true;
 }
 
 /** An item as the narrator is shown it; `truncated` where its text was cut. */
@@ -82,7 +86,7 @@ const hhmmss = (at: string): string => at.slice(11, 19);
 export const toldBy = (reportedTo: readonly string[], quiet: boolean): Pick<RawItem, "known" | "reportTo"> =>
   reportedTo.length === 0 ? {} : quiet ? { reportTo: [...reportedTo] } : { known: [...reportedTo] };
 
-/** The record's turn entries a narration reads: what a person typed, the brief and what the seat said; reasoning is not kept and mail comes from the mail store; `known` the seats that know what the seat said by the report its turns went up with; `reported` when the room sent this turn's last words as that report, which are that mail's and left out here. */
+/** The record's turn entries a narration reads: what a person typed, the brief and what the seat said; reasoning is not kept and mail comes from the mail store; `known` the seats that know what the seat said by the report its turns went up with; `reported` when the room sent this turn's last words as that report, which are that mail's and left out here; `unkept` when the record did not keep the turn. */
 export function turnItems(
   lead: Named,
   ref: string,
@@ -90,12 +94,13 @@ export function turnItems(
   at: string,
   known: Pick<RawItem, "known" | "reportTo"> = {},
   reported = false,
+  unkept = false,
 ): RawItem[] {
   const owner: Named = { seat: "owner", name: "the owner", role: "owner" };
   const last = entries.findLast((entry) => entry.kind === "say");
   return entries.flatMap((entry): RawItem[] => {
     const address = `turn:${ref}#${entry.ordinal}`;
-    const step = { address, at, turn: ref, text: entry.text };
+    const step = { address, at, turn: ref, text: entry.text, ...(unkept ? { unkept: true as const } : {}) };
     if (entry.kind === "say")
       return entry === last && reported ? [] : [{ ...step, kind: "said", from: lead, to: [], ...known }];
     if (entry.kind === "owner") return [{ ...step, kind: "owner", from: owner, to: [lead] }];
@@ -130,9 +135,11 @@ function shareOf(lengths: readonly number[], budget: number): number {
   return Infinity;
 }
 
-/** The words that end an item cut short: its whole length and where the rest is. */
-export const cutMark = (item: Pick<RawItem, "text" | "address">): string =>
-  ` [truncated: ${item.text.length} chars, see ${item.address}]`;
+/** The words that end an item cut short: its whole length and where the rest is, where it is kept. */
+export const cutMark = (item: Pick<RawItem, "text" | "address" | "unkept">): string =>
+  item.unkept
+    ? ` [truncated: ${item.text.length} chars]`
+    : ` [truncated: ${item.text.length} chars, see ${item.address}]`;
 
 /** Items within `budget` characters: each over its share is cut straight at its length and says so, with where the rest is. */
 export function fitItems(raw: readonly RawItem[], budget: number): Item[] {
@@ -282,6 +289,6 @@ export function heardOf(items: readonly Item[], reached: readonly string[]): str
   ];
 }
 
-/** The addresses an episode rests on, as a line that says it was not narrated names them. */
+/** The addresses an episode rests on that open what they name, as a line that says it was not narrated names them. */
 export const addressesOf = (episodes: readonly Episode[]): string[] =>
-  episodes.flatMap((episode) => episode.items.map((item) => item.address));
+  episodes.flatMap((episode) => episode.items.filter((item) => !item.unkept).map((item) => item.address));

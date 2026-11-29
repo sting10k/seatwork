@@ -28,7 +28,7 @@ export function fetchableRoomPort(): void {
 
 /** Turns the room's decisions on in its policy, as its owner does. */
 export const decisionsOn = (policy: Record<string, any>): void => {
-  policy.knowledge.decisions = "on";
+  policy.decisions.mode = "on";
 };
 
 /** What a file sets around the plugin's start: a change to the policy, the stand-in client's parts it fills in before the plugin gets it, mock timers (the minute's intervals, the clock as well, from now, or the clock and every timeout too), and its own steps before the start and after the stop. */

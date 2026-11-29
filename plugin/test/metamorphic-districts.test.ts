@@ -20,8 +20,10 @@ function recorded(texts: string[]) {
   const project = join(home, "project");
   const knowledge = new Knowledge({
     roomDir: join(home, "room"),
+    decisionsDir: join(home, "decisions"),
     policy: () => ({ mode: "on", keepDays: 60 }),
-    own: () => undefined,
+    decisions: () => undefined,
+    own: () => ({}),
     projectOf: () => project,
     projects: () => [project],
     projectsNamed: () => [project],
@@ -59,7 +61,7 @@ function recorded(texts: string[]) {
 
 /** What a search finds: the addresses of its hits best first, and whether every word or only some matched. */
 function found(knowledge: Knowledge, args: Record<string, unknown>) {
-  const answer = knowledge.recall("peer-a", { do: "search", limit: 50, ...args }) as {
+  const answer = knowledge.actKnowledge("peer-a", { do: "search", limit: 50, ...args }) as {
     hits: { address: string }[];
     understood: { matched: string }[];
   };

@@ -41,11 +41,11 @@ const startTurn = (who: { agent: object }, turnId: string) =>
 const start = (provider: string, cwd: string) =>
   call("agent.create.before", agentCreate({ provider, cwd, title: "a seat" }));
 
-test("the narrator starts only in its project's timeline folder, on its role page alone, and nothing else starts there", async () => {
-  const folder = join(home, "timeline");
+test("the narrator starts only in its project's narrator folder, on its role page alone, and nothing else starts there", async () => {
+  const folder = join(home, "narrator");
   mkdirSync(folder, { recursive: true });
-  await assert.rejects(start("claude-lead", folder), /is the timeline folder of demo, it holds only its narrator/);
-  await assert.rejects(start("codex-scribe", PROJECT), /the room starts it itself, in a project's timeline folder/);
+  await assert.rejects(start("claude-lead", folder), /is the narrator folder of demo, it holds only its narrator/);
+  await assert.rejects(start("codex-scribe", PROJECT), /the room starts it itself, in a project's narrator folder/);
   const scribe = await seat("scribe-place", "codex-scribe", null, "Scribe - demo", folder);
   assert.match(scribe.prompt, /^# How you work\n\nYou keep the timeline of one project/);
   assert.doesNotMatch(scribe.prompt, /demo|\bseatwork_(?!narrate\b)/, "nothing of the project or the room");
@@ -53,7 +53,7 @@ test("the narrator starts only in its project's timeline folder, on its role pag
 });
 
 test("the narrator is given its answer tool alone at its opening, and its call reaches the timeline", async () => {
-  const folder = join(home, "timeline");
+  const folder = join(home, "narrator");
   mkdirSync(folder, { recursive: true });
   const scribe = await seat("scribe-tool", "codex-scribe", null, "Scribe - demo", folder);
   assert.deepEqual(await scribe.listed(), ["seatwork_narrate"]);
@@ -64,7 +64,7 @@ test("the narrator is given its answer tool alone at its opening, and its call r
 
 test("a narrator's turn reaches no record, no report and no Owner", async () => {
   const supervisor = await seat("sup-narrated", "claude-supervisor", null, "[Supervisor] demo");
-  const folder = join(home, "timeline");
+  const folder = join(home, "narrator");
   mkdirSync(folder, { recursive: true });
   const scribe = await seat("scribe-turn", "codex-scribe", null, "Scribe - demo", folder);
   await turnEnds(supervisor, "Ready.");
@@ -106,7 +106,7 @@ test("with the timeline on, a Lead that comes to rest with no signal mailed wake
 });
 
 test("a narrator starts with no tool but its answer: on Codex in a mode short of full access and a read-only sandbox in its home; not on Pi, which refuses each call, nor on OpenCode, whose provider options Paseo takes cannot deny every tool but one", async () => {
-  const folder = join(home, "timeline");
+  const folder = join(home, "narrator");
   mkdirSync(folder, { recursive: true });
   const started = (await start("codex-scribe", folder)) as { config: { modeId?: string; model?: string } };
   assert.equal(started.config.modeId, "auto", "never full-access");
@@ -131,14 +131,14 @@ test("a narrator starts with no tool but its answer: on Codex in a mode short of
 
 test("a narrator's seat on an ACP agent, signed in and set up, is refused at its start: the room knows no way to hold an ACP agent to no tool", async (t) => {
   loginStoreOn(t, [process.platform]);
-  const folder = join(home, "timeline");
+  const folder = join(home, "narrator");
   mkdirSync(folder, { recursive: true });
   await assert.rejects(start("agy-scribe", folder), /agy-scribe refused: a scribe seat starts with no tool/);
 });
 
 test("HQ sees each project's Scribe among its seats, and a project leaving the registry takes its Scribe with it", async () => {
   const hq = await seat("hq-scribes", "claude-hq", null, "[HQ] room", roomProjectDir());
-  const folder = join(home, "timeline");
+  const folder = join(home, "narrator");
   mkdirSync(folder, { recursive: true });
   await seat("scribe-leaves", "codex-scribe", null, "Scribe - demo", folder);
   // the earlier tests of this file left two narrators of the project standing too

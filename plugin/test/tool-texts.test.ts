@@ -18,9 +18,11 @@ function enums(schema: unknown, path = ""): [string, unknown][] {
   );
 }
 
-test("every room tool a role is given is filled in, with the room's decisions off and on: no placeholder left in its text, and each enum a list of words", () => {
+test("every room tool a role is given is filled in, with its switched tools off and on: no placeholder left in its text, and each enum a list of words", () => {
+  const off = { knowledge: false, decisions: false };
+  const on = { knowledge: true, decisions: true };
   for (const role of ROLES)
-    for (const tool of [...toolsOf(role, false), ...toolsOf(role, true)]) {
+    for (const tool of [...toolsOf(role, off), ...toolsOf(role, on)]) {
       assert.doesNotMatch(JSON.stringify(tool), /\{\{/, `${role}: ${tool.name}`);
       for (const [path, value] of enums(tool.inputSchema))
         assert.ok(
@@ -33,7 +35,7 @@ test("every room tool a role is given is filled in, with the room's decisions of
 test("a seat at home in the room, which has no project, is offered no tool of a project's work; a Lead is offered them", () => {
   const offered = (role: string) =>
     new AgentTools(async () => "")
-      .of(role, false)
+      .of(role, { knowledge: true, decisions: true })
       .map((tool) => tool.name)
       .filter((name) => name === "seatwork_followups" || name === "seatwork_worktree");
   assert.ok(ROOM_ROLE);

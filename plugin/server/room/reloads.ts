@@ -1,5 +1,7 @@
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import type { Host } from "../host";
+import { inRoom } from "../../shared/workflow";
+import { samePath } from "../files";
 import settings from "../../shared/settings.json";
 import { errorText } from "./context";
 
@@ -38,6 +40,12 @@ const tableReadBy = (record: SeatRecord): string | undefined => record.table?.to
 /** The line over the table part in force a seat is told in place of what its page lists. */
 const TABLE_NOW =
   "The model table of your project changed. What your page lists of it now reads as follows, in place of what it says:";
+
+/** Whether a seat's tools and prompt follow the switches of the project at `root`: one of that project, or one at home in the room, which is offered a tool where any project's switch turns it on. */
+export const followsSwitchesOf =
+  (root: string) =>
+  (record: SeatRecord): boolean =>
+    (record.project != null && samePath(record.project, root)) || inRoom(record.role);
 
 export class PromptReloads {
   private readonly waiting = new Map<string, "running" | "failed">();
@@ -91,7 +99,7 @@ export class PromptReloads {
     const table = part !== undefined && tableReadBy(record) !== part.mark;
     const laidNow = record.prompt === undefined ? undefined : this.deps.prompt(record)?.mark;
     const moved = laidNow !== undefined && laidNow !== record.prompt;
-    const reload = ((now !== undefined && record.decisions?.laid !== now.mark) || moved) && !this.waiting.has(id);
+    const reload = moved && !this.waiting.has(id);
     if (!note && !table && !reload) {
       this.behind.delete(id);
       return;
@@ -180,8 +188,15 @@ export class PromptReloads {
     if (behind) behind.rest = null;
   }
 
-  /** A seat's context was compacted: one whose prompt carries other decisions than those in force is reloaded at its finish, its context small. */
+  /** A seat's context was compacted: one whose prompt carries other decisions than those in force is reloaded at its finish, its context small; one whose agent CLI keeps the page it began on may have lost the note it was told, so it reads that page's block again and is owed the block in force where that is not it. */
   compacted(agentId: string): void {
+    const { engine } = this.deps;
+    const record = engine.seat(agentId);
+    if (record?.decisions?.told !== undefined && !this.deps.takesPage(record)) {
+      const { told, ...decisions } = record.decisions;
+      engine.rememberSeat({ ...record, decisions });
+      this.mark(engine.seat(agentId) ?? record, this.behind.get(agentId)?.change ?? this.changes, false);
+    }
     const behind = this.behind.get(agentId);
     if (behind) behind.compacted = behind.reload;
   }
@@ -196,6 +211,30 @@ export class PromptReloads {
     this.mark(engine.seat(agentId) ?? record, this.behind.get(agentId)?.change ?? this.changes, false);
     const behind = this.behind.get(agentId);
     if (behind) behind.compacted = behind.reload;
+  }
+
+  /** A project's knowledge or decisions switch turned: each open seat that `follows` it whose prompt in force moved is laid it and its tools now, at once where it rests and at its turn's end where it runs, the app asked for its open seats only where one moved and the caller holds none (`live`); every open seat is marked again on what it reads. */
+  async switchesChanged(follows: (record: SeatRecord) => boolean, live?: ReadonlySet<string>): Promise<void> {
+    const { engine, log } = this.deps;
+    const change = (this.changes += 1);
+    try {
+      const moved = engine
+        .allSeats()
+        .filter(
+          (record) =>
+            !record.archived &&
+            follows(record) &&
+            record.prompt !== undefined &&
+            this.deps.prompt(record)?.mark !== record.prompt,
+        );
+      const open = moved.length ? (live ?? new Set((await this.deps.host.live()).keys())) : new Set<string>();
+      for (const { agentId } of moved)
+        if (open.has(agentId) && (await this.reload(agentId))) log(`reloaded ${agentId} on its project's switches`);
+      for (const record of engine.allSeats())
+        if (!record.archived) this.mark(engine.seat(record.agentId) ?? record, change, false);
+    } catch (error) {
+      log(`the open seats were not laid their switched tools: ${errorText(error)}`);
+    }
   }
 
   /** A seat finished, at rest from now: one that waits for its reload since the start's look is reloaded now, else one behind whose turn was compacted; the room's log says so. */
@@ -282,9 +321,12 @@ export class PromptReloads {
     return true;
   }
 
-  /** The prompt in force is the one last laid for a seat, with the decisions block `laid` and the table's part `part`: its record says so, the part only where its agent CLI takes a page laid again, as another keeps reading the part it began on; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
+  /** The prompt in force is the one last laid for a seat, with the decisions block `laid` and the table's part `part`: its record says so, the block and the part only where its agent CLI takes a page laid again, as another keeps reading the block and the part it began on; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
   private laid(record: SeatRecord, mark: string, laid: string | undefined, part: string | undefined): void {
-    const decisions = laid === undefined ? record.decisions : { ...record.decisions, laid };
+    const decisions =
+      laid === undefined || laid === record.decisions?.laid || (record.decisions && !this.deps.takesPage(record))
+        ? record.decisions
+        : { ...record.decisions, laid };
     const table =
       part === undefined || part === record.table?.laid || (record.table && !this.deps.takesPage(record))
         ? record.table

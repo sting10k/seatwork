@@ -3,7 +3,8 @@ import { loginStoreOn, programNamed } from "./support/acp";
 import { layProgram, ownPath } from "./support/path";
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { roomSettings, type SetupCheck } from "../shared/setup";
+import { diffSwitches, draftSwitches, type SetupCheck } from "../shared/setup";
+import { ON_OFF, TIMELINE_MODES, type ProjectSwitches, type RoomSwitches } from "../shared/project-switches";
 import {
   appendFileSync,
   chmodSync,
@@ -325,15 +326,6 @@ test("a daemon that only downloaded the plugin: nothing is created, a room seat 
   assert.equal(screen.harnesses[1].why, "codex is not installed");
 });
 
-test("the screen's choices saved while the Owner's switch was named chime read as notify, off where it was off, and a saved notify stands over it; a chime that is not true or false is let go", () => {
-  const read = (stored: object) => roomSettings.schema.parse(stored);
-  assert.deepEqual(read({ models: {}, chime: false }), { models: {}, notify: false });
-  assert.deepEqual(read({ chime: true }), { models: {}, notify: true });
-  assert.deepEqual(read({ notify: true, chime: false }), { models: {}, notify: true });
-  assert.deepEqual(read({}), { models: {}, notify: true });
-  assert.deepEqual(read({ chime: "yes" }), { models: {}, notify: true });
-});
-
 test("the clean-up runs when the screen asks, room or no room, and says what it cleared", async () => {
   const aside = `${ROOM_HOME}.removed-20260102-000000`;
   mkdirSync(aside);
@@ -392,6 +384,51 @@ test("Init sets the room up and starts it without a reload; Apply restarts it on
     ["pi-lead/m", "high"],
     "the room's table kept the Lead of before",
   );
+});
+
+test("the room's switches on the screen: the state shows the shipped ones beside those in force, Apply lays those given and takes each it leaves out back to the shipped value, a change made by hand too, and the screen keeps as its choices only those that differ from the shipped ones", async () => {
+  const screen = () =>
+    call("rpc setup.state", {}, context) as Promise<{
+      applied: { models: object; notify: boolean; switches: ProjectSwitches } | null;
+      switches: RoomSwitches;
+      shippedSwitches: RoomSwitches;
+    }>;
+  const policy = JSON.parse(readFileSync(join(PLUGIN_DIR, "paseo", "policy.json"), "utf8"));
+  const shipped: RoomSwitches = {
+    timeline: policy.timeline.mode,
+    acceptance: policy.acceptance.mode,
+    knowledge: policy.knowledge.mode,
+    decisions: policy.decisions.mode,
+  };
+  const other = <W extends string>(word: W, words: readonly W[]) => words.find((one) => one !== word)!;
+  const { models, notify } = (await screen()).applied!;
+  const apply = (switches: ProjectSwitches = {}) => init({ models, notify, switches });
+
+  await apply();
+  let now = await screen();
+  assert.deepEqual([now.shippedSwitches, now.switches, now.applied?.switches], [shipped, shipped, {}]);
+
+  const turned: ProjectSwitches = {
+    timeline: other(shipped.timeline, TIMELINE_MODES),
+    decisions: other(shipped.decisions, ON_OFF),
+  };
+  await apply(turned);
+  now = await screen();
+  assert.deepEqual(now.switches, { ...shipped, ...turned });
+  assert.deepEqual(now.applied?.switches, turned);
+  assert.deepEqual(
+    diffSwitches(now.switches, now.shippedSwitches),
+    turned,
+    "the screen's choices seeded from the room",
+  );
+  assert.deepEqual(draftSwitches(now.shippedSwitches, turned), now.switches, "the screen's draft is what runs");
+
+  // a switch turned by hand: the screen's next Apply, which gives none, takes it back with the others
+  editPolicy((laid) => (laid.knowledge.mode = other(shipped.knowledge, ON_OFF)));
+  await apply();
+  now = await screen();
+  assert.deepEqual([now.switches, now.applied?.switches], [shipped, {}]);
+  assert.deepEqual(JSON.parse(readFileSync(join(ROOM_HOME, "setup.json"), "utf8")).switches, {});
 });
 
 test("a GC pass the screen asks for while Apply, or a seat set up for a project's table, rewrites a seat's provider, taking it out of Paseo and laying it again, waits until Paseo holds it again: it never reads Paseo between the two", async (t) => {

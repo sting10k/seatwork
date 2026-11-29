@@ -123,7 +123,7 @@ test("HQ records a registered project's purpose before the project has a seat, a
   const hq = await seat("hq-purpose", "claude-hq", null, "[HQ] room", roomProjectDir());
   await call("agent.turn.before", { agent: hq.agent, turnId: "purpose-t1", turn: turnOf("purpose-t1") }, context);
   const decided = JSON.parse(
-    await hq.call("seatwork_knowledge", {
+    await hq.call("seatwork_decisions", {
       do: "decide",
       scope: "project",
       project: "purpose-shop",
@@ -157,12 +157,12 @@ test("a project is named by the name it is registered under, though its folder i
   const hq = await seat("hq-named", "claude-hq", null, "[HQ] room", roomProjectDir());
   const decision = { do: "decide", scope: "project", project: "tea-cups", kind: "purpose" };
   await call("agent.turn.before", { agent: hq.agent, turnId: "named-t1", turn: turnOf("named-t1") }, context);
-  await hq.call("seatwork_knowledge", { ...decision, statement: "The shop sells tea cups." });
+  await hq.call("seatwork_decisions", { ...decision, statement: "The shop sells tea cups." });
   await hq.call("seatwork_knowledge", { do: "search", q: "tea cups", project: "Tea-Cups" });
   await hq.call("seatwork_inbox", { view: "search", q: "tea cups", project: "tea-cups" });
   await hq.call("seatwork_timeline", { do: "read", project: "tea-cups" });
   const supervisor = await seat("sup-named", "claude-supervisor", hq.agent.id, "[Supervisor] tea cups", folder);
-  await supervisor.call("seatwork_knowledge", {
+  await supervisor.call("seatwork_decisions", {
     ...decision,
     kind: "rule",
     topic: "stack",
@@ -194,7 +194,7 @@ test("a project's folder named in any form its platform takes for the same folde
       hq.call("seatwork_knowledge", { do: "search", q: "spoons", project }),
       hq.call("seatwork_inbox", { view: "search", q: "spoons", project }),
       hq.call("seatwork_timeline", { do: "read", project }),
-      supervisor.call("seatwork_knowledge", {
+      supervisor.call("seatwork_decisions", {
         do: "decide",
         kind: "rule",
         scope: "project",
@@ -431,7 +431,7 @@ const holds = (who: TestSeat, tokens: number) =>
   });
 
 const told = async (who: TestSeat): Promise<string[] | undefined> =>
-  (JSON.parse(await who.call("seatwork_knowledge", { do: "list" })) as { notices?: string[] }).notices;
+  (JSON.parse(await who.call("seatwork_decisions", { do: "list" })) as { notices?: string[] }).notices;
 
 test("a context that falls between two turns is read as a compaction: the seat is told its mail threads again, once", async () => {
   const project = projectFolder("keys-fall");

@@ -2,13 +2,13 @@ import { basename } from "node:path";
 import { lintSentence } from "./lint";
 import { KnowledgeRefused } from "./refused";
 import type { NextCall } from "../refusal";
-import type { Decision, KnowledgeStore } from "./store";
+import type { Decision, DecisionStore } from "./decisions-store";
 import settings from "../../shared/settings.json";
 import bounds from "../../shared/knowledge.json";
 
 /** Decisions: a project's purpose, what done looks like and the rules a person set that later work follows, recorded by the seat they speak to, in force from the call that records them. */
 
-const IN_FORCE: NextCall = { tool: "seatwork_knowledge", args: { do: "list" } };
+const TOOL = "seatwork_decisions";
 
 const DECISION_LIMITS = {
   statement: bounds.decide.statementChars,
@@ -71,7 +71,7 @@ export function promptBlock(
   if (pinned.length + rest.length === 0) return null;
   const lines = [
     "## Decisions in force",
-    "These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. seatwork_knowledge do=list shows them all.",
+    `These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. ${TOOL} do=list shows them all.`,
     ...pinned.map(lineOf),
   ];
   let used = lines.join("\n").length;
@@ -83,7 +83,7 @@ export function promptBlock(
     used += line.length + 1;
   }
   // the line of names and the count after it are held to `chars` too
-  const tail = `\n${rest.length} more: seatwork_knowledge do=list.`.length;
+  const tail = `\n${rest.length} more: ${TOOL} do=list.`.length;
   const topics: string[] = [];
   let named = "\nAlso in force, by topic: .".length;
   for (; index < rest.length; index += 1) {
@@ -97,16 +97,19 @@ export function promptBlock(
   return [
     ...lines,
     ...(topics.length ? [`Also in force, by topic: ${topics.join(", ")}.`] : []),
-    ...(left > 0 ? [`${left} more: seatwork_knowledge do=list.`] : []),
+    ...(left > 0 ? [`${left} more: ${TOOL} do=list.`] : []),
   ].join("\n");
 }
 
 /** The project root a scope's key names; null for the room's own, which binds every project. */
 const projectOfScope = (key: string) => (key.startsWith("project:") ? key.slice("project:".length) : null);
 
-/** What the book takes from the district: its stores, the room's seats and projects, and `decided`, told of each decision recorded or withdrawn, by its project. */
+/** What the book takes from the district: its store, the room's seats and projects, and `decided`, told of each decision recorded or withdrawn, by its project. */
 interface DecisionDeps {
-  book(): KnowledgeStore;
+  /** The decisions store, made on first use. */
+  book(): DecisionStore;
+  /** The decisions store where it exists: a read or a refused call makes none. */
+  existing(): DecisionStore | null;
   isRoomSeat(agent: string): boolean;
   told(agent: string): readonly string[];
   decides(agent: string): readonly ("room" | "project")[];
@@ -117,6 +120,8 @@ interface DecisionDeps {
   decided(project: string | null): void;
   /** Refuses a call about the scope of `project` (the room's for null) while decisions are off there. */
   open(project: string | null): void;
+  /** Whether decisions are on for the scope of `project` (the room's for null). */
+  isOn(project: string | null): boolean;
   now(): Date;
 }
 
@@ -126,6 +131,20 @@ export class DecisionBook {
 
   private now(): string {
     return this.deps.now().toISOString();
+  }
+
+  /** The call that lists the decisions in force of the scope `key` for the seat `agent`: a room seat names the project. */
+  private inForceCall(agent: string, key: string): NextCall {
+    const project = projectOfScope(key);
+    return {
+      tool: TOOL,
+      args: { do: "list", ...(project !== null && this.deps.isRoomSeat(agent) ? { project } : {}) },
+    };
+  }
+
+  /** Of `scopes`, those whose decisions are on. */
+  private onOf(scopes: readonly string[]): string[] {
+    return scopes.filter((key) => this.deps.isOn(projectOfScope(key)));
   }
 
   /** The scopes whose decisions a seat reads: of the room's and its project's, those its role is told. */
@@ -166,7 +185,6 @@ export class DecisionBook {
 
   /** One `decide` or `withdraw` call, in force when it returns: what is recorded, what it replaced, or what ended. */
   record(agent: string, args: Record<string, unknown>, action: "decide" | "withdraw"): Record<string, unknown> {
-    const book = this.deps.book();
     const kind = KINDS.get(String(args.kind ?? ""));
     const key = this.scopeFor(agent, args, kind);
     this.deps.open(projectOfScope(key));
@@ -180,19 +198,22 @@ export class DecisionBook {
       const reason = oneLine(args.reason);
       const why = lintSentence(reason, 0, DECISION_LIMITS.statement);
       if (why) throw new KnowledgeRefused(`reason: ${why}`);
-      const ended = book.withdraw(key, topic, agent, reason);
-      if (!ended) throw new KnowledgeRefused(`nothing is in force on ${name} to withdraw`, IN_FORCE);
+      // with no store, nothing was ever in force: a refused call makes none
+      const ended = this.deps.existing()?.withdraw(key, topic, agent, reason);
+      if (!ended)
+        throw new KnowledgeRefused(`nothing is in force on ${name} to withdraw`, this.inForceCall(agent, key));
       this.deps.decided(projectOfScope(key));
-      book.tally("decision-applied");
+      this.deps.book().tally("decision-applied");
       return { state: "withdrawn", ...named, line: `Withdrawn: ${name} v${ended.version}: ${ended.statement}` };
     }
     const statement = oneLine(args.statement);
     const why = lintStatement(statement);
     if (why) throw new KnowledgeRefused(`statement: ${why}`);
+    const book = this.deps.book();
     if (!book.inForce(key, topic) && book.countActive(key) >= DECISION_LIMITS.inForce)
       throw new KnowledgeRefused(
         `${DECISION_LIMITS.inForce} decisions are in force for the ${scopeLabel(key)}, the most one scope holds: replace or withdraw one first`,
-        IN_FORCE,
+        this.inForceCall(agent, key),
       );
     const { decision, replaced } = book.decide({ scopeKey: key, topic, statement, recordedBy: agent });
     this.deps.decided(projectOfScope(key));
@@ -206,12 +227,15 @@ export class DecisionBook {
     };
   }
 
-  /** The block a seat starting in `cwd` is given in its system prompt: the decisions in force of the scopes its role is `told`, its project's purpose and what done looks like first and whole, then the newest within the room's bound; null when none is in force. */
+  /** The block a seat starting in `cwd` is given in its system prompt: the decisions in force of the scopes its role is `told` whose decisions are on, its project's purpose and what done looks like first and whole, then the newest within the room's bound; null when none is in force. */
   promptFor(cwd: string, told: readonly string[]): string | null {
     const root = this.deps.rootOf(cwd);
-    const scopes = ["room", ...(root ? [`project:${root}`] : [])].filter((key) => told.includes(scopeLabel(key)));
-    if (scopes.length === 0) return null;
-    const active = this.deps.book().activeIn(scopes, DECISION_LIMITS.inForce * scopes.length);
+    const scopes = this.onOf(
+      ["room", ...(root ? [`project:${root}`] : [])].filter((key) => told.includes(scopeLabel(key))),
+    );
+    const book = scopes.length === 0 ? null : this.deps.existing();
+    if (!book) return null;
+    const active = book.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length);
     const pinnedOf = (decision: Decision) =>
       decision.scopeKey.startsWith("project:") ? PINNED.indexOf(decision.topic) : -1;
     const pinned = active.filter((one) => pinnedOf(one) >= 0).sort((a, b) => pinnedOf(a) - pinnedOf(b));
@@ -221,18 +245,25 @@ export class DecisionBook {
     );
   }
 
-  /** The decisions binding a seat; a room seat may ask for every scope. */
-  list(agent: string, args: Record<string, unknown>): Record<string, unknown> {
-    const scopes =
-      args.all === true && this.deps.isRoomSeat(agent)
-        ? ["room", ...this.deps.projects().map((root) => `project:${root}`)]
-        : this.scopesOf(agent);
+  /** The decisions in force binding a seat, of the scopes whose decisions are on; a room seat may ask for one project's (`project`, the room's for null) or every scope's (`all`); refused where decisions are off for every scope asked, and for a seat of a project where they are off there. */
+  list(agent: string, ask: { project?: string | null; all: boolean }): Record<string, unknown> {
+    const room = this.deps.isRoomSeat(agent);
+    if (!room) this.deps.open(this.deps.projectOf(agent));
+    const asked =
+      ask.project !== undefined
+        ? [ask.project === null ? "room" : `project:${ask.project}`]
+        : ask.all
+          ? ["room", ...this.deps.projects().map((root) => `project:${root}`)]
+          : this.scopesOf(agent);
+    const scopes = this.onOf(asked);
+    if (room && scopes.length === 0) this.deps.open(ask.project ?? null);
     return {
       now: this.now(),
-      inForce: this.deps
-        .book()
-        .activeIn(scopes, DECISION_LIMITS.inForce * scopes.length)
-        .map(lineOf),
+      inForce:
+        this.deps
+          .existing()
+          ?.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length)
+          .map(lineOf) ?? [],
     };
   }
 }
