@@ -99,9 +99,7 @@ export class PromptReloads {
     const table = part !== undefined && tableReadBy(record) !== part.mark;
     const laidNow = record.prompt === undefined ? undefined : this.deps.prompt(record)?.mark;
     const moved = laidNow !== undefined && laidNow !== record.prompt;
-    // a seat whose agent CLI keeps the page it began on reads a new block by a note alone
-    const stale = this.deps.takesPage(record) && now !== undefined && record.decisions?.laid !== now.mark;
-    const reload = (stale || moved) && !this.waiting.has(id);
+    const reload = moved && !this.waiting.has(id);
     if (!note && !table && !reload) {
       this.behind.delete(id);
       return;
