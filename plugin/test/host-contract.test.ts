@@ -9,7 +9,7 @@ import { StandInApp } from "./support/stand-in-app";
 const QUICK = { readSeconds: 0.03, historySeconds: 0.03, writeSeconds: 0.03, startSeconds: 0.03 };
 
 const HOSTS: Record<string, (app: StandInApp) => Host> = {
-  paseo: (app) => new PaseoHost(app.client(), QUICK),
+  paseo: (app) => new PaseoHost(app.client(), QUICK, app.notifications()),
 };
 
 let apps = 0;

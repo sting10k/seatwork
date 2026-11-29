@@ -1,5 +1,6 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { ON_OFF, ROOM_VALUE, TIMELINE_MODES } from "./project-switches";
 
 /** The setup screen's settings and questions to the plugin; model choices are differences from the room's table, in its own shape. */
 
@@ -9,14 +10,25 @@ export const roomSettings = defineSettings({
   id: "room",
   scope: "host",
   version: 1,
-  schema: z.object({
-    models: modelChoices.default({}),
-    chime: z.boolean().default(true),
-  }),
+  // a choice saved as "chime" before notifications is read as "notify", the version kept so an older plugin still reads it
+  schema: z.preprocess(
+    (stored) =>
+      stored !== null &&
+      typeof stored === "object" &&
+      !("notify" in stored) &&
+      "chime" in stored &&
+      typeof stored.chime === "boolean"
+        ? { ...stored, notify: stored.chime }
+        : stored,
+    z.object({
+      models: modelChoices.default({}),
+      notify: z.boolean().default(true),
+    }),
+  ),
 });
 export type RoomChoices = z.infer<typeof roomSettings.schema>;
 
-const choices = z.object({ models: modelChoices, chime: z.boolean() });
+const choices = z.object({ models: modelChoices, notify: z.boolean() });
 
 const harness = z.object({
   id: z.string(),
@@ -48,12 +60,38 @@ const check = z.object({
 });
 export type SetupCheck = z.input<typeof check>;
 
+/** A project's own switches, flat; a key absent where it follows the room's. */
+const projectSwitches = z.object({
+  timeline: z.enum(TIMELINE_MODES).optional(),
+  acceptance: z.enum(ON_OFF).optional(),
+  knowledge: z.enum(ON_OFF).optional(),
+  decisions: z.enum(ON_OFF).optional(),
+});
+
+/** The room's switches, as its policy gives them. */
+const roomSwitches = z.object({
+  timeline: z.enum(TIMELINE_MODES),
+  acceptance: z.enum(ON_OFF),
+  knowledge: z.enum(ON_OFF),
+  decisions: z.enum(ON_OFF),
+});
+
+/** The switches the screen saves for a project: a value of its own, `room` to follow the room's again; a key absent leaves that switch as it is. */
+const switchChoices = z.object({
+  timeline: z.enum([...TIMELINE_MODES, ROOM_VALUE]).optional(),
+  acceptance: z.enum([...ON_OFF, ROOM_VALUE]).optional(),
+  knowledge: z.enum([...ON_OFF, ROOM_VALUE]).optional(),
+  decisions: z.enum([...ON_OFF, ROOM_VALUE]).optional(),
+});
+
+/** A registered project as the screen lists it: `own` whether it has a model table of its own, `switches` those of the room's it gives itself. */
 const project = z.object({
   name: z.string(),
   root: z.string(),
   file: z.string(),
   own: z.boolean(),
   models: modelChoices,
+  switches: projectSwitches,
   error: z.string().nullable(),
 });
 
@@ -68,6 +106,7 @@ export const setupState = defineRpc({
     harnesses: z.array(harness),
     projects: z.array(project),
     checks: z.array(check),
+    switches: roomSwitches,
   }),
 });
 
@@ -89,7 +128,7 @@ export const setupRemove = defineRpc({
 
 export const setupProject = defineRpc({
   name: "setup.project",
-  input: z.object({ name: z.string(), models: modelChoices.nullable() }),
+  input: z.object({ name: z.string(), models: modelChoices.nullable(), switches: switchChoices.optional() }),
   output: z.object({ own: z.boolean(), seats: z.array(z.string()) }),
 });
 

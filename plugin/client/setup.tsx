@@ -32,6 +32,13 @@ import {
   type RoomChoices,
 } from "../shared/setup";
 import {
+  ON_OFF,
+  ROOM_VALUE,
+  TIMELINE_MODES,
+  type ProjectSwitches,
+  type RoomSwitches,
+} from "../shared/project-switches";
+import {
   Badge,
   Btn,
   Card,
@@ -42,6 +49,7 @@ import {
   KeyValue,
   Link,
   MONO,
+  Seg,
   Tabs,
   tint,
   Toggle,
@@ -282,7 +290,7 @@ function ProjectsCard(props: {
       <CardHead
         title="Projects"
         count={projects.length}
-        sub="A project runs on the room's table unless you give it models of its own. Press one to change its models."
+        sub="A project follows the room's models and switches unless you set its own. Press one to configure it."
         colors={c}
       />
       <View style={{ paddingHorizontal: 8, paddingBottom: 8 }}>
@@ -290,7 +298,7 @@ function ProjectsCard(props: {
           <Pressable
             key={project.name}
             accessibilityRole="button"
-            accessibilityLabel={`${project.name}: its models`}
+            accessibilityLabel={`${project.name}: its settings`}
             onPress={() => open({ project: project.name })}
             style={{
               flexDirection: "row",
@@ -640,7 +648,7 @@ function RoomSetup({
   const unsaved = settings.status === "ready" && settings.revision === "missing";
   useEffect(() => {
     if (unsaved && applied && settings.status === "ready")
-      void settings.save({ models: applied.models, chime: applied.chime }, settings.revision);
+      void settings.save({ models: applied.models, notify: applied.notify }, settings.revision);
   }, [unsaved, applied !== null]);
 
   if (!values) {
@@ -664,7 +672,7 @@ function RoomSetup({
           ...ROOM_ROLES.filter((role) => !sameChoices(rolePart(table, role), rolePart(running, role))).map(
             (role) => `${traits(role).label} ${TIER_ROLES.includes(role) ? "models" : "model"}`,
           ),
-          ...(values.chime !== applied.chime ? ["Chime"] : []),
+          ...(values.notify !== applied.notify ? ["Notify"] : []),
         ];
   const stale = data.checks.find((check) => check.applies && check.ok === false) ?? null;
   const sharing = data.projects.filter((project) => !project.own).length;
@@ -683,7 +691,7 @@ function RoomSetup({
       pending={init.isPending}
       busy={busy}
       onApply={apply}
-      onDiscard={() => save({ models: applied!.models, chime: applied!.chime })}
+      onDiscard={() => save({ models: applied!.models, notify: applied!.notify })}
       error={init.error}
       notes={done?.notes ?? []}
       moved={moved ? removedLine(moved) : null}
@@ -759,10 +767,10 @@ function RoomSetup({
       <Card colors={c} style={{ ...RAIL, flexDirection: "row", alignItems: "center" }}>
         <Icon name="Bell" size={15} color={c.foreground} />
         <View style={{ flex: 1, gap: 1 }}>
-          <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 18, fontWeight: "600" }}>Chime</Text>
-          <Text style={small(c)}>When a seat waits on you</Text>
+          <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 18, fontWeight: "600" }}>Notify</Text>
+          <Text style={small(c)}>When a seat waits on you or work finishes</Text>
         </View>
-        <Toggle label="Chime" value={values.chime} onChange={(chime) => save({ ...values, chime })} colors={c} />
+        <Toggle label="Notify" value={values.notify} onChange={(notify) => save({ ...values, notify })} colors={c} />
       </Card>
 
       <HostCard
@@ -837,7 +845,24 @@ function RoomSetup({
   );
 }
 
-/** What a project changes against the room's table, as chips: the roles it puts on a model of its own. */
+const SWITCHES: { key: keyof RoomSwitches; label: string; words: readonly string[] }[] = [
+  { key: "timeline", label: "Timeline", words: TIMELINE_MODES },
+  { key: "acceptance", label: "Acceptance", words: ON_OFF },
+  { key: "knowledge", label: "Knowledge", words: ON_OFF },
+  { key: "decisions", label: "Decisions", words: ON_OFF },
+];
+
+/** Every switch a project may give, `room` where it gives none of its own. */
+type Switches = Record<keyof RoomSwitches, string>;
+
+/** A project's own switches as the screen edits them: each its own word, or `room`. */
+const switchesOf = (own: ProjectSwitches): Switches =>
+  Object.fromEntries(SWITCHES.map(({ key }) => [key, own[key] ?? ROOM_VALUE])) as Switches;
+
+/** A word as a switch's label shows it. */
+const wordLabel = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+
+/** What a project changes against the room's table and switches, as chips: the roles it puts on a model of its own, then the switches it gives itself. */
 function ProjectChanges(props: {
   project: Project;
   running: Table;
@@ -847,17 +872,7 @@ function ProjectChanges(props: {
 }) {
   const { project, running, harnesses, brief, colors: c } = props;
   if (project.error) return <Badge text="Needs you" tone="warn" colors={c} />;
-  if (!project.own)
-    return brief ? (
-      <Badge text="Room table" colors={c} />
-    ) : (
-      <View style={{ flex: 1, flexDirection: "row" }}>
-        <Badge text="Room table" colors={c} />
-      </View>
-    );
-  const roles = changedRoles(project.models);
-  if (brief)
-    return <Badge text={`Own · ${roles.length} ${roles.length === 1 ? "role" : "roles"}`} tone="own" colors={c} />;
+  const roles = project.own ? changedRoles(project.models) : [];
   const own = merge(running, project.models) as Table;
   const items: { key: string; role: string; chip: Inside }[] = [];
   for (const role of roles) {
@@ -886,6 +901,31 @@ function ProjectChanges(props: {
       });
     }
   }
+  const switched = SWITCHES.flatMap(({ key, label }) => {
+    const word = project.switches[key];
+    return word ? [{ key: `switch.${key}`, role: label, chip: <Chip model={wordLabel(word)} colors={c} /> }] : [];
+  });
+  items.push(...switched);
+  if (items.length === 0)
+    return brief ? (
+      <Badge text="Room defaults" colors={c} />
+    ) : (
+      <View style={{ flex: 1, flexDirection: "row" }}>
+        <Badge text="Room defaults" colors={c} />
+      </View>
+    );
+  if (brief)
+    return (
+      <Badge
+        text={
+          roles.length && !switched.length
+            ? `Own · ${roles.length} ${roles.length === 1 ? "role" : "roles"}`
+            : `Own · ${items.length}`
+        }
+        tone="own"
+        colors={c}
+      />
+    );
   const shown = items.slice(0, 2);
   return (
     <View style={{ flex: 1, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
@@ -901,7 +941,7 @@ function ProjectChanges(props: {
   );
 }
 
-/** One project's own models: its differences from the room's table, written to its project.json on Save. */
+/** One project's own settings: the switches it gives itself and its differences from the room's table, written to its project.json on Save; while nothing is edited, a change made elsewhere is shown as it comes. */
 function ProjectModels({
   data,
   name,
@@ -918,11 +958,35 @@ function ProjectModels({
   const project = data.projects.find((entry) => entry.name === name);
   const write = useRpc(setupProject);
   const queries = useQueryClient();
-  const [draft, setDraft] = useState((project?.models ?? {}) as Choices);
+  const server = { models: (project?.models ?? {}) as Choices, switches: switchesOf(project?.switches ?? {}) };
+  const [base, setBase] = useState(server);
+  const [draft, setDraft] = useState(server.models);
+  const [switches, setSwitches] = useState(server.switches);
   const save = useMutation({
-    mutationFn: (models: Choices) => write({ name, models: models as never }),
-    onSuccess: () => void queries.invalidateQueries({ queryKey: STATE_KEY }),
+    mutationFn: (choices: { models: Choices; switches: Switches }) =>
+      write({ name, models: choices.models as never, switches: choices.switches as never }),
+    onSuccess: () => queries.invalidateQueries({ queryKey: STATE_KEY }),
   });
+  const sameSwitches = (a: Switches, b: Switches) => SWITCHES.every(({ key }) => a[key] === b[key]);
+  const dirty = !sameChoices(draft, server.models) || !sameSwitches(switches, server.switches);
+  const edited = !sameChoices(draft, base.models) || !sameSwitches(switches, base.switches);
+  // the project changed elsewhere, as HQ registering it again: shown at once unless the owner is editing it here
+  if (
+    (!sameChoices(base.models, server.models) || !sameSwitches(base.switches, server.switches)) &&
+    (!dirty || !edited)
+  ) {
+    setBase(server);
+    setDraft(server.models);
+    setSwitches(server.switches);
+  }
+  const editDraft = (next: Choices) => {
+    save.reset();
+    setDraft(next);
+  };
+  const editSwitches = (next: Switches) => {
+    save.reset();
+    setSwitches(next);
+  };
   const back = <Link label="Projects" icon="ArrowLeft" onPress={() => open({ part: "projects" })} colors={c} />;
   if (!project || !data.applied) {
     return (
@@ -935,13 +999,61 @@ function ProjectModels({
       </>
     );
   }
-  const base = runningTable(data);
-  const dirty = !sameChoices(draft, project.models);
+  const table = runningTable(data);
   const roles = changedRoles(draft).map((role) => traits(role).label);
+  const ownSwitches = SWITCHES.filter(({ key }) => switches[key] !== ROOM_VALUE).map(({ label }) => label);
+  const owned = [...ownSwitches, ...roles];
   const saved = save.data as RpcOutput<typeof setupProject> | undefined;
   const pad = fit.narrow ? 12 : 20;
+  const knowledgeOff = (switches.knowledge === ROOM_VALUE ? data.switches.knowledge : switches.knowledge) === "off";
+  const useRoomSwitches = ownSwitches.length ? (
+    <Link label="Use the room's switches" icon="RotateCcw" onPress={() => editSwitches(switchesOf({}))} colors={c} />
+  ) : undefined;
 
-  const main = (
+  const switchCard = (
+    <Card colors={c}>
+      <CardHead
+        title="Switches for this project"
+        sub="Each follows the room's policy unless you set this project's own."
+        colors={c}
+      />
+      <View style={{ paddingHorizontal: pad, paddingBottom: 18, gap: 12 }}>
+        {SWITCHES.map(({ key, label, words }) => (
+          <View
+            key={key}
+            style={{
+              flexDirection: fit.narrow ? "column" : "row",
+              alignItems: fit.narrow ? "flex-start" : "center",
+              gap: 10,
+            }}
+          >
+            <View style={{ gap: 1, ...(fit.narrow ? {} : { width: 140 }) }}>
+              <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 19, fontWeight: "500" }}>{label}</Text>
+              {key === "decisions" && knowledgeOff ? (
+                <Text style={small(c)}>Inactive while Knowledge is off.</Text>
+              ) : null}
+            </View>
+            <Seg
+              options={[
+                { label: `Room (${data.switches[key]})`, value: ROOM_VALUE },
+                ...words.map((word) => ({ label: wordLabel(word), value: word })),
+              ]}
+              value={switches[key]}
+              onChange={(word: string) => editSwitches({ ...switches, [key]: word })}
+              colors={c}
+            />
+          </View>
+        ))}
+      </View>
+      <TableFoot
+        text="Timeline, Acceptance, Knowledge, and turning Decisions off hold at once. Turning Decisions on reaches seats opened from now on, and an open Supervisor once it has rested an hour."
+        right={useRoomSwitches}
+        colors={c}
+      />
+    </Card>
+  );
+
+  const modelCard = (
     <Card colors={c}>
       <CardHead
         title="Models for this project"
@@ -951,18 +1063,18 @@ function ProjectModels({
             : "The room's table. Change a role to make it this project's own."
         }
         right={
-          fit.narrow ? undefined : <Legend table={merge(base, draft) as Table} harnesses={data.harnesses} colors={c} />
+          fit.narrow ? undefined : <Legend table={merge(table, draft) as Table} harnesses={data.harnesses} colors={c} />
         }
         colors={c}
       />
       <View style={{ paddingHorizontal: pad, paddingBottom: 18 }}>
         <RoleTree
           mode="project"
-          base={base}
+          base={table}
           choices={draft}
-          running={base}
+          running={table}
           harnesses={data.harnesses}
-          onChange={setDraft}
+          onChange={editDraft}
           where={name}
           compact={fit.narrow}
           colors={c}
@@ -975,32 +1087,46 @@ function ProjectModels({
     </Card>
   );
 
+  const main = (
+    <>
+      {switchCard}
+      {modelCard}
+    </>
+  );
+
   const state = (
     <Card colors={c} style={RAIL}>
       {dirty ? (
         <Standing
           tone="warn"
           title="Not saved yet"
-          sub={
-            roles.length ? `${roles.join(" · ")} will be this project's own` : "Every role will follow the room's table"
-          }
+          sub={owned.length ? `${owned.join(" · ")} will be this project's own` : "Everything will follow the room"}
           colors={c}
         />
       ) : project.error ? (
-        <Standing
-          tone="warn"
-          title="Its table cannot be used"
-          sub="Saving it again sets up a seat it lacks."
-          colors={c}
-        />
+        /which the room has not enabled/.test(project.error) ? (
+          <Standing
+            tone="warn"
+            title="Its table cannot be used"
+            sub="Saving it again sets up a seat it lacks."
+            colors={c}
+          />
+        ) : (
+          <Standing
+            tone="warn"
+            title="Its settings have an issue"
+            sub="Fix what is named below, or save to rewrite its switches."
+            colors={c}
+          />
+        )
       ) : (
         <Standing
           tone="ok"
-          title={saved ? "Saved" : roles.length ? "Own models" : "On the room's table"}
+          title={saved ? "Saved" : owned.length ? "Own settings" : "On the room's defaults"}
           sub={
-            roles.length
-              ? `${roles.join(" · ")} ${roles.length === 1 ? "is" : "are"} this project's own`
-              : "Every role follows the room's table"
+            owned.length
+              ? `${owned.join(" · ")} ${owned.length === 1 ? "is" : "are"} this project's own`
+              : "Every switch and role follows the room"
           }
           colors={c}
         />
@@ -1012,14 +1138,18 @@ function ProjectModels({
           kind="primary"
           grow
           disabled={(!dirty && !project.error) || save.isPending}
-          onPress={() => save.mutate(draft)}
+          onPress={() => save.mutate({ models: draft, switches })}
           colors={c}
         />
         {dirty ? (
           <Btn
             label="Discard"
             disabled={save.isPending}
-            onPress={() => setDraft(project.models as Choices)}
+            onPress={() => {
+              save.reset();
+              setDraft(server.models);
+              setSwitches(server.switches);
+            }}
             colors={c}
           />
         ) : null}
@@ -1029,8 +1159,9 @@ function ProjectModels({
       {!dirty && saved && saved.seats.length ? (
         <Text style={small(c)}>Seats set up for it: {saved.seats.join(", ")}.</Text>
       ) : null}
+      {useRoomSwitches}
       {roles.length ? (
-        <Link label="Use the room's table for every role" icon="RotateCcw" onPress={() => setDraft({})} colors={c} />
+        <Link label="Use the room's table for every role" icon="RotateCcw" onPress={() => editDraft({})} colors={c} />
       ) : null}
     </Card>
   );
@@ -1039,12 +1170,13 @@ function ProjectModels({
     <Card colors={c} style={RAIL}>
       <RailHead icon="Info" title="How it works" colors={c} />
       <Text style={small(c)}>
-        A role marked Own uses this project's model. The rest follow the room's table, also when that table changes
-        later.
+        A switch or role set here applies to this project alone. Anything left on Room follows the room's policy or
+        table, also when that changes later.
       </Text>
     </Card>
   );
 
+  const hasOwn = project.own || Object.keys(project.switches).length > 0;
   return (
     <>
       <View style={{ gap: 6 }}>
@@ -1061,7 +1193,7 @@ function ProjectModels({
           >
             {name}
           </Text>
-          <Badge text={project.own ? "Own models" : "Room table"} tone={project.own ? "own" : undefined} colors={c} />
+          <Badge text={hasOwn ? "Own settings" : "Room defaults"} tone={hasOwn ? "own" : undefined} colors={c} />
         </View>
         <Text {...MONO} style={{ ...MONO.style, color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
           {short(project.file)}

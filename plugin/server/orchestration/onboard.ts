@@ -1,22 +1,25 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { beyondRoom, missingSeats, projectModels } from "./models";
 import {
+  dropSwitchesCache,
   homeFile,
   folded,
   loadRegistry,
+  OWN,
   projectHome,
   PROJECTS_MOST,
   readRegistryFile,
   readSettings,
   realOrSelf,
   roomProjectDir,
-  ROOM_VALUE,
   switchesOf,
+  switchFault,
+  twinFault,
   writeRegistryFile,
-  type OnOff,
+  type OwnSwitches,
   type ProjectEntry,
-  type TimelineMode,
 } from "./registry";
+import { ROOM_VALUE, type ProjectSwitches, type SwitchChoices } from "../../shared/project-switches";
 import { rolesWhere } from "../../shared/workflow";
 import { isObject } from "../../shared/json";
 import { isInside, samePath } from "../files";
@@ -43,10 +46,12 @@ function slug(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** Writes a project's project.json, its home made first. */
+/** Writes a project's project.json, its home made first, and has its switches read again from it. */
 function writeSettings(home: string, content: Record<string, unknown>): void {
   mkdirSync(home, { recursive: true });
-  writeFileSync(homeFile(home, "settings"), `${JSON.stringify(content, null, 2)}\n`);
+  const file = homeFile(home, "settings");
+  writeFileSync(file, `${JSON.stringify(content, null, 2)}\n`);
+  dropSwitchesCache(file);
 }
 
 /** The home of a registered project; throws for a name that cannot be a folder's. */
@@ -68,10 +73,7 @@ async function writeModels(
   setUpSeats: (providers: string[]) => Promise<void>,
 ): Promise<{ added: string[]; beyond: boolean }> {
   const content = readSettings(home);
-  const none =
-    models === null ||
-    (typeof models === "object" && !Array.isArray(models) && Object.keys(models as object).length === 0);
-  if (none) {
+  if (noTable(models)) {
     delete content.models;
     writeSettings(home, content);
     return { added: [], beyond: false };
@@ -81,6 +83,14 @@ async function writeModels(
   const table = projectModels(models, enabledProviders(), "models");
   writeSettings(home, { ...content, models });
   return { added, beyond: beyondRoom(table).length > 0 };
+}
+
+/** Whether `models` takes a project's own table out: null, or an object with no key. */
+function noTable(models: unknown): boolean {
+  return (
+    models === null ||
+    (typeof models === "object" && !Array.isArray(models) && Object.keys(models as object).length === 0)
+  );
 }
 
 /** The own model table of each registered project that has one, with the file it is in; one that cannot be read is left out, as the setup screen names it. */
@@ -102,54 +112,129 @@ export function ownTables(): { file: string; models: unknown }[] {
   });
 }
 
-/** A registered project as the setup screen lists it; `file` is the project.json in its home that holds its own table. */
+/** A registered project as the setup screen lists it; `file` is the project.json in its home that holds its own table and switches. */
 interface ProjectTable {
   name: string;
   root: string;
   file: string;
   own: boolean;
   models: Record<string, unknown>;
+  switches: ProjectSwitches;
   error: string | null;
 }
 
-/** Every registered project with the model table of its own, if it has one. */
+/** The room's switches a project's settings give, flat, those of a shape the room reads. */
+function flatSwitches(settings: Record<string, unknown>): ProjectSwitches {
+  const own = switchesOf(settings);
+  const flat = {
+    timeline: own.timeline?.mode,
+    acceptance: own.acceptance?.mode,
+    knowledge: own.knowledge?.mode,
+    decisions: own.knowledge?.decisions,
+  };
+  return Object.fromEntries(Object.entries(flat).filter(([, value]) => value !== undefined));
+}
+
+/** Every registered project with the model table and switches of its own, if it has them, and what to fix where they cannot be read. */
 export function projectTables(): ProjectTable[] {
   const providers = enabledProviders();
-  return (loadRegistry()?.projects ?? []).map(({ name, cwd: root }): ProjectTable => {
-    let models: unknown;
+  const registry = loadRegistry();
+  return (registry?.projects ?? []).map((entry): ProjectTable => {
+    const { name, cwd: root } = entry;
+    const twin = twinFault(registry!, entry);
+    if (twin) return { name, root, file: "project.json", own: false, models: {}, switches: {}, error: twin };
+    let settings: Record<string, unknown>;
     let file = "project.json";
     try {
       const home = homeOf(name);
       file = homeFile(home, "settings");
-      models = readSettings(home).models;
+      settings = readSettings(home);
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
-      return { name, root, file, own: true, models: {}, error: `${file} cannot be read: ${why}` };
+      return { name, root, file, own: true, models: {}, switches: {}, error: `${file} cannot be read: ${why}` };
     }
+    const { models } = settings;
     let error: string | null = null;
     try {
       projectModels(models, providers, file);
     } catch (thrown) {
       error = thrown instanceof Error ? thrown.message : String(thrown);
     }
+    error ??= switchFault(settings, file);
     const table = typeof models === "object" && models !== null && !Array.isArray(models) ? models : {};
-    return { name, root, file, own: models !== undefined, models: table as Record<string, unknown>, error };
+    return {
+      name,
+      root,
+      file,
+      own: models !== undefined,
+      models: table as Record<string, unknown>,
+      switches: flatSwitches(settings),
+      error,
+    };
   });
 }
 
-/** The setup screen's way to a project's own table: written into its project.json, or taken out of it. */
+/** What a write of a project's settings changed that the running room follows: its model table, its timeline's mode, and its knowledge keys before and after, from which the room tells whether its decisions turned. */
+export interface SettingsChanged {
+  models: boolean;
+  timeline: boolean;
+  beforeKnowledge: OwnSwitches["knowledge"];
+  afterKnowledge: OwnSwitches["knowledge"];
+}
+
+/** A project's settings with the screen's choices laid in: its own table, or none, and the switches given, those not given left as they are. */
+function withChoices(
+  settings: Record<string, unknown>,
+  models: Record<string, unknown> | null,
+  switches: OwnWords | undefined,
+): Record<string, unknown> {
+  const laid = switches ? withOwn(settings, switches) : { ...settings };
+  if (noTable(models)) delete laid.models;
+  else laid.models = models;
+  return laid;
+}
+
+/** The setup screen's way to a project's own table and switches, written into its project.json or taken out of it: every check is made before a seat is set up for the table, and the file is read again after, so a write made meanwhile stays; the answer says what changed. */
 export async function writeProjectModels(
   name: string,
   models: Record<string, unknown> | null,
   setUpSeats: (providers: string[]) => Promise<void>,
-): Promise<{ own: boolean; seats: string[] }> {
-  const entry = loadRegistry()?.projects.find((project) => project.name === name);
-  if (!entry) throw new Error(`${name} is not a registered project`);
+  switches?: OwnWords,
+): Promise<{ own: boolean; seats: string[]; root: string; changed: SettingsChanged }> {
+  const registry = loadRegistry();
+  const entry = registry?.projects.find((project) => project.name === name);
+  if (!registry || !entry) throw new Error(`${name} is not a registered project`);
+  const twin = twinFault(registry, entry);
+  if (twin) throw new Error(twin);
   const home = homeOf(entry.name);
-  const { added, beyond } = await writeModels(home, models, setUpSeats);
+  const file = homeFile(home, "settings");
+  const fault = switchFault(withChoices(readSettings(home), models, switches), file);
+  if (fault) throw new Error(fault);
+  const none = noTable(models);
+  const added = none ? [] : missingSeats(models, enabledProviders(), "models");
+  if (added.length) await setUpSeats(added);
+  const table = none ? null : projectModels(models, enabledProviders(), "models");
+  const before = readSettings(home);
+  const next = withChoices(before, models, switches);
+  const late = switchFault(next, file);
+  if (late) throw new Error(late);
+  writeSettings(home, next);
   // a model the room's table does not name joins its seat's list in Paseo as the room's seats are set up again with this table
-  if (beyond) await setUpSeats([]);
-  return { own: readSettings(home).models !== undefined, seats: added };
+  if (table && beyondRoom(table).length > 0) await setUpSeats([]);
+  const [was, now] = [switchesOf(before), switchesOf(next)];
+  return {
+    own: next.models !== undefined,
+    seats: added,
+    root: entry.cwd,
+    changed: {
+      models:
+        (before.models !== undefined) !== (next.models !== undefined) ||
+        JSON.stringify(before.models ?? null) !== JSON.stringify(next.models ?? null),
+      timeline: was.timeline?.mode !== now.timeline?.mode,
+      beforeKnowledge: was.knowledge,
+      afterKnowledge: now.knowledge,
+    },
+  };
 }
 
 /** "default" or "custom", and the seats of one model the table in a project's home names, and the room's switches its own settings give; `default` for a project with no home. */
@@ -161,13 +246,7 @@ function modelsLine(home: string | null): string {
       const seat = models.seats[role];
       return seat ? [`${role}: ${seat.provider} thinking ${seat.thinking}`] : [];
     });
-    const own = switchesOf(marker);
-    const switches = Object.entries({
-      timeline: own.timeline?.mode,
-      acceptance: own.acceptance?.mode,
-      knowledge: own.knowledge?.mode,
-      decisions: own.knowledge?.decisions,
-    }).flatMap(([key, value]) => (value ? [`${key}: ${value}`] : []));
+    const switches = Object.entries(flatSwitches(marker)).map(([key, value]) => `${key}: ${value}`);
     return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...switches].join(" | ");
   } catch (error) {
     return `models: INVALID (${error instanceof Error ? error.message : String(error)})`;
@@ -203,13 +282,8 @@ function claimOf(entries: readonly ProjectEntry[], name: string, path: string): 
   return { known };
 }
 
-/** The words HQ gives for a project's own switches: each a value of the room's key, or `room` for the room's again. */
-export interface OwnWords {
-  timeline?: TimelineMode | typeof ROOM_VALUE;
-  acceptance?: OnOff | typeof ROOM_VALUE;
-  knowledge?: OnOff | typeof ROOM_VALUE;
-  decisions?: OnOff | typeof ROOM_VALUE;
-}
+/** The words HQ or the screen gives for a project's own switches. */
+export type OwnWords = SwitchChoices;
 
 /** Where each word goes in a project's settings: the section and key of the room's policy it replaces. */
 const OWN_WORDS = [
@@ -219,13 +293,21 @@ const OWN_WORDS = [
   { word: "decisions", section: "knowledge", key: "decisions" },
 ] as const;
 
-/** A project's settings with the words given laid in: a value set in its section, `room` taking it out, and a section left empty taken out. */
+/** A project's settings with the words given laid in: a value set in its section, `room` taking it out, a key of a section given that the room does not read dropped, and a section left empty taken out; throws for a word the key does not take. */
 function withOwn(settings: Record<string, unknown>, words: OwnWords): Record<string, unknown> {
   const laid = { ...settings };
   for (const { word, section, key } of OWN_WORDS) {
-    const given = words[word];
+    const given: unknown = words[word];
     if (given === undefined) continue;
-    const own = { ...(isObject(laid[section]) ? laid[section] : {}) };
+    const takes = OWN[section][key];
+    if (given !== ROOM_VALUE && !takes.includes(given as string))
+      throw new Error(
+        `${word} takes ${[...takes, ROOM_VALUE].map((one) => `"${one}"`).join(", ")}, not ${JSON.stringify(given)?.slice(0, 60)}`,
+      );
+    const was = isObject(laid[section]) ? laid[section] : {};
+    const own = Object.fromEntries(
+      Object.entries(was).filter(([name, value]) => OWN[section][name]?.includes(value as string)),
+    );
     if (given === ROOM_VALUE) delete own[key];
     else own[key] = given;
     if (Object.keys(own).length) laid[section] = own;

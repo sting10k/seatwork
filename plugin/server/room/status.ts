@@ -4,6 +4,7 @@ import type { LiveSeat } from "../host";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import { loadRegistry, realOrSelf, type Registry } from "../orchestration/registry";
 import { inRoom, rolesWhere, traits } from "../../shared/workflow";
+import { samePath } from "../files";
 import { appTitle } from "../orchestration/names";
 
 /** What the app shows of the room: what waits on its Owner, and its seats by project. */
@@ -157,15 +158,57 @@ export const ROOM_GROUP: Place = {
 
 const UNPLACED: Place = { key: "(unplaced)", name: "unplaced" };
 
-/** The group a seat is shown in: the room's own (named after the roles at home in it), in open mode its folder, else the project fixed for it by the name it is registered under now, or none. */
-function placeOf(seat: SeatRecord, cwd: string | undefined, registry: Registry | null): Place {
+/** The group a seat is shown in: the room's own (named after the roles at home in it); else the project fixed for it, by the name it is registered under now (none where it is not), by its folder's name where projects.json cannot be read (`unread`) or is absent, and in open mode the folder it works in. */
+function placeOf(seat: SeatRecord, cwd: string | undefined, registry: Registry | null, unread = false): Place {
   if (inRoom(seat.role)) return ROOM_GROUP;
-  if (!registry && cwd) {
-    const real = realOrSelf(cwd);
-    return { key: real, name: basename(real) };
+  if (unread) return seat.project ? { key: seat.project, name: basename(seat.project) } : UNPLACED;
+  if (!registry) {
+    const folder = seat.project ?? (cwd ? realOrSelf(cwd) : null);
+    return folder ? { key: folder, name: basename(folder) } : UNPLACED;
   }
-  const entry = registry?.projects.find((project) => project.cwd === seat.project);
+  const entry = seat.project ? registry.projects.find((project) => samePath(project.cwd, seat.project!)) : undefined;
   return entry ? { key: entry.name, name: entry.name } : UNPLACED;
+}
+
+/** A read of a seat's mail store; none where the store cannot be opened or read, which the engine records as unwell for the room's health. */
+export function unlessUnwell<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/** A group's seats as a tree, each once, under the seat it reports to where that seat is one of them, top seats first in the given order; `depth` from 0, a seat past `mostDepth` left out with all below it, and seats that report to each other in a ring shown from the first of them. */
+export function seatTree(
+  members: readonly SeatRecord[],
+  parentOf: (agentId: string) => string | null,
+  mostDepth = Infinity,
+): { seat: SeatRecord; depth: number }[] {
+  const inGroup = new Set(members.map((seat) => seat.agentId));
+  const below = new Map<string | null, SeatRecord[]>();
+  for (const seat of members) {
+    const parent = parentOf(seat.agentId);
+    const owner = parent && inGroup.has(parent) ? parent : null;
+    below.set(owner, [...(below.get(owner) ?? []), seat]);
+  }
+  const seen = new Set<string>();
+  const out: { seat: SeatRecord; depth: number }[] = [];
+  const reached = (seat: SeatRecord) => {
+    if (seen.has(seat.agentId)) return;
+    seen.add(seat.agentId);
+    for (const child of below.get(seat.agentId) ?? []) reached(child);
+  };
+  const walk = (seat: SeatRecord, depth: number) => {
+    if (seen.has(seat.agentId)) return;
+    if (depth > mostDepth) return reached(seat);
+    seen.add(seat.agentId);
+    out.push({ seat, depth });
+    for (const child of below.get(seat.agentId) ?? []) walk(child, depth + 1);
+  };
+  for (const seat of below.get(null) ?? []) walk(seat, 0);
+  for (const seat of members) walk(seat, 0);
+  return out;
 }
 
 interface StatusSeat {
@@ -180,56 +223,53 @@ interface StatusSeat {
 /** A seat's state as the Room screen shows it. */
 export const shownStatus = (agent: LiveSeat) => (agent.waiting ? "waiting" : agent.status);
 
-/** A group's seats as a tree, its top seats first, whoever opened it. */
-function treeOf(members: readonly SeatRecord[], live: ReadonlyMap<string, LiveSeat>, engine: MailEngine) {
-  const inGroup = new Set(members.map((seat) => seat.agentId));
-  const below = new Map<string | null, SeatRecord[]>();
-  for (const seat of members) {
-    const parent = engine.parentOf(seat.agentId);
-    const owner = parent && inGroup.has(parent) ? parent : null;
-    below.set(owner, [...(below.get(owner) ?? []), seat]);
+/** The open seats the room registered, by group in the registry's order, each group's as a tree, a registered project with no open seat kept; the room's own group first where `includeRoom`, and `unread` where projects.json could not be read. */
+export function projectGroups(
+  live: ReadonlyMap<string, LiveSeat>,
+  engine: MailEngine,
+  options: { registry: Registry | null; unread?: boolean; includeRoom: boolean; mostDepth?: number },
+): { name: string; seats: { seat: SeatRecord; depth: number }[] }[] {
+  const { registry } = options;
+  const groups = new Map<string, { name: string; members: SeatRecord[] }>();
+  if (options.includeRoom) groups.set(ROOM_GROUP.key, { name: ROOM_GROUP.name, members: [] });
+  for (const project of registry?.projects ?? []) groups.set(project.name, { name: project.name, members: [] });
+  for (const seat of engine.allSeats()) {
+    if (!live.has(seat.agentId) || (!options.includeRoom && inRoom(seat.role))) continue;
+    const { key, name } = placeOf(seat, seat.cwd ?? live.get(seat.agentId)!.cwd, registry, options.unread);
+    if (!groups.has(key)) groups.set(key, { name, members: [] });
+    groups.get(key)!.members.push(seat);
   }
-  const seats: StatusSeat[] = [];
-  const walk = (parent: string | null, depth: number) => {
-    for (const seat of below.get(parent) ?? []) {
-      const agent = live.get(seat.agentId)!;
-      seats.push({
-        agentId: seat.agentId,
-        role: seat.role,
-        title: appTitle(seat),
-        status: shownStatus(agent),
-        held: engine.holding(seat.agentId)?.mails ?? 0,
-        depth,
-      });
-      walk(seat.agentId, depth + 1);
-    }
-  };
-  walk(null, 0);
-  return seats;
+  return [...groups.entries()]
+    .filter(
+      ([key, group]) =>
+        group.members.length > 0 || (registry?.projects.some((project) => project.name === key) ?? false),
+    )
+    .map(([, group]) => ({
+      name: group.name,
+      seats: seatTree(group.members, (id) => engine.parentOf(id), options.mostDepth),
+    }));
 }
 
 /** The seats the app lists, grouped by project and in trees, with what waits on the Owner and the project each wait belongs to. */
 export async function roomStatus(live: ReadonlyMap<string, LiveSeat>, engine: MailEngine, owed: OwedList) {
   const registry = loadRegistry();
-  const records = engine.allSeats().filter((seat) => live.has(seat.agentId));
   const place = new Map(
-    records.map((seat) => [seat.agentId, placeOf(seat, seat.cwd ?? live.get(seat.agentId)!.cwd, registry)]),
+    engine
+      .allSeats()
+      .filter((seat) => live.has(seat.agentId))
+      .map((seat) => [seat.agentId, placeOf(seat, seat.cwd ?? live.get(seat.agentId)!.cwd, registry)]),
   );
-  const groups = new Map<string, { name: string; members: SeatRecord[] }>([
-    [ROOM_GROUP.key, { name: ROOM_GROUP.name, members: [] }],
-  ]);
-  for (const project of registry?.projects ?? []) groups.set(project.name, { name: project.name, members: [] });
-  for (const seat of records) {
-    const { key, name } = place.get(seat.agentId)!;
-    if (!groups.has(key)) groups.set(key, { name, members: [] });
-    groups.get(key)!.members.push(seat);
-  }
-  const projects = [...groups.entries()]
-    .filter(
-      ([key, group]) =>
-        group.members.length > 0 || (registry?.projects.some((project) => project.name === key) ?? false),
-    )
-    .map(([, group]) => ({ name: group.name, seats: treeOf(group.members, live, engine) }));
+  const projects = projectGroups(live, engine, { registry, includeRoom: true }).map(({ name, seats }) => ({
+    name,
+    seats: seats.map(({ seat, depth }): StatusSeat => ({
+      agentId: seat.agentId,
+      role: seat.role,
+      title: appTitle(seat),
+      status: shownStatus(live.get(seat.agentId)!),
+      held: unlessUnwell(() => engine.holding(seat.agentId))?.mails ?? 0,
+      depth,
+    })),
+  }));
   return {
     waiting: owed.among(live).map((item) => ({ ...item, project: place.get(item.agentId)?.name ?? "" })),
     projects,

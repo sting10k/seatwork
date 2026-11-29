@@ -3,7 +3,7 @@ import { loginStoreOn, programNamed } from "./support/acp";
 import { layProgram, ownPath } from "./support/path";
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import type { SetupCheck } from "../shared/setup";
+import { roomSettings, type SetupCheck } from "../shared/setup";
 import {
   appendFileSync,
   chmodSync,
@@ -235,14 +235,14 @@ Object.assign(client, paseo);
 const context = { paseo: client };
 const MARK_MS = settings.markSeconds * 1000;
 const init = (choices: object = {}) =>
-  call("rpc setup.init", { models: {}, chime: true, ...choices }, context) as Promise<{
+  call("rpc setup.init", { models: {}, notify: true, ...choices }, context) as Promise<{
     seats: string[];
     removed: string[];
     notes: string[];
   }>;
 const state = () =>
   call("rpc setup.state", {}, context) as Promise<{
-    applied: { models: unknown; version: string; seats: string[] } | null;
+    applied: { models: unknown; notify: boolean; version: string; seats: string[] } | null;
     harnesses: { id: string; available: boolean; why: string; models: { id: string; defaultThinking: string }[] }[];
     checks: SetupCheck[];
     table: unknown;
@@ -307,7 +307,7 @@ test("a daemon that only downloaded the plugin: nothing is created, a room seat 
   await assert.rejects(createPeer(), /no room is set up on this daemon.*the Seatwork screen/);
   const own = agentCreate({ provider: "claude", cwd: PROJECT });
   assert.deepEqual(await call("agent.create.before", own), own.request, "an agent that is not a room seat");
-  assert.deepEqual(await call("rpc room.waiting", {}, context), { chime: false, waiting: [], seats: [] });
+  assert.deepEqual(await call("rpc room.waiting", {}, context), { waiting: [], seats: [] });
   assert.deepEqual(await call("rpc room.status", {}, context), { waiting: [], projects: [] });
 
   const screen = await state();
@@ -325,6 +325,15 @@ test("a daemon that only downloaded the plugin: nothing is created, a room seat 
   assert.equal(screen.harnesses[1].why, "codex is not installed");
 });
 
+test("the screen's choices saved while the Owner's switch was named chime read as notify, off where it was off, and a saved notify stands over it; a chime that is not true or false is let go", () => {
+  const read = (stored: object) => roomSettings.schema.parse(stored);
+  assert.deepEqual(read({ models: {}, chime: false }), { models: {}, notify: false });
+  assert.deepEqual(read({ chime: true }), { models: {}, notify: true });
+  assert.deepEqual(read({ notify: true, chime: false }), { models: {}, notify: true });
+  assert.deepEqual(read({}), { models: {}, notify: true });
+  assert.deepEqual(read({ chime: "yes" }), { models: {}, notify: true });
+});
+
 test("the clean-up runs when the screen asks, room or no room, and says what it cleared", async () => {
   const aside = `${ROOM_HOME}.removed-20260102-000000`;
   mkdirSync(aside);
@@ -336,7 +345,7 @@ test("the clean-up runs when the screen asks, room or no room, and says what it 
 });
 
 test("Init sets the room up and starts it without a reload; Apply restarts it on the new choices with its hooks registered once", async () => {
-  const first = await init({ chime: false });
+  const first = await init({ notify: false });
 
   assert.ok(
     first.seats.includes("claude-hq") && "claude-hq" in daemon.config.providers && "my-own" in daemon.config.providers,
@@ -344,7 +353,15 @@ test("Init sets the room up and starts it without a reload; Apply restarts it on
   assert.deepEqual(daemon.config.agentProfiles.map((p) => p.id).slice(0, 2), ["mine", "agent_profile_seatwork_hq"]);
   assert.deepEqual(daemon.workspaces, [realpathSync(join(ROOM_HOME, "hq-seatwork"))]);
   const policy = () => JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8"));
-  assert.deepEqual([policy().owner.chime, policy().mail.port], [false, 0]);
+  assert.deepEqual([policy().owner.notify, policy().mail.port], [false, 0]);
+  // the screen shows the switch as set, and as the running room has it where setup.json holds none
+  assert.equal((await state()).applied?.notify, false);
+  const setupFile = join(ROOM_HOME, "setup.json");
+  const saved = readFileSync(setupFile, "utf8");
+  const { notify: _, ...unswitched } = JSON.parse(saved);
+  writeFileSync(setupFile, JSON.stringify(unswitched));
+  assert.equal((await state()).applied?.notify, false);
+  writeFileSync(setupFile, saved);
   // the daemon as the room's policy has it: browser tools and terminal hooks off, the owner's own agents as the owner has them
   assert.deepEqual([daemon.config.browserTools.enabled, daemon.config.enableTerminalAgentHooks], [false, false]);
   assert.deepEqual(
@@ -358,9 +375,9 @@ test("Init sets the room up and starts it without a reload; Apply restarts it on
   assert.ok(!("seatwork" in (seat.config.mcpServers ?? {})));
 
   // the Lead moved to a harness of its own: its seat is set up, and nothing is registered twice
-  await init({ models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true });
+  await init({ models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true });
   assert.ok("pi-lead" in daemon.config.providers);
-  assert.equal(policy().owner.chime, true);
+  assert.equal(policy().owner.notify, true);
   const hooks = names();
   assert.deepEqual(hooks.filter((name) => name === "agent.turn.after").length, 1);
   assert.deepEqual(daemon.workspaces.length, 1, "the HQ project was opened a second time");
@@ -423,7 +440,7 @@ test("a GC pass the screen asks for while Apply, or a seat set up for a project'
 
 test("the room's policy, its rights opened or made read-only by hand, is its owner's alone again at the next Apply", async () => {
   // the choices the room has, applied again: nothing but the rights differs
-  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true };
   await init(same);
   const file = join(ROOM_HOME, "policy.json");
   // Windows keeps only whether a file is read-only
@@ -443,9 +460,9 @@ test("the room's policy, its rights opened or made read-only by hand, is its own
 test("a Lead chosen on an ACP agent whose program is not here, or whose home is not signed in: Apply goes through, the role keeps the seat it ran on, the screen says what to do with the command that signs the home in, a seat on it is refused in the same words, and once the home is signed in the next Apply gives the Lead its seat", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
-  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true };
   await init(same);
-  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, notify: true };
   // no path named and the program not on the PATH: Apply goes through, the Lead keeps its seat, and the screen says what to do
   const program = programNamed(t, "made-up-agent");
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "" }));
@@ -508,8 +525,8 @@ test("a Lead chosen on an ACP agent whose program is not here, or whose home is 
 test("a room whose table an earlier version laid, writing a role's other seats in a shape this one does not read, with that role's first seat chosen on an ACP agent the room cannot lay: the room comes up after the update and Apply goes through, the role on the room's own row, and the setup says so", async (t) => {
   loginStoreOn(t, []);
   programNamed(t, "made-up-agent");
-  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
-  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, notify: true };
   const laidFile = join(ROOM_HOME, "room", "models.json");
   const lead = () => JSON.parse(readFileSync(laidFile, "utf8")).seats.lead;
   const room = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8")).seats.lead;
@@ -547,7 +564,7 @@ test("a room whose table an earlier version laid, writing a role's other seats i
 test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's steps say: where this machine's policy names its program's path the screen lists it, not ready, with the command that signs its home in; signed in, it is ready with its models, a Lead given one of them on the screen is laid by Apply and a seat is created on it; signed in by a link to the owner's own login, it is ready before the link is made, which Apply makes", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
-  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true };
   await init(same);
   const way = (signIn: string) =>
     editPolicy((policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy", signIn }));
@@ -602,7 +619,7 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
       model: model.id,
       thinking: model.defaultThinking,
     });
-    await init({ models, chime: true });
+    await init({ models, notify: true });
     assert.equal(lead(), `agy-lead/${model.id}`);
     assert.ok("agy-lead" in daemon.config.providers);
     const made = (await call(
@@ -636,7 +653,7 @@ test("a seat on Antigravity is chosen on the Seatwork screen, as the owner's ste
         [linkWay.check?.acp?.line, linkWay.check?.acp?.press, linkWay.check?.acp?.command],
         ["Not set up yet: Apply makes the link to your own login.", "Details", null],
       );
-      await init({ models, chime: true });
+      await init({ models, notify: true });
       assert.ok(lstatSync(token).isSymbolicLink());
       assert.equal(lead(), `agy-lead/${model.id}`);
     }
@@ -652,8 +669,8 @@ test("an ACP agent whose policy names no path is offered by its program's name: 
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   const program = programNamed(t, "made-up-agent");
-  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
-  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, notify: true };
   await init(same);
   let kept: unknown;
   editPolicy((policy) => void (kept = policy.acp.agents.agy));
@@ -743,8 +760,8 @@ test("a way of signing in this machine's policy names that the room does not kno
 
 test("a home the policy has the room sign in by a link: Apply links it to the user's own login where that is there, and the screen says the room and the user share one login file; with no login of the user's, the screen and a create say to sign in with the program itself; a dangling link is no sign-in; a login of the home's own is left in force; back to its own sign-in, Apply takes the link away; the user's login is never touched", async (t) => {
   if (!linkable) return t.skip("this system lets the test make no symbolic link");
-  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true };
-  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true };
+  const same = { models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true };
+  const agy = { models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, notify: true };
   const lead = () => JSON.parse(readFileSync(join(ROOM_HOME, "room", "models.json"), "utf8")).seats.lead.provider;
   const check = async () => (await state()).checks.find((one) => one.id === "acp-agy");
   const way = (signIn: string) =>
@@ -892,7 +909,7 @@ test("a seat Paseo holds without its home, as one added before the room laid hom
 test("a seat on an ACP agent Paseo holds without its home, as one signed in through the system's credential store, gets its home when the plugin starts again, and Paseo reads it again", async (t) => {
   loginStoreOn(t, [process.platform]);
   editPolicy((policy) => void (policy.acp.agents.agy = { ...policy.acp.agents.agy, command: "/opt/agy/agy" }));
-  await init({ models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, chime: true });
+  await init({ models: { seats: { lead: { provider: "agy-lead/agy-model" } } }, notify: true });
   const home = join(ROOM_HOME, "acp", "agy");
   try {
     assert.ok(existsSync(home) && "agy-lead" in daemon.config.providers);
@@ -902,7 +919,7 @@ test("a seat on an ACP agent Paseo holds without its home, as one signed in thro
     assert.ok(existsSync(home));
     assert.deepEqual(daemon.reread, [["agy-lead"]]);
   } finally {
-    await init({ models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, chime: true });
+    await init({ models: { seats: { lead: { provider: "pi-lead/m", thinking: "high" } } }, notify: true });
   }
 });
 
@@ -918,7 +935,7 @@ test("on a Paseo without a seam the room calls, the set-up room does not start: 
     await assert.rejects(lacking.call("agent.create.before", peer, context), {
       message: `seatwork: claude-peer refused: ${said}`,
     });
-    await assert.rejects(lacking.call("rpc setup.init", { models: {}, chime: true }, context), /\bS3\b/);
+    await assert.rejects(lacking.call("rpc setup.init", { models: {}, notify: true }, context), /\bS3\b/);
     const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
     assert.deepEqual(
       screen.checks.filter((check) => check.ok === false && /\bS3\b/.test(check.detail)).map((check) => check.id),
@@ -959,7 +976,7 @@ test("the screen names the room's seats and profiles Paseo lacks, as an uninstal
   };
   assert.deepEqual([row?.ok, row?.applies], [false, true]);
   assert.match(row.detail, /claude-hq, the HQ Supervisor profile\. Apply puts them back\./);
-  await init({ models: screen.applied!.models, chime: true });
+  await init({ models: screen.applied!.models, notify: true });
   assert.ok("claude-hq" in daemon.config.providers);
   assert.ok(!(await state()).checks.some((check) => check.id === "paseo-seats"));
 });
@@ -970,7 +987,7 @@ test("a project's own models are written into its home from the screen and taken
   const project = async () => ((await state()) as unknown as { projects: object[] }).projects[0];
   const marker = () => JSON.parse(readFileSync(file, "utf8")) as { models?: object };
   const write = (name: string, models: object | null) => call("rpc setup.project", { name, models }, context);
-  const shop = { name: "shop", root: realpathSync(PROJECT), file, error: null };
+  const shop = { name: "shop", root: realpathSync(PROJECT), file, switches: {}, error: null };
   assert.deepEqual(await project(), { ...shop, own: false, models: {} });
 
   // its Supervisor moves to an agent CLI the room has no seat for: the seat is set up first
@@ -1004,7 +1021,7 @@ test("a project's own models are written into its home from the screen and taken
 test("an update of the plugin finishes itself: the next seat starts on this version's files, on the choices the room had, sets the room's values where Paseo still holds what the room set before and leaves what the owner changed by hand since, which Apply sets; a start on its own version's files changes nothing", async () => {
   const choices = JSON.parse(readFileSync(setupFile, "utf8"));
   setsAll();
-  await init({ models: choices.models, chime: choices.chime });
+  await init({ models: choices.models, notify: choices.notify });
   const today = structuredClone((daemon.config.providers.claude as { paseoTools: object }).paseoTools);
   // the room set other values before: its policy then let the owner's agents keep one more tool, and browser tools off
   const kept = (daemon.config.providers.claude as { paseoTools: { disabledTools: string[] } }).paseoTools.disabledTools;
@@ -1013,7 +1030,7 @@ test("an update of the plugin finishes itself: the next seat starts on this vers
     policy.paseoTools.allow.hq.push(extra);
     policy.daemon.browserTools = false;
   });
-  await init({ models: choices.models, chime: choices.chime });
+  await init({ models: choices.models, notify: choices.notify });
   editPolicy((policy) => {
     policy.paseoTools.allow.hq = policy.paseoTools.allow.hq.filter((tool: string) => tool !== extra);
     policy.daemon.browserTools = true;
@@ -1055,7 +1072,7 @@ test("an update of the plugin finishes itself: the next seat starts on this vers
   await createPeer();
   assert.deepEqual(parts(), byHand);
   const relaid = structuredClone(daemon.config);
-  await init({ models: choices.models, chime: choices.chime });
+  await init({ models: choices.models, notify: choices.notify });
   assert.deepEqual(daemon.config, {
     ...relaid,
     providers: { ...relaid.providers, codex: { paseoTools: today } },

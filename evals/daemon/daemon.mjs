@@ -219,7 +219,7 @@ export async function pluginRunning(client) {
 export async function setUp(client) {
   await pluginRunning(client);
   const at = performance.now();
-  const applied = await client.invokePluginRpc(PLUGIN_ID, "setup.init", { models: {}, chime: false });
+  const applied = await client.invokePluginRpc(PLUGIN_ID, "setup.init", { models: {}, notify: false });
   const initMs = performance.now() - at;
   const state = await client.invokePluginRpc(PLUGIN_ID, "setup.state", {});
   const failing = state.checks.filter((check) => !check.ok).map((check) => `${check.label}: ${check.detail ?? ""}`);

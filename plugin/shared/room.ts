@@ -2,13 +2,12 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import work from "./work.json";
 
-/** What the open app asks the room: what waits on the Owner and whether to chime, the room's seats, its decisions and follow-ups, and the seats of each project. */
+/** What the open app asks the room: what waits on the Owner, the room's seats, its decisions and follow-ups, and the seats of each project. */
 
 export const roomWaiting = defineRpc({
   name: "room.waiting",
   input: z.object({}),
   output: z.object({
-    chime: z.boolean(),
     waiting: z.array(
       z.object({
         key: z.string(),

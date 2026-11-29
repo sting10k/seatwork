@@ -3,7 +3,7 @@ import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
-import { PERSON_CLOCKS, quotaWord, retryNote, type Retry } from "../orchestration/recovery";
+import { PERSON_CLOCKS, quotaWord, retryNote, rowOf, type Retry } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
 import { seatLabel } from "../coordination/envelope";
@@ -16,6 +16,7 @@ import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
 import { promptMarks, TABLE_IN_FORCE } from "./launch";
 import { ROOM_SENDER } from "../coordination/address";
 import { worktreesLine } from "./worktrees";
+import { notifyDone, notifyFailed, notifyQuota, rowWaits } from "./notify";
 import type { Run, TurnRecord } from "./finishes";
 
 /** The end of a seat's turn: its report goes up, a hand-in may be sent back, a review round is held, a rotation is answered. */
@@ -494,7 +495,7 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
   if (narrates(role)) return narratorEnded(room, end);
   const endedAt = Date.now();
   const turn = await gather(room, end, role, run);
-  if (!turn.reportsTo) oweOwner(room, turn);
+  if (!turn.reportsTo) await oweOwner(room, turn);
   const out = await outgoing(room, turn);
   if (await rotationAnswered(room, turn, out)) return;
   if (out.closes) closeOwnWakes(room, turn);
@@ -502,6 +503,7 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
   await quotaTold(room, turn);
   if (out.closes) room.operations.cards.done(seat.id);
   tellTimeline(room, turn, out, endedAt, report);
+  await notifyDone(room, end, role);
 }
 
 /** A turn that failed on a quota, once the turn's own words are out: where the failure began the seat's wait, the seat above that reads its reports is mailed once, by the seat, its model and the times its failure and the room hold, the word kept with the wait so that its end takes it back unread; each failure leaves a line in the log by case, one the operator reads in its digest where the seat above was mailed of the wait, and one that wakes it where nobody above reads the seat or no word of the wait was sent. */
@@ -715,10 +717,15 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
     room.recovery.forget(id);
     return null;
   }
+  // read before the failure joins them: a seat on a sign-in already out, itself among them, tells the person nothing new
+  const rowOut = rowWaits(room, end.seat.provider);
   const failure = room.recovery.failed(id, end.seat.provider, outcome.error, Date.now(), outcome.code);
   if ("retry" in failure && failure.retry.kind !== "limited")
     room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
-  if ("retry" in failure && failure.retry.kind === "limited") quotaShown(room, failure.retry);
+  if ("retry" in failure && failure.retry.kind === "limited") {
+    quotaShown(room, failure.retry);
+    if (!rowOut) await notifyQuota(room, failure.retry, rowOf(end.seat.provider));
+  }
   return failure;
 }
 
@@ -740,14 +747,9 @@ export async function quotaGaveUp(room: RoomContext, agentId: string, why: strin
   room.log(`${agentId} is given up on its quota: ${why}`);
   const to = readerOf(room, { id: agentId, parentId: record.parentAgentId } as SeatEvent, record.role);
   if (!to) {
-    room.owed.set({
-      key: `${agentId}:${Date.now()}`,
-      agentId,
-      title: appTitle(record),
-      what: "FAILED",
-      at: new Date().toISOString(),
-    });
-    return;
+    const key = `${agentId}:${Date.now()}`;
+    room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
+    return notifyFailed(room, agentId, key, `Out of quota (${why}); work is stopped.`);
   }
   room.owed.turnSettled(agentId);
   await room.engine.post({
@@ -762,18 +764,20 @@ export async function quotaGaveUp(room: RoomContext, agentId: string, why: strin
   });
 }
 
-/** A seat nobody above reads by mail: the Owner reads its final message, and the app lists a turn that failed for good; what it asks of them it puts on the list itself, and settles itself. */
-function oweOwner(room: RoomContext, turn: Gathered): void {
+/** A seat nobody above reads by mail: the Owner reads its final message, and the app lists a turn that failed for good, and notifies them of it; what it asks of them it puts on the list itself, and settles itself. */
+async function oweOwner(room: RoomContext, turn: Gathered): Promise<void> {
   const { end, failure } = turn;
   const id = end.seat.id;
   if (end.outcome.kind !== "failed" || (failure && "retry" in failure)) return;
+  const key = `${id}:${Date.now()}`;
   room.owed.set({
-    key: `${id}:${Date.now()}`,
+    key,
     agentId: id,
     title: appTitle(room.engine.seat(id)),
     what: "FAILED",
     at: new Date().toISOString(),
   });
+  await notifyFailed(room, id, key, end.outcome.error || "Stopped on an unrecovered error.");
 }
 
 /** What a turn sends: the reports up with the room's lines under them, or the mail that returns a candidate to its seat in their place; the signal it ended with is noted as the seat's last, a seat told nothing of the room having handed its work over when its work changed. */

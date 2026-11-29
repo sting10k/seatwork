@@ -56,7 +56,7 @@ const offered = async () =>
     }
   ).harnesses.find((one) => one.id === "agy")?.models;
 const apply = () =>
-  call("rpc setup.init", { models: { seats: { lead: { provider: "agy-lead/own-large" } } }, chime: true }, context);
+  call("rpc setup.init", { models: { seats: { lead: { provider: "agy-lead/own-large" } } }, notify: true }, context);
 const card = async () =>
   ((await call("rpc setup.state", {}, context)) as { checks: SetupCheck[] }).checks.find((one) => one.id === "acp-agy")
     ?.acp;

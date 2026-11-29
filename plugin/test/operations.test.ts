@@ -857,3 +857,94 @@ test("a low point that keeps rising opens its incident for the readings and wake
   assert.match(digest?.body ?? "", /room heap MB did not come down/, "the digest leaves the rise out");
   ops.close();
 });
+
+/** A card of `lead` opened in `store` at the store's clock. */
+const cardOf = (store: OperationsStore, lead: string) =>
+  store.openCard({
+    lead,
+    first: lead,
+    seq: 1,
+    openedBy: "create",
+    owner: "seat",
+    project: "/work/app",
+    plugin: "0.0.0",
+    seams: "[]",
+    timeline: "off",
+  });
+
+test("the cards of a run's Leads are read by their Lead's index: how many are open, and the one closed last, by its close and then its id; the floor of what is news is read by the index of closes", () => {
+  const dir = join(ROOM_HOME, "operations-done");
+  rmSync(dir, { recursive: true, force: true });
+  let now = new Date("2026-10-01T00:00:00.000Z");
+  const store = new OperationsStore(dir, 1000, () => now);
+  for (let n = 0; n < 50; n += 1) store.closeCard(cardOf(store, `other-${n}`), "done");
+  const first = cardOf(store, "lead-a");
+  const second = cardOf(store, "lead-b");
+  const third = cardOf(store, "lead-b");
+  assert.deepEqual(store.leadCardsSummary(["lead-a", "lead-b"]), { openCount: 3, latestClosed: null });
+  now = new Date("2026-10-02T00:00:00.000Z");
+  store.closeCard(second, "done");
+  store.closeCard(first, "archived");
+  now = new Date("2026-10-01T12:00:00.000Z");
+  store.closeCard(third, "done");
+  const latest = (leads: string[]) => {
+    const { openCount, latestClosed } = store.leadCardsSummary(leads);
+    return { openCount, latestClosed: latestClosed && { ...latestClosed } };
+  };
+  // closed at the same time, the one opened later stands for both; one opened later still, but closed before, does not
+  assert.deepEqual(latest(["lead-a", "lead-b"]), {
+    openCount: 0,
+    latestClosed: { id: second, closedAt: "2026-10-02T00:00:00.000Z", closedBy: "done" },
+  });
+  assert.deepEqual(latest(["lead-a"]).latestClosed, {
+    id: first,
+    closedAt: "2026-10-02T00:00:00.000Z",
+    closedBy: "archived",
+  });
+  assert.deepEqual(store.leadCardsSummary([]), { openCount: 0, latestClosed: null });
+  store.keepDoneFloor();
+  const plans = plansOf(store)
+    .map(({ sql, plan }) => ({ sql: sql.replace(/\s+/g, " ").trim(), plan }))
+    .filter(({ sql }) => /FROM run_cards WHERE (lead IN|closed_at IS NOT NULL)/.test(sql));
+  assert.equal(plans.length, 3, JSON.stringify(plans));
+  for (const { sql, plan } of plans) {
+    assert.doesNotMatch(plan, /\bSCAN run_cards\b/, sql);
+    assert.match(plan, sql.includes("lead IN") ? /INDEX run_cards_by_lead\b/ : /INDEX run_cards_by_closed\b/, sql);
+  }
+  store.close();
+});
+
+test("the floor of what is news is kept once, at the close of the card closed last; a seat's mark stands above it, and goes with the cards closed before the cards' keep, the floor and later marks staying", () => {
+  const dir = join(ROOM_HOME, "operations-floor");
+  rmSync(dir, { recursive: true, force: true });
+  let now = new Date("2026-10-01T00:00:00.000Z");
+  const store = new OperationsStore(dir, 1000, () => now);
+  store.keepDoneFloor();
+  assert.equal(store.doneWatermark("sup-1"), "", "a room with no card closed: every close is news");
+  store.close();
+
+  const upgraded = join(ROOM_HOME, "operations-floor-upgraded");
+  rmSync(upgraded, { recursive: true, force: true });
+  const old = new OperationsStore(upgraded, 1000, () => now);
+  old.closeCard(cardOf(old, "lead-a"), "done");
+  cardOf(old, "lead-b");
+  now = new Date("2026-10-03T00:00:00.000Z");
+  old.keepDoneFloor();
+  assert.equal(old.doneWatermark("sup-1"), "2026-10-01T00:00:00.000Z");
+  old.closeCard(old.openCardOf("lead-b")!, "done");
+  old.keepDoneFloor();
+  assert.equal(old.doneWatermark("sup-1"), "2026-10-01T00:00:00.000Z", "the floor moved");
+  old.markDoneNotified("sup-1", "2026-10-03T00:00:00.000Z");
+  old.markDoneNotified("sup-2", "2026-10-01T00:00:00.000Z");
+  assert.deepEqual(
+    ["sup-1", "sup-2", "sup-3"].map((seat) => old.doneWatermark(seat)),
+    ["2026-10-03T00:00:00.000Z", "2026-10-01T00:00:00.000Z", "2026-10-01T00:00:00.000Z"],
+  );
+  old.expireCards("2026-10-02T00:00:00.000Z", 100);
+  assert.deepEqual(
+    [old.markOf("notify:seat:sup-1"), old.markOf("notify:seat:sup-2"), old.markOf("notify:floor")],
+    ["2026-10-03T00:00:00.000Z", null, "2026-10-01T00:00:00.000Z"],
+  );
+  assert.equal(old.leadCardsSummary(["lead-a"]).latestClosed, null, "the card went, and its mark stayed");
+  old.close();
+});

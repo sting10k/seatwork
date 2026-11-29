@@ -23,7 +23,7 @@ import { OWNER_QUESTION_CHARS } from "./status";
 import { VIEWS } from "../coordination/reader";
 import { ENTRY_KINDS } from "../knowledge/record";
 import { NOTE_KINDS } from "../operations/index";
-import { ON_OFF, ROOM_VALUE, TIMELINE_MODES } from "../orchestration/registry";
+import { ON_OFF, ROOM_VALUE, TIMELINE_MODES } from "../../shared/project-switches";
 import { OUTCOMES } from "../timeline/answer";
 import { PACES } from "../timeline/tool";
 

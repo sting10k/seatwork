@@ -198,6 +198,22 @@ export class Operations {
     const looked = this.store.markOf(DIGEST_MARK);
     this.lastDigest = looked ? Date.parse(looked) : this.now().getTime();
     if (!looked) this.store.mark(DIGEST_MARK, this.now().toISOString());
+    this.store.keepDoneFloor();
+  }
+
+  /** Across the cards led by any of `seats`, how many are still open, and the one closed last; null where none closed. */
+  leadCardsSummary(seats: readonly string[]): ReturnType<OperationsStore["leadCardsSummary"]> {
+    return this.store.leadCardsSummary(seats);
+  }
+
+  /** The close of the last card the person was notified done under `seat`: a card closed at or before it is not news. */
+  doneWatermark(seat: string): string {
+    return this.store.doneWatermark(seat);
+  }
+
+  /** The person was notified of the run under `seat` done, by the close of its card closed last. */
+  markDoneNotified(seat: string, closedAt: string): void {
+    this.store.markDoneNotified(seat, closedAt);
   }
 
   private now(): Date {

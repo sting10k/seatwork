@@ -23,6 +23,7 @@ const {
   client,
   agents,
   shows,
+  notified,
 } = pluginRoom(["claude-lead", "claude-peer", "codex-peer", "pi-peer"], {
   // a cut-off turn is resumed at the next minute's sweep
   policy: (policy) => void (policy.room.recovery.delaysSeconds = [0, 0, 0]),
@@ -239,7 +240,7 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
   assert.ok(!lead.inbox.some((one) => /subject="FAILED/.test(one)), "the seat was given up");
 });
 
-test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list", async () => {
+test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list, the person notified only as its wait began", async () => {
   const lead = await seat("lead-quota-end", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-quota-end", "codex-peer", lead.agent.id, "[Peer] store");
   usage.codex = "full";
@@ -274,11 +275,18 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
   assert.equal(usageReads, reads + marks.length, "a read at the outage's end");
   assert.equal(await lineOf(peer.agent.id), "", "the person's line of a seat given up stayed");
   assert.deepEqual(peer.inbox, []);
+  assert.deepEqual(
+    (notified as { title: string; open?: { agentId: string } }[])
+      .filter((one) => one.open?.agentId === peer.agent.id)
+      .map((one) => one.title.split(" · ").at(-1)),
+    ["Quota limit"],
+  );
 });
 
-test("a seat whose reports nobody above reads, given up on its quota at the outage's end, is left FAILED on the person's list", async () => {
+test("a seat whose reports nobody above reads, given up on its quota at the outage's end, is left FAILED on the person's list, and the person is notified as its wait begins and as it is given up", async () => {
   const lead = await seat("lead-quota-alone", "claude-lead", null, "[Lead] stream");
   usage.claude = "full";
+  const told = notified.length;
   await fails(lead, "You've hit your session limit", "rate_limit");
   const reads = usageReads;
   const marks = [3, 13, 33, 63, 123, 183, 243, 303];
@@ -290,6 +298,15 @@ test("a seat whose reports nobody above reads, given up on its quota at the outa
   minutes(1);
   await until("the person's FAILED line", async () => (await lineOf(lead.agent.id)) === "FAILED");
   assert.deepEqual(lead.inbox, []);
+  const sent = (notified.slice(told) as { title: string; body: string; open?: { agentId: string } }[]).map((one) => [
+    one.title.split(" · ").at(-1),
+    one.open?.agentId,
+  ]);
+  assert.deepEqual(sent, [
+    ["Quota limit", lead.agent.id],
+    ["Turn failed", lead.agent.id],
+  ]);
+  assert.match((notified.at(-1) as { body: string }).body, /^Out of quota \(.+\); work is stopped\.$/);
 });
 
 test("a seat on a CLI whose quota nothing reads is resumed at the time its failure names; with none named, or one past the outage's end, it is given up at once, its mail no longer held", async () => {

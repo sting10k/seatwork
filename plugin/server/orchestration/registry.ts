@@ -5,6 +5,7 @@ import { inRoom, narrates, ROOM_PROJECT } from "../../shared/workflow";
 import { isObject } from "../../shared/json";
 import { isInside, realPath, sameName, samePath } from "../files";
 import { parseJson } from "../persisted";
+import { ON_OFF, TIMELINE_MODES, type OnOff, type TimelineMode } from "../../shared/project-switches";
 
 /** The registry of projects (projects.json) and what each project keeps in its home in the room home. */
 
@@ -86,19 +87,26 @@ function twinOf(registry: Registry, entry: ProjectEntry): ProjectEntry | undefin
   return registry.projects.find((p) => p !== entry && folded(p.name) === folded(entry.name));
 }
 
+/** What to fix where another entry is registered under the same name, case aside, as `entry`; null where none is. */
+export function twinFault(registry: Registry, entry: ProjectEntry): string | null {
+  const twin = twinOf(registry, entry);
+  return twin
+    ? `its name in ${REGISTRY_FILE}, ${JSON.stringify(entry.name.slice(0, 100))}, is also, case aside, the name of the project at ${twin.cwd}, and two projects cannot share one home: rename one`
+    : null;
+}
+
 /** What a registered project keeps in its home, for a seat's start: where any of it cannot be read, `broken` says what to fix. */
 function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles {
   const { name } = entry;
-  const shown = JSON.stringify(name.slice(0, 100));
-  const twin = twinOf(registry, entry);
+  const twin = twinFault(registry, entry);
   const home = twin ? null : projectHome(name);
   if (!home)
     return {
       home,
       settings: {},
-      broken: twin
-        ? `its name in ${REGISTRY_FILE}, ${shown}, is also, case aside, the name of the project at ${twin.cwd}, and two projects cannot share one home: rename one`
-        : `its name in ${REGISTRY_FILE}, ${shown}, cannot name a folder (no slash, colon or control character, no device name such as CON or NUL, at most 100 characters)`,
+      broken:
+        twin ??
+        `its name in ${REGISTRY_FILE}, ${JSON.stringify(name.slice(0, 100))}, cannot name a folder (no slash, colon or control character, no device name such as CON or NUL, at most 100 characters)`,
       law: null,
     };
   let broken: string | null = null;
@@ -116,16 +124,8 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
   return { home, settings, broken, law };
 }
 
-/** The timeline's modes, as the room's policy and a project's own settings give them. */
-export const TIMELINE_MODES = ["off", "shadow", "on"] as const;
-export type TimelineMode = (typeof TIMELINE_MODES)[number];
-export const ON_OFF = ["on", "off"] as const;
-export type OnOff = (typeof ON_OFF)[number];
-/** The word that gives a project's switch back to the room's value. */
-export const ROOM_VALUE = "room";
-
 /** The keys of the room's policy a project may give in its project.json, in the policy's shape: each a part of the room's section, with the words each key takes. */
-const OWN: Record<string, Record<string, readonly string[]>> = {
+export const OWN: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   timeline: { mode: TIMELINE_MODES },
   acceptance: { mode: ON_OFF },
   knowledge: { mode: ON_OFF, decisions: ON_OFF },
@@ -157,7 +157,7 @@ export function switchesOf(settings: Record<string, unknown>): OwnSwitches {
 }
 
 /** What to fix where a project's settings give one of the room's switches in a shape the room does not read; null where none. */
-function switchFault(settings: Record<string, unknown>, file: string): string | null {
+export function switchFault(settings: Record<string, unknown>, file: string): string | null {
   const machine = ROOM_ONLY.find((one) => settings[one] !== undefined);
   if (machine)
     return `\`${machine}\` in ${file} is the room's hook, which is laid for every seat on the machine and is the room's policy's alone (\`hook\` in its policy.json): take it out`;
@@ -171,6 +171,11 @@ function switchFault(settings: Record<string, unknown>, file: string): string | 
 }
 
 let switchesKept = new Map<string, { key: string; readAt: number; own: OwnSwitches }>();
+
+/** Forgets the switches read from the project.json at `file`, which the room has just written: a write within the clock's step of the last read could keep its time and size. */
+export function dropSwitchesCache(file: string): void {
+  switchesKept.delete(file);
+}
 
 /** The room's switches the project registered at `root` gives in its project.json; read again only when that file changes, none where it cannot be read. */
 export function projectSwitches(root: string): OwnSwitches {

@@ -204,8 +204,8 @@
     "expireUnreadDays": 2
   },
   "owner": {
-    "$comment": "chime: while the Paseo app is open, a short sound when something new waits on you: a turn that failed for good of a seat nobody above reads by mail (HQ, a Supervisor, a seat you opened yourself), a seat stopped by its quota, or a question asked with seatwork_owner.",
-    "chime": true
+    "$comment": "notify: a Paseo notification on your devices (a desktop banner, or a push to your phone when no desktop is in use; none while you are viewing that seat) when something new waits on you: a turn that failed for good of a seat nobody above reads by mail (HQ, a Supervisor, a seat you opened yourself), a seat stopped by its quota, or a question asked with seatwork_owner; and when all Lead work of a run closes done.",
+    "notify": true
   },
   "gc": {
     "$comment": "Room garbage collection, every everyMinutes and on agent.archived. A seat idle past its role's hours (0 = never) is archived unless a descendant is alive; these values archive no Supervisor, Lead or Peer, as whether one's context is worth keeping is the call of the seat above; mail held for an archived seat bounces to its sender, or goes on to the seat that since adopted its sender. It kills no process and touches no agent that is not a room seat.",

@@ -566,7 +566,7 @@ test("choices the room cannot run on are refused before anything is written", as
 });
 
 test("setting the room up again replaces the room's files and keeps what the room wrote since", async () => {
-  await setUpRoom(source, { seats: ["pi-peer", "opencode-peer"], chime: false }, paseoAccepts);
+  await setUpRoom(source, { seats: ["pi-peer", "opencode-peer"], notify: false }, paseoAccepts);
   for (const kept of ["mail", "runtimes/pi/peer", "runtimes/opencode/peer", "runtimes/claude/peer"])
     mkdirSync(join(ROOM_HOME, kept), { recursive: true });
   writeFileSync(join(ROOM_HOME, "mail", "log.jsonl"), "{}\n");
@@ -575,7 +575,7 @@ test("setting the room up again replaces the room's files and keeps what the roo
   await setUpRoom(source, { seats: ["pi-peer"] }, paseoAccepts);
 
   const policy = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8"));
-  assert.equal(policy.owner.chime, true);
+  assert.equal(policy.owner.notify, true);
   assert.ok(existsSync(join(ROOM_HOME, "mail", "log.jsonl")));
   assert.ok(!existsSync(join(ROOM_HOME, "room", "roles", "dropped-from-the-plugin.md")));
   // a seat no longer enabled loses its runtime; a Claude seat runs on the user's own home and has none
@@ -587,13 +587,13 @@ test("setting the room up again replaces the room's files and keeps what the roo
 });
 
 test("setting the room up again keeps what was changed in the room's policy and takes a new version's defaults everywhere else", async () => {
-  await setUpRoom(source, { chime: true }, paseoAccepts);
+  await setUpRoom(source, { notify: true }, paseoAccepts);
   const file = join(ROOM_HOME, "policy.json");
   const changed = JSON.parse(readFileSync(file, "utf8"));
   changed.budget.projects["/work/app"] = { dailyUsd: 5 };
   changed.knowledge.keepDays = 30;
   delete changed.knowledge.mode;
-  changed.owner.chime = false;
+  changed.owner.notify = false;
   writeFileSync(file, JSON.stringify(changed));
 
   // the next version ships other defaults
@@ -604,7 +604,7 @@ test("setting the room up again keeps what was changed in the room's policy and 
   shipped.mail.dedupeSeconds = 7;
   writeFileSync(join(next, "paseo", "policy.json"), JSON.stringify(shipped));
 
-  const { warnings } = await setUpRoom({ ...source, pluginDir: next }, { chime: true }, paseoAccepts);
+  const { warnings } = await setUpRoom({ ...source, pluginDir: next }, { notify: true }, paseoAccepts);
 
   const policy = JSON.parse(readFileSync(file, "utf8"));
   assert.deepEqual(policy.budget.projects, { "/work/app": { dailyUsd: 5 } });
@@ -612,7 +612,7 @@ test("setting the room up again keeps what was changed in the room's policy and 
   assert.equal("mode" in policy.knowledge, false);
   assert.equal(policy.mail.dedupeSeconds, 7);
   // what the screen sets wins over the file
-  assert.equal(policy.owner.chime, true);
+  assert.equal(policy.owner.notify, true);
   assert.equal(loadPolicy().knowledge?.keepDays, 30);
   assert.deepEqual(policyWarnings(warnings), []);
 });
@@ -817,6 +817,58 @@ test("an owner's change to a key this version holds elsewhere is left out, and i
     const line = said.find((one) => one.startsWith(`policy.json: ${path} `)) ?? "";
     assert.ok(line.includes(where), `${path}: ${line}`);
   }
+});
+
+test("a room home laid while the Owner's switch was named chime is read and set up again with it as notify, off where the screen or the owner's hand turned it off, the screen's word over the hand's, and chime left nowhere", async () => {
+  for (const [screen, hand, after] of [
+    [false, undefined, false],
+    [undefined, false, false],
+    [undefined, undefined, true],
+    [true, false, true],
+  ]) {
+    await setUpRoom(source, {}, paseoAccepts);
+    // the room home as the earlier version laid it: the switch under its earlier name, set by the screen in setup.json, or changed by hand
+    for (const [name, value] of [
+      ["policy.shipped.json", screen ?? true],
+      ["policy.json", hand ?? screen ?? true],
+    ] as const) {
+      const file = join(ROOM_HOME, name);
+      const older = JSON.parse(readFileSync(file, "utf8"));
+      delete older.owner.notify;
+      older.owner.chime = value;
+      writeFileSync(file, JSON.stringify(older));
+    }
+    const setupFile = join(ROOM_HOME, "setup.json");
+    const { notify: _, ...setupBefore } = JSON.parse(readFileSync(setupFile, "utf8"));
+    writeFileSync(setupFile, JSON.stringify({ ...setupBefore, ...(screen === undefined ? {} : { chime: screen }) }));
+    assert.equal(loadPolicy().owner.notify, (hand ?? screen) !== false, "the policy before it is set up again");
+
+    const { warnings } = await setUpRoom(source, readSetup(ROOM_HOME), paseoAccepts);
+
+    const laid = ["setup.json", "policy.json", "policy.shipped.json"].map((name) =>
+      readFileSync(join(ROOM_HOME, name), "utf8"),
+    );
+    assert.ok(
+      laid.every((text) => !text.includes("chime")),
+      laid.join("\n"),
+    );
+    assert.equal(JSON.parse(laid[1]).owner.notify, after);
+    assert.equal(loadPolicy().owner.notify, after);
+    assert.deepEqual(policyWarnings(warnings), []);
+  }
+});
+
+test("a setup.json edited by hand gives the switch as true or false under either name, notify read over chime where it holds both", async () => {
+  await setUpRoom(source, {}, paseoAccepts);
+  const setupFile = join(ROOM_HOME, "setup.json");
+  const { notify: _, ...laid } = JSON.parse(readFileSync(setupFile, "utf8"));
+  writeFileSync(setupFile, JSON.stringify({ ...laid, notify: true, chime: false }));
+  assert.equal(readSetup(ROOM_HOME).notify, true);
+  writeFileSync(setupFile, JSON.stringify({ ...laid, notify: "yes" }));
+  assert.throws(() => readSetup(ROOM_HOME), /"notify" must be true or false/);
+  writeFileSync(setupFile, JSON.stringify({ ...laid, chime: 1 }));
+  assert.throws(() => readSetup(ROOM_HOME), /"chime" must be true or false/);
+  writeFileSync(setupFile, JSON.stringify(laid));
 });
 
 test("a seat added to a running room is kept by every later setup, and adding it moves nothing else", async () => {

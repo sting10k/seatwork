@@ -110,6 +110,14 @@ export class HandRefused extends Error {
 /** A text the app may have taken: it did not answer in time, or it answered that an earlier send under the same id has an outcome it does not know. */
 export class MaybeTaken extends Error {}
 
+/** A notification to the person's devices, opening the seat `agentId` when tapped; `key` names it, so the app keeps one of a burst under the same key. */
+export interface OwnerNotification {
+  title: string;
+  body: string;
+  key: string;
+  agentId: string;
+}
+
 export interface Host {
   state(agentId: string): Promise<SeatState>;
   /** Hands text to a seat, to land as `when` says; the same `id` asked again while the first still waits is kept once. Throws HandRefused for a seat gone or a text the app will not hold. */
@@ -146,4 +154,6 @@ export interface Host {
   reload(agentId: string, systemPrompt: string): Promise<"reloaded" | "running">;
   /** The MCP servers the app saved with a seat at its creation, by name, read from the app's own files. */
   savedServers(agentId: string): SavedServers;
+  /** Sends a notification to the person's devices; nothing where the app sends none; throws when the app refuses it or does not answer in time. */
+  notify(notification: OwnerNotification): Promise<void>;
 }

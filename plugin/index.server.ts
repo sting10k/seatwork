@@ -14,7 +14,7 @@ import {
 } from "./shared/room";
 import { roomSettings, setupAcpModels, setupInit, setupProject, setupRemove, setupState } from "./shared/setup";
 
-const VERSION = "2.13.18";
+const VERSION = "2.13.19";
 
 /** Seatwork on Paseo: the setup screen first; the room once it is set up, hooked to Paseo's events only while it runs; a seat's create and its sessions' openings are hooked from the start, so a session Paseo opens again after a reload gets the room's tools. */
 export default function contribute(server: PluginServerContext) {
@@ -26,7 +26,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(roomWaiting, async (_input, { paseo }) => {
     const room = await life.current(paseo);
-    return room ? room.waiting() : { chime: false, waiting: [], seats: [] };
+    return room ? room.waiting() : { waiting: [], seats: [] };
   });
   server.handle(roomDecisions, async ({ folder, earlier }, { paseo }) => {
     const room = await life.current(paseo);
@@ -56,7 +56,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(setupState, (_input, { paseo }) => life.state(paseo));
   server.handle(setupInit, (choices, { paseo }) => life.init(paseo, choices));
   server.handle(setupRemove, (_input, { paseo }) => life.remove(paseo));
-  server.handle(setupProject, ({ name, models }, { paseo }) => life.project(paseo, name, models));
+  server.handle(setupProject, ({ name, models, switches }, { paseo }) => life.project(paseo, name, models, switches));
   server.handle(setupAcpModels, ({ agent }, { paseo }) => life.acpModels(paseo, agent));
 
   return async () => {
