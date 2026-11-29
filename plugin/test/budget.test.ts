@@ -387,11 +387,12 @@ test("a project held to the default's cap cannot be given a cap above it, and on
   ops.close();
 });
 
-test("the policy listing shows each project's cap under the key that tunes it", () => {
+test("the policy listing shows each project's cap under the key that tunes it, and a key the policy leaves unset as null", () => {
   const { ops } = rig({ policy: { budget: { projects: { [A]: { dailyTurns: 50 }, [B]: { dailyTurns: 90 } } } } });
   const tunable = ops.act("hq-1", { do: "policy" }).tunable as Record<string, { value: unknown; only?: string }>;
   assert.deepEqual(tunable["budget.projects[*].dailyTurns"].value, { [A]: 50, [B]: 90 });
   assert.equal(tunable["budget.projects[*].dailyTurns"].only, "lower");
+  assert.equal(tunable["budget.default.dailyTurns"].value, null);
   ops.close();
 });
 
