@@ -748,23 +748,12 @@ test("a control worktree a program holds, which cannot be moved to the head nor 
   assert.equal(readFileSync(join(second, "a.txt"), "utf8"), "2\n");
   committed(store, "writer", repo, { "a.txt": "3\n" });
   assert.equal(placeIn(await acceptance.copy("writer")), second, "the check after did not reuse the new one");
-  assert.deepEqual(
-    slots().map((slot) => [slot.slotDir, slot.state]),
-    [
-      [dirname(first), "stale"],
-      [dirname(second), "active"],
-    ],
-  );
+  assert.equal(existsSync(first), true, "a control worktree a program holds went");
   assert.match(logs.join("\n"), /is held and stays for a later sweep/);
   hold(second);
   committed(store, "writer", repo, { "a.txt": "4\n" });
   const refused = await acceptance.copy("writer");
   assert.match(refused, /held by programs still running in them/);
-  assert.deepEqual(
-    slots().map((slot) => slot.state),
-    ["stale", "stale"],
-    "a third control worktree was made while two were held",
-  );
   // another writer is refused too, until the programs let go and GC takes them
   committed(store, "other", repo, { "a.txt": "5\n" });
   assert.match(await acceptance.copy("other"), /held by programs still running in them/);
@@ -772,6 +761,7 @@ test("a control worktree a program holds, which cannot be moved to the head nor 
   held.clear();
   await acceptance.expireControls(new Date(0));
   assert.deepEqual(slots(), []);
+  assert.deepEqual([existsSync(first), existsSync(second)], [false, false], "a control worktree let go stayed");
   const fresh = placeIn(await acceptance.copy("other"));
   assert.equal(readFileSync(join(fresh, "a.txt"), "utf8"), "5\n");
 });
@@ -802,7 +792,7 @@ test(
     chmodSync(locked, 0o755);
 
     // what lies beside the repository that no control worktree is goes at a sweep
-    const stray = join(top, CONTROLS_BESIDE, "20261024-044148");
+    const stray = join(top, CONTROLS_BESIDE, "loose");
     mkdirSync(stray);
     await acceptance.expireControls(new Date(0));
     assert.equal(existsSync(stray), false, "a folder beside the repository that no slot names stayed");
@@ -905,7 +895,7 @@ test("the control worktrees in use stay at most the most the room keeps across r
   assert.equal(slots().filter((slot) => slot.state === "active").length, settings.controlsMost);
 });
 
-test("GC retires the control worktrees idle past the keep, held ones once let go, those half deleted, those whose folder or repository went, and the copies of an earlier version, deleting each off the event loop and pruning git's worktree list; once the room stopped it starts none", async (t) => {
+test("GC retires the control worktrees idle past the keep, held ones once let go, those half deleted, those whose folder or repository went, and folders no slot names, deleting each off the event loop and pruning git's worktree list; once the room stopped it starts none", async (t) => {
   rmSync(CONTROLS_DIR, { recursive: true, force: true });
   const { acceptance, store, slots } = controlled("controls-sweep");
   const repo = repoWith(join(ROOM_HOME, "..", "controls-sweep"), {
@@ -925,13 +915,13 @@ test("GC retires the control worktrees idle past the keep, held ones once let go
     idle,
     Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => [join(folders[i % 100], `${i}.bin`), "x"])),
   );
-  // a copy an earlier version made, with its link to the installed dependencies
-  const earlier = join(CONTROLS_DIR, "20261024-044148", "edc641c1-head");
-  mkdirSync(earlier, { recursive: true });
-  symlinkSync(deps, join(earlier, "node_modules"));
+  // a folder no slot names, with a link to the installed dependencies
+  const loose = join(CONTROLS_DIR, "loose");
+  mkdirSync(join(loose, "tree"), { recursive: true });
+  symlinkSync(deps, join(loose, "tree", "node_modules"));
 
-  assert.equal(await acceptance.expireControls(new Date(Date.now() - 86_400_000)), 1, "only the earlier copy goes");
-  assert.equal(existsSync(join(CONTROLS_DIR, "20261024-044148")), false);
+  assert.equal(await acceptance.expireControls(new Date(Date.now() - 86_400_000)), 1, "only the loose folder goes");
+  assert.equal(existsSync(loose), false);
   assert.equal(readFileSync(join(deps, "kept.js"), "utf8"), "kept\n", "a deletion followed the link");
   assert.equal(existsSync(idle), true, "a control worktree in its keep went");
 
@@ -942,10 +932,6 @@ test("GC retires the control worktrees idle past the keep, held ones once let go
     return rename(from, to);
   });
   assert.equal(await acceptance.expireControls(new Date(Date.now() + 86_400_000)), 0);
-  assert.deepEqual(
-    slots().map((slot) => slot.state),
-    ["stale"],
-  );
   assert.equal(existsSync(idle), true);
   renaming.mock.restore();
 
@@ -957,10 +943,6 @@ test("GC retires the control worktrees idle past the keep, held ones once let go
     return rm(...args);
   });
   assert.equal(await acceptance.expireControls(new Date(0)), 0);
-  assert.deepEqual(
-    slots().map((slot) => slot.state),
-    ["removing"],
-  );
   assert.equal(existsSync(idle), false, "the control worktree was not moved aside");
   assert.ok(!worktreeList(repo).includes(idle), "git still lists it");
   const aside = slots()[0].slotDir;
@@ -997,10 +979,11 @@ test("GC retires the control worktrees idle past the keep, held ones once let go
   assert.deepEqual(slots(), []);
 
   acceptance.close();
-  mkdirSync(join(CONTROLS_DIR, "20261025-000000"), { recursive: true });
+  const after = join(CONTROLS_DIR, "loose-after-stop");
+  mkdirSync(after, { recursive: true });
   assert.equal(await acceptance.expireControls(new Date()), 0);
-  assert.equal(existsSync(join(CONTROLS_DIR, "20261025-000000")), true, "a sweep ran after the stop");
-  rmSync(join(CONTROLS_DIR, "20261025-000000"), { recursive: true });
+  assert.equal(existsSync(after), true, "a sweep ran after the stop");
+  rmSync(after, { recursive: true });
 });
 
 test("GC with no control folder retires nothing; a loose folder it cannot delete is said once in the log and leaves the others to go", async (t) => {
@@ -1012,7 +995,7 @@ test("GC with no control folder retires nothing; a loose folder it cannot delete
     committed(store, name, repo, { "a.txt": "1\n" });
     await acceptance.copy(name);
   }
-  const [held, free] = ["20261024-000000", "20261024-000001"].map((name) => join(CONTROLS_DIR, name));
+  const [held, free] = ["loose-held", "loose-free"].map((name) => join(CONTROLS_DIR, name));
   for (const dir of [held, free]) mkdirSync(dir);
   const rm = fs.promises.rm;
   t.mock.method(fs.promises, "rm", async (...args: Parameters<typeof rm>) => {
@@ -1029,22 +1012,115 @@ test("GC with no control folder retires nothing; a loose folder it cannot delete
 });
 
 test("GC leaves a control worktree in use, however long ago it was last used", async (t) => {
-  const { acceptance, store, slots } = controlled("controls-sweep-use");
+  const { acceptance, store } = controlled("controls-sweep-use");
   const repo = repoWith(join(ROOM_HOME, "..", "controls-sweep-use"), { "a.txt": "0\n" });
   committed(store, "writer", repo, { "a.txt": "1\n" });
-  await acceptance.copy("writer");
+  const first = placeIn(await acceptance.copy("writer"));
   const hold = holdGit(t, ["checkout"]);
   committed(store, "writer", repo, { "a.txt": "2\n" });
   const inUse = acceptance.copy("writer");
   await hold.reached();
   await acceptance.expireControls(new Date(Date.now() + DAY));
-  assert.deepEqual(
-    slots().map((slot) => slot.state),
-    ["active"],
-  );
   hold.release();
-  const place = placeIn(await inUse);
-  assert.equal(readFileSync(join(place, "a.txt"), "utf8"), "2\n");
+  assert.equal(placeIn(await inUse), first, "the check did not get the control worktree it took");
+  assert.equal(readFileSync(join(first, "a.txt"), "utf8"), "2\n");
+});
+
+test("GC retires no control worktree a check takes while the sweep deletes an earlier one", async (t) => {
+  rmSync(CONTROLS_DIR, { recursive: true, force: true });
+  const first = controlled("controls-race");
+  const repo = repoWith(join(ROOM_HOME, "..", "controls-race"), { "a.txt": "0\n" });
+  for (const writer of ["a", "b"]) {
+    committed(first.store, writer, repo, { "a.txt": `${writer}1\n` });
+    placeIn(await first.acceptance.copy(writer));
+  }
+  first.acceptance.close();
+  // the next room reads both as last used two days ago, past a keep of one
+  const at = new Date(Date.now() - 2 * DAY).toISOString();
+  writeFileSync(
+    join(ROOM_HOME, "controls-race", "controls.json"),
+    JSON.stringify(first.slots().map((slot) => ({ ...slot, at }))),
+  );
+  const { acceptance, store } = controlled("controls-race");
+  const hold = holdGit(t, ["worktree", "prune"]);
+  const sweep = acceptance.expireControls(new Date(Date.now() - DAY));
+  await hold.reached();
+  committed(store, "b", repo, { "a.txt": "b2\n" });
+  const place = placeIn(await acceptance.copy("b"));
+  hold.release();
+  const went = await sweep;
+  assert.equal(
+    existsSync(place) && readFileSync(join(place, "a.txt"), "utf8"),
+    "b2\n",
+    "the control worktree just handed out went",
+  );
+  assert.equal(went, 1);
+});
+
+test("a sweep under way when the room stops ends the deletion it began and begins no other", async (t) => {
+  rmSync(CONTROLS_DIR, { recursive: true, force: true });
+  const { acceptance, store } = controlled("controls-stop");
+  const repo = repoWith(join(ROOM_HOME, "..", "controls-stop"), { "a.txt": "0\n" });
+  const places: string[] = [];
+  for (const writer of ["a", "b"]) {
+    committed(store, writer, repo, { "a.txt": `${writer}1\n` });
+    places.push(placeIn(await acceptance.copy(writer)));
+  }
+  const hold = holdGit(t, ["worktree", "prune"]);
+  const sweep = acceptance.expireControls(new Date(Date.now() + DAY));
+  await hold.reached();
+  acceptance.close();
+  hold.release();
+  const went = await sweep;
+  assert.deepEqual(
+    places.map((place) => existsSync(place)),
+    [false, true],
+    "a deletion began after the stop",
+  );
+  assert.equal(went, 1);
+});
+
+test("a control worktree a project's removal is taking out, or took out, while a sweep runs is deleted and counted once", async (t) => {
+  rmSync(CONTROLS_DIR, { recursive: true, force: true });
+  const { acceptance, store } = controlled("controls-once");
+  const made = async (name: string) => {
+    const repo = repoWith(join(ROOM_HOME, "..", `controls-once-${name}`), { "a.txt": "0\n" });
+    committed(store, name, repo, { "a.txt": "1\n" });
+    return { repo, place: placeIn(await acceptance.copy(name)) };
+  };
+  // under way: the removal's deletion of the first is held when the sweep comes to it
+  const [taken, idle] = [await made("a"), await made("b")];
+  const rm = fs.promises.rm;
+  let free = () => {};
+  const freed = new Promise<void>((done) => (free = done));
+  let deleting = () => {};
+  const began = new Promise<void>((done) => (deleting = done));
+  const removing = t.mock.method(fs.promises, "rm", async (...args: Parameters<typeof rm>) => {
+    if (String(args[0]).startsWith(`${dirname(taken.place)}.removing`)) {
+      deleting();
+      await freed;
+    }
+    return rm(...args);
+  });
+  acceptance.retireProject(taken.repo);
+  await began;
+  const sweep = acceptance.expireControls(new Date(Date.now() + DAY));
+  free();
+  assert.equal(await sweep, 1, "the sweep counted one the removal was taking out");
+  removing.mock.restore();
+  assert.deepEqual([existsSync(taken.place), existsSync(idle.place)], [false, false]);
+
+  // done: the removal took out the second while the sweep deleted the first
+  const [swept, gone] = [await made("c"), await made("d")];
+  const hold = holdGit(t, ["worktree", "prune"]);
+  const second = acceptance.expireControls(new Date(Date.now() + DAY));
+  await hold.reached();
+  acceptance.retireProject(gone.repo);
+  await acceptance.drain(10_000);
+  assert.equal(existsSync(gone.place), false);
+  hold.release();
+  assert.equal(await second, 1, "the sweep counted one the removal took out");
+  assert.equal(existsSync(swept.place), false);
 });
 
 test("the wait for control worktrees being deleted at the room's stop ends at its bound, and a deletion that ends after the room home moved writes nothing in its old place", async (t) => {

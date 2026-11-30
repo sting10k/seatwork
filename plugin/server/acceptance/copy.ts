@@ -129,6 +129,7 @@ export class ControlWorktrees {
   private slots: ControlSlot[] | null = null;
   private closed = false;
   private readonly inUse = new Map<string, Promise<void>>();
+  private readonly retiring = new Set<string>();
   private readonly commonDirLocks = new Map<string, Promise<unknown>>();
   private readonly work = new Set<Promise<unknown>>();
   private rmQueue: Promise<unknown> = Promise.resolve();
@@ -188,20 +189,25 @@ export class ControlWorktrees {
     }
   }
 
-  /** Retires the control worktrees not used since `before`, whose folder or repository is gone, or set aside earlier and not yet deleted; and deletes what lies in their folders that no slot names, as copies of an earlier version; how many went. Nothing once the room stopped. */
+  /** Retires the control worktrees not used since `before`, whose folder or repository is gone, or set aside earlier and not yet deleted; and deletes what lies in their folders that no slot names; how many went. Nothing once the room stopped. */
   async expire(before: Date): Promise<number> {
-    if (this.closed) return 0;
-    const going = this.load().filter(
-      (slot) =>
-        !this.inUse.has(slot.id) &&
-        (slot.state !== "active" ||
-          !existsSync(slot.slotDir) ||
-          !existsSync(slot.commonDir) ||
-          !(Date.parse(slot.at) >= before.getTime())),
-    );
     let gone = 0;
-    for (const slot of going) if (await this.retire(slot)) gone += 1;
+    // a check may take a slot, or the room stop, while an earlier one is deleted: each is asked again at its turn
+    for (const slot of this.load().filter((one) => this.due(one, before)))
+      if (this.due(slot, before) && (await this.retire(slot))) gone += 1;
     return gone + (await this.sweepLoose());
+  }
+
+  /** Whether a sweep retires a slot now: the room still runs and no call holds it, and it was set aside or held earlier, its folder or repository is gone, or it was not used since `before`. */
+  private due(slot: ControlSlot, before: Date): boolean {
+    return (
+      !this.closed &&
+      !this.inUse.has(slot.id) &&
+      (slot.state !== "active" ||
+        !existsSync(slot.slotDir) ||
+        !existsSync(slot.commonDir) ||
+        !(Date.parse(slot.at) >= before.getTime()))
+    );
   }
 
   /** Retires the control worktrees of the repositories inside a project taken out of the room, at `root`, but those in use; how many it set aside. */
@@ -268,7 +274,6 @@ export class ControlWorktrees {
       slot ??= idle.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
       if (slot) {
         slot.ownerKey = ownerKey;
-        this.save();
         return this.hold(slot);
       }
       if (!active.length)
@@ -394,8 +399,19 @@ export class ControlWorktrees {
     for (const slot of active.slice(CONTROLS_MOST)) if (!this.inUse.has(slot.id)) void this.track(this.retire(slot));
   }
 
-  /** Moves a slot aside at once, its links taken out, prunes its repository's worktree list, then deletes it on the queue and forgets it; one a program holds stays, stale, for a later sweep. Whether it went. */
+  /** Retires a slot the room still keeps and no other retirement is taking out; whether this one took it out. */
   private async retire(slot: ControlSlot): Promise<boolean> {
+    if (this.retiring.has(slot.id) || !this.load().includes(slot)) return false;
+    this.retiring.add(slot.id);
+    try {
+      return await this.takeOut(slot);
+    } finally {
+      this.retiring.delete(slot.id);
+    }
+  }
+
+  /** Moves a slot aside at once, its links taken out, prunes its repository's worktree list, then deletes it on the queue and forgets it; one a program holds stays, stale, for a later sweep. Whether it went. */
+  private async takeOut(slot: ControlSlot): Promise<boolean> {
     const container = dirname(slot.slotDir);
     if (slot.state !== "removing") {
       unlinkShared(slot);
@@ -442,8 +458,9 @@ export class ControlWorktrees {
     return run;
   }
 
-  /** Deletes what lies in the room's control folder or a slot's folder that no slot names: copies an earlier version made, and folders a deletion cut short; how many went. */
+  /** Deletes what lies in the room's control folder or a slot's folder that no slot names, as a folder a deletion cut short or one whose entry controls.json no longer holds; how many went, none once the room stopped. */
   private async sweepLoose(): Promise<number> {
+    if (this.closed) return 0;
     const named = (entry: string) => this.load().some((slot) => samePath(slot.slotDir, entry));
     const containers = [CONTROLS_DIR, ...this.load().map((slot) => dirname(slot.slotDir))].filter(
       (container, index, all) => all.findIndex((one) => samePath(one, container)) === index && existsSync(container),
