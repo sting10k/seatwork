@@ -1,8 +1,19 @@
 import { installRoom } from "./support/room";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { addSkill } from "../server/orchestration/local-skills";
 import { findProgram, gitShell, launchOf, type Machine } from "../server/programs";
@@ -14,7 +25,9 @@ import { HELD, renameRetrying } from "../server/persisted";
 import { checkMovable, takeRoomOut } from "../server/paseo/setup/leave";
 import type { PaseoApi } from "../server/paseo/api";
 import { roomProjectDir } from "../server/orchestration/registry";
-import { ROOM_HOME } from "../server/paths";
+import { ACCEPTANCE_DIR, CONTROLS_BESIDE, CONTROLS_DIR, ROOM_HOME } from "../server/paths";
+import { Acceptance } from "../server/acceptance/index";
+import { git, repoWith } from "./support/git";
 import { closeStoresUnder } from "../server/sqlite";
 import { tempEnv } from "../server/room/room";
 import { ownerPath } from "../shared/setup";
@@ -313,3 +326,66 @@ test(
     }
   },
 );
+
+test("the room's removal takes its acceptance control worktrees out: their links to installed dependencies first, one beside a repository on another volume put in the Trash, and each repository's worktree list pruned once the room home moved", async (t) => {
+  let shm: number | null = null;
+  try {
+    shm = process.getuid?.() === 0 ? null : statSync("/dev/shm").dev;
+  } catch {
+    // no second volume here
+  }
+  if (process.platform === "win32" || shm === null || shm === statSync(base).dev)
+    return t.skip("needs a second volume a test may write, /dev/shm on Linux");
+  installRoom([]);
+  const top = mkdtempSync(join("/dev/shm", "seatwork-test-leave-"));
+  const trash = join(top, "share");
+  const data = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = trash;
+  t.after(() => {
+    process.env.XDG_DATA_HOME = data;
+    rmSync(top, { recursive: true, force: true });
+  });
+  const acceptance = new Acceptance({ dir: ACCEPTANCE_DIR, modeOf: () => "on", seat: () => null, log: () => {} });
+  const store = acceptance.store();
+  const checked = async (writer: string, repo: string) => {
+    mkdirSync(join(repo, "node_modules"));
+    store.noteStart(writer, repo, git(repo, "rev-parse", "HEAD"));
+    writeFileSync(join(repo, "a.txt"), "1\n");
+    git(repo, "commit", "-qam", "work");
+    store.noteTurnEnd(writer, git(repo, "rev-parse", "HEAD"), true);
+    return /at (.+?): the commit/.exec(await acceptance.copy(writer))![1];
+  };
+  const near = repoWith(join(base, "leave-near"), { "a.txt": "0\n", ".gitignore": "node_modules\n" });
+  const far = repoWith(join(top, "far"), { "a.txt": "0\n", ".gitignore": "node_modules\n" });
+  const gone = repoWith(join(top, "gone"), { "a.txt": "0\n", ".gitignore": "node_modules\n" });
+  const inHome = await checked("near", near);
+  const beside = await checked("far", far);
+  // a control worktree whose folder went by other hands leaves nothing to take out
+  rmSync(dirname(await checked("gone", gone)), { recursive: true });
+  // one no Trash takes is named, to be deleted by hand
+  const held = dirname(await checked("held", repoWith(join(top, "other", "held"), { "a.txt": "0\n" })));
+  chmodSync(dirname(held), 0o555);
+  assert.ok(inHome.startsWith(CONTROLS_DIR) && beside.startsWith(join(top, CONTROLS_BESIDE)));
+  acceptance.close();
+  const room = roomPaseo();
+  try {
+    const { movedTo, notes } = await takeRoomOut(room.paseo, true);
+    assert.deepEqual(notes, [
+      `The acceptance worktree ${held} stays: no Trash took it; delete it, then run git worktree prune in ${join(top, "other", "held", ".git")}.`,
+    ]);
+    assert.equal(existsSync(join(top, CONTROLS_BESIDE)), false, "the control worktree beside the repository stayed");
+    const trashed = readdirSync(join(trash, "Trash", "files"));
+    assert.deepEqual(trashed, [dirname(beside).slice(dirname(dirname(beside)).length + 1)]);
+    assert.equal(existsSync(join(trash, "Trash", "files", trashed[0], "tree", "node_modules")), false);
+    const moved = join(movedTo, inHome.slice(ROOM_HOME.length));
+    assert.ok(existsSync(join(moved, "a.txt")), moved);
+    assert.equal(lstatSync(join(moved, "node_modules"), { throwIfNoEntry: false }), undefined);
+    for (const repo of [near, far, gone]) {
+      assert.deepEqual(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1, repo);
+      assert.ok(existsSync(join(repo, "node_modules")));
+    }
+  } finally {
+    chmodSync(dirname(held), 0o755);
+    room.restore();
+  }
+});

@@ -23,6 +23,8 @@ export const GIT_SAFE_ARGS: readonly string[] = [
   "core.untrackedCache=false",
   "-c",
   "diff.external=",
+  "-c",
+  "core.longpaths=true",
 ];
 
 export const GIT_SAFE_ENV: NodeJS.ProcessEnv = {
@@ -159,12 +161,15 @@ function envFor(cwd: string | null, timeoutMs: number): Promise<NodeJS.ProcessEn
   return env;
 }
 
-/** One git command in a work tree with the safe flags and env: its exit code, -1 when it could not run or ran out of time, and what it printed. */
+/** One git command in a work tree with the safe flags and env: its exit code, -1 when it could not run or ran out of time, and what it printed; with `worktreeAttrs` the tree's own attribute files are read, as a checkout needs for its line endings and binary files, which is safe once every filter and diff driver is emptied. */
 export async function runGit(
   cwd: string | null,
   args: readonly string[],
-  limits: { timeoutMs: number; maxBytes: number },
+  limits: { timeoutMs: number; maxBytes: number; worktreeAttrs?: boolean },
 ): Promise<{ code: number; out: string }> {
   const env = await envFor(cwd, limits.timeoutMs);
-  return env ? execGit(cwd, args, limits, env) : { code: -1, out: "" };
+  if (!env) return { code: -1, out: "" };
+  if (!limits.worktreeAttrs) return execGit(cwd, args, limits, env);
+  const { GIT_ATTR_SOURCE: _masked, ...own } = env;
+  return execGit(cwd, args, limits, own);
 }

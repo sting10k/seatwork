@@ -7,8 +7,11 @@ import { isSetUp, moveRoomHomeAside } from "./room-home";
 import { toTrash } from "./trash";
 import { HARNESSES, parseSeat } from "../../orchestration/seats";
 import { PASEO_BACKUP } from "../../gc";
-import { CLAUDE_HOME, PASEO_HOME, ROOM_HOME } from "../../paths";
+import { ACCEPTANCE_DIR, CLAUDE_HOME, PASEO_HOME, ROOM_HOME } from "../../paths";
 import { HELD, parseJson, renameRetrying, renameWaiting, writeJson } from "../../persisted";
+import { readControls, unlinkShared } from "../../acceptance/copy";
+import { isInside } from "../../files";
+import { runGit } from "../../git";
 
 /** The room leaving Paseo and the disk: the daemon's switches put back, its seats' records and sessions set aside, and at an uninstall what is left put in the Trash. */
 
@@ -19,6 +22,7 @@ const DELETES_AT_ONCE = 4;
 const SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
 const MOVE_WAIT_MS = 10_000;
 const HELD_LOOKS = 64;
+const PRUNE_MS = 1500;
 
 /** The daemon-wide switches as they stood before the room first set them, null where the daemon named none: Paseo's tools for agents, browser tools, terminal hooks, dictation and voice mode; and for each agent CLI of the owner's, whether the daemon had an entry for it and the Paseo tools it gave its agents. */
 interface Before {
@@ -261,9 +265,41 @@ async function leave(paseo: PaseoApi, records: boolean): Promise<Left & { finish
       )),
     );
   }
+  const repositories = controlsAside(notes);
   const movedTo = moveRoomHomeAside(ROOM_HOME);
-  const finish = projectLeft.then((left) => void (left && notes.push(left)));
+  const finish = Promise.all([
+    projectLeft.then((left) => void (left && notes.push(left))),
+    pruneControls(repositories),
+  ]).then(() => {});
   return { removed, movedTo, notes, finish };
+}
+
+/** Takes the room's acceptance control worktrees out before its home moves: their links to installed dependency folders removed, and those outside the room home, on a project's volume, put in the Trash, what no Trash takes named in `notes`; the git directories whose worktree lists then need pruning. */
+function controlsAside(notes: string[]): string[] {
+  const slots = readControls(ACCEPTANCE_DIR);
+  for (const slot of slots) {
+    unlinkShared(slot);
+    if (isInside(slot.slotDir, ROOM_HOME) || !existsSync(slot.slotDir)) continue;
+    if (!toTrash(slot.slotDir)) {
+      notes.push(
+        `The acceptance worktree ${slot.slotDir} stays: no Trash took it; delete it, then run git worktree prune in ${slot.commonDir}.`,
+      );
+      continue;
+    }
+    try {
+      rmdirSync(dirname(slot.slotDir));
+    } catch {
+      // a folder that holds what is not the room's stays
+    }
+  }
+  return [...new Set(slots.map((slot) => slot.commonDir))];
+}
+
+/** Prunes the worktree lists of the repositories the room's control worktrees came from, each git call within PRUNE_MS, so none lists a folder gone. */
+async function pruneControls(repositories: readonly string[]): Promise<void> {
+  await Promise.all(
+    repositories.map((dir) => runGit(dir, ["worktree", "prune"], { timeoutMs: PRUNE_MS, maxBytes: 1 << 16 })),
+  );
 }
 
 /** Takes the room out of Paseo and moves its files aside, as the screen's Remove does: all of it, or nothing where its home cannot move. */

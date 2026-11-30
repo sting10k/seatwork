@@ -11,6 +11,15 @@ export function realPath(name: string, platform: NodeJS.Platform = process.platf
   return platform === "win32" ? realpathSync.native(name) : realpathSync(name);
 }
 
+/** The real path of a folder, as its file system spells it, or its absolute path where it does not exist. */
+export function realOrSelf(name: string): string {
+  try {
+    return realPath(name);
+  } catch {
+    return path.resolve(name);
+  }
+}
+
 /** Whether `child` is `parent` or lies inside it, on platform `p`. */
 export function isInside(child: string, parent: string, p: path.PlatformPath = path): boolean {
   const rel = p.relative(folded(parent, p), folded(child, p));

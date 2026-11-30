@@ -7,7 +7,8 @@ import { incidentOf } from "../server/operations/lines";
 import { instructionPath } from "../server/orchestration/instructions";
 import { loadPolicy, type RuntimePolicy } from "../server/policy";
 import { launch, promptMark } from "../server/room/launch";
-import { HOME_TEXT_BYTES, PROJECTS_MOST, projectHomeOf, realOrSelf } from "../server/orchestration/registry";
+import { HOME_TEXT_BYTES, PROJECTS_MOST, projectHomeOf } from "../server/orchestration/registry";
+import { realOrSelf } from "../server/files";
 
 /** What a seat reads of the instruction files the room's policy and a project's project.json list. */
 

@@ -34,6 +34,7 @@ export const ACP_DIR = join(ROOM_HOME, "acp");
 export const ROLE_SKILLS_DIR = join(ROOM_HOME, "role-skills");
 export const LOCAL_SKILLS_DIR = join(ROOM_HOME, "skills-local");
 export const CONTROLS_DIR = join(ROOM_HOME, "controls");
+export const CONTROLS_BESIDE = ".seatwork-controls";
 export const SEATS_FILE = join(ROOM_HOME, "seats.json");
 export const REGISTRY_FILE = join(ROOM_HOME, "projects.json");
 export const ROOM_PROJECT_DIR = join(ROOM_HOME, ROOM_PROJECT);

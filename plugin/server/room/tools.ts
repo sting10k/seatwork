@@ -4,8 +4,8 @@ import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
 import { describeProjects, registerProject, unregisterProject, type OwnWords } from "../orchestration/onboard";
-import { loadRegistry, realOrSelf, type Registry } from "../orchestration/registry";
-import { samePath } from "../files";
+import { loadRegistry, type Registry } from "../orchestration/registry";
+import { realOrSelf, samePath } from "../files";
 import { retryNote, SEAT_CLOCKS } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
@@ -477,6 +477,7 @@ export function roomTools(room: RoomContext): ToolCall {
       async (root, name) => {
         const gone = await room.timeline.retire(root);
         room.knowledge.retire(root);
+        room.acceptance.retireProject(root);
         const one = gone.length === 1;
         const scribes = gone.length
           ? ` Its Scribe${one ? "" : "s"} ${gone.join(", ")} ${one ? "is" : "are"} archived.`
