@@ -5,7 +5,7 @@ import { mkdir, rm } from "node:fs/promises";
 import path, { basename, dirname, join, relative, resolve } from "node:path";
 import { isInside, linkTo, realOrSelf, sameName, samePath } from "../files";
 import { runGit } from "../git";
-import { CONTROLS_BESIDE, CONTROLS_DIR } from "../paths";
+import { CONTROLS_DIR } from "../paths";
 import { readJson, writeJson } from "../persisted";
 
 /** Control worktrees: a detached git worktree of a handed-in commit, to check it in apart, kept per repository and reused, on the repository's own volume, and deleted off the event loop. */
@@ -18,6 +18,7 @@ const MAX_PER_REPO = 2;
 const CONTROLS_MOST: number = settings.controlsMost;
 const SLUG_CHARS = 20;
 const FILE = "controls.json";
+export const CONTROLS_BESIDE = ".seatwork-controls";
 
 /** A control worktree the room keeps in controls.json: `slotDir` holds the worktree in `tree`, or is the folder it was moved aside to while `removing`; `commonDir` is the git directory of its repository; `ownerKey` the writer it was last made for; `at` when, ISO; `stale` while a program holds it and it cannot be moved aside; `linked` the paths in `tree` the room linked to installed dependency folders. */
 export interface ControlSlot {

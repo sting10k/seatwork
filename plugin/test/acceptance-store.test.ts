@@ -20,11 +20,11 @@ import childProcess, { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { mock, test, type TestContext } from "node:test";
 import { Acceptance } from "../server/acceptance/index";
-import { readControls } from "../server/acceptance/copy";
+import { CONTROLS_BESIDE, readControls } from "../server/acceptance/copy";
 import { AcceptanceStore, databaseIn } from "../server/acceptance/store";
 import { checkPlacement } from "../server/orchestration/registry";
 import { Sqlite } from "../server/sqlite";
-import { CONTROLS_BESIDE, CONTROLS_DIR, SQL_DIR } from "../server/paths";
+import { CONTROLS_DIR, SQL_DIR } from "../server/paths";
 import settings from "../shared/settings.json";
 import table from "../shared/acceptance.json";
 import { git, repoWith, writeFiles } from "./support/git";
@@ -42,6 +42,8 @@ function gated() {
     modeOf: () => "on",
     seat: () => null,
     log: (line) => logs.push(line),
+    projectOf: () => null,
+    ownWorktree: async () => null,
   });
   return { store: acceptance.store(), acceptance, logs };
 }
@@ -294,7 +296,14 @@ test("a acceptance store that holds the hand-in record of before opens on this p
     INSERT INTO repo_bases (common_dir, head, seen_at) VALUES ('/r/.git', 'a0', '${at}');
   `);
   older.close();
-  const acceptance = new Acceptance({ dir, modeOf: () => "on", seat: () => null, log: () => {} });
+  const acceptance = new Acceptance({
+    dir,
+    modeOf: () => "on",
+    seat: () => null,
+    log: () => {},
+    projectOf: () => null,
+    ownWorktree: async () => null,
+  });
   const store = acceptance.store();
   try {
     assert.deepEqual({ ...store.headsOf("peer") }, { turn: null, moved: "abc" });
@@ -342,7 +351,7 @@ function controlled(
     seat: () => null,
     log: (line) => logs.push(line),
     projectOf: () => project,
-    ownWorktree: own,
+    ownWorktree: own ?? (async () => null),
   });
   return { acceptance, store: acceptance.store(), logs, slots: () => readControls(dir) };
 }
@@ -422,9 +431,13 @@ const SECOND_VOLUME = {
     "needs a second volume a test may write, /dev/shm on Linux",
 };
 
-test("a writer's acceptance checks reuse one control worktree, moved to each new head: what git ignores stays warm in it, and what is untracked, a nested repository too, is cleaned out", async () => {
+test("a writer's acceptance checks reuse one control worktree, moved to each new head: what git ignores stays warm in it, a tracked file a check changed is put back, and what is untracked, a nested repository too, is cleaned out", async () => {
   const { acceptance, store, slots } = controlled("controls-reuse");
-  const repo = repoWith(join(ROOM_HOME, "..", "controls-reuse"), { "a.txt": "0\n", ".gitignore": "Library/\n" });
+  const repo = repoWith(join(ROOM_HOME, "..", "controls-reuse"), {
+    "a.txt": "0\n",
+    "b.txt": "b\n",
+    ".gitignore": "Library/\n",
+  });
   const places: string[] = [];
   for (const round of [1, 2, 3]) {
     const head = committed(store, "writer", repo, { "a.txt": `${round}\n` });
@@ -434,10 +447,20 @@ test("a writer's acceptance checks reuse one control worktree, moved to each new
     assert.equal(readFileSync(join(place, "a.txt"), "utf8"), `${round}\n`);
     if (round > 1) {
       assert.equal(readFileSync(join(place, "Library", "cache.bin"), "utf8"), "warm", "the ignored cache went");
+      assert.equal(
+        readFileSync(join(place, "b.txt"), "utf8"),
+        "b\n",
+        "a tracked file the last check changed stayed changed",
+      );
       assert.equal(existsSync(join(place, "scratch.txt")), false, "an untracked file stayed");
       assert.equal(existsSync(join(place, "nested")), false, "a nested repository stayed");
     }
-    writeFiles(place, { "Library/cache.bin": "warm", "scratch.txt": "left", "nested/n.txt": "n" });
+    writeFiles(place, {
+      "Library/cache.bin": "warm",
+      "b.txt": "changed by a check\n",
+      "scratch.txt": "left",
+      "nested/n.txt": "n",
+    });
     git(join(place, "nested"), "init", "-q");
     places.push(place);
   }
@@ -788,6 +811,31 @@ test(
     await acceptance.expireControls(new Date(Date.now() + 86_400_000));
     assert.deepEqual(slots(), []);
     assert.equal(existsSync(join(top, CONTROLS_BESIDE)), false, "the folder beside the repository stayed");
+  },
+);
+
+test(
+  "a control worktree being made when the room went down is known to the next room, which retires it once idle, beside the repository too",
+  SECOND_VOLUME,
+  async (t) => {
+    const top = otherVolume(t, "cut");
+    if (!top) return t.skip("no second volume a test may write");
+    const first = controlled("controls-cut");
+    const repo = repoWith(join(top, "repo"), { "a.txt": "0\n" });
+    committed(first.store, "writer", repo, { "a.txt": "1\n" });
+    // the room goes down while git makes the worktree, and never hears back
+    const hold = holdGit(t, ["worktree", "add"]);
+    void first.acceptance.copy("writer");
+    await hold.reached();
+    const beside = join(top, CONTROLS_BESIDE);
+    assert.equal(readdirSync(beside).length, 1);
+    const next = controlled("controls-cut");
+    await next.acceptance.expireControls(new Date(Date.now() + DAY));
+    assert.equal(
+      existsSync(beside),
+      false,
+      "a control worktree being made when the room went down stayed beside the repository",
+    );
   },
 );
 

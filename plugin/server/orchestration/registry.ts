@@ -1,9 +1,10 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { CONTROLS_BESIDE, CONTROLS_DIR, PROJECT_FILES, PROJECTS_DIR, REGISTRY_FILE, ROOM_PROJECT_DIR } from "../paths";
+import { CONTROLS_DIR, PROJECT_FILES, PROJECTS_DIR, REGISTRY_FILE, ROOM_PROJECT_DIR } from "../paths";
 import { inRoom, narrates, ROOM_PROJECT } from "../../shared/workflow";
 import { isObject } from "../../shared/json";
 import { isInside, realOrSelf, realPath, sameName, samePath } from "../files";
+import { CONTROLS_BESIDE } from "../acceptance/copy";
 import { parseJson } from "../persisted";
 import { ON_OFF, TIMELINE_MODES, type OnOff, type TimelineMode } from "../../shared/project-switches";
 

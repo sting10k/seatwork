@@ -25,8 +25,9 @@ import { HELD, renameRetrying } from "../server/persisted";
 import { checkMovable, takeRoomOut } from "../server/paseo/setup/leave";
 import type { PaseoApi } from "../server/paseo/api";
 import { roomProjectDir } from "../server/orchestration/registry";
-import { ACCEPTANCE_DIR, CONTROLS_BESIDE, CONTROLS_DIR, ROOM_HOME } from "../server/paths";
+import { ACCEPTANCE_DIR, CONTROLS_DIR, ROOM_HOME } from "../server/paths";
 import { Acceptance } from "../server/acceptance/index";
+import { CONTROLS_BESIDE } from "../server/acceptance/copy";
 import { git, repoWith } from "./support/git";
 import { closeStoresUnder } from "../server/sqlite";
 import { tempEnv } from "../server/room/room";
@@ -345,7 +346,14 @@ test("the room's removal takes its acceptance control worktrees out: their links
     process.env.XDG_DATA_HOME = data;
     rmSync(top, { recursive: true, force: true });
   });
-  const acceptance = new Acceptance({ dir: ACCEPTANCE_DIR, modeOf: () => "on", seat: () => null, log: () => {} });
+  const acceptance = new Acceptance({
+    dir: ACCEPTANCE_DIR,
+    modeOf: () => "on",
+    seat: () => null,
+    log: () => {},
+    projectOf: () => null,
+    ownWorktree: async () => null,
+  });
   const store = acceptance.store();
   const checked = async (writer: string, repo: string) => {
     mkdirSync(join(repo, "node_modules"));

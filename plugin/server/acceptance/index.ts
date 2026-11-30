@@ -18,8 +18,8 @@ interface AcceptanceDeps {
   modeOf(agentId: string | null): "on" | "off";
   seat(agentId: string): SeatKind | null;
   log(message: string): void;
-  projectOf?(agentId: string): string | null;
-  ownWorktree?(agentId: string, cwd: string): Promise<{ folder: string; busy: boolean } | null>;
+  projectOf(agentId: string): string | null;
+  ownWorktree(agentId: string, cwd: string): Promise<{ folder: string; busy: boolean } | null>;
 }
 
 const BUSY_MS = 2000;
@@ -125,7 +125,7 @@ export class Acceptance {
       ].join("\n");
     const made = await this.controls.prepare({
       startCwd: start.cwd,
-      fallbackCwd: this.deps.projectOf?.(writer) ?? null,
+      fallbackCwd: this.deps.projectOf(writer),
       head,
       ownerKey: writer,
     });
@@ -139,7 +139,7 @@ export class Acceptance {
   /** Whether a writer's folder lies in a worktree of its own that stands at `head` with nothing changed or added, the writer at rest with no turn on its way, read again after git so a seat that came or woke meanwhile counts. */
   private async cleanAt(writer: string, cwd: string, head: string): Promise<boolean> {
     try {
-      const own = await this.deps.ownWorktree?.(writer, cwd);
+      const own = await this.deps.ownWorktree(writer, cwd);
       if (!own) return false;
       if ((await gitOut(own.folder, ["rev-parse", "HEAD"], 1 << 16)).out !== head) return false;
       const status = await runGit(
@@ -152,7 +152,7 @@ export class Acceptance {
         },
       );
       if (status.code !== 0 || status.out.trim()) return false;
-      const after = await this.deps.ownWorktree?.(writer, cwd);
+      const after = await this.deps.ownWorktree(writer, cwd);
       if (!after || after.busy || !existsSync(cwd)) return false;
       return (await gitOut(own.folder, ["rev-parse", "HEAD"], 1 << 16)).out === head;
     } catch (error) {
