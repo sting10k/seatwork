@@ -17,7 +17,7 @@ const KNOWN = new Set([
   "room",
 ]);
 const TROUBLE =
-  /\b(fail(?:ed|s|ure)?|not (?:kept|read|marked|expired|forgotten|told|logged|asked|settle)|could not|cannot|did not|damaged|refused|out of range|is down|slow|not checkpointed)\b/i;
+  /\b(fail(?:ed|s|ure)?|not (?:kept|read|marked|expired|forgotten|told|logged|asked|settle)|could not|cannot|did not|damaged|refused|out of range|is down|slow|stalled|not checkpointed)\b/i;
 const QUOTED = /(?<!\w)(?:"([^"\n]*)"|'([^'\n]*)'|`([^`\n]*)`)(?!\w)/g;
 const FAULT_WORD = /^[A-Za-z][A-Za-z_]{1,31}$/;
 const VARYING = [

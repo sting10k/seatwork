@@ -127,10 +127,10 @@ export class Collector {
     this.heard?.push(line);
   }
 
-  /** A seat was archived: bounce its mail and forget what the room holds of it. */
+  /** A seat was archived: forget what the room holds of it and bounce its mail, each a step said when it fails or holds the event loop. */
   async onArchived(agentId: string): Promise<void> {
     if (!this.engine.seat(agentId)) return;
-    this.forgetAgent(agentId);
+    await this.attempt(`forgetting ${agentId}`, () => this.forgetAgent(agentId));
     await this.attempt(`bouncing the mail of ${agentId}`, () => this.engine.deliver(agentId));
   }
 

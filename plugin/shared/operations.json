@@ -45,9 +45,10 @@
   },
   "vitals": {
     "heldMs": 200,
+    "severeHeldMs": 5000,
     "ownHeldMs": 1000,
     "walMb": 64,
-    "wakes": { "held": false, "slow": true, "wal": true, "rising": false },
+    "wakes": { "wal": true, "rising": false },
     "trend": {
       "keepMinutes": 1440,
       "windowMinutes": 60,

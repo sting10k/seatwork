@@ -7,7 +7,14 @@ import { storeStats, takeSlowCalls, type StoreStat } from "../sqlite";
 
 const LAG_TICK_MS = 100;
 const MB = 1024 * 1024;
-const { heldMs: HELD_MS, walMb: WAL_MB, trend: TREND, wakes: WAKES } = settings.vitals;
+const {
+  heldMs: HELD_MS,
+  severeHeldMs: SEVERE_HELD_MS,
+  ownHeldMs: OWN_HELD_MS,
+  walMb: WAL_MB,
+  trend: TREND,
+  wakes: WAKES,
+} = settings.vitals;
 const RISE = TREND.rise as Record<string, number>;
 
 const round = (value: number): number => Math.round(value * 10) / 10;
@@ -23,7 +30,7 @@ export function timed<T>(district: string, what: string, say: (line: string) => 
   const began = performance.now();
   const result = work();
   const held = Math.round(performance.now() - began);
-  if (held >= settings.vitals.ownHeldMs)
+  if (held >= OWN_HELD_MS)
     say(`${district}: ${what} was slow: the room's own code held the event loop ${held} ms in one run`);
   return result;
 }
@@ -95,11 +102,13 @@ export class Vitals {
     this.last = { maxMs: this.lagMs, gcMs: Math.round(this.gc?.longest() ?? 0) };
     this.lagMs = 0;
     this.minutes += 1;
-    if (this.last.maxMs >= HELD_MS)
+    if (this.last.maxMs >= HELD_MS) {
+      const severe = this.last.maxMs >= SEVERE_HELD_MS;
       lines.push({
-        line: `room: the event loop was slow, held up to ${this.last.maxMs} ms in the last minute; its longest garbage collection took ${this.last.gcMs} ms`,
-        wakes: WAKES.held,
+        line: `room: the event loop ${severe ? "stalled" : "was slow"}, held up to ${this.last.maxMs} ms in the last minute; its longest garbage collection took ${this.last.gcMs} ms`,
+        wakes: severe,
       });
+    }
     const memory = this.memory();
     this.sample("room loop ms", "loopMs", this.last.maxMs);
     this.sample("room heap MB", "heapMb", memory.heapUsed / MB);
@@ -109,7 +118,7 @@ export class Vitals {
     for (const slow of takeSlowCalls())
       lines.push({
         line: `sqlite: ${slow.name} was slow ${slow.count} times in the last minute, its slowest ${slow.slowestMs} ms on ${slow.slowest}`,
-        wakes: WAKES.slow,
+        wakes: slow.slowestMs >= OWN_HELD_MS,
       });
     const files = new Map<string, StoreStat>();
     for (const store of this.stats()) if (!files.has(store.file)) files.set(store.file, store);
