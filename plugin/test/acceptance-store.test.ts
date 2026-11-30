@@ -18,12 +18,12 @@ import fs, {
 } from "node:fs";
 import childProcess, { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { mock, test, type TestContext } from "node:test";
+import { after, mock, test, type TestContext } from "node:test";
 import { Acceptance } from "../server/acceptance/index";
 import { CONTROLS_BESIDE, readControls } from "../server/acceptance/copy";
 import { AcceptanceStore, databaseIn } from "../server/acceptance/store";
 import { checkPlacement } from "../server/orchestration/registry";
-import { Sqlite } from "../server/sqlite";
+import { closeStoresUnder, Sqlite } from "../server/sqlite";
 import { CONTROLS_DIR, SQL_DIR } from "../server/paths";
 import settings from "../shared/settings.json";
 import table from "../shared/acceptance.json";
@@ -31,8 +31,12 @@ import { git, repoWith, writeFiles } from "./support/git";
 import { plansOf } from "./support/plans";
 
 shipSql();
+after(() => closeStoresUnder(ROOM_HOME));
 
 const DAY = 86_400_000;
+
+/** The text of a checked-out file with CRLF folded to LF, where a host's git checks text out with CRLF. */
+const textAt = (...at: string[]): string => readFileSync(join(...at), "utf8").replace(/\r\n/g, "\n");
 
 /** An Acceptance over a store of its own, with the lines it logs. */
 function gated() {
@@ -444,14 +448,10 @@ test("a writer's acceptance checks reuse one control worktree, moved to each new
     const said = await acceptance.copy("writer");
     const place = placeIn(said);
     assert.match(said, new RegExp(`the commit ${head.slice(0, 8)} `));
-    assert.equal(readFileSync(join(place, "a.txt"), "utf8"), `${round}\n`);
+    assert.equal(textAt(place, "a.txt"), `${round}\n`);
     if (round > 1) {
       assert.equal(readFileSync(join(place, "Library", "cache.bin"), "utf8"), "warm", "the ignored cache went");
-      assert.equal(
-        readFileSync(join(place, "b.txt"), "utf8"),
-        "b\n",
-        "a tracked file the last check changed stayed changed",
-      );
+      assert.equal(textAt(place, "b.txt"), "b\n", "a tracked file the last check changed stayed changed");
       assert.equal(existsSync(join(place, "scratch.txt")), false, "an untracked file stayed");
       assert.equal(existsSync(join(place, "nested")), false, "a nested repository stayed");
     }
@@ -482,14 +482,14 @@ test("two writers' checks asked at once each get a control worktree of their own
   const [ofA, ofB] = (await Promise.all([acceptance.copy("a"), acceptance.copy("b")])).map(placeIn);
   assert.notEqual(ofA, ofB);
   assert.deepEqual(
-    [ofA, ofB].map((place) => readFileSync(join(place, "a.txt"), "utf8")),
+    [ofA, ofB].map((place) => textAt(place, "a.txt")),
     ["a\n", "b\n"],
   );
   assert.deepEqual([git(ofA, "rev-parse", "HEAD"), git(ofB, "rev-parse", "HEAD")], heads.slice(0, 2));
   assert.equal(placeIn(await acceptance.copy("a")), ofA, "a writer's own control worktree was not its own again");
   assert.equal(placeIn(await acceptance.copy("c")), ofB, "the third writer did not take the one least recently used");
-  assert.equal(readFileSync(join(ofB, "a.txt"), "utf8"), "c\n");
-  assert.equal(readFileSync(join(ofA, "a.txt"), "utf8"), "a\n", "the third writer moved the other's control worktree");
+  assert.equal(textAt(ofB, "a.txt"), "c\n");
+  assert.equal(textAt(ofA, "a.txt"), "a\n", "the third writer moved the other's control worktree");
   assert.equal(slots().length, 2);
 });
 
@@ -512,7 +512,7 @@ test("a check that finds every control worktree of its repository in use waits f
   assert.equal(placeIn(await acceptance.copy("c")), ofB, "the third writer took the control worktree in use");
   hold.release();
   assert.equal(placeIn(await again), ofA);
-  assert.equal(readFileSync(join(ofA, "a.txt"), "utf8"), "a2\n");
+  assert.equal(textAt(ofA, "a.txt"), "a2\n");
   // both in use: the third waits until one is let go
   hold = holdGit(t, ["checkout"], 2);
   committed(store, "a", trees[0], { "a.txt": "a3\n" });
@@ -589,7 +589,7 @@ test("a control worktree links the main checkout's installed dependencies where 
   const place = placeIn(await acceptance.copy("writer"));
   assert.equal(readlinkSync(join(place, "node_modules")), join(repo, "node_modules"));
   assert.equal(lstatSync(join(place, "venv")).isSymbolicLink(), false);
-  assert.equal(readFileSync(join(place, "venv", "kept.txt"), "utf8"), "tracked\n");
+  assert.equal(textAt(place, "venv", "kept.txt"), "tracked\n");
   // a writer with its own installed dependencies gets those
   const own = join(ROOM_HOME, "..", "controls-main-links-own");
   rmSync(own, { recursive: true, force: true });
@@ -612,7 +612,7 @@ test("a writer in a worktree of a bare repository gets no links from the folder 
   git(bare, "worktree", "add", "-q", "-b", "work", tree);
   committed(store, "writer", tree, { "a.txt": "1\n" });
   const place = placeIn(await acceptance.copy("writer"));
-  assert.equal(readFileSync(join(place, "a.txt"), "utf8"), "1\n");
+  assert.equal(textAt(place, "a.txt"), "1\n");
   assert.equal(lstatSync(join(place, "node_modules"), { throwIfNoEntry: false }), undefined);
 });
 
@@ -637,7 +637,7 @@ test("a check of a commit the repository does not hold, or of a writer whose fol
   store.noteTurnEnd("loose", git(repo, "rev-parse", "HEAD"), true);
   assert.match(await acceptance.copy("loose"), /^No copy of loose's work: git rev-parse failed\./);
   assert.deepEqual(slots(), []);
-  if (process.getuid?.() === 0) return;
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
   committed(store, "writer", repo, { "a.txt": "2\n" });
   const admin = join(repo, ".git", "worktrees");
   mkdirSync(admin, { recursive: true });
@@ -691,38 +691,45 @@ test("a control worktree is checked out by the repository's own attributes, made
   }
 });
 
-test("a control worktree git cannot move to the head, or cannot clean, is let go, and the check gets a new one at the head, clean", async (t) => {
-  if (process.getuid?.() === 0) return t.skip("root writes in any folder");
-  const { acceptance, store, slots } = controlled("controls-stuck");
-  const repo = repoWith(join(ROOM_HOME, "..", "controls-stuck"), { "a.txt": "0\n", "d/f.txt": "0\n" });
-  const writable = () => execFileSync("chmod", ["-R", "u+w", CONTROLS_DIR]);
-  t.after(writable);
-  committed(store, "writer", repo, { "d/f.txt": "1\n" });
-  const first = placeIn(await acceptance.copy("writer"));
-  // a folder of the commit git cannot write in
-  chmodSync(join(first, "d"), 0o555);
-  committed(store, "writer", repo, { "d/f.txt": "2\n" });
-  const second = placeIn(await acceptance.copy("writer"));
-  assert.notEqual(second, first);
-  assert.equal(readFileSync(join(second, "d", "f.txt"), "utf8"), "2\n");
-  // a file left by a check in a folder git cannot clean
-  mkdirSync(join(second, "u"));
-  writeFileSync(join(second, "u", "left.txt"), "left\n");
-  chmodSync(join(second, "u"), 0o555);
-  committed(store, "writer", repo, { "a.txt": "3\n" });
-  const third = placeIn(await acceptance.copy("writer"));
-  assert.notEqual(third, second);
-  assert.equal(existsSync(join(third, "u")), false);
-  assert.equal(readFileSync(join(third, "a.txt"), "utf8"), "3\n");
-  // what the room could not delete goes at a sweep once it can
-  await acceptance.drain(10_000);
-  writable();
-  await acceptance.expireControls(new Date(0));
-  assert.deepEqual(
-    slots().map((slot) => slot.slotDir),
-    [dirname(third)],
-  );
-});
+test(
+  "a control worktree git cannot move to the head, or cannot clean, is let go, and the check gets a new one at the head, clean",
+  {
+    skip:
+      (process.platform === "win32" || process.getuid?.() === 0) &&
+      "Windows keeps no POSIX mode bits, and root writes in any folder",
+  },
+  async (t) => {
+    const { acceptance, store, slots } = controlled("controls-stuck");
+    const repo = repoWith(join(ROOM_HOME, "..", "controls-stuck"), { "a.txt": "0\n", "d/f.txt": "0\n" });
+    const writable = () => execFileSync("chmod", ["-R", "u+w", CONTROLS_DIR]);
+    t.after(writable);
+    committed(store, "writer", repo, { "d/f.txt": "1\n" });
+    const first = placeIn(await acceptance.copy("writer"));
+    // a folder of the commit git cannot write in
+    chmodSync(join(first, "d"), 0o555);
+    committed(store, "writer", repo, { "d/f.txt": "2\n" });
+    const second = placeIn(await acceptance.copy("writer"));
+    assert.notEqual(second, first);
+    assert.equal(readFileSync(join(second, "d", "f.txt"), "utf8"), "2\n");
+    // a file left by a check in a folder git cannot clean
+    mkdirSync(join(second, "u"));
+    writeFileSync(join(second, "u", "left.txt"), "left\n");
+    chmodSync(join(second, "u"), 0o555);
+    committed(store, "writer", repo, { "a.txt": "3\n" });
+    const third = placeIn(await acceptance.copy("writer"));
+    assert.notEqual(third, second);
+    assert.equal(existsSync(join(third, "u")), false);
+    assert.equal(readFileSync(join(third, "a.txt"), "utf8"), "3\n");
+    // what the room could not delete goes at a sweep once it can
+    await acceptance.drain(10_000);
+    writable();
+    await acceptance.expireControls(new Date(0));
+    assert.deepEqual(
+      slots().map((slot) => slot.slotDir),
+      [dirname(third)],
+    );
+  },
+);
 
 test("a control worktree a program holds, which cannot be moved to the head nor moved aside, is marked stale and another takes its place, which the next check reuses; once the repository's are all held, a check says so and makes none", async (t) => {
   const { acceptance, store, slots, logs } = controlled("controls-held");
@@ -745,7 +752,7 @@ test("a control worktree a program holds, which cannot be moved to the head nor 
   committed(store, "writer", repo, { "a.txt": "2\n" });
   const second = placeIn(await acceptance.copy("writer"));
   assert.notEqual(second, first);
-  assert.equal(readFileSync(join(second, "a.txt"), "utf8"), "2\n");
+  assert.equal(textAt(second, "a.txt"), "2\n");
   committed(store, "writer", repo, { "a.txt": "3\n" });
   assert.equal(placeIn(await acceptance.copy("writer")), second, "the check after did not reuse the new one");
   assert.equal(existsSync(first), true, "a control worktree a program holds went");
@@ -763,7 +770,7 @@ test("a control worktree a program holds, which cannot be moved to the head nor 
   assert.deepEqual(slots(), []);
   assert.deepEqual([existsSync(first), existsSync(second)], [false, false], "a control worktree let go stayed");
   const fresh = placeIn(await acceptance.copy("other"));
-  assert.equal(readFileSync(join(fresh, "a.txt"), "utf8"), "5\n");
+  assert.equal(textAt(fresh, "a.txt"), "5\n");
 });
 
 test(
@@ -847,7 +854,7 @@ test("a writer whose folder is gone, its worktree let go, is checked from its pr
   git(repo, "worktree", "remove", "--force", tree);
   const place = placeIn(await acceptance.copy("writer"));
   assert.equal(git(place, "rev-parse", "HEAD"), head);
-  assert.equal(readFileSync(join(place, "sub", "s.txt"), "utf8"), "t\n");
+  assert.equal(textAt(place, "sub", "s.txt"), "t\n");
 });
 
 test("the control worktrees in use stay at most the most the room keeps across repositories, the least recently used going first, but one in use", async (t) => {
@@ -1023,7 +1030,7 @@ test("GC leaves a control worktree in use, however long ago it was last used", a
   await acceptance.expireControls(new Date(Date.now() + DAY));
   hold.release();
   assert.equal(placeIn(await inUse), first, "the check did not get the control worktree it took");
-  assert.equal(readFileSync(join(first, "a.txt"), "utf8"), "2\n");
+  assert.equal(textAt(first, "a.txt"), "2\n");
 });
 
 test("GC retires no control worktree a check takes while the sweep deletes an earlier one", async (t) => {
@@ -1049,11 +1056,7 @@ test("GC retires no control worktree a check takes while the sweep deletes an ea
   const place = placeIn(await acceptance.copy("b"));
   hold.release();
   const went = await sweep;
-  assert.equal(
-    existsSync(place) && readFileSync(join(place, "a.txt"), "utf8"),
-    "b2\n",
-    "the control worktree just handed out went",
-  );
+  assert.equal(existsSync(place) && textAt(place, "a.txt"), "b2\n", "the control worktree just handed out went");
   assert.equal(went, 1);
 });
 
@@ -1200,53 +1203,57 @@ test("controls.json is read for the entries that are control worktrees in a cont
   assert.deepEqual(readControls(dir), []);
 });
 
-test("a repository on another volume whose every folder above it, up to its volume's root or its edge, lies in a git worktree has its control worktrees in the room's; a folder git cannot be run in is passed over", async (t) => {
-  const { acceptance, store, logs } = controlled("controls-walk");
-  const repo = repoWith(join(ROOM_HOME, "..", "controls-walk", "inner"), { "a.txt": "0\n" });
-  const skipped = dirname(repo);
-  const stat = fs.statSync;
-  // the room home on a volume of its own, every other folder on one, or the folder of the repositories on one apart
-  let edge = false;
-  t.mock.method(fs, "statSync", (...args: Parameters<typeof stat>) => {
-    const found = stat(...args) as fs.Stats;
-    const at = String(args[0]);
-    if (found) found.dev = at.startsWith(ROOM_HOME) ? 1 : edge && at.startsWith(skipped) ? 3 : 2;
-    return found;
-  });
-  const execFile = childProcess.execFile;
-  let answer: "true" | "fail" | null = "true";
-  t.mock.method(childProcess, "execFile", (...args: Parameters<typeof execFile>) => {
-    const argv = args[1] as readonly string[] | undefined;
-    const done = args[args.length - 1] as (error: Error | null, out: string, err: string) => void;
-    const cwd = (args[2] as { cwd?: string } | undefined)?.cwd;
-    if (argv?.includes("--is-inside-work-tree") && (answer === "true" || cwd === skipped)) {
-      if (answer === null) return void process.nextTick(() => done(null, "true\n", ""));
-      const failed = answer === "fail" ? Object.assign(new Error("spawn EACCES"), { code: "EACCES" }) : null;
-      process.nextTick(() => done(failed, failed ? "" : "true\n", ""));
-      return undefined;
-    }
-    return (execFile as (...all: unknown[]) => unknown)(...args);
-  });
-  committed(store, "writer", repo, { "a.txt": "1\n" });
-  assert.ok(placeIn(await acceptance.copy("writer")).startsWith(CONTROLS_DIR));
-  assert.match(logs.join("\n"), /no folder above it on its volume lies outside a git worktree/);
-  // the folder above the repositories, on another volume, is not taken however it is probed
-  logs.length = 0;
-  edge = true;
-  answer = null;
-  const third = repoWith(join(skipped, "third"), { "a.txt": "0\n" });
-  committed(store, "third", third, { "a.txt": "1\n" });
-  const walked = placeIn(await acceptance.copy("third"));
-  assert.ok(walked.startsWith(CONTROLS_DIR), walked);
-  assert.match(logs.join("\n"), /no folder above it on its volume lies outside a git worktree/);
-  edge = false;
-  answer = "fail";
-  const other = repoWith(join(ROOM_HOME, "..", "controls-walk", "second"), { "a.txt": "0\n" });
-  committed(store, "second", other, { "a.txt": "1\n" });
-  const container = join(dirname(skipped), CONTROLS_BESIDE);
-  t.after(() => rmSync(container, { recursive: true, force: true }));
-  assert.equal(dirname(dirname(placeIn(await acceptance.copy("second")))), container);
-});
+test(
+  "a repository on another volume whose every folder above it, up to its volume's root or its edge, lies in a git worktree has its control worktrees in the room's; a folder git cannot be run in is passed over",
+  { skip: process.platform === "win32" && "Windows reads volumes by drive root, not statSync().dev" },
+  async (t) => {
+    const { acceptance, store, logs } = controlled("controls-walk");
+    const repo = repoWith(join(ROOM_HOME, "..", "controls-walk", "inner"), { "a.txt": "0\n" });
+    const skipped = dirname(repo);
+    const stat = fs.statSync;
+    // the room home on a volume of its own, every other folder on one, or the folder of the repositories on one apart
+    let edge = false;
+    t.mock.method(fs, "statSync", (...args: Parameters<typeof stat>) => {
+      const found = stat(...args) as fs.Stats;
+      const at = String(args[0]);
+      if (found) found.dev = at.startsWith(ROOM_HOME) ? 1 : edge && at.startsWith(skipped) ? 3 : 2;
+      return found;
+    });
+    const execFile = childProcess.execFile;
+    let answer: "true" | "fail" | null = "true";
+    t.mock.method(childProcess, "execFile", (...args: Parameters<typeof execFile>) => {
+      const argv = args[1] as readonly string[] | undefined;
+      const done = args[args.length - 1] as (error: Error | null, out: string, err: string) => void;
+      const cwd = (args[2] as { cwd?: string } | undefined)?.cwd;
+      if (argv?.includes("--is-inside-work-tree") && (answer === "true" || cwd === skipped)) {
+        if (answer === null) return void process.nextTick(() => done(null, "true\n", ""));
+        const failed = answer === "fail" ? Object.assign(new Error("spawn EACCES"), { code: "EACCES" }) : null;
+        process.nextTick(() => done(failed, failed ? "" : "true\n", ""));
+        return undefined;
+      }
+      return (execFile as (...all: unknown[]) => unknown)(...args);
+    });
+    committed(store, "writer", repo, { "a.txt": "1\n" });
+    assert.ok(placeIn(await acceptance.copy("writer")).startsWith(CONTROLS_DIR));
+    assert.match(logs.join("\n"), /no folder above it on its volume lies outside a git worktree/);
+    // the folder above the repositories, on another volume, is not taken however it is probed
+    logs.length = 0;
+    edge = true;
+    answer = null;
+    const third = repoWith(join(skipped, "third"), { "a.txt": "0\n" });
+    committed(store, "third", third, { "a.txt": "1\n" });
+    const walked = placeIn(await acceptance.copy("third"));
+    assert.ok(walked.startsWith(CONTROLS_DIR), walked);
+    assert.match(logs.join("\n"), /no folder above it on its volume lies outside a git worktree/);
+    edge = false;
+    answer = "fail";
+    const other = repoWith(join(ROOM_HOME, "..", "controls-walk", "second"), { "a.txt": "0\n" });
+    committed(store, "second", other, { "a.txt": "1\n" });
+    const container = join(dirname(skipped), CONTROLS_BESIDE);
+    t.after(() => rmSync(container, { recursive: true, force: true }));
+    assert.equal(dirname(dirname(placeIn(await acceptance.copy("second")))), container);
+  },
+);
 
 test("a project taken out of the room sets its repository's control worktrees aside at once, but one in use, and deletes them one at a time", async (t) => {
   const { acceptance, store, slots } = controlled("controls-project");
@@ -1270,7 +1277,7 @@ test("a project taken out of the room sets its repository's control worktrees as
   assert.equal(existsSync(ofB), false, "the idle control worktree was not set aside at once");
   hold.release();
   assert.equal(placeIn(await inUse), ofA);
-  assert.equal(readFileSync(join(ofA, "a.txt"), "utf8"), "a2\n");
+  assert.equal(textAt(ofA, "a.txt"), "a2\n");
   await acceptance.drain(10_000);
 
   committed(store, "b", trees[1], { "a.txt": "b2\n" });
@@ -1315,6 +1322,6 @@ test("a control worktree whose git link went is made anew, never moving the chec
   rmSync(join(first, ".git"));
   turn("2\n");
   const second = placeIn(await acceptance.copy("writer"));
-  assert.equal(readFileSync(join(second, "a.txt"), "utf8"), "2\n");
+  assert.equal(textAt(second, "a.txt"), "2\n");
   assert.equal(git(base, "symbolic-ref", "HEAD"), "refs/heads/main", "the project's checkout was moved off its branch");
 });

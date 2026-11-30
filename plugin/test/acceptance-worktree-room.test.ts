@@ -133,7 +133,7 @@ test("a writer at rest in its own clean worktree, at the commit its turn made, i
   const controls = entries(CONTROLS_DIR);
   await lead.mail({ to: peer.agent.id, signal: "ACCEPT", subject: "one more constant", body: "Holds." });
   const said = await lead.call("seatwork_acceptance", { seat: peer.agent.id });
-  assert.match(said, new RegExp(`'s work at ${tree}: the commit ${head.slice(0, 8)} `), said);
+  assert.ok(said.includes(`'s work at ${tree}: the commit ${head.slice(0, 8)} `), said);
   assert.match(said, /in its own worktree/);
   assert.match(said, /seatwork_worktree done lets a worktree go only when it is clean/);
   assert.equal(readFileSync(join(tree, "Library", "cache.bin"), "utf8"), "warm");
@@ -273,7 +273,7 @@ test("a Peer's successor in the worktree its predecessor worked in, the predeces
   const next = successor()!;
   await archived(peer);
   const said = await lead.call("seatwork_acceptance", { seat: next.agent.id });
-  assert.match(said, new RegExp(`'s work at ${tree}: the commit ${head.slice(0, 8)} `), said);
+  assert.ok(said.includes(`'s work at ${tree}: the commit ${head.slice(0, 8)} `), said);
   assert.match(said, /in its own worktree/);
 });
 
@@ -314,9 +314,8 @@ test("a writer in the second worktree of its project is checked in that one", as
   appendFileSync(join(made.worktree, "src", "parse.js"), "const n11 = 11;\n");
   await handIn(second, "s1");
   const said = await lead.call("seatwork_acceptance", { seat: second.agent.id });
-  assert.match(
-    said,
-    new RegExp(`'s work at ${made.worktree}: the commit ${git(made.worktree, "rev-parse", "--short=8", "HEAD")} `),
+  assert.ok(
+    said.includes(`'s work at ${made.worktree}: the commit ${git(made.worktree, "rev-parse", "--short=8", "HEAD")} `),
     said,
   );
   assert.match(said, /in its own worktree/);
@@ -357,17 +356,26 @@ test("a project taken out of the room takes its control worktrees with it; the r
   for (const one of [peer, lead, sup]) await archived(one);
   const hq = await seat("hq-controls", "claude-hq", null, "[HQ] room", roomProjectDir());
   const rm = fs.promises.rm;
-  let deleting = false;
+  let started = () => {};
+  const deleting = new Promise<void>((done) => (started = done));
+  let finish = () => {};
+  const held = new Promise<void>((done) => {
+    const timer = setTimeout(done, 8000);
+    finish = () => {
+      clearTimeout(timer);
+      done();
+    };
+  });
+  t.after(() => finish());
   t.mock.method(fs.promises, "rm", async (...args: Parameters<typeof rm>) => {
-    deleting = true;
+    started();
     // a deletion of many files, still going when the room stops
-    await new Promise((done) => setTimeout(done, 8000));
+    await held;
     return rm(...args);
   });
   await hq.call("seatwork_unregister_project", { project: "controls-removed" });
   assert.equal(existsSync(dirname(at)), false, "the control worktree was not moved aside");
-  await new Promise((done) => setTimeout(done, 50));
-  assert.ok(deleting, "its deletion did not start");
+  await deleting;
   const began = Date.now();
   await stop();
   const waited = Date.now() - began;
