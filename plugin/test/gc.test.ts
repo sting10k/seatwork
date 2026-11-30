@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import settings from "../shared/settings.json";
 import operations from "../shared/operations.json";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
@@ -967,6 +967,53 @@ test("a GC step of the room's own that holds the event loop past its bound is sa
   const faults = lines.filter((line) => incidentOf(line)?.startsWith("gc|"));
   assert.equal(faults.length, 1, lines.join("\n"));
   assert.match(faults[0], /slow rows/);
+});
+
+test("a seat archived is forgotten as a step of the room's own: a forgetting that holds the event loop past its bound is said as a fault of the gc district, and one that fails is logged, its mail bounced all the same", async () => {
+  const paseo = { agents: { list: async () => ({ entries: [] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
+  const policy = { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} };
+  const bounced: string[] = [];
+  mock.method(engine, "deliver", async (agentId: string) => void bounced.push(agentId));
+  const archived = async (agentId: string, forget: () => void) => {
+    engine.rememberSeat({
+      agentId,
+      parentAgentId: null,
+      role: "lead",
+      provider: "claude-lead",
+      title: null,
+      project: null,
+    });
+    const lines: string[] = [];
+    await new Collector(
+      hostOf(paseo),
+      engine,
+      policy as never,
+      (line) => lines.push(line),
+      forget,
+      () => [],
+    ).onArchived(agentId);
+    return lines;
+  };
+  try {
+    const slow = await archived("lead-slow-forget", () => {
+      for (const until = Date.now() + operations.vitals.ownHeldMs + 100; Date.now() < until;);
+    });
+    assert.deepEqual(
+      slow.map((line) => incidentOf(line)?.split("|")[0]),
+      ["gc"],
+      slow.join("\n"),
+    );
+    assert.match(slow[0], /^gc: forgetting lead-slow-forget was slow: the room's own code held the event loop \d+ ms/);
+    const failed = await archived("lead-failed-forget", () => {
+      throw new Error("the record store is locked");
+    });
+    assert.deepEqual(failed, ["gc: forgetting lead-failed-forget failed: the record store is locked"]);
+    assert.deepEqual(bounced, ["lead-slow-forget", "lead-failed-forget"]);
+    assert.deepEqual(await archived("lead-quick-forget", () => {}), [], "a quick forgetting said something");
+  } finally {
+    mock.restoreAll();
+  }
 });
 
 test("GC deletes the log files an ACP agent's home keeps once unwritten past the keep, and its sessions' files only while no seat of the agent is open; the home's sign-in and newer files stay", () => {

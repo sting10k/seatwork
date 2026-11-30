@@ -7,7 +7,15 @@ import { storeStats, takeSlowCalls, type StoreStat } from "../sqlite";
 
 const LAG_TICK_MS = 100;
 const MB = 1024 * 1024;
-const { heldMs: HELD_MS, walMb: WAL_MB, trend: TREND, wakes: WAKES } = settings.vitals;
+const {
+  heldMs: HELD_MS,
+  severeHeldMs: SEVERE_HELD_MS,
+  ownHeldMs: OWN_HELD_MS,
+  suspendMs: SUSPEND_MS,
+  walMb: WAL_MB,
+  trend: TREND,
+  wakes: WAKES,
+} = settings.vitals;
 const RISE = TREND.rise as Record<string, number>;
 
 const round = (value: number): number => Math.round(value * 10) / 10;
@@ -23,7 +31,7 @@ export function timed<T>(district: string, what: string, say: (line: string) => 
   const began = performance.now();
   const result = work();
   const held = Math.round(performance.now() - began);
-  if (held >= settings.vitals.ownHeldMs)
+  if (held >= OWN_HELD_MS)
     say(`${district}: ${what} was slow: the room's own code held the event loop ${held} ms in one run`);
   return result;
 }
@@ -62,7 +70,7 @@ function collections(): { longest: () => number; close: () => void } {
   };
 }
 
-/** The vital signs of the process: lines of trouble each minute, a series of each measure, and a reading on demand; the event loop's hold is a short timer's lateness, since Node's own delay histogram misses one long hold, and a slow minute names its longest garbage collection. */
+/** The vital signs of the process: lines of trouble each minute, a series of each measure, and a reading on demand; the event loop's hold is a short timer's lateness on the monotonic clock, since Node's own delay histogram misses one long hold and the wall clock steps, a lateness past suspendMs with the process near idle being a host that slept, not a hold; a slow minute names its longest garbage collection. */
 export class Vitals {
   private readonly largeLogs = new Set<string>();
   private readonly series = new Map<string, { kind: string; values: number[]; at: number }>();
@@ -80,10 +88,15 @@ export class Vitals {
     pauses?: () => number,
   ) {
     this.gc = pauses ? { longest: pauses, close: () => {} } : collections();
-    let expected = Date.now() + LAG_TICK_MS;
+    let expected = performance.now() + LAG_TICK_MS;
+    let cpuAt = process.cpuUsage();
     this.timer = setInterval(() => {
-      const now = Date.now();
-      this.lagMs = Math.max(this.lagMs, now - expected);
+      const now = performance.now();
+      const lag = Math.round(now - expected);
+      const spent = process.cpuUsage(cpuAt);
+      cpuAt = process.cpuUsage();
+      const slept = lag >= SUSPEND_MS && (spent.user + spent.system) / 1000 < OWN_HELD_MS;
+      if (!slept) this.lagMs = Math.max(this.lagMs, lag);
       expected = now + LAG_TICK_MS;
     }, LAG_TICK_MS);
     this.timer.unref();
@@ -95,11 +108,13 @@ export class Vitals {
     this.last = { maxMs: this.lagMs, gcMs: Math.round(this.gc?.longest() ?? 0) };
     this.lagMs = 0;
     this.minutes += 1;
-    if (this.last.maxMs >= HELD_MS)
+    if (this.last.maxMs >= HELD_MS) {
+      const severe = this.last.maxMs >= SEVERE_HELD_MS;
       lines.push({
-        line: `room: the event loop was slow, held up to ${this.last.maxMs} ms in the last minute; its longest garbage collection took ${this.last.gcMs} ms`,
-        wakes: WAKES.held,
+        line: `room: the event loop ${severe ? "stalled" : "was slow"}, held up to ${this.last.maxMs} ms in the last minute; its longest garbage collection took ${this.last.gcMs} ms`,
+        wakes: severe,
       });
+    }
     const memory = this.memory();
     this.sample("room loop ms", "loopMs", this.last.maxMs);
     this.sample("room heap MB", "heapMb", memory.heapUsed / MB);
@@ -109,7 +124,7 @@ export class Vitals {
     for (const slow of takeSlowCalls())
       lines.push({
         line: `sqlite: ${slow.name} was slow ${slow.count} times in the last minute, its slowest ${slow.slowestMs} ms on ${slow.slowest}`,
-        wakes: WAKES.slow,
+        wakes: slow.slowestMs >= OWN_HELD_MS,
       });
     const files = new Map<string, StoreStat>();
     for (const store of this.stats()) if (!files.has(store.file)) files.set(store.file, store);

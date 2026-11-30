@@ -2,6 +2,7 @@ import { ROOM_ROLE, traits } from "../../shared/workflow";
 import type { Host } from "../host";
 import type { SeatFit } from "./models";
 import { parseSeat } from "./seats";
+import { cleanError } from "../redact";
 
 /** The room's own seat, kept: when none is open, one is started again on the provider set up for it. */
 
@@ -59,19 +60,33 @@ export async function keepOperator(deps: OperatorDeps, open: Set<string>, starti
   }
 }
 
-/** Whether the room's own seat runs, as the person's screen says it: yes, just started (null), or why not. */
+/** Whether the room's own seat runs, as the person's screen says it: yes, just started (null), or why not; `stopped` says whether a seat's last turn failed for good. */
 export async function operatorState(
-  deps: Pick<OperatorDeps, "host" | "provider">,
+  deps: Pick<OperatorDeps, "host" | "provider"> & { stopped(agentId: string): boolean },
   starting: Keeping,
 ): Promise<{ label: string; ok: boolean | null; detail: string } | null> {
   if (!ROOM_ROLE) return null;
   const label = traits(ROOM_ROLE).label || ROOM_ROLE;
-  const open = [...(await deps.host.live()).values()].find((seat) => parseSeat(seat.provider)?.role === ROOM_ROLE);
-  if (open) return { label, ok: true, detail: `${open.title ?? open.id} runs the room.` };
+  const seats = [...(await deps.host.live()).values()].filter((seat) => parseSeat(seat.provider)?.role === ROOM_ROLE);
+  const running = seats.find((seat) => !deps.stopped(seat.id));
+  if (running) return { label, ok: true, detail: `${running.title ?? running.id} runs the room.` };
+  if (seats.length > 0) {
+    const failed = seats[0];
+    const why = cleanError(failed.error ?? "");
+    return {
+      label,
+      ok: false,
+      detail: `${failed.title ?? failed.id} stopped on a failed turn${why ? `: ${why}` : "."}`,
+    };
+  }
   if (!deps.provider())
     return { label, ok: false, detail: `No ${label} seat is set up, so nobody runs the room: Apply sets one up.` };
   if (starting.failed)
-    return { label, ok: false, detail: `${label} is not running, and the room could not start it: ${starting.failed}` };
+    return {
+      label,
+      ok: false,
+      detail: `${label} is not running, and the room could not start it: ${cleanError(starting.failed)}`,
+    };
   if (Date.now() - starting.at < WAIT_MS)
     return { label, ok: null, detail: `${label} was started again and can take a few minutes to show.` };
   return {
