@@ -99,7 +99,7 @@ test("a start of the room's own seat that fails is said on the person's screen w
 });
 
 test("the room's own seat whose last turn failed for good is said stopped, by its error as one line with its secrets hidden and cut to a bound, while one that runs beside it runs the room; a seat whose error is a turn the room still mends runs it", async () => {
-  const long = `Your organization does not allow OAuth\nAuthorization: Bearer ${SECRET}\n${"at frame ".repeat(100)}`;
+  const long = `Your organization does not allow OAuth\nAuthorization: Bearer ${SECRET}\n${"at frame\u001b[0m ".repeat(100)}`;
   const failed = { provider: "claude-hq", title: "[HQ] room", error: long };
   const stopped = await operatorState(deps(app({ "hq-1": failed }).host, "claude-hq", ["hq-1"]), {
     at: 0,
@@ -108,7 +108,11 @@ test("the room's own seat whose last turn failed for good is said stopped, by it
   assert.equal(stopped?.ok, false);
   const detail = stopped?.detail ?? "";
   assert.match(detail, /^\[HQ\] room stopped on a failed turn: Your organization does not allow OAuth Authorization: /);
-  assert.doesNotMatch(detail, new RegExp(`${SECRET}|\\n`));
+  assert.doesNotMatch(
+    detail,
+    new RegExp(`${SECRET}|[\\u0000-\\u001f\\u007f]`),
+    "a secret or a control character on the screen",
+  );
   const why = detail.slice(detail.indexOf(": ") + 2);
   assert.ok(why.length <= 200 && why.length > 150, `the error is cut to its bound: ${why.length}`);
   const bare = await operatorState(

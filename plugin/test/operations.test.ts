@@ -872,6 +872,8 @@ test("the event loop's hold is read on the monotonic clock: a wall clock that st
     assert.deepEqual(loop(), [["room: the event loop stalled, held up to 31563 ms in the last minute", true]]);
     late(suspendMs, ownHeldMs);
     assert.deepEqual(loop(), [[`room: the event loop stalled, held up to ${suspendMs} ms in the last minute`, true]]);
+    late(suspendMs, ownHeldMs - 1);
+    assert.deepEqual(loop(), [], "the CPU a host that slept spent was read since before its gap");
     vitals.close();
   } finally {
     mock.timers.reset();
