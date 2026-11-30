@@ -47,6 +47,7 @@
     "heldMs": 200,
     "severeHeldMs": 5000,
     "ownHeldMs": 1000,
+    "suspendMs": 120000,
     "walMb": 64,
     "wakes": { "wal": true, "rising": false },
     "trend": {

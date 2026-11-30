@@ -11,6 +11,7 @@ const {
   heldMs: HELD_MS,
   severeHeldMs: SEVERE_HELD_MS,
   ownHeldMs: OWN_HELD_MS,
+  suspendMs: SUSPEND_MS,
   walMb: WAL_MB,
   trend: TREND,
   wakes: WAKES,
@@ -69,7 +70,7 @@ function collections(): { longest: () => number; close: () => void } {
   };
 }
 
-/** The vital signs of the process: lines of trouble each minute, a series of each measure, and a reading on demand; the event loop's hold is a short timer's lateness, since Node's own delay histogram misses one long hold, and a slow minute names its longest garbage collection. */
+/** The vital signs of the process: lines of trouble each minute, a series of each measure, and a reading on demand; the event loop's hold is a short timer's lateness on the monotonic clock, since Node's own delay histogram misses one long hold and the wall clock steps, a lateness past suspendMs with the process near idle being a host that slept, not a hold; a slow minute names its longest garbage collection. */
 export class Vitals {
   private readonly largeLogs = new Set<string>();
   private readonly series = new Map<string, { kind: string; values: number[]; at: number }>();
@@ -87,10 +88,15 @@ export class Vitals {
     pauses?: () => number,
   ) {
     this.gc = pauses ? { longest: pauses, close: () => {} } : collections();
-    let expected = Date.now() + LAG_TICK_MS;
+    let expected = performance.now() + LAG_TICK_MS;
+    let cpuAt = process.cpuUsage();
     this.timer = setInterval(() => {
-      const now = Date.now();
-      this.lagMs = Math.max(this.lagMs, now - expected);
+      const now = performance.now();
+      const lag = Math.round(now - expected);
+      const spent = process.cpuUsage(cpuAt);
+      cpuAt = process.cpuUsage();
+      const slept = lag >= SUSPEND_MS && (spent.user + spent.system) / 1000 < OWN_HELD_MS;
+      if (!slept) this.lagMs = Math.max(this.lagMs, lag);
       expected = now + LAG_TICK_MS;
     }, LAG_TICK_MS);
     this.timer.unref();

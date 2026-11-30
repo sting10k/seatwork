@@ -757,12 +757,12 @@ test("an event loop held under the host's load, and a statement slow but quicker
   const { heldMs, severeHeldMs, ownHeldMs } = settings.vitals;
   const dir = join(ROOM_HOME, "vitals-wakes", "knowledge");
   rmSync(dirname(dir), { recursive: true, force: true });
-  // the statements' clock is stepped by what they hold, the loop's by the minutes the test moves on
+  // one clock, stepped by what a statement or the loop holds; the vitals' timer runs when the test says
   let stepped = 0;
   const realHold = holdFor;
   holdFor = (ms) => void (stepped += ms);
   mock.method(performance, "now", () => stepped);
-  mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.parse("2026-10-15T00:00:00.000Z") });
+  mock.timers.enable({ apis: ["setInterval"] });
   try {
     const vitals = new Vitals(
       () => [],
@@ -770,8 +770,11 @@ test("an event loop held under the host's load, and a statement slow but quicker
       undefined,
       () => 0,
     );
-    /** The event loop held `ms` once since the vitals' last tick, as their timer reads it. */
-    const held = (ms: number) => mock.timers.tick(ms + 100);
+    /** The vitals' timer runs `ms` late once: the event loop was held that long since its last run. */
+    const held = (ms: number) => {
+      stepped += ms + 100;
+      mock.timers.tick(100);
+    };
     vitals.minute();
     const { ops, mailed, at } = operationsAt("operations-wakes", {
       start: "2026-10-15T00:00:00.000Z",
@@ -783,6 +786,7 @@ test("an event loop held under the host's load, and a statement slow but quicker
     const elsewhere = new SlowTimeline(join(ROOM_HOME, "vitals-wakes-elsewhere", "timeline"), 1000);
     elsewhere.slowCall(ownHeldMs - 1);
     elsewhere.close();
+    held(0);
     await ops.tick();
     assert.deepEqual(incidents(), [], "a held loop or a statement under the room's own bound woke the operator");
     const listed = (ops.act("hq-1", { do: "incidents" }) as { incidents: string[] }).incidents;
@@ -822,6 +826,56 @@ test("an event loop held under the host's load, and a statement slow but quicker
     mock.timers.reset();
     mock.restoreAll();
     holdFor = realHold;
+  }
+});
+
+test("the event loop's hold is read on the monotonic clock: a wall clock that steps is no hold, a gap of suspendMs with the process near idle is a host that slept, and a shorter gap, or one with the process busy, is a stall", () => {
+  const { suspendMs, ownHeldMs } = settings.vitals;
+  let now = 0;
+  let cpuUs = 0;
+  mock.method(performance, "now", () => now);
+  mock.method(process, "cpuUsage", (since?: NodeJS.CpuUsage) => ({
+    user: cpuUs - (since?.user ?? 0),
+    system: 0 - (since?.system ?? 0),
+  }));
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.parse("2026-10-15T00:00:00.000Z") });
+  try {
+    const vitals = new Vitals(
+      () => [],
+      undefined,
+      undefined,
+      () => 0,
+    );
+    /** The vitals' timer runs `ms` late once, the process having spent `cpuMs` of CPU since its last run. */
+    const late = (ms: number, cpuMs = 0) => {
+      now += ms + 100;
+      cpuUs += cpuMs * 1000;
+      mock.timers.tick(100);
+    };
+    const loop = () =>
+      vitals
+        .minute()
+        .filter(({ line }) => line.startsWith("room: the event loop"))
+        .map(({ line, wakes }) => [line.replace(/;.*/, ""), wakes]);
+    for (const step of [suspendMs - 1, 3_600_000]) {
+      mock.timers.setTime(Date.now() + step);
+      late(0);
+      assert.deepEqual(loop(), [], `a wall clock ${step} ms on read as a hold`);
+    }
+    late(suspendMs, ownHeldMs - 1);
+    assert.deepEqual(loop(), [], "a host that slept read as a hold");
+    late(suspendMs - 1);
+    assert.deepEqual(loop(), [
+      [`room: the event loop stalled, held up to ${suspendMs - 1} ms in the last minute`, true],
+    ]);
+    late(31_563);
+    assert.deepEqual(loop(), [["room: the event loop stalled, held up to 31563 ms in the last minute", true]]);
+    late(suspendMs, ownHeldMs);
+    assert.deepEqual(loop(), [[`room: the event loop stalled, held up to ${suspendMs} ms in the last minute`, true]]);
+    vitals.close();
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
   }
 });
 

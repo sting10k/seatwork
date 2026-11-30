@@ -377,7 +377,6 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
       `Its session closed in the middle of a turn (${cut.gaveUpAfter} times); work is stopped.`,
     );
   }
-  room.owed.turnSettled(agentId);
   await room.engine.post({
     from: fromRoom,
     to,
