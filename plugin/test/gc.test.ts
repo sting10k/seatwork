@@ -144,20 +144,6 @@ const lines = (file: string) =>
         .map((line) => JSON.parse(line) as { subject?: string; kind: string })
     : [];
 
-test("GC keeps the newest acceptance copies up to the most it holds, however recent the rest", () => {
-  const controls = join(ROOM_HOME, "controls");
-  rmSync(controls, { recursive: true, force: true });
-  const stamps = Array.from(
-    { length: settings.controlsMost + 2 },
-    (_, i) => `20261020-1100${String(i).padStart(2, "0")}`,
-  );
-  for (const at of stamps) mkdirSync(join(controls, at, "peer-abc"), { recursive: true });
-  const done = collectFiles(ROOM_HOME, NOW);
-  assert.deepEqual(readdirSync(controls).sort(), stamps.slice(2));
-  assert.equal(done.length, 2);
-  rmSync(controls, { recursive: true, force: true });
-});
-
 test("GC's file sweep clears what the room left longer ago than it keeps it, and what an earlier version left that this one never writes", () => {
   mkdirSync(PASEO_HOME, { recursive: true });
   const backups = ["20260901-120000", "20261001-120000", "20261019-120000"].map((at) => `config.json.bak-${at}`);
@@ -170,15 +156,10 @@ test("GC's file sweep clears what the room left longer ago than it keeps it, and
   const removed = join(ROOM_HOME, "skills-local", "removed");
   for (const at of ["20260901-120000", "20261015-120000"])
     mkdirSync(join(removed, at, "peer", "flaky"), { recursive: true });
-  // acceptance copies: kept as long as logs
-  const controls = join(ROOM_HOME, "controls");
-  for (const at of ["20261016-120000", "20261019-120000"])
-    mkdirSync(join(controls, at, "peer-abc"), { recursive: true });
 
   const done = collectFiles(ROOM_HOME, NOW);
 
   assert.deepEqual(readdirSync(removed), ["20261015-120000"]);
-  assert.deepEqual(readdirSync(controls), ["20261019-120000"]);
   // the oldest backup is the owner's config.json from before the room, and stays with the newest
   assert.deepEqual(
     readdirSync(PASEO_HOME)
@@ -187,7 +168,7 @@ test("GC's file sweep clears what the room left longer ago than it keeps it, and
     [backups[0], backups[2], "config.json.bak-mine"],
   );
   assert.equal(existsSync(prompts), false);
-  assert.equal(done.length, 4);
+  assert.equal(done.length, 3);
   assert.deepEqual(collectFiles(ROOM_HOME, NOW), [], "a second sweep found something to clear");
   assert.deepEqual(
     collectFiles(ROOM_HOME, new Date(2027, 0, 1)).filter((line) => line.includes("config.json.bak-")),

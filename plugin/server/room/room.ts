@@ -29,10 +29,10 @@ import {
   projectRootOf,
   projectSwitches,
   projectsNamed,
-  realOrSelf,
   registeredRoots,
   roomProjectDir,
 } from "../orchestration/registry";
+import { isInside, realOrSelf } from "../files";
 import type { SettingsChanged } from "../orchestration/onboard";
 import { findingLine, ProjectConfig, scanProjectConfig } from "../orchestration/project-config";
 import PROJECT_CONFIG from "../../shared/project-config.json";
@@ -119,6 +119,7 @@ export type { SeatEvent, TurnEnd } from "./turns";
 
 const OPERATOR_EVERY_MINUTES = 5;
 const ASKED_MOST = 64;
+const STOP_DRAIN_MS = 1500;
 
 /** A room seat about to be created: its start as the app asks for it, the id it will have, the agent creating it (null for none), and the names of the MCP servers its creator passed it. */
 export interface SeatCreate extends SeatLaunch {
@@ -236,8 +237,44 @@ function startKnowledge(
   });
 }
 
-/** The acceptance district over the room's seats: the mode in force for a seat is its project's own where it gives one, else the room's. */
-function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (message: string) => void): Acceptance {
+/** The worktree the room made that a writer's folder `cwd` lies in, read in any form its platform takes for the same folder, and whether the writer may still change it: at work, waiting on someone, its work going past its turn, a turn on its way, or a resume planned; null where the folder lies in none, or another seat the room or the app holds open works in it. */
+async function writerWorktree(
+  room: Pick<RoomContext, "host" | "engine" | "works" | "finishes" | "recovery">,
+  writer: string,
+  cwd: string,
+): Promise<{ folder: string; busy: boolean } | null> {
+  const { engine } = room;
+  const store = room.works.existing(engine.projectOf(writer));
+  const real = realOrSelf(cwd);
+  const tree = store?.worktreesAll().find((one) => one.made_by !== null && isInside(real, realOrSelf(one.folder)));
+  if (!tree) return null;
+  const folder = realOrSelf(tree.folder);
+  const inTree = (at: string) => isInside(realOrSelf(at), folder);
+  const live = await room.host.live();
+  const there = new Set([
+    ...[...live.values()].filter((seat) => inTree(seat.cwd)).map((seat) => seat.id),
+    ...engine
+      .allSeats()
+      .filter((seat) => !seat.archived && inTree(seat.cwd ?? ""))
+      .map((seat) => seat.agentId),
+  ]);
+  if ([...there].some((id) => id !== writer)) return null;
+  const seat = live.get(writer);
+  const busy =
+    engine.hasPendingTurn(writer) ||
+    (seat !== undefined && (seat.status === "running" || seat.status === "initializing" || seat.waiting)) ||
+    room.finishes.atWork(writer) ||
+    room.recovery.holding(writer);
+  return { folder, busy };
+}
+
+/** The acceptance district over the room's seats: the mode in force for a seat is its project's own where it gives one, else the room's; a writer's own worktree is read from the room, made after it. */
+function startAcceptance(
+  engine: MailEngine,
+  policy: RuntimePolicy,
+  room: () => RoomContext,
+  log: (message: string) => void,
+): Acceptance {
   return new Acceptance({
     dir: ACCEPTANCE_DIR,
     modeOf: (id) => {
@@ -246,6 +283,8 @@ function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (messag
     },
     seat: (id) => engine.seat(id) ?? null,
     log,
+    projectOf: (id) => engine.projectOf(id),
+    ownWorktree: (id, cwd) => writerWorktree(room(), id, cwd),
   });
 }
 
@@ -962,7 +1001,7 @@ export function startRoom(input: {
     },
     log,
   });
-  const acceptance = startAcceptance(engine, policy, log);
+  const acceptance = startAcceptance(engine, policy, () => room, log);
   const hook = startHook(engine, policy, log);
   const operators = new Set<string>();
   operations = startOperations(policy, version, input.seams, operators, () => room);
@@ -1141,6 +1180,7 @@ export function startRoom(input: {
     policy.mail.expireUnreadDays,
     [
       { what: "seat starts", expire: (before) => acceptance.expire(before, openSeatIds(), retainedWriters()) },
+      { what: "acceptance worktrees", expire: (before) => acceptance.expireControls(before) },
       {
         what: "verdict records (accepts, hand-ins)",
         expire: () => acceptance.expireGates(new Date(), openOwnerTasks()),
@@ -1389,6 +1429,8 @@ export function startRoom(input: {
       knowledge.close();
       timeline.close();
       operations.close();
+      // a control worktree being deleted is waited on last, within the time the app gives a plugin to stop
+      await acceptance.drain(STOP_DRAIN_MS);
     },
   };
 }

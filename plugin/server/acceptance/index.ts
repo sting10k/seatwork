@@ -1,31 +1,30 @@
 import { runGit } from "../git";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { buildCopy, releaseCopies } from "./copy";
+import { ControlWorktrees } from "./copy";
 import { ACCEPTS_READ, KEEP_DAYS, OPEN_MOST, UNJUDGED_MOST } from "./bounds";
-import { stamp } from "../gc";
-import { CONTROLS_DIR } from "../paths";
 import { AcceptanceStore, databaseIn } from "./store";
 import { handsIn, type SeatKind } from "../../shared/workflow";
 
-/** The acceptance district: the room's record of work handed in, from a seat's turns and git, never its hook: hand-ins, ACCEPTs, what a DONE closes, and copies of a head handed in. */
+/** The acceptance district: the room's record of work handed in, from a seat's turns and git, never its hook: hand-ins, ACCEPTs, what a DONE closes, and where a head handed in can be checked apart. */
 
 /** The policy's acceptance section: `off` keeps no record of work handed in. */
 export interface AcceptancePolicy {
   mode?: "on" | "off";
 }
 
-/** What the district needs of the room: a folder for its store, the mode in force for a seat (`modeOf`: its project's own where it gives one, else the room's; the room's for null), and the role and spec of a seat (`seat`). */
+/** What the district needs of the room: a folder for its store, the mode in force for a seat (`modeOf`: its project's own where it gives one, else the room's; the room's for null), the role and spec of a seat (`seat`), the root of a seat's project (`projectOf`), and the worktree the room made that a writer's folder lies in, with whether the writer or a turn on its way may still change it (`ownWorktree`: null where the folder lies in none, or another seat works in it). */
 interface AcceptanceDeps {
   dir: string;
   modeOf(agentId: string | null): "on" | "off";
   seat(agentId: string): SeatKind | null;
   log(message: string): void;
+  projectOf(agentId: string): string | null;
+  ownWorktree(agentId: string, cwd: string): Promise<{ folder: string; busy: boolean } | null>;
 }
 
 const BUSY_MS = 2000;
 const GIT_TRIES_MS = [3000, 10_000];
-const SUCCEEDED_KEPT = 256;
+const STATUS_MS = 30_000;
 
 /** The work a DONE closed: see `Acceptance.closedWork`. */
 export interface Closed {
@@ -38,10 +37,12 @@ export interface Closed {
 export class Acceptance {
   private storeHandle: AcceptanceStore | null = null;
   private closed = false;
-  private readonly succeeded = new Set<string>();
   private readonly opening = new Map<string, Promise<void>>();
+  private readonly controls: ControlWorktrees;
 
-  constructor(private readonly deps: AcceptanceDeps) {}
+  constructor(private readonly deps: AcceptanceDeps) {
+    this.controls = new ControlWorktrees(deps.dir, deps.log);
+  }
 
   /** Whether the district keeps a seat's record: the mode in force for it. */
   onFor(agentId: string | null): boolean {
@@ -104,14 +105,12 @@ export class Acceptance {
     this.store().noteStart(agentId, cwd, head.out);
   }
 
-  /** A successor takes its predecessor's start and last head, so an ACCEPT of it takes the work it took over, and its open ACCEPTs, so its DONE closes them; the predecessor's copies stay for it. */
+  /** A successor takes its predecessor's start and last head, so an ACCEPT of it takes the work it took over, and its open ACCEPTs, so its DONE closes them. */
   inherit(from: string, to: string): void {
     this.store().inherit(from, to);
-    if (this.succeeded.size >= SUCCEEDED_KEPT) this.succeeded.delete(this.succeeded.values().next().value!);
-    this.succeeded.add(from);
   }
 
-  /** A copy of the commit a turn of a writer's own last moved HEAD to, for an acceptance run apart; a writer none of whose turns did has none to copy. */
+  /** Where to check the commit a turn of a writer's own last moved HEAD to, apart from what other seats leave: the writer's own worktree where it stands clean at that commit and no turn may change it, else a control worktree at that commit; a writer none of whose turns moved HEAD has nothing to check. */
   async copy(writer: string): Promise<string> {
     if (!this.onFor(writer))
       return `No copy of ${writer}'s work: acceptance is off where it works, so the room keeps no record of the commits its turns made. Check its work in its tree.`;
@@ -119,12 +118,47 @@ export class Acceptance {
     const head = this.store().headsOf(writer)?.moved;
     if (!start || !head || head === start.start_head)
       return `${writer} has no commit past its start yet: there is nothing to copy. Have it commit its work, or check its work in its tree${start ? `, ${start.cwd}` : ""}.`;
-    const made = await buildCopy(start.cwd, head, join(CONTROLS_DIR, stamp(), `${writer.slice(0, 8)}-head`));
+    if (await this.cleanAt(writer, start.cwd, head))
+      return [
+        `${writer}'s work at ${start.cwd}: the commit ${head.slice(0, 8)} a turn of its own last moved HEAD to, in its own worktree, clean, where no other seat works.`,
+        "Run the brief's acceptance evidence there and leave no file changed or added in it (write scratch output to a temporary folder): seatwork_worktree done lets a worktree go only when it is clean.",
+      ].join("\n");
+    const made = await this.controls.prepare({
+      startCwd: start.cwd,
+      fallbackCwd: this.deps.projectOf(writer),
+      head,
+      ownerKey: writer,
+    });
     if (typeof made === "string") return `No copy of ${writer}'s work: ${made}.`;
     return [
       `A copy of ${writer}'s work at ${made.path}: the commit ${head.slice(0, 8)} a turn of its own last moved HEAD to, with the project's installed dependency folders linked.`,
-      "Run the brief's acceptance evidence there: what other seats leave in the shared tree is not in it. The copy is cleared in a few days.",
+      "Run the brief's acceptance evidence there: what other seats leave in the shared tree is not in it. A later acceptance check on this repository may reuse this folder, and GC clears it once it is idle.",
     ].join("\n");
+  }
+
+  /** Whether a writer's folder lies in a worktree of its own that stands at `head` with nothing changed or added, the writer at rest with no turn on its way, read again after git so a seat that came or woke meanwhile counts. */
+  private async cleanAt(writer: string, cwd: string, head: string): Promise<boolean> {
+    try {
+      const own = await this.deps.ownWorktree(writer, cwd);
+      if (!own) return false;
+      if ((await gitOut(own.folder, ["rev-parse", "HEAD"], 1 << 16)).out !== head) return false;
+      const status = await runGit(
+        own.folder,
+        ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"],
+        {
+          timeoutMs: STATUS_MS,
+          maxBytes: 1 << 20,
+          worktreeAttrs: true,
+        },
+      );
+      if (status.code !== 0 || status.out.trim()) return false;
+      const after = await this.deps.ownWorktree(writer, cwd);
+      if (!after || after.busy || !existsSync(cwd)) return false;
+      return (await gitOut(own.folder, ["rev-parse", "HEAD"], 1 << 16)).out === head;
+    } catch (error) {
+      this.deps.log(`acceptance: ${writer}'s own worktree was not read: ${errorText(error)}`);
+      return false;
+    }
   }
 
   /** Keeps `accepter`'s ACCEPT of a writer, its task `task` (its rotation chain's key), at the head a turn of the writer's own last moved HEAD to (none where no turn of it did) with its start as base, which a DONE closes; none while a newer hand-in waits for the accepter `unread`. */
@@ -197,18 +231,24 @@ export class Acceptance {
     return gone + dropped;
   }
 
-  /** An archived seat: what the district held for it goes, its acceptance copies too unless a successor took its work. */
+  /** An archived seat: what the district held for it goes; the control worktrees stay for the next check of the repository, and GC clears them once idle. */
   forget(agentId: string): void {
     this.existing()?.forgetSeat(agentId);
-    if (this.succeeded.delete(agentId)) return;
-    try {
-      const gone = releaseCopies(CONTROLS_DIR, agentId.slice(0, 8));
-      if (gone.length) this.deps.log(`acceptance: ${gone.length} copies of ${agentId} went with it`);
-    } catch (error) {
-      this.deps.log(
-        `acceptance: the copies of ${agentId} were left for GC: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+  }
+
+  /** Retires the control worktrees idle since `before`, those whose folder or repository went, held ones once let go, and those a deletion cut short; how many went. */
+  expireControls(before: Date): Promise<number> {
+    return this.controls.expire(before);
+  }
+
+  /** Sets aside the control worktrees of the repositories inside a project taken out of the room, deleting them in the background. */
+  retireProject(root: string): number {
+    return this.controls.retireProject(root);
+  }
+
+  /** Waits at most `timeoutMs` for the control worktrees being made or deleted, after the stores closed. */
+  drain(timeoutMs: number): Promise<void> {
+    return this.controls.drain(timeoutMs);
   }
 
   /** Marks the open seats seen and drops the other seats not seen since `before` but the `retained`, gone seats a verdict may still take. */
@@ -218,6 +258,7 @@ export class Acceptance {
 
   close(): void {
     this.closed = true;
+    this.controls.close();
     this.storeHandle?.close();
     this.storeHandle = null;
   }

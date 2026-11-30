@@ -26,7 +26,6 @@ import { ROOM_SENDER } from "./coordination/address";
 export const KEEP_LOG_DAYS: number = settings.keepLogDays;
 export const KEEP_CLOSED_FOLLOWUPS_DAYS: number = settings.keepClosedFollowupsDays;
 const KEEP_REMOVED_DAYS: number = settings.keepRemovedDays;
-const CONTROLS_MOST: number = settings.controlsMost;
 const DAY_MS = 86_400_000;
 export const REVIEWS_SWEPT_MOST = 200;
 export const PASEO_BACKUP = "config.json.bak-";
@@ -293,7 +292,7 @@ export async function seatsListed(
   return { open: new Set(live.keys()), configured: new Set([...before].filter((provider) => after.has(provider))) };
 }
 
-/** Clears old log lines, retired files, acceptance copies, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `seats` names the open seats and the providers in the app's config. */
+/** Clears old log lines, retired files, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `seats` names the open seats and the providers in the app's config. */
 export function collectFiles(
   roomHome: string,
   now: Date,
@@ -307,10 +306,6 @@ export function collectFiles(
   }
   for (const folder of sweepRemoved(roomHome, KEEP_REMOVED_DAYS, now))
     done.push(`deleted ${folder}, set aside more than ${KEEP_REMOVED_DAYS} days ago`);
-  for (const folder of dropStamped(join(roomHome, "controls"), "", KEEP_LOG_DAYS, now, CONTROLS_MOST))
-    done.push(
-      `deleted ${folder}, an acceptance copy older than ${KEEP_LOG_DAYS} days or past the newest ${CONTROLS_MOST}`,
-    );
   for (const folder of dropStamped(join(roomHome, "skills-local", "removed"), "", KEEP_REMOVED_DAYS, now))
     done.push(`deleted ${folder}, local skills taken out more than ${KEEP_REMOVED_DAYS} days ago`);
   for (const file of dropStamped(PASEO_HOME, PASEO_BACKUP, KEEP_LOG_DAYS, now, Infinity, true))

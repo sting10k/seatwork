@@ -4,7 +4,7 @@ import { narrates, rolesWhere, traits } from "../../shared/workflow";
 import { ROOM_SENDER } from "../coordination/address";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import type { Message } from "../coordination/store";
-import { isInside } from "../files";
+import { isInside, realOrSelf } from "../files";
 import type { Host } from "../host";
 import type { Knowledge } from "../knowledge/index";
 import type { Operations } from "../operations/index";
@@ -13,7 +13,6 @@ import {
   projectHomeOf,
   projectsNamed,
   projectSwitches,
-  realOrSelf,
   registeredRoots,
 } from "../orchestration/registry";
 import { toollessRefusal } from "../orchestration/runtimes";

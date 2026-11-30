@@ -10,7 +10,6 @@ import {
   PROJECTS_MOST,
   readRegistryFile,
   readSettings,
-  realOrSelf,
   roomProjectDir,
   switchesOf,
   switchFault,
@@ -22,7 +21,7 @@ import {
 import { ROOM_VALUE, type ProjectSwitches, type SwitchChoices } from "../../shared/project-switches";
 import { rolesWhere } from "../../shared/workflow";
 import { isObject } from "../../shared/json";
-import { isInside, samePath } from "../files";
+import { isInside, realOrSelf, samePath } from "../files";
 import { enabledSeats } from "./seats";
 
 /** Registering projects with the room: the registry, and in each project's home its project.json, law and own model table. */

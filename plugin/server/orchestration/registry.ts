@@ -1,9 +1,10 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { PROJECT_FILES, PROJECTS_DIR, REGISTRY_FILE, ROOM_PROJECT_DIR } from "../paths";
+import { CONTROLS_DIR, PROJECT_FILES, PROJECTS_DIR, REGISTRY_FILE, ROOM_PROJECT_DIR } from "../paths";
 import { inRoom, narrates, ROOM_PROJECT } from "../../shared/workflow";
 import { isObject } from "../../shared/json";
-import { isInside, realPath, sameName, samePath } from "../files";
+import { isInside, realOrSelf, realPath, sameName, samePath } from "../files";
+import { CONTROLS_BESIDE } from "../acceptance/copy";
 import { parseJson } from "../persisted";
 import { ON_OFF, TIMELINE_MODES, type OnOff, type TimelineMode } from "../../shared/project-switches";
 
@@ -207,15 +208,6 @@ export function projectSwitches(root: string): OwnSwitches {
   return own;
 }
 
-/** The real path of a folder, as its file system spells it, or its absolute path where it does not exist. */
-export function realOrSelf(path: string): string {
-  try {
-    return realPath(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
 /** projects.json as written, read whole; throws where it is larger than REGISTRY_BYTES or lists more than PROJECTS_MOST projects. */
 function parseRegistryFile(): Record<string, unknown> {
   if (statSync(REGISTRY_FILE).size > REGISTRY_BYTES)
@@ -306,8 +298,13 @@ function narratorOwner(registry: Registry | null, cwd: string): ProjectEntry | u
   });
 }
 
-/** A seat at home in the room is created in the room's project, and nothing else is created there; a project's narrator is created in its narrator folder, and nothing else is created there. */
+/** A seat at home in the room is created in the room's project, and nothing else is created there; a project's narrator is created in its narrator folder, and nothing else is created there; no seat is created in an acceptance control worktree. */
 export function checkPlacement(role: string, provider: string, cwd: string): void {
+  const real = realOrSelf(cwd);
+  if (isInside(real, realOrSelf(CONTROLS_DIR)) || real.split(/[\\/]+/).some((part) => sameName(part, CONTROLS_BESIDE)))
+    throw new Error(
+      `seatwork: ${provider} refused: ${cwd} is an acceptance control worktree, where the room checks handed-in work and no seat may start`,
+    );
   const narrator = narrates(role) || isInside(realOrSelf(cwd), realOrSelf(PROJECTS_DIR));
   const owner = narrator ? narratorOwner(loadRegistry(), cwd) : undefined;
   if (narrates(role) && !owner)
