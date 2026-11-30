@@ -62,6 +62,11 @@ export class OwedList {
     if (this.turns.delete(agentId)) this.save();
   }
 
+  /** Whether a seat's last turn failed for good, nothing having started or settled it since. */
+  hasFailedTurn(agentId: string): boolean {
+    return this.turns.get(agentId)?.what === "FAILED";
+  }
+
   /** The questions a seat has open, oldest first. */
   asked(agentId: string): Owed[] {
     return [...this.questions.values()].filter((item) => item.agentId === agentId);

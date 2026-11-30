@@ -84,3 +84,8 @@ export function redact(text: string): string {
 export function hasSecret(text: string): boolean {
   return apply(SURE, text) !== text;
 }
+
+/** An error as one line of at most `most` characters with every secret hidden: right for a log line or a screen. */
+export function cleanError(raw: string, most = 200): string {
+  return redact(raw.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim()).slice(0, most);
+}

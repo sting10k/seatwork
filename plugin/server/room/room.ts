@@ -39,7 +39,7 @@ import PROJECT_CONFIG from "../../shared/project-config.json";
 import { Recovery, resumeDue, rowOf, type QuotaReader } from "../orchestration/recovery";
 import { ReviewGate } from "../orchestration/review-gate";
 import { nextTitle, Rotations } from "../orchestration/rotation";
-import { Draws, drawName, shownTitle } from "../orchestration/names";
+import { appTitle, Draws, drawName, shownTitle } from "../orchestration/names";
 import { keepOperator, operatorState, type Keeping } from "../orchestration/operator";
 import { Rounds } from "../orchestration/rounds";
 import { TaskKeys } from "../orchestration/task-keys";
@@ -110,6 +110,7 @@ import {
   type Finish,
 } from "./turns";
 import { startTimeline } from "./timeline";
+import { notifyFailed } from "./notify";
 import { finishWorktrees } from "./worktrees";
 
 /** The running room: it wires the districts, answers the seats' calls of its tools, and reacts to the app's events. */
@@ -348,7 +349,7 @@ function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   return { routes, started, port: () => port, unbound: () => unbound };
 }
 
-/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and its Owner told once the tries are used; a turn another superseded goes on in that one. */
+/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and once the tries are used its Owner told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
 async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) {
@@ -361,11 +362,25 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
     if (cut) room.log(`the turn of ${agentId} was cut off when its session closed; the room resumes it`);
     return;
   }
-  const owner = room.engine.parentOf(agentId);
-  if (!owner) return;
+  const to = room.engine.ownerOf(agentId);
+  room.operations.log(
+    `turn of ${agentId} (${record.role}) failed (cut after ${cut.gaveUpAfter} tries): "its session closed in the middle of a turn"`,
+    !to && !inRoom(record.role),
+  );
+  if (!to) {
+    const key = `${agentId}:${Date.now()}`;
+    room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
+    return notifyFailed(
+      room,
+      agentId,
+      key,
+      `Its session closed in the middle of a turn (${cut.gaveUpAfter} times); work is stopped.`,
+    );
+  }
+  room.owed.turnSettled(agentId);
   await room.engine.post({
     from: fromRoom,
-    to: owner,
+    to,
     priority: "blocking",
     signal: "FAILED",
     about: agentId,
@@ -1310,7 +1325,11 @@ export function startRoom(input: {
     },
     ownSeat: () =>
       operatorState(
-        { host, provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider },
+        {
+          host,
+          provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider,
+          stopped: (id) => room.owed.hasFailedTurn(id),
+        },
         timers.keeping,
       ),
     /** Each registered project whose own config works against the room, by name, a line a finding. */

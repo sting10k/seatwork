@@ -6,6 +6,7 @@ import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/ind
 import type { PaseoApi } from "../server/paseo/api";
 import { toolNamesOf } from "../server/room/tool-table";
 import { ROLES } from "../shared/workflow";
+import { roomProjectDir } from "../server/orchestration/registry";
 import { pluginRoom } from "./support/plugin";
 import { keptRetries, ROOM_HOME } from "./support/room";
 import { turnOf } from "./support/seats";
@@ -24,7 +25,7 @@ const {
   agents,
   shows,
   notified,
-} = pluginRoom(["claude-lead", "claude-peer", "codex-peer", "pi-peer"], {
+} = pluginRoom(["claude-hq", "claude-lead", "claude-peer", "codex-peer", "pi-peer"], {
   // a cut-off turn is resumed at the next minute's sweep
   policy: (policy) => void (policy.room.recovery.delaysSeconds = [0, 0, 0]),
   // a Peer on a CLI whose quota nothing reads, whatever the shipped table holds
@@ -109,6 +110,9 @@ const minutes = (count: number) => {
 const waiting = async () =>
   ((await call("rpc room.waiting", {}, context)) as { waiting: { agentId: string; what: string }[] }).waiting;
 const lineOf = async (id: string) => (await waiting()).find((item) => item.agentId === id)?.what ?? "";
+/** The incident mails the room's operator `hq` got that name the seat `id`. */
+const incidentsOf = (hq: { inbox: string[] }, id: string) =>
+  hq.inbox.filter((one) => /subject="INCIDENT/.test(one) && one.includes(id));
 
 /** A clock time two hours ahead of the room's clock, as Claude Code prints it in the zone it names (`5:10pm`, in UTC) or Codex in the host's own (`5:10 PM`), so that no mark of the failure meets it, whatever the hour. */
 function later(utc: boolean): string {
@@ -240,7 +244,8 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
   assert.ok(!lead.inbox.some((one) => /subject="FAILED/.test(one)), "the seat was given up");
 });
 
-test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list, the person notified only as its wait began", async () => {
+test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list, the person notified only as its wait began, the operator left to its digest", async () => {
+  const hq = await seat("hq-quota-end", "claude-hq", null, "[HQ] room", roomProjectDir());
   const lead = await seat("lead-quota-end", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-quota-end", "codex-peer", lead.agent.id, "[Peer] store");
   usage.codex = "full";
@@ -281,9 +286,16 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
       .map((one) => one.title.split(" · ").at(-1)),
     ["Quota limit"],
   );
+  minutes(16);
+  assert.match(
+    await hq.call("seatwork_room", { do: "incidents" }),
+    /turn of peer-quota-end \(peer\) failed \(limited\): \\"given up on its quota, its quota comes back only at /,
+  );
+  assert.deepEqual(incidentsOf(hq, "peer-quota-end"), [], "a give-up the seat above was mailed woke the operator");
 });
 
-test("a seat whose reports nobody above reads, given up on its quota at the outage's end, is left FAILED on the person's list, and the person is notified as its wait begins and as it is given up", async () => {
+test("a seat whose reports nobody above reads, given up on its quota at the outage's end, is left FAILED on the person's list, the person notified as its wait begins and as it is given up, and the operator woken", async () => {
+  const hq = await seat("hq-quota-alone", "claude-hq", null, "[HQ] room", roomProjectDir());
   const lead = await seat("lead-quota-alone", "claude-lead", null, "[Lead] stream");
   usage.claude = "full";
   const told = notified.length;
@@ -307,6 +319,13 @@ test("a seat whose reports nobody above reads, given up on its quota at the outa
     ["Turn failed", lead.agent.id],
   ]);
   assert.match((notified.at(-1) as { body: string }).body, /^Out of quota \(.+\); work is stopped\.$/);
+  const mailed = incidentsOf(hq, "lead-quota-alone").length;
+  minutes(16);
+  await until("the incident of the give-up", () => incidentsOf(hq, "lead-quota-alone").length > mailed);
+  assert.match(
+    incidentsOf(hq, "lead-quota-alone").slice(mailed).join("\n"),
+    /turn of lead-quota-alone \(lead\) failed \(limited\): "given up on its quota, its quota /,
+  );
 });
 
 test("a seat on a CLI whose quota nothing reads is resumed at the time its failure names; with none named, or one past the outage's end, it is given up at once, its mail no longer held", async () => {
