@@ -15,7 +15,6 @@ import {
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { mock, test } from "node:test";
-import settings from "../shared/settings.json";
 import operations from "../shared/operations.json";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
 import { incidentOf } from "../server/operations/lines";
