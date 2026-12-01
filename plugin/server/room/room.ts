@@ -1372,7 +1372,6 @@ export function startRoom(input: {
     /** The app cut a seat's turn: the mail of the room's texts its result names is dropped with the turn, with no result (`prompts` null) the seat's texts are marked as maybe read in it, and the turn is mended. */
     async turnCut(agentId, cut, prompts) {
       running.ended(agentId);
-      engine.unmarkWaiting(agentId);
       room.mailedUp.delete(agentId);
       if (prompts) engine.takeWake(agentId, prompts);
       else engine.maybeRead(agentId);

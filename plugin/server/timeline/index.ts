@@ -182,6 +182,8 @@ export class Timeline {
   private readonly opening = new Set<string>();
   private readonly gone = new Set<string>();
   private readonly letGone = new Set<string>();
+  private readonly evaluating = new Set<string>();
+  private readonly evaluateAgain = new Set<string>();
   private closed = false;
 
   constructor(private readonly deps: TimelineDeps) {}
@@ -990,8 +992,25 @@ export class Timeline {
     return learnt;
   }
 
-  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
+  /** One pass of `mailWatcher` at a time for a project: a call while one runs asks for one more right after it, so no two passes move its places at once. */
   async evaluate(root: string): Promise<void> {
+    if (this.closed) return;
+    if (this.evaluating.has(root)) {
+      this.evaluateAgain.add(root);
+      return;
+    }
+    this.evaluating.add(root);
+    try {
+      await this.mailWatcher(root);
+    } finally {
+      this.evaluating.delete(root);
+      if (this.evaluateAgain.delete(root))
+        void this.evaluate(root).catch((error) => this.deps.log(`timeline: a second pass of ${root} failed: ${error}`));
+    }
+  }
+
+  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
+  private async mailWatcher(root: string): Promise<void> {
     if (this.closed) return;
     const project = this.project(root);
     const watcher = this.watcherOf(root);
@@ -1041,7 +1060,7 @@ export class Timeline {
           )
       : 0;
     const shown = digest && carried ? digest.first(carried) : null;
-    // the places move before the mail goes, so a pass that runs meanwhile sends none of it again
+    // the places move before the mail goes, so a digest riding on a turn of the watcher that opens meanwhile, its own mail's among them, shows none of it again
     const from = { woke: store.cursor(CURSOR.wokeLines), digest: store.cursor(CURSOR.digest(watcher)) };
     if (due) store.moveCursor(CURSOR.wokeLines, due.last);
     if (shown) store.moveCursor(CURSOR.digest(watcher), shown.last);
@@ -1052,11 +1071,11 @@ export class Timeline {
         this.deps.log(`timeline: the ${due ? "wake" : "digest"} of ${watcher} was not sent: ${error}`);
         return null;
       });
-      // lines whose mail did not go are owed still: their places go back, where no pass moved them on since
+      // lines whose mail did not go are owed still: their places go back, and a digest that rode meanwhile marked its own lines shown
       if (mailId === null)
         this.attempt(`the places of ${watcher} were not given back`, () => {
-          if (due) store.moveBack(CURSOR.wokeLines, due.last, from.woke);
-          if (shown) store.moveBack(CURSOR.digest(watcher), shown.last, from.digest);
+          if (due) store.moveBack(CURSOR.wokeLines, from.woke);
+          if (shown) store.moveBack(CURSOR.digest(watcher), from.digest);
         });
       // what a digest showed is seen: it wakes no more and no read or digest shows it again
       if (mailId !== null && shown)

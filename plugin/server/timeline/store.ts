@@ -683,9 +683,9 @@ export class TimelineStore extends Sqlite {
     );
   }
 
-  /** Moves the reader `name` back from `at` to `to`, only where nothing moved it on since. */
-  moveBack(name: string, at: number, to: number): void {
-    this.run("UPDATE cursors SET last = ? WHERE name = ? AND last = ?", to, name, at);
+  /** Moves the reader `name` back to `to`. */
+  moveBack(name: string, to: number): void {
+    this.run("UPDATE cursors SET last = ? WHERE name = ?", to, name);
   }
 
   /** Drops these readers. */

@@ -63,7 +63,7 @@ function room(
   const queued: { seat: string; mail: MailItem }[] = [];
   const records = new Map<string, RecordEntry[]>();
   const posted: { to: string; subject: string; body: string; id: number }[] = [];
-  const posts = { failing: 0 };
+  const posts: { failing: number; held: Promise<void> | null; tried: number } = { failing: 0, held: null, tried: 0 };
   const withdrawn: number[] = [];
   const timers: (() => void)[] = [];
   const scribe = {
@@ -117,6 +117,8 @@ function room(
       posted: (_root, afterId, before) =>
         mails.filter((mail) => mail.id > afterId && mail.at <= before).map((mail) => ({ ...mail, answered: false })),
       post: async (to, subject, body) => {
+        posts.tried += 1;
+        if (posts.held) await posts.held;
         if (posts.failing > 0 && (posts.failing -= 1) >= 0) throw new Error("the mail store is busy");
         posted.push({ to, subject, body, id: (nextId += 1) });
         return nextId;
@@ -2419,4 +2421,77 @@ test("a wake whose mail could not be posted leaves its lines owed: the next pass
   await r.timeline.tick();
   assert.equal(r.posted.length, 1, "the lines of a wake not posted woke no one again");
   assert.match(r.posted[0].body, /to HQ has waited/);
+});
+
+/** How many of the mails the timeline posted tell `text`. */
+const postedWith = (r: ReturnType<typeof room>, text: string) =>
+  r.posted.filter((one) => one.body.includes(text)).length;
+
+/** A room whose reader is handed one narrated line whole per mail, two such lines due in a digest. */
+async function twoDigestLines() {
+  const r = room({ mode: "on" }, { whole: (body) => (body.match(/did step/g) ?? []).length <= 1 });
+  r.course("the parser in two passes");
+  const texts = await worked(r, 2);
+  r.now = Date.parse(linesOf(r)[0].at) + POLICY.digestMinutes * 60_000;
+  return { r, texts };
+}
+
+/** The minute's pass, `n` times, a digest's wait apart. */
+async function laterPasses(r: ReturnType<typeof room>, n = 3): Promise<void> {
+  for (let pass = 0; pass < n; pass += 1) {
+    r.now += POLICY.digestMinutes * 60_000;
+    await r.timeline.tick();
+  }
+}
+
+test("two passes asked at once mail each digest line once: where the first one's mail could not be posted, its line reaches the Supervisor by a later pass", async () => {
+  const sent = await twoDigestLines();
+  await Promise.all([sent.r.timeline.evaluate(ROOT), sent.r.timeline.evaluate(ROOT)]);
+  await laterPasses(sent.r);
+  for (const text of sent.texts) assert.equal(postedWith(sent.r, text), 1, `"${text}" was not mailed once`);
+
+  const failed = await twoDigestLines();
+  failed.r.posts.failing = 1;
+  await Promise.all([failed.r.timeline.evaluate(ROOT), failed.r.timeline.evaluate(ROOT)]);
+  assert.equal(failed.r.posts.failing, 0, "no post was tried");
+  await laterPasses(failed.r);
+  for (const text of failed.texts) assert.equal(postedWith(failed.r, text), 1, `"${text}" was not mailed once`);
+});
+
+test("a pass asked while a wake waits on its post runs after it: where that wake could not be posted, its line and the next wake the Supervisor once, by a later pass", async () => {
+  const r = room({ mode: "on" });
+  r.seats.set("hq-1", HQ);
+  r.timeline.act("sup-1", { do: "pace", seat: "Payments", pace: "close", hours: 2 });
+  let posted!: () => void;
+  r.posts.held = new Promise((done) => (posted = done));
+  r.posts.failing = 1;
+  overdue(r, 1);
+  const first = r.timeline.tick();
+  while (r.posts.tried === 0) await new Promise((done) => setImmediate(done));
+  overdue(r, 2);
+  const second = r.timeline.tick();
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setImmediate(done));
+  posted();
+  await Promise.all([first, second]);
+  r.posts.held = null;
+  await laterPasses(r);
+  for (const n of [1, 2]) assert.equal(postedWith(r, `which host ${n}`), 1, `the line of ask ${n} did not wake once`);
+});
+
+test("a digest that rides on a turn of the Supervisor while a mailed digest waits on its post, which then fails, leaves the mailed digest's line owed and its own not mailed again", async () => {
+  const { r, texts } = await twoDigestLines();
+  const [first, second] = texts;
+  let posted!: () => void;
+  r.posts.held = new Promise((done) => (posted = done));
+  r.posts.failing = 1;
+  const mailing = r.timeline.evaluate(ROOT);
+  const riding = r.timeline.ridingAt("sup-1", true);
+  assert.ok(riding && riding.line.includes(second) && !riding.line.includes(first), riding?.line);
+  riding.told();
+  posted();
+  await mailing;
+  r.posts.held = null;
+  await laterPasses(r);
+  assert.equal(postedWith(r, first), 1, "the line of the digest not posted was not mailed once");
+  assert.equal(postedWith(r, second), 0, "the line that rode was mailed again");
 });

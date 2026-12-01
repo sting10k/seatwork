@@ -6,7 +6,7 @@ import { turnOf, type TestSeat } from "./support/seats";
 
 /** What a seat is told of its open seats where mail opens its turn, and of mail that waits while its turn runs. */
 
-const { agents, call, context, inBackground, refusesSend, seat, turnEnds } = pluginRoom([
+const { agents, call, context, cutTurn, inBackground, refusesSend, seat, turnEnds } = pluginRoom([
   "claude-supervisor",
   "claude-lead",
   "claude-peer",
@@ -111,7 +111,7 @@ test("a Lead's tool call whose note is full with mail for now is not told that m
   await turnEnds(lead, "Streamed it.");
 });
 
-test("a turn a Lead's background work wakes is told of mail that came after its last was told, as the mark its opening turn set stands", async () => {
+test("a turn a Lead's background work wakes is told of mail that came after its last was told, as the mark its opening turn set stands, a turn of it cut since among them", async () => {
   const supervisor = await seat("sup-woken", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-woken", "claude-lead", supervisor.agent.id, "[Lead] mesh");
   inBackground(lead);
@@ -125,6 +125,22 @@ test("a turn a Lead's background work wakes is told of mail that came after its 
     new RegExp(`\\(1\\): #${sent.sent} from owner\\.`),
   );
   await turnEnds(lead, "The build passed.");
+
+  // in the next run, a new turn of the app supersedes one its background work wakes, and the work goes on
+  inBackground(lead);
+  await startTurn(lead, "woken-3");
+  await turnEnds(lead, "The docs build runs in the background.");
+  await startTurn(lead, "woken-4");
+  await cutTurn(lead, "turn_superseded");
+  await startTurn(lead, "woken-5");
+  const after = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the docs", body: "Then the docs." }));
+  assert.match(
+    waitLine(await lead.hook("Bash", { command: "ls" })),
+    new RegExp(`\\(1\\): #${after.sent} from owner\\.`),
+    "a turn after a cut was told nothing of mail that waits",
+  );
+  inBackground(lead, false);
+  await turnEnds(lead, "The docs are next.");
 });
 
 test("a Lead answering a rotation's handoff is not told of mail waiting, which goes to its successor", async () => {

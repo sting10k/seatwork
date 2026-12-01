@@ -118,7 +118,7 @@ interface Attempt {
 }
 
 /** What another district adds to a delivery: its text, `told` once the text went with the mail, `unsent` where the pass left it out, so it waits for a later one. */
-export interface Addition {
+interface Addition {
   text: string;
   told(): void;
   unsent(): void;
@@ -1300,7 +1300,7 @@ export class MailEngine implements Directory {
     this.toldWaiting.set(agentId, new Set(this.waitingFor(agentId).map((mail) => mail.id)));
   }
 
-  /** A seat's run finished, its turn was cut or it was forgotten: none of its turns counts mail waiting until one opens its work again. */
+  /** A seat's run finished or it was forgotten: none of its turns counts mail waiting until one opens its work again. */
   unmarkWaiting(agentId: string): void {
     this.toldWaiting.delete(agentId);
   }

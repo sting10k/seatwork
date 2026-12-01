@@ -1473,13 +1473,19 @@ const namedIn = (note: { text: string } | null) =>
       }
     : null;
 
+/** The signal a note that mail waits names beside mail `id`; null for none. */
+const signalNamed = (text: string, id: number): string | null =>
+  /\(([A-Z_ ]+)\)/.exec(text.split(`#${id} `)[1]?.split(/, (?:#|\+)/)[0] ?? "")?.[1] ?? null;
+
 test("a seat in its turn is told once that mail waits which opens its next turn, by id, sender and signal, three named and the rest counted; newer mail tells it again", async () => {
   const { seat: lead, peer, engine } = inItsTurn();
   assert.equal(engine.waitingNote(lead), null, "a note with no mail waiting");
   const from = { agentId: peer, role: "peer" };
   const first = await engine.post(mail(lead, "the plan"));
   const note = engine.waitingNote(lead)!;
-  assert.match(note.text, new RegExp(`^\\[room\\] Mail waits for you \\(1\\): #${first.id} from room\\. `));
+  assert.ok(note.text.startsWith("[room] "), "the note is not marked as the room's");
+  assert.deepEqual(namedIn(note), { count: 1, ids: [first.id] });
+  assert.match(note.text, new RegExp(`#${first.id} from room\\b`), "the note does not name the sender");
   note.told();
   assert.equal(engine.waitingNote(lead), null, "the same mail was told twice");
   const later = [];
@@ -1487,10 +1493,12 @@ test("a seat in its turn is told once that mail waits which opens its next turn,
     later.push(await engine.post(mail(lead, subject, { from })));
   const again = engine.waitingNote(lead)!;
   assert.deepEqual(namedIn(again), { count: 4, ids: later.slice(0, 3).map((one) => one.id) });
-  assert.match(
-    again.text,
-    / \(REVIEW\), #\d+ from [^(,]+, #\d+ from [^,]+ \(REVIEW\), \+1 more\. It opens your next turn/,
+  assert.deepEqual(
+    later.slice(0, 3).map((one) => signalNamed(again.text, one.id)),
+    ["REVIEW", null, "REVIEW"],
+    "a signal is not named where the mail has one, or is where it has none",
   );
+  assert.match(again.text, /\+1 more\b/, "the mail past three is not counted");
   engine.close();
 });
 
@@ -1575,4 +1583,35 @@ test("the note that mail waits is not for a seat with no turn that opened its wo
     assert.equal(other.engine.waitingNote(other.seat), null, `a ${role} was told`);
     other.engine.close();
   }
+});
+
+test("a read of the text a turn opens with that answers while a stop order's pass still hands over leaves the mail to that pass: nothing is handed again beside it", async () => {
+  const id = names("lead");
+  const texts: string[] = [];
+  let stopped!: () => void;
+  const handle = {
+    ...IDLE,
+    deliver: delivered(async (text) => {
+      texts.push(text);
+      if (text.includes("STOP")) await new Promise<void>((done) => (stopped = done));
+    }),
+  };
+  const engine = engineOver({ [id.lead]: handle });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  let answer!: (text: string) => void;
+  let asked = 0;
+  engine.opensWith = () => {
+    asked += 1;
+    return new Promise<string>((done) => (answer = done));
+  };
+  const posting = engine.post(mail(id.lead, "the plan"));
+  await until("the room asked for the text", () => asked === 1);
+  const stopping = engine.post(mail(id.lead, "STOP: halt", { priority: "blocking", urgent: true }));
+  await until("the stop order handed", () => texts.length === 1);
+  answer("[room] 2 open seats under you, 1 at work.");
+  await posting;
+  stopped();
+  await stopping;
+  assert.equal(texts.length, 1, "the stop order was handed again while its first hand-over ran");
+  engine.close();
 });
