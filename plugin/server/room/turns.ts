@@ -312,7 +312,6 @@ async function answerRotation(
               room.log(`the review rounds of ${from} were not released: ${String(error)}`),
             );
             room.rounds.forget(taskOf(room, from));
-            room.seatRounds.forget(from);
             room.taskKeys.succeed(from, to);
             room.engine.inheritHandIns(from, to);
             room.operations.cards.moved(from, to);

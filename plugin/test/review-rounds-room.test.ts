@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
-import { PROJECT, registerProject } from "./support/room";
+import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { projectFolder, type SeatStart } from "./support/seats";
 import { until } from "./support/until";
 
@@ -38,6 +39,26 @@ async function opens(lead: Seat, title: string, args: Record<string, unknown> = 
   await lead.call("seatwork_open", { role: "peer", tier: "standard", title, brief: `Look at ${title}.`, ...args });
   assert.ok(starts[0]?.seat, starts[0]?.error?.message ?? "no start");
   return starts[0].seat;
+}
+
+/** How many reports wait held for a round for `who`, in every mail store of the room's home. */
+function heldIn(who: Seat): number {
+  const stores = readdirSync(ROOM_HOME, { recursive: true, encoding: "utf8" }).filter((file) =>
+    file.endsWith("mail.db"),
+  );
+  let held = 0;
+  for (const file of stores) {
+    const db = new DatabaseSync(join(ROOM_HOME, file), { readOnly: true });
+    try {
+      const row = db
+        .prepare("SELECT count(*) AS n FROM deliveries WHERE seat = ? AND state = 'queued' AND held_until IS NOT NULL")
+        .get(who.agent.id) as { n: number };
+      held += row.n;
+    } finally {
+      db.close();
+    }
+  }
+  return held;
 }
 
 /** The Lead's run ends: a turn of it ends with nothing left running. */
@@ -169,6 +190,17 @@ test("a round whose first held report's time has passed is over: the reports it 
   assert.doesNotMatch(lead.inbox[1], /held for/);
 });
 
+test("a Lead archived ends the rounds it opened: the reports they held for it wait no longer", async () => {
+  const lead = await leadOf("archived-owner");
+  const first = await opens(lead, "first", { round: "w" });
+  await opens(lead, "second", { round: "w" });
+  await runEnds(lead);
+  await turnEnds(first, "First holds.");
+  assert.equal(heldIn(lead), 1);
+  await call("agent.archive.after", { agent: lead.agent, archivedAt: new Date().toISOString() }, context);
+  assert.equal(heldIn(lead), 0, "a report stayed held for an archived Lead's round");
+});
+
 test("a Lead rotated out ends the rounds it opened: the report one held reaches its successor", async () => {
   const dir = projectFolder("rounds-rotate");
   const supervisor = await seat("sup-rotate", "claude-supervisor", null, "[Supervisor] rotate", dir);
@@ -257,6 +289,23 @@ test("a report held for its round is read in no view of its Lead's inbox until t
   assert.match(await lead.call("seatwork_inbox", { view: "all" }), new RegExp(`#${report} `));
   assert.match(await lead.call("seatwork_inbox", { view: "search", q: "quillwort" }), new RegExp(`^#${report} `));
   assert.match(await lead.call("seatwork_inbox", { thread: asked.thread, bodies: true, limit: 1 }), /quillwort/);
+});
+
+test("a report held for its round is read in every view of its Lead's inbox once its time has passed, before the room's minute lets it go", async () => {
+  const lead = await leadOf("past");
+  const held = await opens(lead, "held", { round: "p" });
+  await opens(lead, "last", { round: "p" });
+  await runEnds(lead);
+  const asked = JSON.parse(
+    await lead.mail({ to: held.agent.id, subject: "the offsets", body: "Which offsets does the log keep?" }),
+  ) as { sent: number; thread: string };
+  await turnEnds(held, "The log keeps marigold offsets.");
+  const report = asked.sent + 1;
+  assert.match(await lead.call("seatwork_inbox", { id: report }), /is held until the rest of its round reports/);
+  mock.timers.setTime(Date.now() + (STALL + 1) * 60_000);
+  assert.match(await lead.call("seatwork_inbox", { view: "search", q: "marigold" }), new RegExp(`^#${report} `));
+  assert.match(await lead.call("seatwork_inbox", { thread: asked.thread, bodies: true, limit: 1 }), /marigold/);
+  assert.match(await lead.call("seatwork_inbox", { id: report }), /marigold/);
 });
 
 test("a member archived, or whose turn is canceled, before its report lets the rest of its round go", async () => {

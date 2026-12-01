@@ -390,7 +390,7 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   if (again) room.operations.cards.replayed(from);
   if (again) return replay(eng, again, draft.to, where);
   // the round allowance is checked, counted and stamped in one stretch with the post, so that one word from above admits one rejection
-  const taken = where.judging ? null : takeRound(room, from, where.to, signal);
+  const taken = takeRound(room, from, where.to, signal);
   if (taken && "refused" in taken) throw await furtherRound(room, taken.refused, taken.count);
   const judged = judgedBy(room, from, draft, signal, taskIn(room, where));
   const kept = keptUp(room, from, draft, reportSignal(signal));

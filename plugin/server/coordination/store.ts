@@ -425,7 +425,7 @@ export class MailStore extends Sqlite {
       this.row(
         `SELECT 1 AS yes FROM deliveries d INDEXED BY deliveries_by_delivery CROSS JOIN messages m ON m.id = d.message_id
          WHERE d.seat IN (SELECT value FROM json_each(?1)) AND d.delivered_at IS NOT NULL AND d.delivered_at > ?3
-           AND d.state IN ('delivered', 'read') AND d.quiet = 0 AND m.sender IN (SELECT value FROM json_each(?2))
+           AND d.quiet = 0 AND m.sender IN (SELECT value FROM json_each(?2))
          LIMIT 1`,
         JSON.stringify(readers),
         JSON.stringify(senders),

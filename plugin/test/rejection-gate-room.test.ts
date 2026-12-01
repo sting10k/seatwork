@@ -131,7 +131,19 @@ test("a mail from the Supervisor that opens the Lead's turn after the last rejec
   const third = await judged(lead, peer, "abc5");
   assert.doesNotMatch(third, REFUSED);
   assert.doesNotMatch(third, /Owner's call/, "the round the Supervisor opened was told to be asked of it");
-  assert.match(await judged(lead, peer, "abc6"), REFUSED, "one mail opened two rounds");
+  const fourth = await judged(lead, peer, "abc6");
+  assert.match(fourth, REFUSED, "one mail opened two rounds");
+  assert.match(fourth, /was sent back 3 times on this task/);
+  const other = await seat("lead-unlock-other", "claude-lead", supervisor.agent.id, "[Lead] other", lead.agent.cwd);
+  await written(supervisor, other, "Carry on there.");
+  assert.match(await judged(lead, peer, "abc7"), REFUSED, "a mail to another seat opened a round");
+  assert.doesNotMatch(
+    await lead
+      .mail({ to: peer.agent.id, subject: "abc7: hold on", body: "Wait for the Supervisor." })
+      .catch((error: Error) => error.message),
+    REFUSED,
+    "a mail that sends nothing back was refused",
+  );
 });
 
 test("a REJECT sent again as a repeat is answered as the first was, and a verdict on the work of a seat already archived is not refused", async () => {
@@ -208,6 +220,7 @@ test("a Peer rotated after its task was sent back twice starts a tier up, its ta
   assert.doesNotMatch(await judged(lead, next, "abc3"), REFUSED);
   const line = (await lead.call("seatwork_seats", {})).split("\n").find((one) => one.includes(next.agent.id))!;
   assert.match(line, /its task sent back once since its last ACCEPT/);
+  assert.doesNotMatch(line, /this seat sent back/, "the seat's count was shown where it is no more than its task's");
   assert.doesNotMatch(line, /in all/, "the successor took its predecessor's count");
 
   const other = await chain("rotated-seat");
