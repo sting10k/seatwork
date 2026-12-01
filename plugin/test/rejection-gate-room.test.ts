@@ -314,3 +314,15 @@ test("a seat whose task was sent back before the room counted the seat's own rej
   assert.doesNotMatch(await judged(lead, peer, "abc3"), REFUSED, "a seat with no rejection stamped was refused");
   assert.match(await judged(lead, peer, "abc4"), REFUSED);
 });
+
+test("a Peer on the top tier its table lists is refused a third REJECT of one task with no tier above named", async () => {
+  const { dir, lead, peer } = await chain("top");
+  Object.assign(agents[peer.agent.id], {
+    current: () => ({ status: "idle", provider: peer.agent.provider, model: "claude-opus-5-5", cwd: dir }),
+  });
+  await judged(lead, peer, "abc1");
+  await judged(lead, peer, "abc2");
+  const refused = await judged(lead, peer, "abc3");
+  assert.match(refused, REFUSED);
+  assert.match(refused, /open a fresh Peer for the repair, with what failed/);
+});

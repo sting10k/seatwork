@@ -1199,7 +1199,7 @@ export class MailEngine implements Directory {
     };
   }
 
-  /** The last reviewer of a round is in, or will not come: its held reports wait no longer. */
+  /** A round is over: the reports it held for the seat wait no longer. */
   async release(agentId: string, round: string): Promise<void> {
     this.storeOf(agentId, false)?.release(agentId, round);
     await this.deliver(agentId);
