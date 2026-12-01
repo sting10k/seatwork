@@ -120,6 +120,20 @@ test("a Codex Lead's question tool, refused, carries no mail for now: the mail r
   assert.ok(addedBy(await lead.hook("view_image", {}, undefined, "codex")).includes(body), "the mail was lost");
 });
 
+test("a Codex Lead's question tool, refused, is not told that mail waits: its next call is", async () => {
+  const supervisor = await seat("supervisor-asks-waits", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-asks-waits", "codex-lead", supervisor.agent.id, "[Lead] mesh");
+  await startTurn(lead, "mesh-asks-waits");
+  const sent = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Stream it." }));
+  const refused = JSON.parse(await lead.hook("request_user_input", {}, undefined, "codex")).hookSpecificOutput;
+  assert.equal(refused.permissionDecision, "deny");
+  assert.ok(!JSON.stringify(refused).includes("Mail waits"), "the refusal carried the line");
+  assert.match(
+    addedBy(await lead.hook("view_image", {}, undefined, "codex")),
+    new RegExp(`Mail waits for you \\(1\\): #${sent.sent} from owner\\.`),
+  );
+});
+
 test("a mail for now that the Lead's turn end is delivering is not handed again to a tool call answered meanwhile", async () => {
   const { supervisor, lead } = await lineUp("now-ending");
   await startTurn(lead, "ending-now");

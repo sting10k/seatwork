@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import callLimits from "../../shared/host.json";
+import mailConfig from "../../shared/mail.json";
 import {
   inRoom,
   maySpawn,
@@ -16,7 +17,7 @@ import {
   traits,
   unaware,
 } from "../../shared/workflow";
-import { MailEngine, ROOM_MAIL, type SeatRecord } from "../coordination/engine";
+import { INBOX_TOOL, MailEngine, ROOM_MAIL, type SeatRecord } from "../coordination/engine";
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
 import { toolNamesOf } from "./tool-table";
 import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut } from "../host";
@@ -120,6 +121,7 @@ export type { SeatEvent, TurnEnd } from "./turns";
 const OPERATOR_EVERY_MINUTES = 5;
 const ASKED_MOST = 64;
 const STOP_DRAIN_MS = 1500;
+const NOTE_GAP = "\n\n";
 
 /** A room seat about to be created: its start as the app asks for it, the id it will have, the agent creating it (null for none), and the names of the MCP servers its creator passed it. */
 export interface SeatCreate extends SeatLaunch {
@@ -295,23 +297,39 @@ function startHook(engine: MailEngine, policy: RuntimePolicy, log: (message: str
   return hook;
 }
 
-/** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first, within what its CLI's hook carries. */
-function gateRoute(hook: RoomHook, knowledge: Knowledge, engine: MailEngine, log: (message: string) => void): Route {
+/** The line that tells a seat in its turn that mail waits for it, on any carrier but a call of seatwork_inbox and its answer, where it fits the `most` characters the carrier takes beside the `beside` the room puts there already; none for a seat in a rotation's handoff, whose mail is its successor's. */
+function waitingFor(room: RoomContext, seat: string, tool: string | undefined, beside: string, most: number) {
+  if (tool?.endsWith(INBOX_TOOL) || room.rotations.get(seat)) return null;
+  const note = room.engine.waitingNote(seat, most);
+  return note && beside.length + (beside ? NOTE_GAP.length : 0) + note.text.length <= most ? note : null;
+}
+
+/** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first, then what else it should be told, then that mail waits for it, within what its CLI's hook carries. */
+function gateRoute(hook: RoomHook, knowledge: Knowledge, room: RoomContext): Route {
+  const { engine, log } = room;
   return async (body, request) => {
     const cli = (request.query.get("cli") ?? "") as Cli;
     try {
       const seat = request.header("x-seat") || null;
       // what a seat should be told rides on the answer to its next call, inside its turn, taken only by an answer that carries it
-      const taken: { mail?: ReturnType<MailEngine["nowFor"]>; notices?: ReturnType<Knowledge["noticesFor"]> } = {};
-      const note = () => {
+      const taken: {
+        mail?: ReturnType<MailEngine["nowFor"]>;
+        notices?: ReturnType<Knowledge["noticesFor"]>;
+        waiting?: ReturnType<MailEngine["waitingNote"]>;
+      } = {};
+      const note = (tool?: string) => {
         if (!seat) return undefined;
-        taken.mail = engine.nowFor(seat, hookNoteChars(capabilitiesOf(cli)));
+        const most = hookNoteChars(capabilitiesOf(cli));
+        taken.mail = engine.nowFor(seat, most);
         taken.notices = knowledge.noticesFor(seat);
-        return [taken.mail?.text, taken.notices?.text].filter(Boolean).join("\n\n") || undefined;
+        const beside = [taken.mail?.text, taken.notices?.text].filter(Boolean).join(NOTE_GAP);
+        taken.waiting = waitingFor(room, seat, tool, beside, most);
+        return [beside, taken.waiting?.text].filter(Boolean).join(NOTE_GAP) || undefined;
       };
       const answered = hook.answer(cli, JSON.parse(body) as Record<string, unknown>, seat, note);
       if (answered.noted) taken.mail?.told();
       if (answered.noted) taken.notices?.told();
+      if (answered.noted) taken.waiting?.told();
       return { type: answered.type, text: answered.text };
     } catch (error) {
       const reason = errorText(error);
@@ -321,16 +339,20 @@ function gateRoute(hook: RoomHook, knowledge: Knowledge, engine: MailEngine, log
   };
 }
 
-/** A room tool's answer to a seat whose CLI takes mail for now on it (shared/harnesses.json, `roomToolResult`), with that mail, then what else the seat should be told, after it, both marked told: once, whichever carrier comes first; a refusal carries none, as its words are the call's error. */
-function withToldNow(engine: MailEngine, knowledge: Knowledge, agentId: string, answer: string): string {
+/** A room tool's answer to a seat whose CLI takes mail for now on it (shared/harnesses.json, `roomToolResult`), with that mail, then what else the seat should be told, then that mail waits for it, after it, each marked told: once, whichever carrier comes first; a refusal carries none, as its words are the call's error. */
+function withToldNow(room: RoomContext, knowledge: Knowledge, agentId: string, tool: string, answer: string): string {
+  const { engine } = room;
   const seat = parseSeat(engine.seat(agentId)?.provider);
   if (!seat || !capabilitiesOf(cliOf(seat))?.carriers.includes("roomToolResult")) return answer;
   const mail = engine.nowFor(agentId);
   const notices = knowledge.noticesFor(agentId);
-  const note = [mail?.text, notices?.text].filter(Boolean).join("\n\n");
+  const beside = [mail?.text, notices?.text].filter(Boolean).join(NOTE_GAP);
+  const waiting = waitingFor(room, agentId, tool, beside, mailConfig.deliveryChars);
+  const note = [beside, waiting?.text].filter(Boolean).join(NOTE_GAP);
   if (!note) return answer;
   mail?.told();
   notices?.told();
+  waiting?.told();
   return `${answer}\n\n${note}`;
 }
 
@@ -372,7 +394,7 @@ function checkBudget(operations: Operations, request: SeatLaunch): void {
 /** The room's loopback server: the hook's route, listening on the policy's port. */
 function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   const routes = new RouteServer(serverToken(join(ROOM_MAIL, "token")));
-  routes.route("gate", gateRoute(hook, knowledge, room.engine, room.log));
+  routes.route("gate", gateRoute(hook, knowledge, room));
   let port = room.policy.mail.port;
   let unbound: string | null = null;
   const started = routes
@@ -498,16 +520,20 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
   }
 }
 
-/** The seats the app lists as running when the room did not see their turn begin, as after the plugin starts again in the middle of one: kept as running from the time the app names. A seat with turns kept toward a finish that the app lists at rest finished while the room was down, as when the app restarted under the work that held it, and is reported now, once; one it no longer lists is dropped. */
+/** The seats the app lists as running when the room did not see their turn begin, as after the plugin starts again in the middle of one: kept as running from the time the app names, the mail waiting for each then, and for a seat its background work holds, counted as not news. A seat with turns kept toward a finish that the app lists at rest finished while the room was down, as when the app restarted under the work that held it, and is reported now, once; one it no longer lists is dropped. */
 async function findRunning(room: RoomContext): Promise<void> {
   const live = await room.host.live();
   for (const [id, seat] of live)
-    if (seat.status === "running" && seat.turnStartedAt && room.engine.seat(id))
+    if (seat.status === "running" && seat.turnStartedAt && room.engine.seat(id)) {
       room.running.found(id, seat.turnStartedAt);
+      room.engine.markWaiting(id);
+    }
   for (const id of room.finishes.open()) {
     const seat = live.get(id);
     if (!seat) room.finishes.drop(id);
-    else if (seat.status !== "running")
+    // a run its background work holds between turns counts mail waiting from here on, as one found in a turn does
+    else if (seat.status === "running") room.engine.markWaiting(id);
+    else
       await seatFinished(
         room,
         { id, provider: seat.provider, title: seat.title, cwd: seat.cwd, parentId: room.engine.parentOf(id) ?? null },
@@ -1168,6 +1194,7 @@ export function startRoom(input: {
     reloads.forget(agentId);
     asked.delete(agentId);
     finishes.forget(agentId);
+    engine.unmarkWaiting(agentId);
   };
   const gc = new Collector(
     host,
@@ -1293,7 +1320,7 @@ export function startRoom(input: {
     /** A seat's tool call; once the room stops, none starts, and the seat is told to call again. */
     callTool(name, args, me) {
       if (stopping) return Promise.reject(new Error(`${name}: the room is restarting; call it again in a moment`));
-      return tracked(call(name, args, me).then((answer) => withToldNow(engine, knowledge, me, answer)));
+      return tracked(call(name, args, me).then((answer) => withToldNow(room, knowledge, me, name, answer)));
     },
     created(agent) {
       const own = asked.get(agent.id);
@@ -1315,6 +1342,7 @@ export function startRoom(input: {
       const narrator = narrates(parseSeat(seat.provider)?.role);
       if (!narrator) knowledge.turnStarted(seat.id);
       if (!opens) return;
+      engine.markWaiting(seat.id);
       operations.cards.turnStarted(seat.id);
       room.owed.turnStarted(seat.id);
       operations.turnStarted(seat.id);
@@ -1335,6 +1363,7 @@ export function startRoom(input: {
     /** A seat finished: one that waits for its changed prompt is reloaded before mail can start another turn, and its turns since the last finish are reported once. */
     async finished(seat, finish) {
       running.ended(seat.id);
+      engine.unmarkWaiting(seat.id);
       await reloads
         .finished(seat.id)
         .catch((error) => log(`the changed prompt of ${seat.id} was not reloaded: ${String(error)}`));
@@ -1343,6 +1372,7 @@ export function startRoom(input: {
     /** The app cut a seat's turn: the mail of the room's texts its result names is dropped with the turn, with no result (`prompts` null) the seat's texts are marked as maybe read in it, and the turn is mended. */
     async turnCut(agentId, cut, prompts) {
       running.ended(agentId);
+      engine.unmarkWaiting(agentId);
       room.mailedUp.delete(agentId);
       if (prompts) engine.takeWake(agentId, prompts);
       else engine.maybeRead(agentId);

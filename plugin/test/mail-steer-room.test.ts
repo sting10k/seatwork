@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import mailConfig from "../shared/mail.json";
@@ -14,17 +15,29 @@ import { until } from "./support/until";
 
 /** A mail its sender marks for now, to a seat in its turn whose app takes a person's message into a running turn: handed into that turn by Paseo's own send as it is sent, once, and read as the room's mail. */
 
-const { call, client, context, endTurn, losesSend, refusesSend, restart, seat, sendWaits, sends, turnEnds } =
-  pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "codex-lead", "claude-peer"], {
-    // a Lead may sit on Codex too
-    before: () => {
-      const table = join(ROOM_HOME, "room", "models.json");
-      const models = JSON.parse(readFileSync(table, "utf8"));
-      models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
-      writeFileSync(table, JSON.stringify(models));
-    },
-    timers: "minute",
-  });
+const {
+  call,
+  client,
+  context,
+  endTurn,
+  inBackground,
+  losesSend,
+  refusesSend,
+  restart,
+  seat,
+  sendWaits,
+  sends,
+  turnEnds,
+} = pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "codex-lead", "claude-peer"], {
+  // a Lead may sit on Codex too
+  before: () => {
+    const table = join(ROOM_HOME, "room", "models.json");
+    const models = JSON.parse(readFileSync(table, "utf8"));
+    models.seats.lead.alternatives = [{ provider: "codex-lead/gpt-6", thinking: "default" }];
+    writeFileSync(table, JSON.stringify(models));
+  },
+  timers: "minute",
+});
 
 const STEERED =
   "the recipient is in a turn: this was handed into it, and it reads this at its next step, or as its next turn's start if that turn ends first";
@@ -338,4 +351,59 @@ test("a mail for now whose send the app fails, after a tool call of its reader w
   losesSend.delete(lead.agent.id);
   assert.match(addedBy(await lead.hook("Bash", { command: "ls" })), /Use the docs port\./);
   await turnEnds(lead, "On the docs port.");
+});
+
+/** The plugin starts again and its first minute lists the seats the app runs; then its server takes a seat's hook again, which it binds on its own time. */
+async function startsAgain(): Promise<void> {
+  await restart();
+  let listed = false;
+  const list = client.agents.list;
+  client.agents.list = async (...args: unknown[]) => {
+    const page = await list(...args);
+    listed = true;
+    return page;
+  };
+  mock.timers.tick(60_000);
+  await until("the room's list of the seats the app runs", () => listed);
+  client.agents.list = list;
+  const port = JSON.parse(readFileSync(join(ROOM_HOME, "policy.json"), "utf8")).mail.port;
+  const takes = () =>
+    new Promise<boolean>((done) => {
+      const socket = createConnection(port, "127.0.0.1");
+      socket.once("connect", () => (socket.destroy(), done(true)));
+      socket.once("error", () => done(false));
+    });
+  await until("the room's server again", takes);
+}
+
+test("a Lead the room finds in its turn as it starts again is told at a tool call only of mail that came after, not of mail that waited then", async () => {
+  const { supervisor, lead } = await lineUp("waits-restart");
+  await startTurn(lead, "waits-restart");
+  await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Stream it." });
+  await startsAgain();
+  const waits = (answer: string) =>
+    addedBy(answer)
+      .split("\n")
+      .find((line) => line.startsWith("[room] Mail waits")) ?? "";
+  assert.equal(waits(await lead.hook("Bash", { command: "ls" })), "", "mail that waited as the room started was told");
+  const sent = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the lexer", body: "Then the lexer." }));
+  assert.match(waits(await lead.hook("Bash", { command: "ls" })), new RegExp(`\\(1\\): #${sent.sent} from owner\\.`));
+  await turnEnds(lead, "Streamed it.");
+});
+
+test("a Lead its background work held as the room started again is told in the turn that work wakes only of mail that came after", async () => {
+  const { supervisor, lead } = await lineUp("waits-held");
+  inBackground(lead);
+  await startTurn(lead, "waits-held");
+  await turnEnds(lead, "The build runs in the background.");
+  await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Stream it." });
+  await startsAgain();
+  const sent = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the lexer", body: "Then the lexer." }));
+  inBackground(lead, false);
+  await startTurn(lead, "waits-held-woken");
+  const waits = addedBy(await lead.hook("Bash", { command: "ls" }))
+    .split("\n")
+    .find((line) => line.startsWith("[room] Mail waits"));
+  assert.match(waits ?? "", new RegExp(`\\(1\\): #${sent.sent} from owner\\.`));
+  await turnEnds(lead, "The build passed.");
 });

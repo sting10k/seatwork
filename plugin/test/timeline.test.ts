@@ -63,6 +63,7 @@ function room(
   const queued: { seat: string; mail: MailItem }[] = [];
   const records = new Map<string, RecordEntry[]>();
   const posted: { to: string; subject: string; body: string; id: number }[] = [];
+  const posts = { failing: 0 };
   const withdrawn: number[] = [];
   const timers: (() => void)[] = [];
   const scribe = {
@@ -116,6 +117,7 @@ function room(
       posted: (_root, afterId, before) =>
         mails.filter((mail) => mail.id > afterId && mail.at <= before).map((mail) => ({ ...mail, answered: false })),
       post: async (to, subject, body) => {
+        if (posts.failing > 0 && (posts.failing -= 1) >= 0) throw new Error("the mail store is busy");
         posted.push({ to, subject, body, id: (nextId += 1) });
         return nextId;
       },
@@ -255,6 +257,7 @@ function room(
     lastPrompt,
     scribe,
     posted,
+    posts,
     withdrawn,
     running,
     store,
@@ -2387,4 +2390,33 @@ test("a quiet progress report waiting at its narration is withdrawn from the wat
     false,
     "a report was withdrawn whose Lead's lines no digest shows",
   );
+});
+
+test("a digest whose mail could not be posted leaves its lines owed: the next pass sends them", async () => {
+  const r = room({ mode: "on" });
+  r.course("the parser in two passes");
+  const [text] = await worked(r, 1);
+  r.now = Date.parse(linesOf(r)[0].at) + POLICY.digestMinutes * 60_000;
+  r.posts.failing = 1;
+  await r.timeline.tick();
+  assert.equal(r.posts.failing, 0, "no post was tried");
+  assert.equal(r.posted.length, 0);
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1, "the lines of a digest not posted were not sent again");
+  assert.ok(r.posted[0].body.includes(text));
+});
+
+test("a wake whose mail could not be posted leaves its lines owed: the next pass wakes with them", async () => {
+  const r = room({ mode: "on" });
+  r.seats.set("hq-1", HQ);
+  overdue(r, 1);
+  await r.timeline.tick();
+  r.now += POLICY.coalesceMinutes * 60_000;
+  r.posts.failing = 1;
+  await r.timeline.tick();
+  assert.equal(r.posts.failing, 0, "no wake was tried");
+  assert.equal(r.posted.length, 0);
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1, "the lines of a wake not posted woke no one again");
+  assert.match(r.posted[0].body, /to HQ has waited/);
 });

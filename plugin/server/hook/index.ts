@@ -40,12 +40,12 @@ export class RoomHook {
     return { [GATE_ENV.url]: url, [GATE_ENV.seat]: agentId };
   }
 
-  /** One hook's question, answered in its CLI's shape; `note` is asked for what rides on the answer only where the answer carries it, and `noted` says it did; a call refused because reading its places failed is logged. Nothing is answered while the hook is off, to a hook an earlier setup left. */
+  /** One hook's question, answered in its CLI's shape; `note` is asked for what rides on the answer only where the answer carries it, given the call's tool on a tool call, and `noted` says it did; a call refused because reading its places failed is logged. Nothing is answered while the hook is off, to a hook an earlier setup left. */
   answer(
     cli: Cli,
     body: Record<string, unknown>,
     agentId: string | null,
-    note?: () => string | undefined,
+    note?: (tool?: string) => string | undefined,
   ): { type: string; text: string; noted: boolean } {
     if (!this.on) return { type: "text/plain", text: "", noted: false };
     const role = agentId ? this.deps.seat(agentId)?.role : undefined;

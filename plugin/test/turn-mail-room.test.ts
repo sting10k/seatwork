@@ -1,11 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { capabilitiesOf, hookNoteChars } from "../shared/harness";
 import { pluginRoom } from "./support/plugin";
-import type { TestSeat } from "./support/seats";
+import { turnOf, type TestSeat } from "./support/seats";
 
 /** What a seat is told of its open seats where mail opens its turn, and of mail that waits while its turn runs. */
 
-const { seat, turnEnds } = pluginRoom(["claude-supervisor", "claude-lead", "claude-peer"]);
+const { agents, call, context, inBackground, refusesSend, seat, turnEnds } = pluginRoom([
+  "claude-supervisor",
+  "claude-lead",
+  "claude-peer",
+]);
+
+/** A turn of `who` begins, as the app reports one. */
+const startTurn = (who: TestSeat, turnId: string) =>
+  call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
+
+/** What a hook's answer adds to the seat's context; empty where it adds nothing. */
+const addedBy = (answer: string): string =>
+  answer ? (JSON.parse(answer).hookSpecificOutput?.additionalContext ?? "") : "";
+
+/** The room's line that mail waits, in what a hook's answer adds; empty where it holds none. */
+const waitLine = (answer: string): string =>
+  addedBy(answer)
+    .split("\n")
+    .find((line) => line.startsWith("[room] Mail waits")) ?? "";
 
 /** The seats a seat's own seatwork_seats call prints, its minute counts left out, as they move with the clock. */
 const seatsShown = async (who: TestSeat): Promise<string> =>
@@ -52,4 +71,75 @@ test("a Supervisor whose turn mail opens is handed no seats text, however many L
   });
   assert.match(supervisor.inbox.at(-1) ?? "", /Stream or two passes/);
   assert.equal(roomSeatsIn(supervisor), "", "a Supervisor was handed its seats");
+});
+
+test("a Lead in a turn that opened its work is told at its next tool call, once, that mail waits which opens its next turn, but not on a call of seatwork_inbox; newer mail tells it again", async () => {
+  const supervisor = await seat("sup-waits", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-waits", "claude-lead", supervisor.agent.id, "[Lead] mesh");
+  await startTurn(lead, "waits-1");
+  const sent = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Stream it." }));
+  assert.equal(waitLine(await lead.hook("mcp__paseo__seatwork_inbox", {})), "", "a call of seatwork_inbox was told");
+  assert.equal(
+    waitLine(await lead.hook("Bash", { command: "ls" })),
+    `[room] Mail waits for you (1): #${sent.sent} from owner. It opens your next turn; read it now with seatwork_inbox if it bears on what you are doing.`,
+  );
+  assert.equal(waitLine(await lead.hook("Bash", { command: "ls" })), "", "the same mail was told twice");
+  const next = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the lexer", body: "Then the lexer." }));
+  assert.match(
+    waitLine(await lead.hook("Read", {})),
+    new RegExp(`^\\[room\\] Mail waits for you \\(1\\): #${next.sent} from owner\\. `),
+  );
+  await turnEnds(lead, "Streamed it.");
+});
+
+test("a Lead's tool call whose note is full with mail for now is not told that mail waits, and its next call is", async () => {
+  const supervisor = await seat("sup-full", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-full", "claude-lead", supervisor.agent.id, "[Lead] mesh");
+  // its app takes no message into the running turn, so its mail for now goes by the room's hook
+  refusesSend.add(lead.agent.id);
+  await startTurn(lead, "full-1");
+  const sent = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Stream it." }));
+  const body = `Keep to the docs port. ${"p".repeat(hookNoteChars(capabilitiesOf("claude")) - 120)}`;
+  await supervisor.mail({ to: lead.agent.id, now: true, subject: "port", body });
+  const full = await lead.hook("Bash", { command: "ls" });
+  assert.ok(addedBy(full).includes("Keep to the docs port."), "the mail for now did not ride");
+  assert.equal(waitLine(full), "", "a note past what the hook carries was told");
+  assert.match(
+    waitLine(await lead.hook("Bash", { command: "ls" })),
+    new RegExp(`\\(1\\): #${sent.sent} from owner\\.`),
+  );
+  await turnEnds(lead, "Streamed it.");
+});
+
+test("a turn a Lead's background work wakes is told of mail that came after its last was told, as the mark its opening turn set stands", async () => {
+  const supervisor = await seat("sup-woken", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-woken", "claude-lead", supervisor.agent.id, "[Lead] mesh");
+  inBackground(lead);
+  await startTurn(lead, "woken-1");
+  await turnEnds(lead, "The build runs in the background.");
+  const sent = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the lexer", body: "Then the lexer." }));
+  inBackground(lead, false);
+  await startTurn(lead, "woken-2");
+  assert.match(
+    waitLine(await lead.hook("Bash", { command: "ls" })),
+    new RegExp(`\\(1\\): #${sent.sent} from owner\\.`),
+  );
+  await turnEnds(lead, "The build passed.");
+});
+
+test("a Lead answering a rotation's handoff is not told of mail waiting, which goes to its successor", async () => {
+  const supervisor = await seat("sup-handoff", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-handoff", "claude-lead", supervisor.agent.id, "[Lead] mesh");
+  Object.assign(agents[lead.agent.id], {
+    current: () => ({ status: "idle", provider: "claude-lead", model: "claude-opus-5-5", cwd: lead.agent.cwd }),
+    archive: async () => {},
+  });
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
+  await startTurn(lead, "handoff-1");
+  await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Stream it." });
+  assert.equal(
+    waitLine(await lead.hook("Bash", { command: "ls" })),
+    "",
+    "a seat in its handoff was told of mail waiting",
+  );
 });

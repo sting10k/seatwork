@@ -23,12 +23,12 @@ const ASK_ME = "Ask me in your final message: a question asked here keeps you in
 const at = (body: Record<string, unknown>, path: string): unknown =>
   path.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], body);
 
-/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`), and one whose places that guard cannot read, its reading passing its bound or failing, the failure in `fault`, in plain words too to such a seat; any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
+/** Answers one hook in the shape its CLI reads: at the event its CLI's hook puts a note before a model call, the room's note where the CLI takes one there (`invocationNote`); else a question tool of its CLI's is refused, since nobody sees a question asked there, and so is a call that names the home an ACP agent's seats share, in plain words to a seat told nothing of the room (`plain`), and one whose places that guard cannot read, its reading passing its bound or failing, the failure in `fault`, in plain words too to such a seat; any other call runs, with the room's note where the CLI takes one on a tool call's answer (`hookNote`). `note` is asked only where the answer carries what it gives, given the call's tool on a tool call, so nothing is taken for a seat that this answer cannot tell; `noted` says the answer carries it. Nothing of the call but its tool's name, and on an ACP agent the places it names, is read. */
 export function answerHook(
   cli: Cli,
   body: Record<string, unknown>,
   plain: boolean,
-  note?: () => string | undefined,
+  note?: (tool?: string) => string | undefined,
 ): { type: string; text: string; noted: boolean; fault?: string } {
   const capabilities = capabilitiesOf(cli);
   const hook = capabilities?.hook;
@@ -53,7 +53,7 @@ export function answerHook(
     const words = place === acpHome(cli) ? (plain ? notYours : roomsOwn) : plain ? notYoursToChange : usersLogin;
     return { ...render(cli, { refused: words(place) }), noted: false };
   }
-  const carried = capabilities?.carriers.includes("hookNote") ? note?.() : undefined;
+  const carried = capabilities?.carriers.includes("hookNote") ? note?.(tool) : undefined;
   return { ...render(cli, { note: carried }), noted: Boolean(carried) };
 }
 
