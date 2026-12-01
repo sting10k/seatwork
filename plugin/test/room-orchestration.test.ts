@@ -333,44 +333,6 @@ test("each mail by which the room says it did not replace a seat gives the asker
   }
 });
 
-test("the rejections a task has met go with it to the seat that takes the seat over", async () => {
-  const project = parserRepo("keys-rounds");
-  projectFolder("keys-rounds");
-  const lead = await seat("lead-rounds", "claude-lead", null, "[Lead] rounds", project);
-  const peer = await seat("peer-rounds", "claude-peer", lead.agent.id, "[Peer] rounds", project);
-  await startsNoted(lead.agent.id, peer.agent.id);
-  await handsIn(peer, "abc1 is in.", project);
-  await lead.call("seatwork_mail", {
-    to: peer.agent.id,
-    signal: "REJECT",
-    subject: "abc1: the cost of small ingests",
-    body: "Repair it.",
-    needs: "nothing",
-  });
-  const { successor } = await rotated(lead, peer, project, HANDOFF, {
-    provider: "claude-peer",
-    model: "claude-sonnet-5-5",
-  });
-  // the app reports the old seat archived: its rounds are the successor's, and stay
-  await call("agent.archive.after", { agent: peer.agent }, context);
-  await startsNoted(successor.agent.id);
-  await handsIn(successor, "abc2 is in.", project);
-  Object.assign(agents[successor.agent.id], {
-    current: () => ({ status: "idle", provider: "claude-peer", model: "claude-sonnet-5-5", cwd: project }),
-  });
-  const receipt = await lead.call("seatwork_mail", {
-    to: successor.agent.id,
-    signal: "REJECT",
-    subject: "abc2: the cost of small ingests",
-    body: "Repair it.",
-    needs: "nothing",
-  });
-  assert.match(
-    receipt,
-    /Sent back twice: a new peer for the repair starts a tier up, on claude-peer\/claude-opus-5-5\./,
-  );
-});
-
 test("a successor is given the old seat's exact strings and where the old seat's record is read, and can read it", async () => {
   const project = projectFolder("keys-record");
   const supervisor = await seat("sup-record", "claude-supervisor", null, "[Supervisor] record", project);

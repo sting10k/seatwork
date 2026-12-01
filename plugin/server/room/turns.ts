@@ -9,6 +9,7 @@ import { appTitle } from "../orchestration/names";
 import { seatLabel } from "../coordination/envelope";
 import { KEEP_LOG_DAYS } from "../gc";
 import { familyOf } from "../orchestration/models";
+import { raisesTier, SEAT_ROUNDS, TASK_ROUNDS, times } from "../orchestration/rounds";
 import { skillsLoaded } from "../orchestration/runtimes";
 import { parseSeat } from "../orchestration/seats";
 import { CANDIDATE, CLOSES_WORK, DECIDES, DONE, QUIET, REVIEW, STOP } from "../signals";
@@ -305,6 +306,9 @@ async function answerRotation(
           ...TABLE_IN_FORCE,
           handOver: (from, to) => {
             room.knowledge.briefed(to);
+            // the successor starts its task's rounds afresh, and its own count at none
+            room.rounds.forget(taskOf(room, from));
+            room.seatRounds.forget(from);
             room.taskKeys.succeed(from, to);
             room.engine.inheritHandIns(from, to);
             room.operations.cards.moved(from, to);
@@ -316,7 +320,7 @@ async function answerRotation(
         record,
         handoff,
         given ?? [],
-        room.rounds.rejected(taskOf(room, id)),
+        raisesTier(room.rounds.rejected(taskOf(room, id)), room.seatRounds.count(id)),
         asked.provider,
       );
     } catch (error) {
@@ -342,7 +346,7 @@ async function answerRotation(
           priority: "fyi",
           signal: "ROTATED",
           subject: `ROTATED: ${record.role} ${record.title ?? id} continues in a fresh seat`,
-          body: `The room started ${nextTitle(record.title)} (${next.id}) on ${next.provider === record.provider ? "" : `${next.provider}/`}${next.model}${next.raised ? " (a tier up: its task was sent back twice)" : ""}, with the brief in force and the handoff the old seat wrote. The seats the old one launched report to it now. ${next.left.length === 0 ? `The old seat ${id} is archived` : `The old seat ${id} is not archived, because these did not move to the successor: ${next.left.join("; ")}. Move them, then archive it`}: write to ${next.id} from here on.`,
+          body: `The room started ${nextTitle(record.title)} (${next.id}) on ${next.provider === record.provider ? "" : `${next.provider}/`}${next.model}${next.raised ? ` (a tier up: it was sent back ${times(TASK_ROUNDS)} on its task or ${times(SEAT_ROUNDS)} in all)` : ""}, with the brief in force and the handoff the old seat wrote. The seats the old one launched report to it now. ${next.left.length === 0 ? `The old seat ${id} is archived` : `The old seat ${id} is not archived, because these did not move to the successor: ${next.left.join("; ")}. Move them, then archive it`}: write to ${next.id} from here on.`,
           needs: "nothing",
           quiet: true,
         });
@@ -395,18 +399,20 @@ function addRoomLines(room: RoomContext, up: NewMail, turn: Gathered): void {
   }
 }
 
-/** A reviewer's report waits for its round; the last one says which model families the round's answers came from. */
-async function holdForRound(room: RoomContext, up: NewMail, id: string): Promise<void> {
+/** A round member's first report, whatever its signal, waits for the rest of its round; one of a turn that `failed` waits for none and takes what the round held with it; the last says which model families the round's answers came from. */
+async function holdForRound(room: RoomContext, up: NewMail, id: string, failed: boolean): Promise<void> {
   const round = room.gate.reported(id);
-  if (round) up.round = round.round;
-  if (round && round.awaited > 0) {
+  if (!round) return;
+  up.round = round.round;
+  if (failed) return;
+  if (round.awaited > 0) {
     const minutes = Number(room.policy.room.params[REVIEW_STALL]) || 0;
     up.heldUntil = new Date(Date.now() + minutes * 60_000).toISOString();
-    up.why = [up.why, `held for the ${round.awaited} other${round.awaited === 1 ? "" : "s"} of its review round`]
+    up.why = [up.why, `held for the ${round.awaited} other${round.awaited === 1 ? "" : "s"} of its round`]
       .filter(Boolean)
       .join("; ");
   }
-  const members = round?.members ?? [];
+  const members = round.members ?? [];
   if (members.length > 1)
     up.why = [
       up.why,
@@ -414,6 +420,12 @@ async function holdForRound(room: RoomContext, up: NewMail, id: string): Promise
     ]
       .filter(Boolean)
       .join("; ");
+}
+
+/** A round member that will not report leaves its round, which goes to its Owner, `owner` where the room holds no record of the seat, once nobody else of it is awaited. */
+export async function leaveRound(room: RoomContext, id: string, owner = room.engine.parentOf(id)): Promise<void> {
+  const round = room.gate.gone(id);
+  if (round && owner) await room.engine.release(owner, round);
 }
 
 /** How many of `members` run on each model family, most first; a seat whose family the room cannot tell counts as unknown. */
@@ -759,11 +771,13 @@ export function quotaShown(room: RoomContext, retry: Retry): void {
   });
 }
 
-/** A seat given up on its quota at a mark of the room's, no turn of its carrying the word: FAILED to the seat above that reads its reports, as a turn that failed for good goes, its line on the person's list settled, or that line FAILED where nobody above reads them; nothing is kept for it, and mail to it starts it again. */
+/** A seat given up on its quota at a mark of the room's, no turn of its carrying the word: out of its round, FAILED to the seat above that reads its reports, as a turn that failed for good goes, its line on the person's list settled, or that line FAILED where nobody above reads them; nothing is kept for it, and mail to it starts it again. */
 export async function quotaGaveUp(room: RoomContext, agentId: string, why: string): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) return;
   const to = readerOf(room, { id: agentId, parentId: record.parentAgentId } as SeatEvent, record.role);
+  // a member of a round that will not report leaves it, and its FAILED takes what the round held with it
+  const round = room.gate.reported(agentId)?.round;
   const clean = cleanError(why).replaceAll('"', "'");
   room.operations.log(
     `turn of ${agentId} (${record.role}) failed (limited): "given up on its quota${clean ? `, ${clean}` : ""}"`,
@@ -784,6 +798,7 @@ export async function quotaGaveUp(room: RoomContext, agentId: string, why: strin
     subject: `FAILED: ${seatLabel(record)}: out of quota, ${why}`,
     body: "The room read its quota at its marks and sent it nothing while it waited. Its work is stopped: a mail to it starts it again, or archive it and brief a new seat.",
     needs: "decision",
+    ...(round ? { round } : {}),
   });
 }
 
@@ -821,7 +836,8 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
   const up = kept ?? report;
   const closes = !!up && closesUp(turn, up);
   if (up) addRoomLines(room, up, turn);
-  if (up?.signal === REVIEW) await holdForRound(room, up, end.seat.id);
+  if (up) await holdForRound(room, up, id, end.outcome.kind === "failed");
+  else if (canceled) await leaveRound(room, id);
   return { kept, report, handedIn: handed, closes };
 }
 

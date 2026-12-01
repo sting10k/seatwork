@@ -8,6 +8,7 @@ import { loadRegistry, type Registry } from "../orchestration/registry";
 import { realOrSelf, samePath } from "../files";
 import { retryNote, SEAT_CLOCKS } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
+import { raisesTier } from "../orchestration/rounds";
 import { appTitle } from "../orchestration/names";
 import {
   describeHad,
@@ -177,6 +178,7 @@ function rowOf(room: RoomContext, live: ReadonlyMap<string, LiveSeat>, seat: Sea
     contextTokens: usage?.contextWindowUsedTokens ?? null,
     lastSignal: room.lastSignal.get(seat.agentId) ?? null,
     rejected: room.rounds.rejected(taskOf(room, seat.agentId)),
+    seatRejected: room.seatRounds.count(seat.agentId),
   };
 }
 
@@ -384,7 +386,7 @@ export function roomTools(room: RoomContext): ToolCall {
       room.host,
       room.policy,
       seat,
-      room.rounds.rejected(taskOf(room, target)),
+      raisesTier(room.rounds.rejected(taskOf(room, target)), room.seatRounds.count(target)),
       named,
     );
     if (cannot) throw new Error(`seatwork_rotate refused: ${cannot}`);

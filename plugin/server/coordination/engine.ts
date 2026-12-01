@@ -1199,6 +1199,12 @@ export class MailEngine implements Directory {
     await this.deliver(agentId);
   }
 
+  /** No round is known at the room's start: every report held for one waits no longer. */
+  async releaseRounds(): Promise<void> {
+    const seats = this.across("releasing the reports held for a round", (store) => store.releaseRounds()).flat();
+    await this.each(new Set(seats), "handing a released report", (seat) => this.deliver(seat));
+  }
+
   /** A seat being replaced takes no mail: it waits until the successor can be handed it. */
   pause(agentId: string): void {
     this.paused.add(agentId);

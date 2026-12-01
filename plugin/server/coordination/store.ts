@@ -131,6 +131,10 @@ const OWED = `m.needs <> 'nothing' AND m.answered_at IS NULL AND m.sender_role <
 const SEEN_BY = `(m.sender IN (SELECT value FROM json_each(?1))
   OR EXISTS (SELECT 1 FROM deliveries s WHERE s.message_id = m.id AND s.seat IN (SELECT value FROM json_each(?1))))`;
 
+/** The clause that leaves out a mail whose delivery to the seat at `?<seat>` is a report held for its round until after `?<now>`. */
+const notHeldFor = (seat: number, now: number) =>
+  `NOT EXISTS (SELECT 1 FROM deliveries r WHERE r.message_id = m.id AND r.seat = ?${seat} AND r.state = 'queued' AND r.held_until > ?${now})`;
+
 const toMessage = (row: Row): Message => ({
   id: Number(row.id),
   at: String(row.at),
@@ -412,6 +416,21 @@ export class MailStore extends Sqlite {
         until,
         limit,
       ).map(toMessage),
+    );
+  }
+
+  /** Whether a mail from one of `senders` that opens a turn was delivered to one of `readers` after `after`. */
+  reached(senders: readonly string[], readers: readonly string[], after: string): boolean {
+    return (
+      this.row(
+        `SELECT 1 AS yes FROM deliveries d INDEXED BY deliveries_by_delivery CROSS JOIN messages m ON m.id = d.message_id
+         WHERE d.seat IN (SELECT value FROM json_each(?1)) AND d.delivered_at IS NOT NULL AND d.delivered_at > ?3
+           AND d.state IN ('delivered', 'read') AND d.quiet = 0 AND m.sender IN (SELECT value FROM json_each(?2))
+         LIMIT 1`,
+        JSON.stringify(readers),
+        JSON.stringify(senders),
+        after,
+      ) !== undefined
     );
   }
 
@@ -726,6 +745,18 @@ export class MailStore extends Sqlite {
           round,
         ).changes,
     );
+  }
+
+  /** Lifts the hold on every queued report of a round; returns the seats they wait for. */
+  releaseRounds(): string[] {
+    return this.transaction("write", () => {
+      const seats = this.rows<{ seat: string }>(
+        "SELECT DISTINCT seat FROM deliveries WHERE state = 'queued' AND held_until IS NOT NULL",
+      ).map((row) => row.seat);
+      if (seats.length > 0)
+        this.run("UPDATE deliveries SET held_until = NULL WHERE state = 'queued' AND held_until IS NOT NULL");
+      return seats;
+    });
   }
 
   /** What waits for one seat waits for another: a successor takes its mail, and the wake-ups it holds or set; returns how many mails moved. */
@@ -1087,25 +1118,30 @@ export class MailStore extends Sqlite {
     ).map(toMessage);
   }
 
-  /** A thread's messages a reader may see, oldest first; the newest `limit` of them. */
-  thread(thread: string, seenBy: readonly string[] | null, limit: number): Message[] {
+  /** A thread's messages a reader may see, oldest first; the newest `limit` of them, but a report held for its round from `reader` at `now`. */
+  thread(thread: string, seenBy: readonly string[] | null, limit: number, reader: string, now: string): Message[] {
     return this.rows(
-      `SELECT ${MESSAGE} FROM messages m WHERE m.thread = ?2 AND (?1 IS NULL OR ${SEEN_BY}) ORDER BY m.id DESC LIMIT ?3`,
+      `SELECT ${MESSAGE} FROM messages m WHERE m.thread = ?2 AND (?1 IS NULL OR ${SEEN_BY}) AND ${notHeldFor(4, 5)}
+       ORDER BY m.id DESC LIMIT ?3`,
       seenBy ? JSON.stringify(seenBy) : null,
       thread,
       limit,
+      reader,
+      now,
     )
       .map(toMessage)
       .reverse();
   }
 
-  /** How many mails of a thread the seats `seenBy` may read, every one for null. */
-  threadCount(thread: string, seenBy: readonly string[] | null): number {
+  /** How many mails of a thread the seats `seenBy` may read, every one for null, but the reports held for their round from `reader` at `now`. */
+  threadCount(thread: string, seenBy: readonly string[] | null, reader: string, now: string): number {
     return (
       this.row<{ n: number }>(
-        `SELECT count(*) AS n FROM messages m WHERE m.thread = ?2 AND (?1 IS NULL OR ${SEEN_BY})`,
+        `SELECT count(*) AS n FROM messages m WHERE m.thread = ?2 AND (?1 IS NULL OR ${SEEN_BY}) AND ${notHeldFor(3, 4)}`,
         seenBy ? JSON.stringify(seenBy) : null,
         thread,
+        reader,
+        now,
       )?.n ?? 0
     );
   }
@@ -1121,17 +1157,19 @@ export class MailStore extends Sqlite {
     ).map(toMessage);
   }
 
-  /** What reached a seat, newest first: its mailbox as history. */
-  received(seat: string, limit: number, filter: { since?: string; signal?: string } = {}): Held[] {
+  /** What reached a seat, newest first: its mailbox as history, but the reports held for their round from it at `now`. */
+  received(seat: string, limit: number, now: string, filter: { since?: string; signal?: string } = {}): Held[] {
     return this.rows(
       `SELECT ${MESSAGE}, ${DELIVERY} FROM deliveries d INDEXED BY deliveries_by_seat
          CROSS JOIN messages m ON m.id = d.message_id
        WHERE d.seat = ?1 AND d.state <> 'kept' AND (?2 IS NULL OR m.at > ?2) AND (?3 IS NULL OR m.signal = ?3)
+         AND NOT (d.state = 'queued' AND d.held_until IS NOT NULL AND d.held_until > ?5)
        ORDER BY d.message_id DESC LIMIT ?4`,
       seat,
       filter.since ?? null,
       filter.signal ?? null,
       limit,
+      now,
     ).map(toHeld);
   }
 
@@ -1151,11 +1189,13 @@ export class MailStore extends Sqlite {
     return { mails, total };
   }
 
-  /** Full-text search over what a reader may see, best match first. */
+  /** Full-text search over what a reader may see, best match first, but the reports held for their round from `reader` at `now`. */
   search(
     text: string,
     seenBy: readonly string[] | null,
     filter: { limit: number; thread?: string; signal?: string; since?: string },
+    reader: string,
+    now: string,
   ): Hit[] {
     const query = ftsQuery(text);
     if (!query) return [];
@@ -1164,6 +1204,7 @@ export class MailStore extends Sqlite {
        FROM search CROSS JOIN messages m ON m.id = search.rowid
        WHERE search MATCH ?2 AND (?1 IS NULL OR ${SEEN_BY})
          AND (?3 IS NULL OR m.thread = ?3) AND (?4 IS NULL OR m.signal = ?4) AND (?5 IS NULL OR m.at > ?5)
+         AND ${notHeldFor(7, 8)}
        ORDER BY bm25(search, 2.0, 1.0) LIMIT ?6`,
       seenBy ? JSON.stringify(seenBy) : null,
       query,
@@ -1171,6 +1212,8 @@ export class MailStore extends Sqlite {
       filter.signal ?? null,
       filter.since ?? null,
       filter.limit,
+      reader,
+      now,
     ) as unknown as Hit[];
   }
 

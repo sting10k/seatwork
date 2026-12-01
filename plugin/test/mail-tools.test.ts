@@ -86,7 +86,7 @@ test("a mail with no signal is plain, headed by the seat's words; one with a sig
   const id = names("lead", "peer", "boss");
   const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.boss]: IDLE }, [id.lead, id.peer]);
   tree(engine, id, [[id.peer]]);
-  const store = () => engine.storeOf(id.peer, false)?.received(id.peer, 5, {}) ?? [];
+  const store = () => engine.storeOf(id.peer, false)?.received(id.peer, 5, new Date().toISOString()) ?? [];
   const offRoute = await refusedWith(
     sendMail(room, id.lead, { to: id.peer, signal: "DONE", subject: "start", body: "Go." }),
   );
@@ -454,9 +454,9 @@ test("a seat at rest under a stopped one that knows nothing of the room is told 
     }),
   );
   assert.deepEqual(stopped.stopped_with_it, ["peer [Peer] deep"]);
-  assert.deepEqual(engine.storeOf(id.peer, false)?.received(id.peer, 5, {}) ?? [], []);
+  assert.deepEqual(engine.storeOf(id.peer, false)?.received(id.peer, 5, new Date().toISOString()) ?? [], []);
   assert.deepEqual(heard, []);
-  const toLead = engine.storeOf(id.lead, false)?.received(id.lead, 5, {}) ?? [];
+  const toLead = engine.storeOf(id.lead, false)?.received(id.lead, 5, new Date().toISOString()) ?? [];
   assert.deepEqual(
     toLead.map((mail) => mail.id),
     [stopped.sent],
@@ -561,7 +561,11 @@ test("a mail one delivery could not hand alone is refused at the call: to a Peer
   );
   assert.equal(toLead.code, "INVALID_ARGUMENT");
   assert.match(toLead.message, /does not fit one delivery to .*: name fewer files/);
-  assert.equal(engine.storeOf(id.lead, false)?.received(id.lead, 5, {}).length ?? 0, 0, "the Lead was sent it");
+  assert.equal(
+    engine.storeOf(id.lead, false)?.received(id.lead, 5, new Date().toISOString()).length ?? 0,
+    0,
+    "the Lead was sent it",
+  );
   engine.close();
 });
 

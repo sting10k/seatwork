@@ -8,9 +8,10 @@ import {
   modeOf,
   projectModels,
   seatsOf,
-  stepUp,
+  tierUp,
   type Models,
   type SeatFit,
+  type TierModel,
 } from "../orchestration/models";
 import {
   atOrMain,
@@ -166,9 +167,13 @@ export function rowAt(cwd: string, role: string): RowSeatModel[] {
 /** The seat the table in force at a folder gives a role of one model first: its provider, model and thinking; null where it names none. */
 export const seatModelAt = (cwd: string, role: string): RowSeatModel | null => rowAt(cwd, role)[0] ?? null;
 
+/** The next tier up that the table in force at a folder gives a seat on this provider, and its model there, if it lists one. */
+const tierUpAt = (cwd: string, role: string, provider: string, model: string): TierModel | undefined =>
+  tierUp(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);
+
 /** The model of the next tier up that the table in force at a folder gives a seat on this provider, if it lists one. */
 export function stepUpAt(cwd: string, role: string, provider: string, model: string): string | undefined {
-  return stepUp(tableOf(projectAt(cwd, role, provider)).models, role, provider, model);
+  return tierUpAt(cwd, role, provider, model)?.model;
 }
 
 export const TABLE_IN_FORCE: TableInForce = { fit: fitAt, up: stepUpAt, row: rowAt };
@@ -178,13 +183,13 @@ export async function successorRefusal(
   host: Pick<Host, "seat">,
   policy: RuntimePolicy,
   old: SeatRecord,
-  rejected: number,
+  raised: boolean,
   named?: string,
 ): Promise<string | null> {
   const now = await host.seat(old.agentId);
   if (!now) return null;
   try {
-    const next = successorSeat(TABLE_IN_FORCE, old, now, rejected, named);
+    const next = successorSeat(TABLE_IN_FORCE, old, now, raised, named);
     if ("refused" in next) return next.refused;
     startHeld(
       { provider: next.provider, ...(next.model ? { model: next.model } : {}), cwd: now.cwd, spec: old.spec },
@@ -196,12 +201,21 @@ export async function successorRefusal(
   }
 }
 
-/** The line that names the model a new seat for a task sent back twice starts on, a tier above the seat's; null where the table lists none. */
-export async function tierUpNote(host: Pick<Host, "seat">, seat: SeatRecord): Promise<string | null> {
+/** The tier above a seat's own in the table in force at its folder, on its provider, as seatwork_open takes it: the tier, and the row's provider; null where the table lists none. */
+export async function tierAbove(
+  host: Pick<Host, "seat">,
+  seat: SeatRecord,
+): Promise<{ tier: string; provider: string } | null> {
   const now = await host.seat(seat.agentId).catch(() => null);
-  const up = now?.model ? stepUpAt(now.cwd, seat.role, seat.provider, now.model) : undefined;
+  const up = now?.model ? tierUpAt(now.cwd, seat.role, seat.provider, now.model) : undefined;
+  return up ? { tier: up.tier, provider: `${seat.provider}/${up.model}` } : null;
+}
+
+/** The line that names the tier a new seat for the repair of a seat's work sent back as `sentBack` says starts on, a tier above the seat's; null where the table lists none. */
+export async function tierUpNote(host: Pick<Host, "seat">, seat: SeatRecord, sentBack: string): Promise<string | null> {
+  const up = await tierAbove(host, seat);
   return up
-    ? `Sent back twice: a new ${seat.role} for the repair starts a tier up, on ${seat.provider}/${up}. Name that model when you create it.`
+    ? `Sent back ${sentBack}: a new ${seat.role} for the repair starts a tier up: open it with \`tier\` ${up.tier} and \`provider\` ${up.provider}.`
     : null;
 }
 

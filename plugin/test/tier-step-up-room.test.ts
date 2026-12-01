@@ -34,7 +34,7 @@ test("a task sent back twice: its Lead is told the tier a new Peer starts on, an
   assert.doesNotMatch(receipts[0], /tier up/);
   assert.match(
     receipts[1],
-    /"note":"Sent back twice: a new peer for the repair starts a tier up, on claude-peer\/claude-sonnet-5-5\. Name that model when you create it\."/,
+    /"note":"Sent back twice on this task: a new peer for the repair starts a tier up: open it with `tier` standard and `provider` claude-peer\/claude-sonnet-5-5\."/,
   );
   const starts = startsSeats();
   Object.assign(agents[peer.agent.id], {
@@ -45,6 +45,6 @@ test("a task sent back twice: its Lead is told the tier a new Peer starts on, an
   assert.equal(starts[0].request.config.provider, "claude-peer/claude-sonnet-5-5");
   assert.match(
     await lead.call("seatwork_inbox", {}),
-    /on claude-sonnet-5-5 \(a tier up: its task was sent back twice\)/,
+    /on claude-sonnet-5-5 \(a tier up: it was sent back twice on its task or 3 times in all\)/,
   );
 });

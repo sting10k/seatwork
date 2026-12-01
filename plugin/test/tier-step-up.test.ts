@@ -47,7 +47,7 @@ test("the tier above is the next one the provider lists, in the table's order", 
   assert.equal(stepUp(TABLE, "lead", "claude-lead", "opus"), undefined, "a role of one model has no tiers");
 });
 
-test("a task sent back twice starts its successor a tier up where the table lists one; once is not enough", async () => {
+test("a successor raised for its work sent back starts a tier up where the table lists one; one not raised stays on its model", async () => {
   assert.equal(stepUpAt(PROJECT, "peer", "claude-peer", "claude-haiku-5-5"), "claude-sonnet-5-5");
   assert.equal(stepUpAt(PROJECT, "peer", "claude-peer", "claude-sonnet-5-5"), "claude-opus-5-5");
   assert.equal(stepUpAt(PROJECT, "peer", "claude-peer", "claude-opus-5-5"), undefined);
@@ -86,9 +86,9 @@ test("a task sent back twice starts its successor a tier up where the table list
   });
   const handoff = handoffOf("HANDOFF\nCURRENT TASK: the store\nPROGRESS: half\nBLOCKERS: none")!;
 
-  const sameTier = await rotate(on("claude-haiku-5-5"), old, handoff, [], 1);
-  const higher = await rotate(on("claude-haiku-5-5"), old, handoff, [], 2);
-  const top = await rotate(on("claude-opus-5-5"), old, handoff, [], 3);
+  const sameTier = await rotate(on("claude-haiku-5-5"), old, handoff, [], false);
+  const higher = await rotate(on("claude-haiku-5-5"), old, handoff, [], true);
+  const top = await rotate(on("claude-opus-5-5"), old, handoff, [], true);
   assert.deepEqual(
     [sameTier, higher, top].map((one) => [one.model, one.raised]),
     [
@@ -122,7 +122,7 @@ test("a successor that moves to the table's seat for a role of one model starts 
         TABLE_IN_FORCE,
         { role: "lead", provider: "claude-lead" },
         { cwd: folder, model: "claude-opus-5-5", thinking: "low" },
-        2,
+        true,
       ),
       { provider: "codex-lead", model: "made-up-model", thinking: undefined, raised: false },
     );
@@ -132,7 +132,7 @@ test("a successor that moves to the table's seat for a role of one model starts 
         TABLE_IN_FORCE,
         { role: "lead", provider: "claude-lead" },
         { cwd: folder, model: "claude-opus-5-5", thinking: "low" },
-        2,
+        true,
         "codex-lead/made-up-model",
       ),
       { provider: "codex-lead", model: "made-up-model", thinking: undefined, raised: false },
@@ -142,7 +142,7 @@ test("a successor that moves to the table's seat for a role of one model starts 
         TABLE_IN_FORCE,
         { role: "peer", provider: "claude-peer" },
         { cwd: folder, model: "claude-haiku-5-5", thinking: null },
-        0,
+        false,
       ),
       {
         refused: `the table in force lists for peer only ${allowed(layModels(loadModels(), models, "")).peer.join(", ")}, none on claude-peer`,

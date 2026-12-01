@@ -9,6 +9,9 @@ import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { TimelineStore } from "../server/timeline/store";
 import bounds from "../shared/timeline.json";
 
+const DIGEST_LINES: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
+  .digestLines;
+
 /** The seat a project's timeline wakes, through the room's own clock, when the app has archived a seat that watches it. */
 
 const { agents, call, context, seat, startsSeats, turnEnds } = pluginRoom(
@@ -334,7 +337,7 @@ for (const harness of ["claude", "codex"])
       "the digest the turn carried is not counted as one that rode on it, beside the one the wake carried",
     );
 
-    const more = Array.from({ length: 8 }, (_, n) => `Imports post batch ${n + 1}.`);
+    const more = Array.from({ length: DIGEST_LINES }, (_, n) => `Imports post batch ${n + 1}.`);
     for (const told of more) await progresses(lead, "Worked on the imports.", null, told);
     await minutesPass(5);
     assert.equal(timelineMail(sup).length, 2, "no digest went for the threshold");

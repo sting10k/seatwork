@@ -9,7 +9,7 @@ import type { Operations } from "../operations/index";
 import type { QuotaReader, Recovery } from "../orchestration/recovery";
 import type { ReviewGate } from "../orchestration/review-gate";
 import type { Rotations } from "../orchestration/rotation";
-import type { Rounds } from "../orchestration/rounds";
+import type { Rounds, SeatRounds } from "../orchestration/rounds";
 import type { TaskKeys } from "../orchestration/task-keys";
 import type { RuntimePolicy } from "../policy";
 import type { Acceptance } from "../acceptance/index";
@@ -30,6 +30,7 @@ export interface RoomContext {
   engine: MailEngine;
   works: WorkStores;
   rounds: Rounds;
+  seatRounds: SeatRounds;
   taskKeys: TaskKeys;
   gate: ReviewGate;
   recovery: Recovery;

@@ -1,4 +1,5 @@
 import { ACCEPT } from "../signals";
+import { times } from "./rounds";
 import { shownWords } from "./names";
 
 /** The seats under an orchestrating seat, as one text it reads in a single call. */
@@ -23,6 +24,7 @@ export interface SeatRow {
   contextTokens: number | null;
   lastSignal: string | null;
   rejected: number;
+  seatRejected: number;
 }
 
 /** A seat of a project as the room's records hold it, in the list a removal answers with: whether the app listed it open at the removal, and the day the room learned of its archive, which may be later than the archive (ISO, absent while not). */
@@ -65,6 +67,7 @@ function seatLine(row: SeatRow, now: number): string {
   if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
   if (row.rejected > 0)
     parts.push(`${row.rejected} rejection${row.rejected === 1 ? "" : "s"} since its last ${ACCEPT}`);
+  if (row.seatRejected > row.rejected) parts.push(`sent back ${times(row.seatRejected)} in all, over its tasks`);
   if (row.heldMail > 0) {
     const waited = minutesSince(row.heldSince ?? null, now);
     parts.push(

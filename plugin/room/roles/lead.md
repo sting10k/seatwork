@@ -51,7 +51,7 @@ A Peer has no room tools. Then take other ready work and end the turn. Mail to a
 
 A consequential open question, or reports that conflict, goes to two independent Peers that change no code, on different model families where the table has two (the `dual-seat` skill).
 
-A Peer that finished is worth its context: keep it for questions about its own work, a repair of it, or the next task in the same files, and ask it by mail. Open a new Peer for unrelated work, work that runs at the same time, a repair after two failed rounds, or any review of a Peer's own work, which another seat does, on another model family where the table has one.
+A Peer that finished is worth its context: keep a writer for questions about its work, a repair of it, or the next task in the same files, and keep a reviewer to check the repair of what it found; ask either by mail. Open a new Peer for unrelated work, work that runs at the same time, a repair after two failed rounds, or the first review of a writer's work, which another seat does, on another model family where the table has one.
 
 {{peer_table}}
 

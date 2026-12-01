@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 import mailConfig from "../../shared/mail.json";
-import { inRoom, named, routeOpen, traits } from "../../shared/workflow";
+import { inRoom, named, routeOpen, traits, unaware } from "../../shared/workflow";
 import { seatsOf, tiersOf, type RowSeat } from "../orchestration/models";
 import { loadRegistry, projectsNamed } from "../orchestration/registry";
 import { taskOf, type RoomContext } from "./context";
 import { tableAt } from "./launch";
+import { leaveRound } from "./turns";
 import { ownWorktree } from "./worktrees";
 
 /** The room's tool that opens a seat under its caller: the caller chooses the role, spec, row, worktree and words; the room fills the model, thinking, label, parent and workspace, and its create hook holds the seat to every other rule. */
 
 /** A word of a call, trimmed; "" where it gave none. */
 const word = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+const ROUND_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 /** The refusal of a call the tool cannot resolve, before anything is opened or made. */
 const refused = (why: string) => new Error(`seatwork_open refused: ${why}`);
@@ -95,23 +98,40 @@ export async function openSeat(room: RoomContext, me: string, args: Record<strin
   const seat = asked ? row.seats.find((one) => one.provider === asked) : row.seats[0];
   if (!seat) throw refused(`\`provider\` is one of ${row.seats.map((one) => one.provider).join(", ")}`);
   const provider = seat.provider;
+  const round = word(args.round);
+  if (round && !ROUND_NAME.test(round))
+    throw refused("`round` is 1 to 64 letters, digits or `_ . : -`, the same for each seat of the round");
+  if (round && !unaware(role))
+    throw refused(`\`round\` is for a seat told nothing of the room: leave it out for a ${role}`);
   const place = await placeOf(room, me, root, word(args.worktree));
   const slash = provider.indexOf("/");
   const spec = word(args.spec);
   const workspaceId = place.workspaceId ?? (await room.host.openWorkspace(place.cwd));
   const tagged = `[${traits(role).label || role}] ${title}`;
-  const id = await room.host.create({
-    key: randomUUID(),
-    provider: provider.slice(0, slash),
-    model: provider.slice(slash + 1),
-    ...(seat.thinking === "default" ? {} : { thinking: seat.thinking }),
-    cwd: place.cwd,
-    workspaceId,
-    parent: me,
-    title: tagged,
-    ...(spec ? { spec } : {}),
-    prompt: brief,
-  });
+  const key = randomUUID();
+  // the seat is in its round before its create, so a first turn cannot end before the room knows it
+  const joins = round && room.policy.mail.gatherReviews ? room.host.idOf(key) : null;
+  if (joins) room.gate.joined(me, round, joins);
+  const id = await room.host
+    .create({
+      key,
+      provider: provider.slice(0, slash),
+      model: provider.slice(slash + 1),
+      ...(seat.thinking === "default" ? {} : { thinking: seat.thinking }),
+      cwd: place.cwd,
+      workspaceId,
+      parent: me,
+      title: tagged,
+      ...(spec ? { spec } : {}),
+      prompt: brief,
+    })
+    .catch(async (error: unknown) => {
+      if (joins)
+        await leaveRound(room, joins, me).catch((left) =>
+          room.log(`the round of ${joins}, whose create failed, was not released: ${String(left)}`),
+        );
+      throw error;
+    });
   const tier = row.tier ? ` (tier ${row.tier})` : "";
   const name = named(role) ? " The room names it: seatwork_seats and its mail show the name." : "";
   const report = routeOpen(role, caller.role) ? " Its report comes to you when it finishes." : "";
