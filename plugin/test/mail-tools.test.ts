@@ -7,6 +7,7 @@ import type { MailError } from "../server/coordination/address";
 import type { EngineOptions, MailEngine } from "../server/coordination/engine";
 import { Collector, KEEP_LOG_DAYS } from "../server/gc";
 import { sendMail } from "../server/room/mail-tools";
+import { Rounds, SeatRounds } from "../server/orchestration/rounds";
 import mailConfig from "../shared/mail.json";
 import {
   atBound,
@@ -648,4 +649,28 @@ test("the call refuses a mail to a seat of the room whose header would fit one d
   );
   assert.ok(over > 0 && over <= mailConfig.roomNoteChars, refused.message.slice(0, 300));
   engine.close();
+});
+
+test("a REJECT whose post fails before it is stored gives back the rejection it counted, of its task and its seat; one stored before its post failed keeps it, and its retry is answered as the first", async () => {
+  const { id, room, engine } = leadAndPeer();
+  const dir = mkdtempSync(join(PROJECT, "tools-rounds-"));
+  Object.assign(room, {
+    rounds: new Rounds(join(dir, "rounds.json")),
+    seatRounds: new SeatRounds(join(dir, "seat-rounds.json")),
+  });
+  const verdict = { to: id.peer, signal: "REJECT", subject: "abc1 fails its test", body: "Repair it." };
+  const post = engine.post.bind(engine);
+  engine.post = async () => {
+    throw new Error("the store is full");
+  };
+  await assert.rejects(sendMail(room, id.lead, verdict), /the store is full/);
+  assert.deepEqual([room.rounds.rejected(id.peer), room.seatRounds.count(id.peer)], [0, 0]);
+  engine.post = async (mail) => {
+    await post(mail);
+    throw new Error("handed to nobody");
+  };
+  await assert.rejects(sendMail(room, id.lead, verdict), /handed to nobody/);
+  engine.post = post;
+  await sendMail(room, id.lead, verdict);
+  assert.deepEqual([room.rounds.rejected(id.peer), room.seatRounds.count(id.peer)], [1, 1]);
 });

@@ -405,7 +405,8 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     ...(now && !stops ? { now: true } : {}),
   };
   const mail = await (where.judging ? eng.record(posted) : eng.post(posted)).catch((error: unknown) => {
-    taken?.giveBack();
+    // a mail stored before its post failed counts, as its retry is answered as a repeat
+    if (!eng.repeatOf(draft)) taken?.giveBack();
     throw error;
   });
   const sentTo = [draft.to]

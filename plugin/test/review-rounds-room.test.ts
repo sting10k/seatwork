@@ -149,18 +149,23 @@ test("a round takes the Peers its Lead opens under its name until the Lead's run
   assert.equal(mails(lead.inbox[2]), 2);
 });
 
-test("a round whose first held report's time has passed is over: that report goes, and a member that reports later is held for nothing", async () => {
+test("a round whose first held report's time has passed is over: the reports it held go then, and a member that reports later is held for nothing", async () => {
   const lead = await leadOf("stall");
   const first = await opens(lead, "first", { round: "t" });
   const second = await opens(lead, "second", { round: "t" });
-  await opens(lead, "third", { round: "t" });
+  const third = await opens(lead, "third", { round: "t" });
+  await opens(lead, "fourth", { round: "t" });
   await runEnds(lead);
   await turnEnds(first, "First holds.");
-  await minutesPass(STALL + 1);
-  await until("the report its time let go", () => lead.inbox.length > 0);
-  await turnEnds(lead, "Read it.");
+  await minutesPass(Math.ceil(STALL / 2));
   await turnEnds(second, "Second holds.");
-  assert.equal(lead.inbox.length, 2);
+  assert.equal(lead.inbox.length, 0);
+  await minutesPass(Math.floor(STALL / 2) + 1);
+  await until("the reports the round's time let go", () => lead.inbox.length > 0);
+  assert.equal(mails(lead.inbox[0]), 2);
+  await turnEnds(lead, "Read them.");
+  await turnEnds(third, "Third holds.");
+  assert.equal(lead.inbox.length, 2, "a member was held after its round's time had passed");
   assert.doesNotMatch(lead.inbox[1], /held for/);
 });
 
