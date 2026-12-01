@@ -1240,6 +1240,8 @@ export function startRoom(input: {
       { what: "worktree folders the app had left on disk", went: "are removed", expire: () => finishWorktrees(room) },
     ],
   );
+  // set before the first pass, so a turn the reports released at the start open is handed what any turn opens with
+  engine.opensWith = (agentId) => openSeatsText(room, agentId);
   const served = serve(room, hook, knowledge);
   const timers = startTimers(room, gc, reloads);
   for (const seat of released)
@@ -1254,7 +1256,6 @@ export function startRoom(input: {
     return work;
   };
   const call = roomTools(room);
-  engine.opensWith = (agentId) => openSeatsText(room, agentId);
   let stopping = false;
 
   return {

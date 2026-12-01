@@ -40,13 +40,16 @@ const roomSeatsIn = (who: TestSeat): string => {
 test("a Lead whose turn mail opens is handed, last, its open seats directly under it as seatwork_seats shows them, marked as the room's, once two are open", async () => {
   const supervisor = await seat("sup-seats", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-seats", "claude-lead", supervisor.agent.id, "[Lead] mesh");
-  await seat("peer-seats-a", "claude-peer", lead.agent.id, "[Peer] parser");
+  const parser = await seat("peer-seats-a", "claude-peer", lead.agent.id, "[Peer] parser");
   await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Look at the parser first." });
   assert.match(lead.inbox.at(-1) ?? "", /Look at the parser first/);
   assert.equal(roomSeatsIn(lead), "", "a Lead with one open seat was handed its seats");
   await turnEnds(lead, "Looked at it.");
 
   await seat("peer-seats-b", "claude-peer", lead.agent.id, "[Peer] lexer");
+  // a seat sent back shows its rejections in its row
+  await lead.mail({ to: parser.agent.id, signal: "REJECT", subject: "the parser fails its test", body: "Repair it." });
+  await turnEnds(parser, "Repaired.");
   await supervisor.mail({ to: lead.agent.id, subject: "the lexer", body: "Now the lexer." });
   const got = lead.inbox.at(-1) ?? "";
   assert.match(got, /Now the lexer/);
@@ -55,6 +58,7 @@ test("a Lead whose turn mail opens is handed, last, its open seats directly unde
     `[room] ${await seatsShown(lead)}`,
     "the Lead was not handed its seats as it lists them",
   );
+  assert.match(roomSeatsIn(lead), /sent back once/, "the row of a seat sent back does not say so");
   assert.ok(got.lastIndexOf("</mail>") < got.lastIndexOf("\n[room] "), "the seats went before the mail");
   await turnEnds(lead, "Looked at the lexer.");
 });

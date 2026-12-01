@@ -387,7 +387,7 @@ test("`round` is refused for a seat that knows the room and for a name that is n
   await opens(lead, "fine", { round: "a-b_c.d:1".padEnd(64, "x") });
 });
 
-test("a report held for its round goes at the room's next start, which knows no round; a member that reports after it waits for nobody", async () => {
+test("a report held for its round goes at the room's next start, which knows no round, and opens its Owner's turn with its open seats; a member that reports after it waits for nobody", async () => {
   const lead = await leadOf("restart");
   const first = await opens(lead, "first", { round: "s" });
   const second = await opens(lead, "second", { round: "s" });
@@ -398,6 +398,7 @@ test("a report held for its round goes at the room's next start, which knows no 
   await until("the report the round held", () => lead.inbox.length > 0);
   assert.equal(lead.inbox.length, 1);
   assert.match(lead.inbox[0], /First holds\./);
+  assert.match(lead.inbox[0], /\n\[room\] 3 open seats under you/, "the report released at the start opened its turn without its seats");
   await turnEnds(second, "Second holds.");
   assert.equal(lead.inbox.length, 2);
   assert.doesNotMatch(lead.inbox[1], /held for/);
