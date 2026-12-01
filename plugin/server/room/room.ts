@@ -7,7 +7,6 @@ import {
   maySpawn,
   named,
   narrates,
-  reviews,
   ROLES,
   routeOpen,
   shownAs,
@@ -42,7 +41,7 @@ import { ReviewGate } from "../orchestration/review-gate";
 import { nextTitle, Rotations } from "../orchestration/rotation";
 import { appTitle, Draws, drawName, shownTitle } from "../orchestration/names";
 import { keepOperator, operatorState, type Keeping } from "../orchestration/operator";
-import { Rounds } from "../orchestration/rounds";
+import { Rounds, SeatRounds } from "../orchestration/rounds";
 import { TaskKeys } from "../orchestration/task-keys";
 import {
   claudeSkillsList,
@@ -99,7 +98,9 @@ import {
 import { followsSwitchesOf, PromptReloads } from "./reloads";
 import { mailHealth, openSeatsText, roomTools, type ToolCall } from "./tools";
 import {
+  endRounds,
   handOver,
+  leaveRound,
   quotaGaveUp,
   quotaShown,
   recordNote,
@@ -410,7 +411,7 @@ function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   return { routes, started, port: () => port, unbound: () => unbound };
 }
 
-/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and once the tries are used its Owner told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
+/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and once the tries are used it leaves its round and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
 async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) {
@@ -424,11 +425,14 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
     return;
   }
   const to = room.engine.ownerOf(agentId);
+  // a member of a round that will not report ends it, and its FAILED takes what the round held with it
+  const left = room.gate.gone(agentId);
   room.operations.log(
     `turn of ${agentId} (${record.role}) failed (cut after ${cut.gaveUpAfter} tries): "its session closed in the middle of a turn"`,
     !to && !inRoom(record.role),
   );
   if (!to) {
+    if (left) await room.engine.release(left.owner, left.round);
     const key = `${agentId}:${Date.now()}`;
     room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
     return notifyFailed(
@@ -447,6 +451,7 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
     subject: `FAILED: ${seatLabel(record)}: its session closed in the middle of a turn, ${cut.gaveUpAfter} times`,
     body: "The room resumed it each time, and its work is stopped now: a mail to it starts it again, or archive it and brief a new seat.",
     needs: "decision",
+    ...(left ? { round: left.round } : {}),
   });
 }
 
@@ -690,7 +695,7 @@ function checkPlaced(provider: string, placed: ReturnType<MailEngine["placement"
   );
 }
 
-/** A new seat of the room, its start held to the spawn rules and its project at its create: the room remembers it with its spec, what its creator asked for and the MCP servers the app saved with it, a worktree the room made where it starts is bound to it, the room notes where it starts, a reviewer joins its round, and a seat of a named role is named. A project refused here means projects.json changed since its start was held to it. */
+/** A new seat of the room, its start held to the spawn rules and its project at its create: the room remembers it with its spec, what its creator asked for and the MCP servers the app saved with it, a worktree the room made where it starts is bound to it, the room notes where it starts, and a seat of a named role is named. A project refused here means projects.json changed since its start was held to it. */
 async function seatCreated(
   room: RoomContext,
   agent: SeatEvent,
@@ -698,7 +703,6 @@ async function seatCreated(
 ): Promise<void> {
   const seat = parseSeat(agent.provider);
   if (!seat) return;
-  const parent = agent.parentId ? room.engine.seat(agent.parentId) : undefined;
   // its project is fixed here, once: a successor the room is starting takes its predecessor's
   const predecessor = predecessorOf(room, agent);
   const placed = predecessor ? { project: predecessor.project } : room.engine.placement(agent.parentId, agent.cwd);
@@ -731,7 +735,6 @@ async function seatCreated(
     room.log(`the worktree ${agent.cwd} was not bound to ${agent.id}: ${errorText(error)}`);
   }
   room.operations.cards.created(agent.id, predecessor?.agentId ?? null);
-  if (parent && room.policy.mail.gatherReviews && reviews(record)) room.gate.launched(parent.agentId, agent.id);
   try {
     await room.acceptance.started(agent.id, agent.cwd);
   } catch (error) {
@@ -780,7 +783,7 @@ async function warnProjectConfig(
   });
 }
 
-/** An archived seat: what the room held for it is released, and whoever waited on it is told. */
+/** An archived seat: what the room held for it is released, the rounds it was in or opened end, and whoever waited on it is told. */
 async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): Promise<void> {
   const { engine } = room;
   const id = seat.id;
@@ -799,7 +802,6 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
   const replaced = asked?.state === "starting";
   if (!replaced) room.rotations.done(id);
   if (!replaced) room.operations.cards.archived(id);
-  room.gate.ownerGone(id);
   if (asked && !replaced && engine.seat(asked.by))
     await engine
       .post({
@@ -814,9 +816,8 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
       })
       .catch((error) => room.log(`the notice of a failed rotation was not sent: ${String(error)}`));
   try {
-    const round = room.gate.gone(id);
-    const owner = round ? engine.parentOf(id) : null;
-    if (round && owner) await engine.release(owner, round);
+    await leaveRound(room, id);
+    await endRounds(room, id, true);
   } finally {
     // what the room held for the seat goes even when the step before failed
     await gc.onArchived(id);
@@ -995,6 +996,8 @@ export function startRoom(input: {
     projectsAt: (project) => (project === "all" ? registeredRoots() : projectsNamed(project)),
     mailChars: policy.room.params.mailChars,
   });
+  // rounds are kept in memory: what one held before this start goes before any mail is handed
+  const released = engine.releaseRounds();
   const knowledge = startKnowledge(engine, policy, () => room, log, input.changed);
   engine.appendix = (agentId) => knowledge.appendix(agentId);
   /** The decisions in force for a seat, null for a role told none; undefined where they cannot be read now. */
@@ -1081,6 +1084,7 @@ export function startRoom(input: {
       (root) => input.changed("followups", root),
     ),
     rounds: new Rounds(join(ROOM_HOME, "rounds.json")),
+    seatRounds: new SeatRounds(join(ROOM_HOME, "seat-rounds.json")),
     taskKeys: new TaskKeys(join(ROOM_HOME, "task-keys.json"), log),
     gate: new ReviewGate(),
     // the word to the seat above of a seat's outage is taken back unread when the outage ends first
@@ -1184,6 +1188,7 @@ export function startRoom(input: {
     // the rounds of a task go with its last seat, not with one that a successor replaced
     const task = room.taskKeys.forget(agentId);
     if (task) room.rounds.forget(task);
+    room.seatRounds.forget(agentId);
     room.lastUsage.delete(agentId);
     room.briefs.delete(agentId);
     acceptance.forget(agentId);
@@ -1215,6 +1220,7 @@ export function startRoom(input: {
       { what: "knowledge record", expire: () => knowledge.expire(openSeatIds()) },
       { what: "closed decisions", expire: () => knowledge.expireDecisions() },
       { what: "task rounds", expire: (before) => room.rounds.expire(before, new Set(openOwnerTasks())) },
+      { what: "seat rounds", expire: (before) => room.seatRounds.expire(before, new Set(openSeatIds())) },
       { what: "task keys", expire: () => room.taskKeys.expire((seat) => engine.seat(seat) !== undefined) },
       {
         what: "closed follow-ups",
@@ -1236,6 +1242,8 @@ export function startRoom(input: {
   );
   const served = serve(room, hook, knowledge);
   const timers = startTimers(room, gc, reloads);
+  for (const seat of released)
+    void engine.deliver(seat).catch((error) => log(`a report released at the start did not go: ${String(error)}`));
   const ownedNow = followOwned(policy);
   const pending = new Set<Promise<unknown>>();
   /** Work an event of the app or a seat's tool call started, kept until it ends so the room's stop waits for it. */
@@ -1333,7 +1341,7 @@ export function startRoom(input: {
         ),
       );
     },
-    /** A turn of a seat began: each turn is kept on record but a narrator's, the timeline's to read, and a seat's turns kept to the bound go to it now; the districts that read a seat's work from its start are told only of a turn that opens it, not one its background work woke, and the gate and acceptance never of a narrator's. */
+    /** A turn of a seat began: each turn is kept on record but a narrator's, the timeline's to read, and a seat's turns kept to the bound go to it now; the districts that read a seat's work from its start are told only of a turn that opens it, not one its background work woke, and acceptance never of a narrator's. */
     turnStarted(seat, turn) {
       if (!running.started(seat.id, turn)) return;
       const opens = finishes.began(seat.id);
@@ -1348,7 +1356,6 @@ export function startRoom(input: {
       operations.turnStarted(seat.id);
       timeline.turnStarted(seat.id);
       if (narrator) return;
-      room.gate.turnStarted(seat.id);
       acceptance.turnStarted(seat.id);
     },
     /** A turn of a seat ended, with the room's texts the app reports among its prompts; one that never began, as when its process died between turns, is kept toward no finish: a seat at rest hears none, and a held seat's finish reports the turns it ran. */

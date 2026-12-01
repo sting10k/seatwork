@@ -1068,13 +1068,19 @@ export class MailEngine implements Directory {
       .map((mail) => mail.id);
   }
 
-  /** The replies of `seat` the verdict `verdict` answered while they waited for `judge` unread: handed to the judge now, read, as its inbox hands mail. */
+  /** The replies of `seat` the verdict `verdict` answered while they waited for `judge` unread: handed to the judge now, read, as its inbox hands mail; one held for its round is not. */
   takeAnswered(judge: string, seat: string, verdict: number): Mail[] {
     const store = this.storeOf(judge, false);
     if (!store) return [];
     const mails = store
       .queued(judge)
-      .filter((mail) => mail.state === "queued" && mail.sender === seat && mail.answeredBy === verdict);
+      .filter(
+        (mail) =>
+          mail.state === "queued" &&
+          mail.sender === seat &&
+          mail.answeredBy === verdict &&
+          !heldAt(mail, this.now().getTime()),
+      );
     store.mark(
       judge,
       mails.map((mail) => mail.id),
@@ -1210,6 +1216,11 @@ export class MailEngine implements Directory {
   async release(agentId: string, round: string): Promise<void> {
     this.storeOf(agentId, false)?.release(agentId, round);
     await this.deliver(agentId);
+  }
+
+  /** No round is known at the room's start: every report held for one waits no longer; returns the seats they wait for. */
+  releaseRounds(): string[] {
+    return [...new Set(this.across("releasing the reports held for a round", (store) => store.releaseRounds()).flat())];
   }
 
   /** A seat being replaced takes no mail: it waits until the successor can be handed it. */

@@ -105,14 +105,15 @@ export function turnEnds(engine: MailEngine, agentId: string): void {
 export const openList = (ids: Iterable<string>) => async () =>
   new Map([...ids].map((id) => [id, { id, status: "idle", waiting: false } as LiveSeat]));
 
-/** A room as the mail tools read it: `engine`, the app's list of open seats, and no task, round, decision or run card of its own; `over` sets any part. */
+/** A room as the mail tools read it: `engine`, the app's list of open seats, and no task, round, seat's rejections, decision or run card of its own; `over` sets any part. */
 export function mailRoom(engine: MailEngine, over: Record<string, unknown> = {}): RoomContext {
   return {
     engine,
     host: { live: openList([]) },
     mailedUp: new Map(),
     lastSignal: new Map(),
-    rounds: { rejected: () => 0, open: () => false, answered: () => 0 },
+    rounds: { rejected: () => 0, open: () => false, answered: () => 0, saved: () => () => {} },
+    seatRounds: { rejected: () => 0, count: () => 0, lastAt: () => null, saved: () => () => {} },
     works: { existing: () => null },
     taskKeys: { of: (seat: string) => seat },
     running: new RunningTurns(),

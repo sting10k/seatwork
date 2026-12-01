@@ -10,7 +10,7 @@ You ask two seats; they answer apart; you decide. Each is a Peer that changes no
 ## Ask
 
 - Write the brief yourself: the question, the facts with their sources, what is unknown, the constraints, and what to answer (a position, the claims it rests on, what would prove it wrong). Nothing in it leans toward the answer you prefer.
-- Send both the same brief to the comma, or split it into two angles when two angles say more than one question asked twice; you choose. Neither seat sees the other's brief or answer.
+- Send both the same brief to the comma, or split it into two angles when two angles say more than one question asked twice; you choose. Neither seat sees the other's brief or answer. Open both with the same `round` on `seatwork_open`, so their first answers reach you together.
 
 ## Converge
 

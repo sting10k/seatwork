@@ -1812,12 +1812,12 @@ test("once digestLines lines wait about open work and have gathered for coalesce
   assert.deepEqual(kept(r, "digest"), { sent: 1, shadow: 0 });
 });
 
-test("a digest of twelve lines each as long as a line may be goes to the Supervisor as one mail, whole, as the room's mail engine hands a body", async () => {
+test("a digest of digestLines lines each as long as a line may be goes to the Supervisor as one mail, whole, as the room's mail engine hands a body", async () => {
   const engine = engineOver({});
   const r = room({ mode: "on" }, { whole: (body) => engine.showsWhole(body) });
   r.running.add("lead-1");
   const texts: string[] = [];
-  while (texts.length < 12) {
+  while (texts.length < POLICY.digestLines) {
     const steps = Array.from({ length: bounds.linesMost }, () => {
       const head = `Payments did step ${(stepsDone += 1)} `;
       return head + "x".repeat(bounds.lineChars - head.length);

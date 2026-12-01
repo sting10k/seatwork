@@ -7,7 +7,7 @@ import { note, owns, shownAs, traits, unaware } from "../../shared/workflow";
 import { exactSeat, MailError, namesTeam, over, reachable, resolve, shown } from "../coordination/address";
 import { refusal, type NextCall } from "../refusal";
 import type { Mail, MailEngine, NewMail, Needs, SeatRecord } from "../coordination/engine";
-import { digest, subjectOf } from "../coordination/envelope";
+import { digest, seatLabel, subjectOf } from "../coordination/envelope";
 import { inbox } from "../coordination/reader";
 import { STEERED } from "../coordination/store";
 import { noteText, repeats, wakeMail } from "../coordination/wakeup";
@@ -28,7 +28,8 @@ import {
   type Direction,
 } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
-import { tierUpNote } from "./launch";
+import { tierAbove, tierUpNote } from "./launch";
+import { SEAT_ROUNDS, TASK_ROUNDS, times } from "../orchestration/rounds";
 
 /** The room's two mail tools: what a seat sends is checked, routed and posted; its inbox is read. */
 
@@ -388,6 +389,9 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   const again = stops || closesUp(eng, from, draft, reportSignal(signal)) ? null : eng.repeatOf(draft);
   if (again) room.operations.cards.replayed(from);
   if (again) return replay(eng, again, draft.to, where);
+  // the round allowance is checked, counted and stamped in one stretch with the post, so that one word from above admits one rejection
+  const taken = takeRound(room, from, where.to, signal);
+  if (taken && "refused" in taken) throw await furtherRound(room, taken.refused, taken.count);
   const judged = judgedBy(room, from, draft, signal, taskIn(room, where));
   const kept = keptUp(room, from, draft, reportSignal(signal));
   if (kept) return kept;
@@ -400,7 +404,11 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     urgent: stops,
     ...(now && !stops ? { now: true } : {}),
   };
-  const mail = await (where.judging ? eng.record(posted) : eng.post(posted));
+  const mail = await (where.judging ? eng.record(posted) : eng.post(posted)).catch((error: unknown) => {
+    // a mail stored before its post failed counts, as its retry is answered as a repeat
+    if (!eng.repeatOf(draft)) taken?.giveBack();
+    throw error;
+  });
   const sentTo = [draft.to]
     .flat()
     .map((seat) => (seat === eng.ownerOf(from) ? "owner" : `${eng.seat(seat)?.role ?? "seat"} ${seat}`));
@@ -418,7 +426,7 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   // what the judged seat said since, which the verdict answers, is read now, while the judge can still act on it
   const read = judged.flatMap(({ seat }) => eng.takeAnswered(from, seat, mail.id));
   // a seat gone repairs nothing: its verdict ends no round
-  const round = where.judging ? undefined : await roundNote(room, from, where.to, signal);
+  const round = await roundNote(room, from, where.to[0], signal, taken);
   const unasked = deaf.length
     ? `sent as needing nothing: ${deaf.map((seat) => `${eng.seat(seat)?.role ?? "seat"} ${seat}`).join(", ")} cannot write back to you, so no answer can come by mail`
     : undefined;
@@ -689,25 +697,90 @@ function stateOf(
   return to.map((seat, at) => `${named(seat)}: ${said[at]}`).join("; ");
 }
 
-/** The rounds of repair a task allows, when a mail answers a seat the sender launched, of the seat's task: to a sender that briefs, the second offers a tier up, the one past the last is said where its Owner sends it; a verdict that ends a round counts on the run's card. */
-async function roundNote(
+/** The open seat above a sender that briefs, which a round past those a task allows is asked of; null for a sender that does not brief, or has no seat above it open. */
+function askedAbove(room: RoomContext, from: string): string | null {
+  const eng = room.engine;
+  const above = eng.parentOf(from);
+  return traits(eng.seat(from)?.role).briefs === true && above && eng.isOpen(above) ? above : null;
+}
+
+/** What a mail to the one seat its sender launched did to that seat's task: the task's rejections before it and since its last ACCEPT with it, the seat's own where it sends the work back, whether it ends a round, and how to give them back where the mail does not go. */
+interface Taken {
+  before: number;
+  count: number;
+  bySeat: number;
+  ends: boolean;
+  giveBack: () => void;
+}
+
+/** A mail to the one seat its sender launched, taken in one stretch with no wait before it is posted: a REJECT the round allowance refuses gives the seat; else the task's rejections are counted and the seat's stamped; null for any other mail. */
+function takeRound(
   room: RoomContext,
   from: string,
   to: readonly string[],
   signal: string,
-): Promise<string | undefined> {
-  if (to.length !== 1 || room.engine.parentOf(to[0]) !== from) return undefined;
-  const task = taskOf(room, to[0]);
-  const before = room.rounds.rejected(task);
+): Taken | { refused: string; count: number } | null {
+  if (to.length !== 1 || room.engine.parentOf(to[0]) !== from) return null;
+  const seat = to[0];
+  const task = taskOf(room, seat);
   const verdict = verdictOf(signal);
+  const before = room.rounds.rejected(task);
+  if (verdict === "returned" && spent(room, from, seat, before)) return { refused: seat, count: before };
   // an ACCEPT of a task with no round open ends no round of its own
   const ends = verdict === "returned" || (verdict === "accepted" && room.rounds.open(task));
+  const back = [room.rounds.saved(task), room.seatRounds.saved(seat)];
   const count = room.rounds.answered(task, signal);
-  if (ends) room.operations.cards.verdict(to[0], verdict === "returned", count);
+  const bySeat = verdict === "returned" ? room.seatRounds.rejected(seat) : 0;
+  return { before, count, bySeat, ends, giveBack: () => back.forEach((put) => put()) };
+}
+
+/** Whether a REJECT of `seat`, whose task was sent back `count` times since its last ACCEPT, waits on the word of the seat above its sender: a sender that briefs under an open seat above, the task at `TASK_ROUNDS`, and no mail from that seat, or one it replaced, that opens a turn reached the sender, or one it replaced, since the seat's last rejection; a seat with no rejection stamped is not held to it. */
+function spent(room: RoomContext, from: string, seat: string, count: number): boolean {
+  const above = askedAbove(room, from);
+  const last = room.seatRounds.lastAt(seat);
+  if (!above || count < TASK_ROUNDS || last === null) return false;
+  const store = room.engine.storeOf(from, false);
+  return !store?.reached(
+    [above, ...store.replaced(above)],
+    [from, ...store.replaced(from)],
+    new Date(last).toISOString(),
+  );
+}
+
+/** The refusal of a REJECT of `id`, its task sent back `count` times: the seat above's call, or a fresh seat a tier up. */
+async function furtherRound(room: RoomContext, id: string, count: number): Promise<MailError> {
+  const seat = room.engine.seat(id)!;
+  const up = await tierAbove(room.host, seat);
+  return new MailError(
+    "ROUNDS_SPENT",
+    note("furtherRound", {
+      seat: seatLabel(seat),
+      times: times(count),
+      seat_role: traits(seat.role).label || seat.role,
+      tier_up: up ? `, at tier ${up.tier} on ${up.provider}` : "",
+    }),
+  );
+}
+
+/** The rounds of repair a task allows, of a mail `taken` to a seat the sender launched: to a sender that briefs, the task's second offers a tier up, as the seat's third does while its task is short of that, and the one past the last is said where no seat above is asked for it; a verdict that ends a round is put on the seat's run card. */
+async function roundNote(
+  room: RoomContext,
+  from: string,
+  to: string,
+  signal: string,
+  taken: Taken | null,
+): Promise<string | undefined> {
+  if (!taken) return undefined;
+  const { before, count, bySeat } = taken;
+  const verdict = verdictOf(signal);
+  if (taken.ends) room.operations.cards.verdict(to, verdict === "returned", count);
   // the lines on a task's rounds are for a seat that runs the work, which a seat that only judges does not
   if (count <= before || traits(room.engine.seat(from)?.role).briefs !== true) return undefined;
-  if (count >= 3) return note("pastLastRound", { rejected: count });
-  if (count === 2) return (await tierUpNote(room.host, room.engine.seat(to[0])!)) ?? undefined;
+  // past the rounds a task allows, a sender under an open seat above sends back only on that seat's word
+  if (count > TASK_ROUNDS) return askedAbove(room, from) ? undefined : note("pastLastRound", { rejected: count });
+  const seat = room.engine.seat(to)!;
+  if (count === TASK_ROUNDS) return (await tierUpNote(room.host, seat, `${times(count)} on this task`)) ?? undefined;
+  if (bySeat === SEAT_ROUNDS) return (await tierUpNote(room.host, seat, `${times(bySeat)} on this seat`)) ?? undefined;
   return undefined;
 }
 

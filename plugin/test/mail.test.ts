@@ -574,7 +574,7 @@ test("quiet mail waits for the next mail that starts a turn, cut to its opening;
   await engine.post(mail(id.other, "NOTED: noted", { quiet: true }));
   assert.match(inbox(engine, id.other, {}, Date.now()), /^<mail [^>]*subject="NOTED: noted"/);
   assert.equal(inbox(engine, id.other, {}, Date.now()), "inbox empty");
-  assert.equal(engine.storeOf(id.other)!.received(id.other, 5)[0].state, "read");
+  assert.equal(engine.storeOf(id.other)!.received(id.other, 5, new Date().toISOString())[0].state, "read");
 });
 
 test("a held review starts no turn until its hold runs out or its round is released", async () => {
@@ -803,7 +803,7 @@ test("an answer settles the ask it names, or the oldest open ask of its recipien
   assert.equal(store.get(first.id)!.answeredBy, other.id);
   assert.equal(inbox(engine, id.lead, { view: "owed" }, Date.now()), "nothing is owed");
   assert.deepEqual(
-    store.thread(second.thread, null, 10).map((message) => message.id),
+    store.thread(second.thread, null, 10, id.lead, new Date().toISOString()).map((message) => message.id),
     [second.id, answer.id],
   );
 });
