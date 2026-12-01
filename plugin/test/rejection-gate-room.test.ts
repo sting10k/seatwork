@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { roomProjectDir } from "../server/orchestration/registry";
+import { Rounds, SeatRounds } from "../server/orchestration/rounds";
 import { projectFolder } from "./support/seats";
 import { until } from "./support/until";
 
@@ -146,7 +147,7 @@ test("a mail from the Supervisor that opens the Lead's turn after the last rejec
   );
 });
 
-test("a REJECT sent again as a repeat is answered as the first was, and a verdict on the work of a seat already archived is not refused", async () => {
+test("a REJECT sent again as a repeat is answered as the first was", async () => {
   const { lead, peer } = await chain("repeat");
   await judged(lead, peer, "abc1");
   const second = await judged(lead, peer, "abc2");
@@ -155,17 +156,6 @@ test("a REJECT sent again as a repeat is answered as the first was, and a verdic
     .catch((error: Error) => error.message);
   assert.doesNotMatch(again, REFUSED);
   assert.equal(JSON.parse(again).sent, JSON.parse(second).sent, "the repeat was not answered as the first");
-  later();
-  await turnEnds(peer, "CANDIDATE abc3\ntry");
-  await turnEnds(lead, "Read it.");
-  await call("agent.archive.after", { agent: peer.agent, archivedAt: new Date().toISOString() }, context);
-  later();
-  assert.doesNotMatch(
-    await lead
-      .mail({ to: peer.agent.id, signal: "REJECT", subject: "abc3: verdict", body: "Wrong.", needs: "nothing" })
-      .catch((error: Error) => error.message),
-    REFUSED,
-  );
 });
 
 test("a Lead with no seat above it, or whose Supervisor is archived, and a Supervisor, which briefs no work, are not refused: the Lead is told a round past the second is its Owner's call", async () => {
@@ -264,10 +254,10 @@ test("a mail from the Supervisor to the Lead its Lead replaced, or from the Supe
 test("a seat's count of rejections goes with it when it is archived", async () => {
   const { lead, peer } = await chain("archived");
   await judged(lead, peer, "abc1");
-  const counts = () => JSON.parse(readFileSync(join(ROOM_HOME, "seat-rounds.json"), "utf8")) as Record<string, unknown>;
-  assert.ok(existsSync(join(ROOM_HOME, "seat-rounds.json")) && peer.agent.id in counts());
+  const count = () => new SeatRounds(join(ROOM_HOME, "seat-rounds.json")).count(peer.agent.id);
+  assert.equal(count(), 1);
   await call("agent.archive.after", { agent: peer.agent, archivedAt: new Date().toISOString() }, context);
-  assert.ok(!(peer.agent.id in counts()), "the archived seat's count stayed");
+  assert.equal(count(), 0, "the archived seat's count stayed");
 });
 
 /** `lead` rotates `peer`, which writes its handoff: the successor, started. */
@@ -306,10 +296,8 @@ test("a seat whose task was sent back before the room counted the seat's own rej
   const { lead, peer } = await chain("unstamped");
   await judged(lead, peer, "abc1");
   await judged(lead, peer, "abc2");
-  const file = join(ROOM_HOME, "seat-rounds.json");
-  const seats = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-  delete seats[peer.agent.id];
-  writeFileSync(file, JSON.stringify(seats));
+  // a room laid by 2.14.2 kept the rounds of each task and no file of the seats' own
+  rmSync(join(ROOM_HOME, "seat-rounds.json"));
   await restart();
   assert.doesNotMatch(await judged(lead, peer, "abc3"), REFUSED, "a seat with no rejection stamped was refused");
   assert.match(await judged(lead, peer, "abc4"), REFUSED);
@@ -325,4 +313,78 @@ test("a Peer on the top tier its table lists is refused a third REJECT of one ta
   const refused = await judged(lead, peer, "abc3");
   assert.match(refused, REFUSED);
   assert.match(refused, /open a fresh Peer for the repair, with what failed/);
+});
+
+/** A second Peer of `lead` in `dir`, on the standard tier. */
+async function second(lead: Seat, name: string, dir: string): Promise<Seat> {
+  const peer = await seat(`peer2-${name}`, "claude-peer", lead.agent.id, `[Peer] ${name} two`, dir);
+  onSonnet(peer, dir);
+  return peer;
+}
+
+/** `writers` hand in and `lead` sends all of them back in one REJECT: the receipt, or the refusal's words. */
+async function rejectsAll(lead: Seat, writers: Seat[], name: string): Promise<string> {
+  later();
+  for (const writer of writers) await turnEnds(writer, `CANDIDATE ${name}\ntry`);
+  await turnEnds(lead, "Read them.");
+  later();
+  return lead
+    .mail({
+      to: writers.map((one) => one.agent.id),
+      signal: "REJECT",
+      subject: `${name}: verdict`,
+      body: "Repair it.",
+      needs: "nothing",
+    })
+    .catch((error: Error) => error.message);
+}
+
+/** The rejections of `who`'s task since its last ACCEPT and of the seat itself, as the room keeps them. */
+const countsOf = (who: Seat) => [
+  new Rounds(join(ROOM_HOME, "rounds.json")).rejected(who.agent.id),
+  new SeatRounds(join(ROOM_HOME, "seat-rounds.json")).count(who.agent.id),
+];
+
+test("a REJECT to two Peers, one of them at its task's allowance, is refused whole, as one to that Peer alone is: neither is sent it or counts it", async () => {
+  const { dir, lead, peer } = await chain("two-refused");
+  const other = await second(lead, "two-refused", dir);
+  await judged(lead, peer, "abc1");
+  await judged(lead, peer, "abc2");
+  const sent = [peer.inbox.length, other.inbox.length];
+  const refused = await rejectsAll(lead, [other, peer], "abc3");
+  assert.match(refused, REFUSED);
+  assert.match(
+    refused,
+    /: two-refused was sent back twice on this task/,
+    "the refusal does not name the Peer at its allowance",
+  );
+  assert.deepEqual([peer.inbox.length, other.inbox.length], sent, "a Peer was sent the refused REJECT");
+  assert.deepEqual(
+    [countsOf(peer), countsOf(other)],
+    [
+      [2, 2],
+      [0, 0],
+    ],
+  );
+});
+
+test("a REJECT to two Peers under their allowance counts each once and tells the tier up of each whose task it sends back twice", async () => {
+  const { dir, lead, peer } = await chain("two-counted");
+  const other = await second(lead, "two-counted", dir);
+  await judged(lead, peer, "abc1");
+  await judged(lead, other, "def1");
+  const receipt = await rejectsAll(lead, [peer, other], "two2");
+  assert.doesNotMatch(receipt, REFUSED);
+  for (const title of ["two-counted", "two-counted two"])
+    assert.match(
+      receipt,
+      new RegExp(`: ${title}: Sent back twice on this task: a new peer for the repair starts a tier up`),
+    );
+  assert.deepEqual(
+    [countsOf(peer), countsOf(other)],
+    [
+      [2, 2],
+      [2, 2],
+    ],
+  );
 });

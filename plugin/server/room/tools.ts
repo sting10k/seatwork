@@ -8,7 +8,6 @@ import { loadRegistry, type Registry } from "../orchestration/registry";
 import { realOrSelf, samePath } from "../files";
 import { retryNote, SEAT_CLOCKS } from "../orchestration/recovery";
 import { handoffRequest } from "../orchestration/rotation";
-import { raisesTier } from "../orchestration/rounds";
 import { appTitle } from "../orchestration/names";
 import {
   describeHad,
@@ -382,13 +381,7 @@ export function roomTools(room: RoomContext): ToolCall {
       );
     // a successor that cannot start would leave a handoff written for nothing
     const named = said(args.provider);
-    const cannot = await successorRefusal(
-      room.host,
-      room.policy,
-      seat,
-      raisesTier(room.rounds.rejected(taskOf(room, target)), room.seatRounds.count(target)),
-      named,
-    );
+    const cannot = await successorRefusal(room.host, room.policy, seat, named);
     if (cannot) throw new Error(`seatwork_rotate refused: ${cannot}`);
     const plain = unaware(seat.role);
     const asked = await engine.post({
