@@ -65,12 +65,13 @@ interface Gathered {
 
 type Failure = ReturnType<RoomContext["recovery"]["failed"]>;
 
-/** What a turn's end sends: the report the seat kept and the one the room wrote; `handedIn`: the report going up hands work in. */
+/** What a turn's end sends: the report the seat kept and the one the room wrote; `handedIn`: the report going up hands work in; `member`: for a seat its round waits for, whether its turn failed and its model family. */
 interface Outgoing {
   kept: NewMail | null;
   report: NewMail | null;
   handedIn: boolean;
   closes: boolean;
+  member: { failed: boolean; family: string } | null;
 }
 
 /** The kinds of report a turn's end sends up. */
@@ -306,7 +307,10 @@ async function answerRotation(
           ...TABLE_IN_FORCE,
           handOver: (from, to) => {
             room.knowledge.briefed(to);
-            // the successor starts its task's rounds afresh, and its own count at none
+            // the successor starts its task's rounds afresh, and its own count at none; the review rounds the old seat opened end, their held mail moved to the successor
+            void endRounds(room, from, true, to).catch((error) =>
+              room.log(`the review rounds of ${from} were not released: ${String(error)}`),
+            );
             room.rounds.forget(taskOf(room, from));
             room.seatRounds.forget(from);
             room.taskKeys.succeed(from, to);
@@ -399,47 +403,52 @@ function addRoomLines(room: RoomContext, up: NewMail, turn: Gathered): void {
   }
 }
 
-/** A round member's first report, whatever its signal, waits for the rest of its round; one of a turn that `failed` waits for none and takes what the round held with it; the last says which model families the round's answers came from. */
-async function holdForRound(room: RoomContext, up: NewMail, id: string, failed: boolean): Promise<void> {
-  const round = room.gate.reported(id);
-  if (!round) return;
-  up.round = round.round;
-  if (failed) return;
-  if (round.awaited > 0) {
-    const minutes = Number(room.policy.room.params[REVIEW_STALL]) || 0;
-    up.heldUntil = new Date(Date.now() + minutes * 60_000).toISOString();
-    up.why = [up.why, `held for the ${round.awaited} other${round.awaited === 1 ? "" : "s"} of its round`]
-      .filter(Boolean)
-      .join("; ");
-  }
-  const members = round.members ?? [];
-  if (members.length > 1)
-    up.why = [
-      up.why,
-      `this round's ${members.length} answers came from these model families: ${await familySpread(room, members)}`,
-    ]
-      .filter(Boolean)
-      .join("; ");
+/** A round member's report, whatever its signal, as it is stored now, in the same stretch as the round it meets: held while its round waits, the last naming the model families of its round's answers; one of a turn that failed ends its round and takes what the round held with it; a round already ended holds nothing. */
+function heldFor(room: RoomContext, up: NewMail, id: string, member: Outgoing["member"]): NewMail {
+  if (!member) return up;
+  const left = member.failed ? room.gate.gone(id) : null;
+  if (left) return { ...up, round: left.round };
+  const minutes = Number(room.policy.room.params[REVIEW_STALL]) || 0;
+  const held = member.failed ? null : room.gate.reported(id, member.family, minutes * 60_000);
+  if (!held) return up;
+  const awaited =
+    held.awaited > 0
+      ? `the ${held.awaited} other${held.awaited === 1 ? "" : "s"} of its round`
+      : "the rest of its round";
+  const why = [
+    up.why,
+    held.heldUntil ? `held for ${awaited}` : undefined,
+    held.families && held.families.length > 1
+      ? `this round's ${held.families.length} answers came from these model families: ${spreadOf(held.families)}`
+      : undefined,
+  ];
+  return { ...up, round: held.round, heldUntil: held.heldUntil, why: why.filter(Boolean).join("; ") };
 }
 
-/** A round member that will not report leaves its round, which goes to its Owner, `owner` where the room holds no record of the seat, once nobody else of it is awaited. */
-export async function leaveRound(room: RoomContext, id: string, owner = room.engine.parentOf(id)): Promise<void> {
-  const round = room.gate.gone(id);
-  if (round && owner) await room.engine.release(owner, round);
+/** A round member that will not report ends its round: what the round holds goes to its Owner. */
+export async function leaveRound(room: RoomContext, id: string): Promise<void> {
+  const left = room.gate.gone(id);
+  if (left) await room.engine.release(left.owner, left.round);
 }
 
-/** How many of `members` run on each model family, most first; a seat whose family the room cannot tell counts as unknown. */
-async function familySpread(room: RoomContext, members: readonly string[]): Promise<string> {
-  const families = await Promise.all(
-    members.map(async (id) => {
-      const provider = room.engine.seat(id)?.provider ?? "";
-      const model = await room.host
-        .seat(id)
-        .then((seat) => seat?.model ?? null)
-        .catch(() => null);
-      return familyOf(model, provider.split("-")[0]) ?? "unknown";
-    }),
-  );
+/** The seat's run is over, or (`gone`) it is archived or rotated out, its held mail at `holder`: the rounds it opened that end go to it. */
+export async function endRounds(room: RoomContext, owner: string, gone = false, holder = owner): Promise<void> {
+  const ended = gone ? room.gate.ownerGone(owner) : room.gate.runEnded(owner);
+  for (const round of ended) await room.engine.release(holder, round);
+}
+
+/** The model family a seat runs on; unknown where the room cannot tell. */
+async function familyOfSeat(room: RoomContext, id: string): Promise<string> {
+  const provider = room.engine.seat(id)?.provider ?? "";
+  const model = await room.host
+    .seat(id)
+    .then((seat) => seat?.model ?? null)
+    .catch(() => null);
+  return familyOf(model, provider.split("-")[0]) ?? "unknown";
+}
+
+/** How many of `families` are each one, most first. */
+function spreadOf(families: readonly string[]): string {
   const counts = new Map<string, number>();
   for (const family of families) counts.set(family, (counts.get(family) ?? 0) + 1);
   return [...counts]
@@ -483,10 +492,11 @@ export async function turnEnded(
 /** How a seat came to rest, in the words of a turn's end: a Stop, a person's or a seat's cancel alike, as a turn canceled, an error as a failed turn, and a rest as its last turn ended. */
 export type Finish = { kind: "idle" } | { kind: "stopped" } | { kind: "error"; error: string };
 
-/** A seat finished, as the app reports once its turns and the work they left running are over: what its turns since the last finish owe is set going once, the report up, a hand-in sent back once, a review round, a rotation, built from the mail that started them and the last one's words. */
+/** A seat finished, as the app reports once its turns and the work they left running are over: the review rounds its run opened take no more members, and what its turns since the last finish owe is set going once, the report up, a hand-in sent back once, a review round, a rotation, built from the mail that started them and the last one's words. */
 export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: Finish): Promise<void> {
   const role = parseSeat(seat.provider)?.role;
   const run = room.finishes.take(seat.id);
+  await endRounds(room, seat.id);
   if (role && finish.kind === "stopped") room.operations.cards.stopped(seat.id);
   // only the room's own seats are read
   if (!role || !run) return passOn(room, seat.id);
@@ -776,14 +786,15 @@ export async function quotaGaveUp(room: RoomContext, agentId: string, why: strin
   const record = room.engine.seat(agentId);
   if (!record) return;
   const to = readerOf(room, { id: agentId, parentId: record.parentAgentId } as SeatEvent, record.role);
-  // a member of a round that will not report leaves it, and its FAILED takes what the round held with it
-  const round = room.gate.reported(agentId)?.round;
+  // a member of a round that will not report ends it, and its FAILED takes what the round held with it
+  const left = room.gate.gone(agentId);
   const clean = cleanError(why).replaceAll('"', "'");
   room.operations.log(
     `turn of ${agentId} (${record.role}) failed (limited): "given up on its quota${clean ? `, ${clean}` : ""}"`,
     !to && !inRoom(record.role),
   );
   if (!to) {
+    if (left) await room.engine.release(left.owner, left.round);
     const key = `${agentId}:${Date.now()}`;
     room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
     return notifyFailed(room, agentId, key, `Out of quota (${why}); work is stopped.`);
@@ -798,7 +809,7 @@ export async function quotaGaveUp(room: RoomContext, agentId: string, why: strin
     subject: `FAILED: ${seatLabel(record)}: out of quota, ${why}`,
     body: "The room read its quota at its marks and sent it nothing while it waited. Its work is stopped: a mail to it starts it again, or archive it and brief a new seat.",
     needs: "decision",
-    ...(round ? { round } : {}),
+    ...(left ? { round: left.round } : {}),
   });
 }
 
@@ -836,9 +847,10 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
   const up = kept ?? report;
   const closes = !!up && closesUp(turn, up);
   if (up) addRoomLines(room, up, turn);
-  if (up) await holdForRound(room, up, id, end.outcome.kind === "failed");
-  else if (canceled) await leaveRound(room, id);
-  return { kept, report, handedIn: handed, closes };
+  const member =
+    up && room.gate.awaits(id) ? { failed: end.outcome.kind === "failed", family: await familyOfSeat(room, id) } : null;
+  if (!up && canceled) await leaveRound(room, id);
+  return { kept, report, handedIn: handed, closes, member };
 }
 
 /** Whether a kept DONE says again what the seat above has: the seat's last turn ended with it too, and only mail that asked nothing started this one. */
@@ -912,8 +924,9 @@ async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promis
   await eng.deliver(id);
   if (!reportsTo) return null;
   // the report the seat mailed before its turn ended goes out now, however the turn ended
-  const kept = out.kept ? await eng.postReport({ ...out.kept, to: reportsTo }) : null;
-  const report = out.report ? await eng.post(out.report) : null;
+  // whether a round holds the report is decided as it is stored, against the round as it is then
+  const kept = out.kept ? await eng.postReport(heldFor(room, { ...out.kept, to: reportsTo }, id, out.member)) : null;
+  const report = out.report ? await eng.post(out.kept ? out.report : heldFor(room, out.report, id, out.member)) : null;
   const sent = kept ?? report;
   eng.worked(id, sent?.id ?? null, out.handedIn && !!sent);
   if (out.handedIn && sent)

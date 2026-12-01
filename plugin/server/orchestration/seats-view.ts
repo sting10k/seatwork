@@ -65,9 +65,8 @@ function seatLine(row: SeatRow, now: number): string {
   const parts = [row.title ?? "(no title)", row.agentId, state(row, now)];
   if (row.contextTokens !== null) parts.push(`context ${Math.round(row.contextTokens / 1000)}K tokens`);
   if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
-  if (row.rejected > 0)
-    parts.push(`${row.rejected} rejection${row.rejected === 1 ? "" : "s"} since its last ${ACCEPT}`);
-  if (row.seatRejected > row.rejected) parts.push(`sent back ${times(row.seatRejected)} in all, over its tasks`);
+  if (row.rejected > 0) parts.push(`its task sent back ${times(row.rejected)} since its last ${ACCEPT}`);
+  if (row.seatRejected > row.rejected) parts.push(`this seat sent back ${times(row.seatRejected)} over all its tasks`);
   if (row.heldMail > 0) {
     const waited = minutesSince(row.heldSince ?? null, now);
     parts.push(

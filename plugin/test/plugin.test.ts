@@ -2152,7 +2152,7 @@ test("seatwork_seats shows an orchestrating seat every open seat under it: its s
   assert.deepEqual(fields[0].slice(0, 3), ["- peer [Peer] store", "peer-view-a", "at work"]);
   for (const [field, shown] of [
     ["context", /^context 267K tokens$/],
-    ["rounds", /^1 rejection\b/],
+    ["rounds", /^its task sent back once since its last ACCEPT$/],
     ["what it owes", /^owes an answer\b/],
   ] as const)
     assert.ok(

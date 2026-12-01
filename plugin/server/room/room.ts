@@ -97,6 +97,7 @@ import {
 import { followsSwitchesOf, PromptReloads } from "./reloads";
 import { mailHealth, roomTools, type ToolCall } from "./tools";
 import {
+  endRounds,
   handOver,
   leaveRound,
   quotaGaveUp,
@@ -402,13 +403,14 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
     return;
   }
   const to = room.engine.ownerOf(agentId);
-  // a member of a round that will not report leaves it, and its FAILED takes what the round held with it
-  const round = room.gate.reported(agentId)?.round;
+  // a member of a round that will not report ends it, and its FAILED takes what the round held with it
+  const left = room.gate.gone(agentId);
   room.operations.log(
     `turn of ${agentId} (${record.role}) failed (cut after ${cut.gaveUpAfter} tries): "its session closed in the middle of a turn"`,
     !to && !inRoom(record.role),
   );
   if (!to) {
+    if (left) await room.engine.release(left.owner, left.round);
     const key = `${agentId}:${Date.now()}`;
     room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
     return notifyFailed(
@@ -427,7 +429,7 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
     subject: `FAILED: ${seatLabel(record)}: its session closed in the middle of a turn, ${cut.gaveUpAfter} times`,
     body: "The room resumed it each time, and its work is stopped now: a mail to it starts it again, or archive it and brief a new seat.",
     needs: "decision",
-    ...(round ? { round } : {}),
+    ...(left ? { round: left.round } : {}),
   });
 }
 
@@ -755,7 +757,7 @@ async function warnProjectConfig(
   });
 }
 
-/** An archived seat: what the room held for it is released, and whoever waited on it is told. */
+/** An archived seat: what the room held for it is released, the rounds it was in or opened end, and whoever waited on it is told. */
 async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): Promise<void> {
   const { engine } = room;
   const id = seat.id;
@@ -789,6 +791,7 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
       .catch((error) => room.log(`the notice of a failed rotation was not sent: ${String(error)}`));
   try {
     await leaveRound(room, id);
+    await endRounds(room, id, true);
   } finally {
     // what the room held for the seat goes even when the step before failed
     await gc.onArchived(id);
@@ -967,6 +970,8 @@ export function startRoom(input: {
     projectsAt: (project) => (project === "all" ? registeredRoots() : projectsNamed(project)),
     mailChars: policy.room.params.mailChars,
   });
+  // rounds are kept in memory: what one held before this start goes before any mail is handed
+  const released = engine.releaseRounds();
   const knowledge = startKnowledge(engine, policy, () => room, log, input.changed);
   engine.appendix = (agentId) => knowledge.appendix(agentId);
   /** The decisions in force for a seat, null for a role told none; undefined where they cannot be read now. */
@@ -1210,8 +1215,8 @@ export function startRoom(input: {
   );
   const served = serve(room, hook, knowledge);
   const timers = startTimers(room, gc, reloads);
-  // rounds are kept in memory: what one held before this start goes now, as no member is known to wait for
-  void engine.releaseRounds().catch((error) => log(`the reports held for a round were not released: ${String(error)}`));
+  for (const seat of released)
+    void engine.deliver(seat).catch((error) => log(`a report released at the start did not go: ${String(error)}`));
   const ownedNow = followOwned(policy);
   const pending = new Set<Promise<unknown>>();
   /** Work an event of the app or a seat's tool call started, kept until it ends so the room's stop waits for it. */

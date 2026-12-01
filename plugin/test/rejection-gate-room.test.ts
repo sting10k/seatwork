@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { projectFolder } from "./support/seats";
+import { until } from "./support/until";
 
 /** A task sent back twice since its last ACCEPT is the seat above's call: a Lead under an open seat above sends it back again only once that seat has written to it since; a seat's own rejections, whatever its task, raise its repair a tier. */
 
-const { agents, call, context, seat, turnEnds, rotatable } = pluginRoom(
+const { agents, call, context, seat, turnEnds, rotatable, restart } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"],
   { before: () => registerProject(PROJECT, "demo"), timers: "clock" },
 );
@@ -61,6 +62,45 @@ async function written(from: Seat, to: Seat, body = "Try once more, on the parse
 }
 
 const REFUSED = /"code":"ROUNDS_SPENT"/;
+
+/** Two REJECTs `judge` sends `writer` at once on one hand-in, the first held at its handing over until the second is answered: the two answers. */
+async function atOnce(judge: Seat, writer: Seat, name: string): Promise<string[]> {
+  later();
+  await turnEnds(writer, `CANDIDATE ${name}\ntry`);
+  await turnEnds(judge, "Read it.");
+  later();
+  const app = agents[writer.agent.id] as { deliver: (...args: unknown[]) => Promise<unknown> };
+  const hand = app.deliver;
+  let handed!: () => void;
+  const going = new Promise<void>((resolve) => (handed = resolve));
+  let holding = false;
+  app.deliver = async (...args: unknown[]) => {
+    holding = true;
+    await going;
+    return hand(...args);
+  };
+  const answers: string[] = [];
+  const send = (n: number) =>
+    judge
+      .mail({
+        to: writer.agent.id,
+        signal: "REJECT",
+        subject: `${name}: verdict ${n}`,
+        body: `Repair it, ${n}.`,
+        needs: "nothing",
+      })
+      .catch((error: Error) => error.message)
+      .then((answer) => void answers.push(answer));
+  const sent = [send(1), send(2)];
+  try {
+    await until("one of the two answered while the other is handed over", () => holding && answers.length === 1);
+  } finally {
+    app.deliver = hand;
+    handed();
+    await Promise.all(sent);
+  }
+  return answers;
+}
 
 test("a Lead under a Supervisor is refused a third REJECT of one task since its last ACCEPT: it is told the Supervisor's call, or a fresh Peer a tier up; the Peer is sent nothing", async () => {
   const { lead, peer } = await chain("third");
@@ -152,7 +192,7 @@ test("a seat sent back three times over tasks it finished tells its Lead once of
     /"note":"Sent back 3 times on this seat: a new peer for the repair starts a tier up: open it with `tier` deep and `provider` claude-peer\/claude-opus-5-5\."/,
   );
   const line = (await lead.call("seatwork_seats", {})).split("\n").find((one) => one.includes(peer.agent.id))!;
-  assert.match(line, /sent back 4 times in all, over its tasks/);
+  assert.match(line, /this seat sent back 4 times over all its tasks/);
 });
 
 test("a Peer rotated after its task was sent back twice starts a tier up, its task's rounds afresh: its Lead may send it back again; one sent back three times over its tasks starts a tier up too", async () => {
@@ -167,7 +207,7 @@ test("a Peer rotated after its task was sent back twice starts a tier up, its ta
   onSonnet(next, dir);
   assert.doesNotMatch(await judged(lead, next, "abc3"), REFUSED);
   const line = (await lead.call("seatwork_seats", {})).split("\n").find((one) => one.includes(next.agent.id))!;
-  assert.match(line, /1 rejection since its last ACCEPT/);
+  assert.match(line, /its task sent back once since its last ACCEPT/);
   assert.doesNotMatch(line, /in all/, "the successor took its predecessor's count");
 
   const other = await chain("rotated-seat");
@@ -226,3 +266,38 @@ async function rotated(lead: Seat, peer: Seat, dir: string): Promise<Seat> {
   assert.ok(next, "no successor started");
   return next;
 }
+
+test("one word from the Supervisor admits one rejection, though two are sent at once; at a task sent back once, the second of two at once is the second and the third is refused", async () => {
+  const { supervisor, lead, peer } = await chain("at-once");
+  await judged(lead, peer, "abc1");
+  await judged(lead, peer, "abc2");
+  await written(supervisor, lead);
+  const both = await atOnce(lead, peer, "abc3");
+  assert.equal(both.filter((answer) => REFUSED.test(answer)).length, 1, "one word from above admitted two rejections");
+
+  const other = await chain("at-once-second");
+  await judged(other.lead, other.peer, "abc1");
+  const answers = await atOnce(other.lead, other.peer, "abc2");
+  assert.equal(
+    answers.filter((answer) => REFUSED.test(answer)).length,
+    1,
+    "two rejections at once both counted below the limit",
+  );
+  assert.match(
+    answers.find((answer) => !REFUSED.test(answer))!,
+    /twice on this task/,
+  );
+});
+
+test("a seat whose task was sent back before the room counted the seat's own rejections is not refused at the next, which stamps it: the one after waits on the Supervisor", async () => {
+  const { lead, peer } = await chain("unstamped");
+  await judged(lead, peer, "abc1");
+  await judged(lead, peer, "abc2");
+  const file = join(ROOM_HOME, "seat-rounds.json");
+  const seats = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  delete seats[peer.agent.id];
+  writeFileSync(file, JSON.stringify(seats));
+  await restart();
+  assert.doesNotMatch(await judged(lead, peer, "abc3"), REFUSED, "a seat with no rejection stamped was refused");
+  assert.match(await judged(lead, peer, "abc4"), REFUSED);
+});

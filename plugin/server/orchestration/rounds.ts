@@ -69,6 +69,16 @@ export class Rounds {
     if (this.tasks.delete(key)) this.save();
   }
 
+  /** Puts the task's rounds back as they stand now, by the call it returns. */
+  saved(key: string): () => void {
+    const task = this.tasks.get(key);
+    return () => {
+      if (task) this.tasks.set(key, task);
+      else this.tasks.delete(key);
+      this.save();
+    };
+  }
+
   /** Drops the tasks untouched since `before` but the `activeTasks`, those of open seats: a task nobody finished leaves its rounds behind. */
   expire(before: Date, activeTasks: ReadonlySet<string>): number {
     const stale = [...this.tasks]
@@ -112,7 +122,7 @@ export class SeatRounds {
     writeJson(this.file, Object.fromEntries(this.seats));
   }
 
-  /** A REJECT reached the seat: one more, stamped now; returns its count. */
+  /** A REJECT goes to the seat: one more, stamped now; returns its count. */
   rejected(id: string): number {
     const rejected = (this.seats.get(id)?.rejected ?? 0) + 1;
     this.seats.set(id, { rejected, at: Date.now() });
@@ -133,6 +143,16 @@ export class SeatRounds {
   /** Drops the seat's count. */
   forget(id: string): void {
     if (this.seats.delete(id)) this.save();
+  }
+
+  /** Puts the seat's count and stamp back as they stand now, by the call it returns. */
+  saved(id: string): () => void {
+    const seat = this.seats.get(id);
+    return () => {
+      if (seat) this.seats.set(id, seat);
+      else this.seats.delete(id);
+      this.save();
+    };
   }
 
   /** Drops the seats rejected last before `before` but the `open` ones. */

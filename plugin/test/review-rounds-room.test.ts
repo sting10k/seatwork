@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { PROJECT, registerProject } from "./support/room";
 import { projectFolder, type SeatStart } from "./support/seats";
 import { until } from "./support/until";
 
-/** A round is the Peers an Owner opens under one `round` name: the first report of each waits for the rest, and a member that will not report lets the rest go before its FAILED. */
+/** A round is the Peers an Owner opens under one `round` name in one run of it: each first report waits while that run goes on and then for the rest, and a member that will not report ends the round before its FAILED. */
 
-const { call, context, seat, startsSeats, turnEnds, endTurn, fails, cutTurn, restart } = pluginRoom(
+const { agents, call, context, seat, startsSeats, turnEnds, endTurn, fails, cutTurn, restart, rotatable } = pluginRoom(
   ["claude-lead", "claude-peer", "codex-peer", "claude-supervisor"],
   {
     // a cut turn is resumed at the next minute's sweep, which the clock never reaches here
@@ -18,6 +20,9 @@ const { call, context, seat, startsSeats, turnEnds, endTurn, fails, cutTurn, res
 );
 
 type Seat = Awaited<ReturnType<typeof seat>>;
+
+const STALL: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).room.params
+  .reviewStallMinutes;
 
 /** The mails a delivery holds. */
 const mails = (delivery: string | undefined) => delivery?.match(/^<mail /gm)?.length ?? 0;
@@ -35,11 +40,23 @@ async function opens(lead: Seat, title: string, args: Record<string, unknown> = 
   return starts[0].seat;
 }
 
+/** The Lead's run ends: a turn of it ends with nothing left running. */
+const runEnds = (lead: Seat) => turnEnds(lead, "Opened them.");
+
+/** The minutes pass on the room's clock, its minute's work done after each. */
+async function minutesPass(minutes: number): Promise<void> {
+  for (let minute = 0; minute < minutes; minute += 1) {
+    mock.timers.tick(60_000);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 test("the Peers a Lead opens under one round reach it together, whatever each ends with: the first waits for the rest, the last opens one turn with all of them and names the model families that answered", async () => {
   const lead = await leadOf("together");
   const review = await opens(lead, "the parser", { round: "parser", spec: "review" });
   const plain = await opens(lead, "the store", { round: "parser" });
   const other = await opens(lead, "the cli", { round: "parser", tier: "outside" });
+  await runEnds(lead);
   await turnEnds(review, "REVIEW\nACCEPTABLE: holds");
   await turnEnds(plain, "The store holds.");
   assert.equal(lead.inbox.length, 0, "a member's first report went before the rest of its round");
@@ -89,6 +106,8 @@ test("rounds of two names, and of two Leads under one name, do not meet", async 
   await opens(lead, "y two", { round: "y" });
   const theirs1 = await opens(other, "their one", { round: "x" });
   const theirs2 = await opens(other, "their two", { round: "x" });
+  await runEnds(lead);
+  await runEnds(other);
   await turnEnds(x1, "X one holds.");
   await turnEnds(y1, "Y one holds.");
   await turnEnds(theirs1, "Their one holds.");
@@ -102,27 +121,117 @@ test("rounds of two names, and of two Leads under one name, do not meet", async 
   assert.doesNotMatch(lead.inbox[0], /Y one holds/, "a round of another name went with this one");
 });
 
-test("a round's name given again while the round waits joins it; once the round is in, the name starts a new one", async () => {
+test("a round takes the Peers its Lead opens under its name until the Lead's run ends, each report held meanwhile though the rest are not opened yet; the name in a later run starts a new round", async () => {
   const lead = await leadOf("again");
   const a = await opens(lead, "a", { round: "r" });
-  const b = await opens(lead, "b", { round: "r" });
   await turnEnds(a, "A holds.");
-  const c = await opens(lead, "c", { round: "r" });
+  const b = await opens(lead, "b", { round: "r" });
   await turnEnds(b, "B holds.");
-  assert.equal(lead.inbox.length, 0, "the round went without the seat that joined it");
-  await turnEnds(c, "C holds.");
-  assert.equal(lead.inbox.length, 1);
-  assert.equal(mails(lead.inbox[0]), 3);
+  assert.equal(lead.inbox.length, 0, "a report went while its Lead's run could still open the rest of its round");
+  await runEnds(lead);
+  assert.equal(lead.inbox.length, 1, "a round every member reported to did not go at its Lead's run's end");
+  assert.equal(mails(lead.inbox[0]), 2);
+  await turnEnds(lead, "Read them.");
+
+  const c = await opens(lead, "c", { round: "r" });
   const d = await opens(lead, "d", { round: "r" });
-  await opens(lead, "e", { round: "r" });
+  await runEnds(lead);
+  const e = await opens(lead, "e", { round: "r" });
+  await runEnds(lead);
+  await turnEnds(c, "C holds.");
+  await turnEnds(e, "E holds.");
+  assert.equal(lead.inbox.length, 2, "a member of a later run's round waited for one of an earlier run");
+  assert.match(lead.inbox[1], /E holds\./);
+  assert.doesNotMatch(lead.inbox[1], /C holds\./);
+  await turnEnds(lead, "Read it.");
   await turnEnds(d, "D holds.");
-  assert.equal(lead.inbox.length, 1, "a member of a new round of the name went alone");
+  assert.equal(lead.inbox.length, 3);
+  assert.equal(mails(lead.inbox[2]), 2);
+});
+
+test("a round whose first held report's time has passed is over: that report goes, and a member that reports later is held for nothing", async () => {
+  const lead = await leadOf("stall");
+  const first = await opens(lead, "first", { round: "t" });
+  const second = await opens(lead, "second", { round: "t" });
+  await opens(lead, "third", { round: "t" });
+  await runEnds(lead);
+  await turnEnds(first, "First holds.");
+  await minutesPass(STALL + 1);
+  await until("the report its time let go", () => lead.inbox.length > 0);
+  await turnEnds(lead, "Read it.");
+  await turnEnds(second, "Second holds.");
+  assert.equal(lead.inbox.length, 2);
+  assert.doesNotMatch(lead.inbox[1], /held for/);
+});
+
+test("a Lead rotated out ends the rounds it opened: the report one held reaches its successor", async () => {
+  const dir = projectFolder("rounds-rotate");
+  const supervisor = await seat("sup-rotate", "claude-supervisor", null, "[Supervisor] rotate", dir);
+  const lead = await seat("lead-rotate", "claude-lead", supervisor.agent.id, "[Lead] rotate", dir);
+  const first = await opens(lead, "first", { round: "o" });
+  await opens(lead, "second", { round: "o" });
+  await runEnds(lead);
+  await turnEnds(first, "First holds.");
+  const successor = rotatable(lead, dir);
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
+  await turnEnds(lead, "HANDOFF\nCURRENT TASK: the review\nPROGRESS: half\nBLOCKERS: none");
+  const next = successor();
+  assert.ok(next, "no successor started");
+  await turnEnds(next, "Took over.");
+  await until("the held report at the successor", () => next.inbox.some((one) => /First holds\./.test(one)));
+});
+
+test("a member's report stored after its round ended is held for nothing: one whose turn's end waited on the app while another member failed goes after that FAILED, not at the round's time", async () => {
+  const lead = await leadOf("race");
+  const slow = await opens(lead, "slow", { round: "q" });
+  const failing = await opens(lead, "failing", { round: "q" });
+  await runEnds(lead);
+  const app = agents[slow.agent.id] as { refresh: () => Promise<unknown> };
+  const read = app.refresh;
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  let asked = false;
+  app.refresh = async () => {
+    asked = true;
+    await answered;
+    return read();
+  };
+  const ends = turnEnds(slow, "Slow holds.");
+  await until("the room asks the app about the slow member", () => asked);
+  await fails(failing, "The model claude-astra is not available", "model_not_found");
+  await until("the FAILED to the Lead", () => lead.inbox.length > 0);
+  app.refresh = read;
+  answer();
+  await ends;
+  await turnEnds(lead, "Read it.");
+  await until("the slow member's report", () => lead.inbox.some((one) => /Slow holds\./.test(one)));
+  assert.doesNotMatch(
+    lead.inbox.find((one) => /Slow holds\./.test(one))!,
+    /held for/,
+  );
+});
+
+test("a verdict's receipt reads no reply held for its round", async () => {
+  const lead = await leadOf("receipt");
+  const asking = await opens(lead, "asking", { round: "v" });
+  await opens(lead, "other", { round: "v" });
+  await runEnds(lead);
+  await turnEnds(asking, "Which offsets should the log keep, quillwort or none?");
+  const receipt = await lead.mail({
+    to: asking.agent.id,
+    signal: "REJECT",
+    subject: "offsets",
+    body: "Keep them all.",
+    needs: "nothing",
+  });
+  assert.doesNotMatch(receipt, /quillwort/);
 });
 
 test("a report held for its round is read in no view of its Lead's inbox until the round goes", async () => {
   const lead = await leadOf("views");
   const held = await opens(lead, "held", { round: "seen" });
   const last = await opens(lead, "last", { round: "seen" });
+  await runEnds(lead);
   const asked = JSON.parse(
     await lead.mail({ to: held.agent.id, subject: "the offsets", body: "Which offsets does the log keep?" }),
   ) as { sent: number; thread: string };

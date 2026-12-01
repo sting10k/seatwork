@@ -127,7 +127,7 @@ export async function openSeat(room: RoomContext, me: string, args: Record<strin
     })
     .catch(async (error: unknown) => {
       if (joins)
-        await leaveRound(room, joins, me).catch((left) =>
+        await leaveRound(room, joins).catch((left) =>
           room.log(`the round of ${joins}, whose create failed, was not released: ${String(left)}`),
         );
       throw error;

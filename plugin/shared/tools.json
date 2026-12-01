@@ -438,7 +438,7 @@
           "brief": { "type": "string", "description": "Its first prompt, given as written." },
           "round": {
             "type": "string",
-            "description": "A name shared by Peers whose first reports should reach you together, as a dual-seat pair's do. Omit it otherwise."
+            "description": "A name shared by Peers you open in this turn whose first reports should reach you together, as a dual-seat pair's do. Omit it otherwise."
           }
         },
         "required": ["role", "title", "brief"]
