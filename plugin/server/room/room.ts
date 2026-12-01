@@ -131,7 +131,7 @@ export interface SeatCreate extends SeatLaunch {
   mcpServers: string[];
 }
 
-/** A room seat's start as the room lays it out: its launch; who tells the room seat creating it of its finish (`finish`): the room, which sends the seat's turns up to it, or nobody, where the route up is off and the seat above looks for itself, so the app tells it nothing either way; null for a seat no room seat creates, whose creator the app tells as it does any agent's; whether its first prompt names the agent creating it by id alone, without the title that tags its role: so for every seat but one that knows its parent by its role; and the names of its creator's MCP servers the app saves with it, which never include its role's, given at each opening instead. */
+/** A room seat's start as the room lays it out: its launch; who tells the room seat creating it of its finish (`finish`): the room, which sends the seat's turns up to it, or nobody, where the route up is off and the seat above looks for itself, so the app tells it nothing either way; null for a seat no room seat creates, whose creator the app tells as it does any agent's; whether a first prompt Paseo marks with the agent creating it names that agent by id alone, without the title that tags its role: so for every seat but one that knows its parent by its role; and the names of its creator's MCP servers the app saves with it, which never include its role's, given at each opening instead. */
 interface SeatStart extends Launched {
   finish: "room" | "nobody" | null;
   creatorUntitled: boolean;
