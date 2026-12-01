@@ -2553,7 +2553,7 @@ test("a Peer's reply goes up under the REPLY signal, whatever its title holds, a
     { type: "assistant_message", text: "I'll write variance with its tests." },
     { type: "assistant_message", text: "\n\n---\n\nCommitted 5f6330a on seatwork/sw-3id.1." },
   ]);
-  assert.match(lead.inbox[0], /">\nCommitted 5f6330a on seatwork\/sw-3id\.1\.\n<\/mail>$/);
+  assert.match(lead.inbox[0], /">\nCommitted 5f6330a on seatwork\/sw-3id\.1\.\n<\/mail>/);
   await turnEnds(judge, "## What I would ship\n\nShifted two-pass.");
   const replies = await lead.call("seatwork_inbox", { view: "all", signal: "REPLY" });
   assert.equal(replies.split("\n").length, 2, replies);

@@ -1519,6 +1519,30 @@ test("the note that mail waits counts no quiet mail, stop order, mail held for i
   engine.close();
 });
 
+test("mail whose delivery the app may have taken as the turn opened is not told as waiting, and is told once the app refuses it for good, as it then waits for the next turn", async () => {
+  const id = names("lead");
+  let answers = 0;
+  const handle = {
+    ...IDLE,
+    deliver: delivered(() =>
+      (answers += 1) === 1
+        ? Promise.reject(new Error("the app did not answer in time"))
+        : Promise.reject(refusal("queue_full")),
+    ),
+  };
+  const engine = engineOver({ [id.lead]: handle });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  const sent = await engine.post(mail(id.lead, "the plan"));
+  assert.equal(answers, 1);
+  turnBegins(engine, id.lead);
+  engine.markWaiting(id.lead);
+  assert.equal(engine.waitingNote(id.lead), null, "mail the app may have was told as waiting");
+  await engine.deliver(id.lead);
+  assert.equal(answers, 2, "the delivery in doubt was not sent again");
+  assert.deepEqual(namedIn(engine.waitingNote(id.lead))?.ids, [sent.id], "mail the app refused was not told");
+  engine.close();
+});
+
 test("mail held for its round when newer mail was told is told once its round lets it go in the same turn", async () => {
   const { seat: lead, engine } = inItsTurn();
   const later = new Date(Date.now() + 3_600_000).toISOString();
