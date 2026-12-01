@@ -398,7 +398,11 @@ test("a report held for its round goes at the room's next start, which knows no 
   await until("the report the round held", () => lead.inbox.length > 0);
   assert.equal(lead.inbox.length, 1);
   assert.match(lead.inbox[0], /First holds\./);
-  assert.match(lead.inbox[0], /\n\[room\] 3 open seats under you/, "the report released at the start opened its turn without its seats");
+  assert.match(
+    lead.inbox[0],
+    /\n\[room\] 3 open seats under you/,
+    "the report released at the start opened its turn without its seats",
+  );
   await turnEnds(second, "Second holds.");
   assert.equal(lead.inbox.length, 2);
   assert.doesNotMatch(lead.inbox[1], /held for/);
