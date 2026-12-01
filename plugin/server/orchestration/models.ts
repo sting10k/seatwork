@@ -258,10 +258,6 @@ export function tierUp(m: Models, role: string, provider: string, model: string)
   return at < 0 ? undefined : tiers[at + 1];
 }
 
-/** The model of the next tier up on the same provider, as the table orders its tiers; undefined where there is none. */
-export const stepUp = (m: Models, role: string, provider: string, model: string): string | undefined =>
-  tierUp(m, role, provider, model)?.model;
-
 /** A model's family by the parts of its id, else its agent CLI's; null when neither tells. */
 export function familyOf(model: string | null | undefined, harness: string): string | null {
   const parts = (model ?? "")

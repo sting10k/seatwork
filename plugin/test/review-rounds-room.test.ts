@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
-import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
+import { PROJECT, registerProject } from "./support/room";
+import { MailStore } from "../server/coordination/store";
+import { PROJECT_FILES, PROJECTS_DIR } from "../server/paths";
 import { projectFolder, type SeatStart } from "./support/seats";
 import { until } from "./support/until";
 
@@ -41,24 +42,14 @@ async function opens(lead: Seat, title: string, args: Record<string, unknown> = 
   return starts[0].seat;
 }
 
-/** How many reports wait held for a round for `who`, in every mail store of the room's home. */
-function heldIn(who: Seat): number {
-  const stores = readdirSync(ROOM_HOME, { recursive: true, encoding: "utf8" }).filter((file) =>
-    file.endsWith("mail.db"),
-  );
-  let held = 0;
-  for (const file of stores) {
-    const db = new DatabaseSync(join(ROOM_HOME, file), { readOnly: true });
-    try {
-      const row = db
-        .prepare("SELECT count(*) AS n FROM deliveries WHERE seat = ? AND state = 'queued' AND held_until IS NOT NULL")
-        .get(who.agent.id) as { n: number };
-      held += row.n;
-    } finally {
-      db.close();
-    }
+/** How many reports wait held for a round for `who`, in the mail store of the project `name`, as the store reads them. */
+function heldIn(who: Seat, name: string): number {
+  const store = new MailStore(join(PROJECTS_DIR, name, PROJECT_FILES.mail), 2000);
+  try {
+    return store.queued(who.agent.id).filter((mail) => mail.heldUntil !== null).length;
+  } finally {
+    store.close();
   }
-  return held;
 }
 
 /** The Lead's run ends: a turn of it ends with nothing left running. */
@@ -191,14 +182,15 @@ test("a round whose first held report's time has passed is over: the reports it 
 });
 
 test("a Lead archived ends the rounds it opened: the reports they held for it wait no longer", async () => {
-  const lead = await leadOf("archived-owner");
+  const name = "rounds-archived-owner";
+  const lead = await seat("lead-archived-owner", "claude-lead", null, "[Lead] archived-owner", projectFolder(name));
   const first = await opens(lead, "first", { round: "w" });
   await opens(lead, "second", { round: "w" });
   await runEnds(lead);
   await turnEnds(first, "First holds.");
-  assert.equal(heldIn(lead), 1);
+  assert.equal(heldIn(lead, name), 1);
   await call("agent.archive.after", { agent: lead.agent, archivedAt: new Date().toISOString() }, context);
-  assert.equal(heldIn(lead), 0, "a report stayed held for an archived Lead's round");
+  assert.equal(heldIn(lead, name), 0, "a report stayed held for an archived Lead's round");
 });
 
 test("a Lead rotated out ends the rounds it opened: the report one held reaches its successor", async () => {

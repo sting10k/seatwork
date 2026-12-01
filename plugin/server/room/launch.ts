@@ -178,18 +178,17 @@ export function stepUpAt(cwd: string, role: string, provider: string, model: str
 
 export const TABLE_IN_FORCE: TableInForce = { fit: fitAt, up: stepUpAt, row: rowAt };
 
-/** Why no successor of `old` can start, asked as `rotate` and its start would ask it, starting nothing: the table in force gives it no seat, or not the one `named`, or its seat's start is refused; null where one can, or where the app has the seat no more. */
+/** Why no successor of `old` can start, asked as `rotate` and its start would ask it, starting nothing: the table in force gives it no seat, or not the one `named`, or its seat's start is refused; null where one can, or where the app has the seat no more. Asked at its own tier: a tier up is a model of the same table and provider, which its start admits as well. */
 export async function successorRefusal(
   host: Pick<Host, "seat">,
   policy: RuntimePolicy,
   old: SeatRecord,
-  raised: boolean,
   named?: string,
 ): Promise<string | null> {
   const now = await host.seat(old.agentId);
   if (!now) return null;
   try {
-    const next = successorSeat(TABLE_IN_FORCE, old, now, raised, named);
+    const next = successorSeat(TABLE_IN_FORCE, old, now, false, named);
     if ("refused" in next) return next.refused;
     startHeld(
       { provider: next.provider, ...(next.model ? { model: next.model } : {}), cwd: now.cwd, spec: old.spec },

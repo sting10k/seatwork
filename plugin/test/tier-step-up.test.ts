@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import type { SeatRecord } from "../server/coordination/engine";
 import type { Host } from "../server/host";
-import { allowed, layModels, loadModels, stepUp, type Models } from "../server/orchestration/models";
+import { allowed, layModels, loadModels, tierUp, type Models } from "../server/orchestration/models";
 import { handoffOf, rotate, successorSeat } from "../server/orchestration/rotation";
 import { stepUpAt, TABLE_IN_FORCE } from "../server/room/launch";
 
@@ -38,13 +38,13 @@ const TABLE = {
 } as unknown as Models;
 
 test("the tier above is the next one the provider lists, in the table's order", () => {
-  assert.equal(stepUp(TABLE, "peer", "claude-peer", "haiku"), "sonnet");
-  assert.equal(stepUp(TABLE, "peer", "claude-peer", "sonnet-20261001"), "opus", "a dated id is its model");
-  assert.equal(stepUp(TABLE, "peer", "claude-peer", "opus"), undefined, "no tier above the last");
-  assert.equal(stepUp(TABLE, "peer", "pi-peer", "mini"), "maxi", "another provider climbs its own tiers");
-  assert.equal(stepUp(TABLE, "peer", "codex-peer", "astra"), undefined, "one tier of its own has none above");
-  assert.equal(stepUp(TABLE, "peer", "claude-peer", "unlisted"), undefined);
-  assert.equal(stepUp(TABLE, "lead", "claude-lead", "opus"), undefined, "a role of one model has no tiers");
+  assert.equal(tierUp(TABLE, "peer", "claude-peer", "haiku")?.model, "sonnet");
+  assert.equal(tierUp(TABLE, "peer", "claude-peer", "sonnet-20261001")?.model, "opus", "a dated id is its model");
+  assert.equal(tierUp(TABLE, "peer", "claude-peer", "opus")?.model, undefined, "no tier above the last");
+  assert.equal(tierUp(TABLE, "peer", "pi-peer", "mini")?.model, "maxi", "another provider climbs its own tiers");
+  assert.equal(tierUp(TABLE, "peer", "codex-peer", "astra")?.model, undefined, "one tier of its own has none above");
+  assert.equal(tierUp(TABLE, "peer", "claude-peer", "unlisted")?.model, undefined);
+  assert.equal(tierUp(TABLE, "lead", "claude-lead", "opus")?.model, undefined, "a role of one model has no tiers");
 });
 
 test("a successor raised for its work sent back starts a tier up where the table lists one; one not raised stays on its model", async () => {

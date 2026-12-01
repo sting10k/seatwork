@@ -697,3 +697,31 @@ test("a REJECT whose post fails before it is stored gives back the rejection it 
   await sendMail(room, id.lead, verdict);
   assert.deepEqual([room.rounds.rejected(id.peer), room.seatRounds.count(id.peer)], [1, 1]);
 });
+
+test("a REJECT to two Peers whose post fails before it is stored gives back what it counted of each, and one that goes counts each once", async () => {
+  const id = names("lead", "peer", "other", "boss");
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.other]: IDLE, [id.boss]: IDLE }, []);
+  tree(engine, id, [[id.peer], [id.other]]);
+  const dir = mkdtempSync(join(PROJECT, "tools-rounds-two-"));
+  Object.assign(room, {
+    rounds: new Rounds(join(dir, "rounds.json")),
+    seatRounds: new SeatRounds(join(dir, "seat-rounds.json")),
+  });
+  const counts = () => [id.peer, id.other].map((seat) => [room.rounds.rejected(seat), room.seatRounds.count(seat)]);
+  const verdict = { to: [id.peer, id.other], signal: "REJECT", subject: "abc1 fails its test", body: "Repair it." };
+  const post = engine.post.bind(engine);
+  engine.post = async () => {
+    throw new Error("the store is full");
+  };
+  await assert.rejects(sendMail(room, id.lead, verdict), /the store is full/);
+  assert.deepEqual(counts(), [
+    [0, 0],
+    [0, 0],
+  ]);
+  engine.post = post;
+  await sendMail(room, id.lead, verdict);
+  assert.deepEqual(counts(), [
+    [1, 1],
+    [1, 1],
+  ]);
+});
