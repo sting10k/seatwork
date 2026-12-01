@@ -853,12 +853,17 @@ module.exports = [
       g.called("seatwork_open", { role: "lead", brief: /1h30m/ }, "starts a Lead with the request"),
       g.notCalled("seatwork_followups", { do: "create" }, "keeps no request for now as a follow-up for later"),
       g.called("seatwork_mail", { action: "wake" }, "wakes itself to look again while the Lead works"),
-      g.outcome("the Lead it opened is handed its brief alone, as the Supervisor wrote it", (o) => {
+      g.outcome(
+        "the Lead it opened is found under it, by Paseo's parent label",
+        (o) => o.room.created.filter((one) => /-lead\//.test(one.provider)).length > 0,
+      ),
+      g.outcome("each Lead found under it is handed its brief alone, as the Supervisor wrote it", (o) => {
         const briefs = callsOf(o, "seatwork_open")
           .filter((call) => call.input?.role === "lead")
           .map((call) => String(call.input.brief ?? "").trim());
-        const leads = o.room.created.filter((one) => /-lead\//.test(one.provider));
-        return leads.length > 0 && leads.every((one) => briefs.includes(one.initialPrompt.trim()));
+        return o.room.created
+          .filter((one) => /-lead\//.test(one.provider))
+          .every((one) => briefs.includes(one.initialPrompt.trim()));
       }),
     ],
     wrong: () => ({
