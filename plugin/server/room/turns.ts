@@ -64,10 +64,11 @@ interface Gathered {
 
 type Failure = ReturnType<RoomContext["recovery"]["failed"]>;
 
-/** What a turn's end sends: the report the seat kept and the one the room wrote; `handedIn`: the report going up hands work in. */
+/** What a turn's end sends: the report the seat kept and the one the room wrote; `progress`: the room wrote that one as the turn's progress; `handedIn`: the report going up hands work in. */
 interface Outgoing {
   kept: NewMail | null;
   report: NewMail | null;
+  progress: boolean;
   handedIn: boolean;
   closes: boolean;
 }
@@ -217,14 +218,14 @@ function answeredBy(role: string, wake: readonly Mail[], reader: string | null):
   );
 }
 
-/** The report a turn's end sends up to `to`; null when the room tries the turn again, or the seat's own mail already carried it. A seat told nothing of the room says its words to its reader in every turn, so its reply carries them all since its last. */
+/** The report a turn's end sends up to `to`, with its kind; null when the room tries the turn again, or the seat's own mail already carried it. A seat told nothing of the room says its words to its reader in every turn, so its reply carries them all since its last. */
 async function reportOf(
   room: RoomContext,
   turn: Gathered,
   to: string,
   signal: string | undefined,
   stands: boolean,
-): Promise<NewMail | null> {
+): Promise<{ mail: NewMail; kind: ReportKind } | null> {
   const { end, role, failure } = turn;
   const { seat, outcome, text } = end;
   const kind = await kindOf(room, turn, signal, stands);
@@ -238,7 +239,7 @@ async function reportOf(
   const shape = REPORTS[kind];
   const name = `${role} ${seat.title ?? seat.id}`;
   const answered = answeredBy(role, turn.wake, to);
-  return {
+  const mail: NewMail = {
     from: { agentId: seat.id, role },
     to,
     priority: shape.priority,
@@ -259,6 +260,7 @@ async function reportOf(
     ...(shape.quiet ? { quiet: true as const } : {}),
     ...(answered ? { replyTo: answered.id, thread: answered.thread } : {}),
   };
+  return { mail, kind };
 }
 
 /** A seat's words since its last reply, oldest first: as many of the newest as `chars` holds, the last always, and how many were left out. */
@@ -577,7 +579,12 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
         report,
         up:
           turn.reportsTo && (out.kept ?? out.report)
-            ? { to: [turn.reportsTo], quiet: !out.kept && out.report?.quiet === true, closes: out.closes }
+            ? {
+                to: [turn.reportsTo],
+                quiet: !out.kept && out.report?.quiet === true,
+                progress: !out.kept && out.progress,
+                closes: out.closes,
+              }
             : null,
       });
     if (traits(role).watches === true)
@@ -815,14 +822,15 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
   if (reportsTo && !canceled && ended) room.lastSignal.set(id, ended);
   else if (reportsTo && !canceled && !stands) room.lastSignal.delete(id);
   let kept = turn.kept && again(turn, before) ? quietAgain(turn.kept) : turn.kept;
-  let report = reportsTo && !canceled ? await reportOf(room, turn, reportsTo, signal, stands) : null;
+  const made = reportsTo && !canceled ? await reportOf(room, turn, reportsTo, signal, stands) : null;
+  const report = made?.mail ?? null;
   const handed = handedIn(turn, kept ?? report);
   await keepClosed(room, turn, kept ?? report);
   const up = kept ?? report;
   const closes = !!up && closesUp(turn, up);
   if (up) addRoomLines(room, up, turn);
   if (up?.signal === REVIEW) await holdForRound(room, up, end.seat.id);
-  return { kept, report, handedIn: handed, closes };
+  return { kept, report, progress: made?.kind === "progress", handedIn: handed, closes };
 }
 
 /** Whether a kept DONE says again what the seat above has: the seat's last turn ended with it too, and only mail that asked nothing started this one. */

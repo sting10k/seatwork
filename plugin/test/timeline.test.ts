@@ -39,7 +39,13 @@ interface Delivered {
 /** A room for the timeline: a Supervisor, a Lead under it and a Peer under that, and what the narrator was sent. */
 function room(
   policy: Partial<TimelinePolicy> = {},
-  options: { startFails?: string; noModel?: boolean; refused?: string; whole?: (body: string) => boolean } = {},
+  options: {
+    startFails?: string;
+    noModel?: boolean;
+    refused?: string;
+    whole?: (body: string) => boolean;
+    knowledge?: boolean;
+  } = {},
 ) {
   const home = join(ROOM_HOME, `timeline-${(homes += 1)}`);
   rmSync(home, { recursive: true, force: true });
@@ -120,6 +126,7 @@ function room(
       },
     },
     held: () => null,
+    knowledge: () => options.knowledge ?? true,
     scribe: {
       model: (): ScribeModel | null =>
         options.noModel ? null : { provider: "claude-scribe", model: "claude-haiku-5-5" },
@@ -2305,4 +2312,79 @@ test("a line is known to the seats that know every item it rests on: one on the 
   const known = (text: string) => lines.find((line) => line.text.startsWith(text))!.knownTo;
   assert.ok(known("The Supervisor asked").includes("sup-1"), "the Supervisor's own mail is known to it");
   assert.ok(!known("Payments found").includes("sup-1"), "the Supervisor was told nothing of the unkept step");
+});
+
+/** A Lead's quiet report of its turn, still waiting for the Supervisor when the narrator answers: whether the timeline withdrew it, as `setup` sets the room, and the narrator keeps a line on the report (`line`) or not, beside a change of course. */
+async function reportNarrated(setup: {
+  mode?: TimelinePolicy["mode"];
+  knowledge?: boolean;
+  progress?: boolean;
+  line?: boolean;
+  course?: boolean;
+  asked?: boolean;
+  newerWatcher?: boolean;
+  leadClosed?: boolean;
+}): Promise<boolean> {
+  const r = room({ mode: setup.mode ?? "on" }, { knowledge: setup.knowledge });
+  r.course("the parser in two passes");
+  if (setup.asked) r.mail("sup-1", ["lead-1"], "Stream the parser", "Stream it rather than two passes.");
+  if (setup.newerWatcher)
+    r.seats.set("sup-2", {
+      seat: "sup-2",
+      name: "Steward",
+      role: "supervisor",
+      parent: null,
+      project: ROOT,
+      open: true,
+    });
+  const said = "Twelve of forty parser cases pass on the streaming branch.";
+  const report = r.mail("lead-1", ["sup-1"], "TURN ENDED: Payments", said);
+  r.hold(report);
+  r.leadTurn([said], undefined, report, { to: ["sup-1"], quiet: true, progress: setup.progress ?? true });
+  await r.fire();
+  if (setup.leadClosed) r.seats.get("lead-1")!.open = false;
+  const item = r.lastPrompt().match(/^\[(\d+)\] [^\n]*sent as its report/m)?.[1];
+  assert.ok(item, "the narrator was shown no report");
+  await r.answer({
+    lines:
+      setup.line === false ? [] : [{ text: "Payments passes a third of its parser cases.", sources: [Number(item)] }],
+    courses: setup.course === false ? [] : [{ ...SET, now: "a streaming parser" }],
+  });
+  return r.withdrawn.includes(report.id);
+}
+
+test("a quiet progress report waiting at its narration is withdrawn from the watching seat where a kept line of its turn is one that seat does not know, while the timeline mails, the record is on and its Lead is open", async () => {
+  assert.equal(await reportNarrated({}), true, "a report its lines tell still waits");
+  assert.equal(
+    await reportNarrated({ line: false }),
+    true,
+    "a change of course the Supervisor does not know tells the turn",
+  );
+  assert.equal(await reportNarrated({ mode: "shadow" }), false, "a report was withdrawn while no digest is mailed");
+  assert.equal(
+    await reportNarrated({ knowledge: false }),
+    false,
+    "a report was withdrawn while its line's source opens nothing",
+  );
+  assert.equal(await reportNarrated({ progress: false }), false, "a quiet report other than progress was withdrawn");
+  assert.equal(
+    await reportNarrated({ line: false, course: false }),
+    false,
+    "a report whose turn kept no line was withdrawn",
+  );
+  assert.equal(
+    await reportNarrated({ asked: true, line: false }),
+    false,
+    "a report was withdrawn whose only line the Supervisor knows from its own mail",
+  );
+  assert.equal(
+    await reportNarrated({ newerWatcher: true }),
+    false,
+    "a report was withdrawn from a seat that gets no digest",
+  );
+  assert.equal(
+    await reportNarrated({ leadClosed: true }),
+    false,
+    "a report was withdrawn whose Lead's lines no digest shows",
+  );
 });
