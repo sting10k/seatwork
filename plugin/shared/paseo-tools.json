@@ -6,6 +6,7 @@
     "list_workspaces",
     "archive_workspace",
     "rename_workspace",
+    "update_workspace",
     "list_workspace_scripts",
     "start_workspace_script",
     "stop_workspace_script",
