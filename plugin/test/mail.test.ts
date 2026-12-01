@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test } from "node:test";
+import { until } from "./support/until";
 import { MailError } from "../server/coordination/address";
 import { MailEngine, type EngineOptions, type NewMail } from "../server/coordination/engine";
 import { capabilitiesOf, hookNoteChars } from "../shared/harness";
@@ -129,7 +130,7 @@ test("a body of the most a seat is shown, with a full decisions note and a ridin
   const riding = hookNoteChars(capabilitiesOf("claude"));
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n${"r".repeat(riding)}\n</knowledge>`;
   let told = 0;
-  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
   const body = "p".repeat(MAIL_CHARS);
   const sent = await engine.post(mail(id.lead, "the plan", { body }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
@@ -145,7 +146,7 @@ test("a body that fits one delivery alone but not beside a full decisions note r
   const { id, got, engine } = takesUpTo(DAEMON_CHARS, { mailChars: 2 * config.deliveryChars });
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`;
   let told = 0;
-  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
   const body = "p".repeat(config.deliveryChars - settings.decisionsChars);
   const sent = await engine.post(mail(id.lead, "the plan", { body }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
@@ -222,7 +223,7 @@ test("what another district adds to a delivery waits for a later one where the f
   const files = paths(config.namedMost, Math.floor((config.deliveryChars - 5_000) / config.namedMost));
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`;
   let told = 0;
-  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
   const sent = await engine.post(mail(id.lead, "the run", { body: "r".repeat(MAIL_CHARS), files }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
   for (const text of got) assert.ok(text.length <= config.deliveryChars, `a delivery of ${text.length} characters`);
@@ -369,6 +370,7 @@ test("a second mail that would fit one delivery only without the note riding und
   engine.appendix = () => ({
     text: `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`,
     told: () => {},
+    unsent: () => {},
   });
   const half = Math.floor((config.deliveryChars - settings.decisionsChars) / 2) + 500;
   assert.ok(2 * half < config.deliveryChars - 1000, "the two mails would not fit without the note");
@@ -759,6 +761,7 @@ test("mail past the length the app takes goes alone, without what the room adds;
   engine.appendix = () => ({
     text: `<knowledge>\n${"k".repeat(most / 2)}\n</knowledge>`,
     told: () => void (told += 1),
+    unsent: () => {},
   });
   const from = { agentId: id.lead, role: "lead" };
 
@@ -1295,5 +1298,134 @@ test("a mail withdrawn while it waits for its seat never reaches it and says why
   const kept = engine.storeOf(id.supervisor)!.get(waiting.id)!;
   assert.match(kept.why, /withdrawn unread: its lines were read/);
   assert.match(readFileSync(kept.file!, "utf8"), /withdrawn/);
+  engine.close();
+});
+
+/** A Lead at rest whose turn opens with the room's text `opening` after its mail, beside a note another district adds of `noteChars` characters; what it got and what the note was told. */
+function opensWithNote(opening: string, noteChars: number) {
+  const room = takesUpTo(DAEMON_CHARS);
+  const note = { told: 0, unsent: 0, text: `<knowledge>\n${"k".repeat(noteChars)}\n</knowledge>` };
+  room.engine.appendix = () => ({
+    text: note.text,
+    told: () => void (note.told += 1),
+    unsent: () => void (note.unsent += 1),
+  });
+  room.engine.opensWith = async () => opening;
+  return { ...room, note };
+}
+
+test("the text a turn opens with goes last, after the mail and the note another district adds, where all fit one delivery", async () => {
+  const opening = "[room] 2 open seats under you, 1 at work.";
+  const { id, got, engine, note } = opensWithNote(opening, 200);
+  await engine.post(mail(id.lead, "the plan"));
+  assert.equal(got.length, 1);
+  assert.ok(got[0].endsWith(`${note.text}\n\n${opening}`), "the text did not go last, after the note");
+  assert.deepEqual([note.told, note.unsent], [1, 0]);
+  engine.close();
+});
+
+test("where the text a turn opens with does not fit beside the mail and the note, it is left out and the note goes whole, told; where the note does not fit either, it is told it did not go", async () => {
+  const note = 2_000;
+  const { id, got, engine, note: told } = opensWithNote(`[room] ${"s".repeat(config.deliveryChars)}`, note);
+  await engine.post(mail(id.lead, "the plan"));
+  assert.equal(got.length, 1);
+  assert.ok(got[0].endsWith(told.text), "the note did not ride whole");
+  assert.doesNotMatch(got[0], /\[room\] s/, "the text that does not fit went");
+  assert.deepEqual([told.told, told.unsent], [1, 0]);
+  engine.close();
+
+  const big = opensWithNote("[room] 2 open seats under you, 1 at work.", config.deliveryChars);
+  await big.engine.post(mail(big.id.lead, "the plan"));
+  assert.equal(big.got.length, 1);
+  assert.doesNotMatch(big.got[0], /<knowledge>/, "a note past one delivery went");
+  assert.deepEqual([big.note.told, big.note.unsent], [0, 1], "the note left out was not told it did not go");
+  big.engine.close();
+});
+
+test("a stop order, and mail to a seat in a turn, go without the text a turn opens with; the room is asked for none where only a stop order or mail to a running seat waits", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  let asked = 0;
+  engine.opensWith = async () => {
+    asked += 1;
+    return "[room] 2 open seats under you, 1 at work.";
+  };
+  await engine.post(mail(id.lead, "STOP: halt", { priority: "blocking", urgent: true }));
+  assert.equal(asked, 0, "the room was asked for the text of a stop order alone");
+  engine.pause(id.lead);
+  await engine.post(mail(id.lead, "the plan"));
+  await engine.post(mail(id.lead, "STOP: halt again", { priority: "blocking", urgent: true }));
+  engine.unpause(id.lead);
+  await engine.deliver(id.lead);
+  assert.equal(got.length, 2);
+  assert.ok(asked > 0, "the room was not asked beside the mail that opens the turn");
+  assert.doesNotMatch(got.join("\n"), /\[room\]/, "a stop order went with the text");
+  turnBegins(engine, id.lead);
+  const before = asked;
+  await engine.post(mail(id.lead, "the next plan"));
+  assert.equal(asked, before, "the room was asked for the text while the seat runs");
+  engine.close();
+});
+
+/** A Lead at rest whose pass waits on the room's text its turn opens with, while `meanwhile` happens; what it got and the mail's delivery after. */
+async function whileOpening(meanwhile: (engine: MailEngine, lead: string, mail: number) => void) {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  let answer!: (text: string) => void;
+  let asked = 0;
+  engine.opensWith = () => {
+    asked += 1;
+    return new Promise<string>((done) => (answer = done));
+  };
+  const posting = engine.post(mail(id.lead, "the plan"));
+  await until("the room asked for the text", () => asked === 1);
+  const waiting = held(engine, id.lead)[0];
+  meanwhile(engine, id.lead, waiting.id);
+  answer("[room] 2 open seats under you, 1 at work.");
+  await posting;
+  const state = engine.storeOf(id.lead)!.deliveries(waiting.id)[0].state;
+  engine.close();
+  return { got, state };
+}
+
+test("what lands while a pass waits on the text a turn opens with is seen by it: a mail withdrawn is not handed over, a seat paused or begun a turn takes nothing", async () => {
+  const withdrawn = await whileOpening((engine, lead, id) => assert.ok(engine.withdraw(lead, id, "changed")));
+  assert.deepEqual(
+    [withdrawn.got.length, withdrawn.state],
+    [0, "withdrawn"],
+    "a mail withdrawn meanwhile was handed over",
+  );
+  const paused = await whileOpening((engine, lead) => engine.pause(lead));
+  assert.deepEqual([paused.got.length, paused.state], [0, "queued"], "a seat paused meanwhile was handed mail");
+  const began = await whileOpening((engine, lead) => turnBegins(engine, lead));
+  assert.deepEqual(
+    [began.got.length, began.state],
+    [0, "queued"],
+    "a seat that began a turn meanwhile was handed mail",
+  );
+});
+
+test("a pass whose read of the room's text a turn opens with fails hands the mail over without it", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  engine.opensWith = async () => {
+    throw new Error("the app did not answer");
+  };
+  await engine.post(mail(id.lead, "the plan"));
+  assert.equal(got.length, 1, "the mail waited on a failed read");
+  assert.doesNotMatch(got[0], /\[room\]/);
+  engine.close();
+});
+
+test("a note that went with mail the app refused as too long, the mail then going alone, is told it did not go", async () => {
+  const most = 4_000;
+  const { id, got, engine } = takesUpTo(most);
+  const note = { told: 0, unsent: 0 };
+  engine.appendix = () => ({
+    text: `<knowledge>\n${"k".repeat(1_000)}\n</knowledge>`,
+    told: () => void (note.told += 1),
+    unsent: () => void (note.unsent += 1),
+  });
+  await engine.post(mail(id.lead, "the plan", { body: "p".repeat(most - 500) }));
+  assert.equal(got.length, 1, "the mail did not go alone");
+  assert.doesNotMatch(got[0], /<knowledge>/);
+  assert.deepEqual([note.told, note.unsent], [0, 1], "a note that did not go was not told so");
   engine.close();
 });

@@ -1291,6 +1291,20 @@ test("a notice that arrives after a compaction does not stop the next one from b
   knowledge.close();
 });
 
+test("a notice the mail it was to ride with left out is made again at once, whole, and is told only once it goes", async () => {
+  const { knowledge } = await compactable();
+  compactionTurn(knowledge, "c2");
+  const left = knowledge.appendix("peer-c")!;
+  assert.equal(knowledge.appendix("peer-c"), null, "a notice on its way was made twice");
+  left.unsent();
+  const again = knowledge.appendix("peer-c")!;
+  assert.ok(again, "a notice that did not go waits for the next delivery");
+  assert.equal(again.text, left.text);
+  again.told();
+  assert.equal(knowledge.appendix("peer-c"), null);
+  knowledge.close();
+});
+
 /** Says of the given sizes in characters, each opening with its place. */
 const longTurn = (sizes: readonly number[]) =>
   sizes.map((size, i): TurnEvent => ({ kind: "say", text: `#${i} `.padEnd(size, "x") }));

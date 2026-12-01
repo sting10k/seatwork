@@ -7,6 +7,7 @@ import type { MailError } from "../server/coordination/address";
 import type { EngineOptions, MailEngine } from "../server/coordination/engine";
 import { Collector, KEEP_LOG_DAYS } from "../server/gc";
 import { sendMail } from "../server/room/mail-tools";
+import { openSeatsText } from "../server/room/tools";
 import mailConfig from "../shared/mail.json";
 import {
   atBound,
@@ -643,5 +644,27 @@ test("the call refuses a mail to a seat of the room whose header would fit one d
     )?.[1],
   );
   assert.ok(over > 0 && over <= mailConfig.roomNoteChars, refused.message.slice(0, 300));
+  engine.close();
+});
+
+test("a Lead's open seats are read from the app for the text its turn opens with only where two seats are registered under it, and go only where the app has two open", async () => {
+  const id = names("lead", "parser", "lexer");
+  const engine = engineOver({});
+  engine.rememberSeat(seatRecord(id.lead, "lead", null, {}));
+  engine.rememberSeat(seatRecord(id.parser, "peer", id.lead, {}));
+  let reads = 0;
+  let open = [id.parser];
+  const live = async () => {
+    reads += 1;
+    return openList(open)();
+  };
+  const room = mailRoom(engine, { host: { live }, lastUsage: new Map(), recovery: { pending: () => null } });
+  assert.equal(await openSeatsText(room, id.lead), null);
+  assert.equal(reads, 0, "the app was read for a Lead with one seat under it");
+  engine.rememberSeat(seatRecord(id.lexer, "peer", id.lead, {}));
+  assert.equal(await openSeatsText(room, id.lead), null, "a Lead the app has one seat open under was handed its seats");
+  open = [id.parser, id.lexer];
+  assert.match((await openSeatsText(room, id.lead)) ?? "", /^\[room\] 2 open seats under you, 0 at work\.\n/);
+  assert.equal(reads, 2);
   engine.close();
 });

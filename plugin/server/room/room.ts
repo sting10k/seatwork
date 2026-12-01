@@ -96,7 +96,7 @@ import {
   type SeatLaunch,
 } from "./launch";
 import { followsSwitchesOf, PromptReloads } from "./reloads";
-import { mailHealth, roomTools, type ToolCall } from "./tools";
+import { mailHealth, openSeatsText, roomTools, type ToolCall } from "./tools";
 import {
   handOver,
   quotaGaveUp,
@@ -1219,6 +1219,7 @@ export function startRoom(input: {
     return work;
   };
   const call = roomTools(room);
+  engine.opensWith = (agentId) => openSeatsText(room, agentId);
   let stopping = false;
 
   return {

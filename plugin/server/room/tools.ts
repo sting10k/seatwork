@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { inRoom, owns, unaware } from "../../shared/workflow";
+import { inRoom, owns, traits, unaware } from "../../shared/workflow";
 import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
@@ -202,6 +202,17 @@ function seatRows(room: RoomContext, me: string, live: ReadonlyMap<string, LiveS
   };
   walk(me, 0);
   return rows;
+}
+
+/** What a seat that briefs is handed after the mail that opens its turn: the open seats directly under it as seatwork_seats shows them, marked as the room's; null for any other seat, or where fewer than two are open, read from the app only where two are registered. */
+export async function openSeatsText(room: RoomContext, me: string): Promise<string | null> {
+  const { engine } = room;
+  if (traits(engine.seat(me)?.role).briefs !== true) return null;
+  const below = engine.allSeats().filter((seat) => engine.parentOf(seat.agentId) === me && engine.isOpen(seat.agentId));
+  if (below.length < 2) return null;
+  const live = await room.host.live();
+  const rows = below.filter((seat) => live.has(seat.agentId)).map((seat) => rowOf(room, live, seat, 0));
+  return rows.length < 2 ? null : `[room] ${describeSeats(rows, Date.now())}`;
 }
 
 /** Every open seat of a project, by project in the registry's order and each project's as a tree; by the folder of the project fixed for it where projects.json cannot be read. */
