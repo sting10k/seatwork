@@ -73,6 +73,7 @@ test("a successor raised for its work sent back starts a tier up where the table
     } as unknown as Host,
     engine: {
       parentOf: () => "lead-1",
+      isOpen: () => true,
       projectOf: () => null,
       storeOf: () => null,
       rememberSeat: () => {},

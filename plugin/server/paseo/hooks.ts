@@ -41,7 +41,7 @@ const seatOf = (agent: Agent): SeatEvent => ({
   parentId: agent.parentAgentId ?? null,
 });
 
-/** A seat's create request with the room's start laid in, keeping of its creator's MCP servers only those the room saves with it; Paseo tells a room seat creating it nothing of its finish: the room does where it sends the seat's turns up, else nobody; unless the seat knows its parent by its role, its first prompt names its creator by id alone. */
+/** A seat's create request with the room's start laid in, keeping of its creator's MCP servers only those the room saves with it; Paseo tells a room seat creating it nothing of its finish: the room does where it sends the seat's turns up, else nobody; unless the seat knows its parent by its role, a first prompt Paseo marks with its creator names the creator by id alone. */
 export async function seatRequest(room: Room, request: CreateRequest): Promise<CreateRequest> {
   const config = request.config;
   const spec = request.labels[SPEC_LABEL];

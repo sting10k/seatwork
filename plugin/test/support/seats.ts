@@ -36,7 +36,6 @@ export interface StartRequest {
   agentId: string;
   config: { provider: string; thinkingOptionId?: string };
   cwd?: string;
-  parent?: string;
   title: string;
   labels?: Record<string, string>;
   prompt: string;
@@ -608,7 +607,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   /** The folder of each workspace the app opened, by id. */
   const folders = new Map<string, string>();
 
-  /** The app starts the seats the room asks for, as the fork's agent create starts an agent: kept by its key (`StartsByKey`), a seat of the room made and opened through the plugin's hooks before the start answers, under the id, provider, parent, title and labels asked, in the folder asked or its workspace's, with the test's `steps`. A start's prompt is kept on the start, not run: a test runs the seat's turns. The starts this call answers, in order, until a later call takes over. */
+  /** The app starts the seats the room asks for, as the fork's agent create starts an agent: kept by its key (`StartsByKey`), a seat of the room made and opened through the plugin's hooks before the start answers, under the id, provider, title and labels asked, its parent the one Paseo's parent label names, in the folder asked or its workspace's, with the test's `steps`. A start's prompt is kept on the start, not run: a test runs the seat's turns. The starts this call answers, in order, until a later call takes over. */
   const startsSeats = ({ before = () => {}, heard }: StartSteps = {}): SeatStart[] => {
     const starts: SeatStart[] = [];
     const start = (request: StartRequest, workspaceId: string | null): Promise<{ id: string }> => {
@@ -635,7 +634,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
           const made = await openedSeat(
             request.agentId,
             provider,
-            request.parent ?? null,
+            request.labels?.["paseo.parent-agent-id"] ?? null,
             request.title,
             cwd,
             { ...request.labels },

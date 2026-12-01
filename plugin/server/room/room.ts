@@ -1291,7 +1291,7 @@ export function startRoom(input: {
       return {
         ...launched,
         finish: parent === undefined || seat === null ? null : routeOpen(seat.role, parent.role) ? "room" : "nobody",
-        // the envelope names whoever created the seat; the hook sees only its parent, none for one created detached
+        // Paseo names after its first prompt an agent that created the seat as its caller, which the room's own creates never are; the hook sees only its parent, none for one created detached
         creatorUntitled: seat !== null && (parent === undefined || shownAs(parent.role, seat.role) !== "role"),
         saves,
       };

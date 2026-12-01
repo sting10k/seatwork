@@ -2288,7 +2288,7 @@ test("seatwork_rotate replaces a seat with a fresh one: its handoff and brief st
     thinkingOptionId: "medium",
   });
   assert.deepEqual(
-    [created[0].parent, created[0].title, created[0].cwd],
+    [created[0].labels?.["paseo.parent-agent-id"], created[0].title, created[0].cwd],
     [supervisor.agent.id, "[Lead] stream (2)", PROJECT],
   );
   assert.match(

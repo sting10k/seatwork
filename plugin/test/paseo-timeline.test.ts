@@ -151,7 +151,7 @@ test("a command Claude Code's Monitor starts is kept with its call, which shows 
   });
 });
 
-test("a prompt with no id on it, as a CLI's own history gives one, is neither the room's nor a person's", () => {
+test("a prompt with no id on it, as Paseo keeps the brief of a seat the room created and as a CLI's own history gives one, is neither the room's nor a person's", () => {
   assert.deepEqual(eventOf({ type: "user_message", text: "words" }), { kind: "prompt", text: "words" });
 });
 

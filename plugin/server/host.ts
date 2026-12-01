@@ -32,7 +32,7 @@ export function lastTurnFailed(seat: LiveSeat): boolean {
   return seat.status === "error" || (seat.error !== null && (seat.status === "closed" || seat.status === "idle"));
 }
 
-/** A seat to start; `key` names the start, so one asked again under it makes no second seat; `spec` the specialization it is labelled with, `scope` the paths it writes; with `workspaceId` it starts in that workspace of the app, in its folder, and without one the app makes a workspace for it; `background` true starts it as one the app keeps out of the person's lists, tabs and notifications, for good. */
+/** A seat to start; `key` names the start, so one asked again under it makes no second seat; `spec` the specialization it is labelled with, `scope` the paths it writes; `parent` the seat the app lists it under and archives it with; with `workspaceId` it starts in that workspace of the app, in its folder, and without one in the workspace the app finds or makes for its folder; `background` true starts it as one the app keeps out of the person's lists, tabs and notifications, for good. */
 export interface NewSeat {
   key: string;
   provider: string;

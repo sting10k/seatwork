@@ -6,6 +6,7 @@ import { HandRefused, MaybeTaken, type Host, type LiveSeat } from "../../server/
 import type { AgentStream } from "../../server/screens";
 import { PASEO_HOME } from "../../server/paths";
 import { deliveryId } from "../../server/paseo/timeline";
+import { SPEC_LABEL } from "../../shared/workflow";
 import { agentMessage } from "./history";
 import { deliveredRow, type StandInApp } from "./stand-in-app";
 import { until } from "./until";
@@ -391,7 +392,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
   ],
   create: [
     {
-      says: "a seat starts under its key with the provider, model, mode, thinking, folder, parent and brief asked",
+      says: "a seat starts under its key with the provider, model, thinking, folder, title and brief asked, its parent named by Paseo's parent label beside its spec's and not as the create's caller",
       async run({ host, app }) {
         const id = await host.create({
           key: "start-1",
@@ -401,6 +402,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
           cwd: "/work/p",
           parent: "lead-1",
           title: "[Peer] store",
+          spec: "review",
           prompt: "Outcome: one store",
         });
         const [start] = app.started();
@@ -411,8 +413,37 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
           thinkingOptionId: "high",
         });
         assert.deepEqual(
-          [start.request.cwd, start.request.parent, start.request.title, start.request.prompt],
-          ["/work/p", "lead-1", "[Peer] store", "Outcome: one store"],
+          [start.request.cwd, start.request.title, start.request.prompt],
+          ["/work/p", "[Peer] store", "Outcome: one store"],
+        );
+        assert.deepEqual(start.request.labels, { "paseo.parent-agent-id": "lead-1", [SPEC_LABEL]: "review" });
+        assert.ok(!("parent" in start.request), "the parent was named as the create's caller");
+      },
+    },
+    {
+      says: "a brief reaches the app as written, but for the opening bracket of Paseo's two tags, each written as an entity",
+      async run({ host, app }) {
+        const briefs = [
+          "  Keep <mail> as it is, `a < b`, &lt;b&gt;, <Paseo-Message/> and <paseo-messages>.\n",
+          'Quote <paseo-message kind="x"/> whole.',
+          "Quote <paseo-system>\nit\n</paseo-system> whole.",
+        ];
+        for (const [index, prompt] of briefs.entries())
+          await host.create({
+            key: `brief-${index}`,
+            provider: "claude-peer",
+            model: "opus",
+            cwd: "/work/p",
+            title: "t",
+            prompt,
+          });
+        assert.deepEqual(
+          app.started().map((start) => start.request.prompt),
+          [
+            briefs[0],
+            'Quote &lt;paseo-message kind="x"/> whole.',
+            "Quote &lt;paseo-system>\nit\n</paseo-system> whole.",
+          ],
         );
       },
     },
@@ -462,16 +493,20 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
     {
-      says: "a start the app answers late is asked once more under its key, and the app hands back the one seat",
+      says: "a start the app answers late is asked once more under its key, the same request, and the app hands back the one seat",
       async run({ host, app }) {
+        const workspaceId = await host.openWorkspace("/work/p", "p");
         app.late.set("create", [LATE]);
         const id = await host.create({
           key: "start-2",
           provider: "claude-peer",
           model: "opus",
           cwd: "/work/p",
+          workspaceId,
+          parent: "lead-1",
           title: "t",
-          prompt: "p",
+          spec: "review",
+          prompt: "Quote <paseo-message/>.",
         });
         assert.deepEqual(
           app.started().map((one) => one.id),
