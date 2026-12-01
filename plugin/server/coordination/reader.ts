@@ -70,10 +70,11 @@ const olderLine = (older: number, limit: number) =>
 /** One search hit as a line: id, time, sender, subject, the words around the match. */
 const hitLine = (hit: Hit, from: string) => `#${hit.id} ${clock(hit.at)} ${from} · ${hit.subject} · ${hit.snippet}`;
 
-/** A seat's mailbox as the view it asks for: one mail by id, or what is new, all, sent, owed, a thread or a search. */
+/** A seat's mailbox as the view it asks for: one mail by id, or what is new, all, sent, owed, a thread or a search; a report held for its round is read in none until it goes. */
 export function inbox(engine: MailEngine, me: string, args: InboxArgs, now: number): string {
   const store = engine.storeOf(me, false);
   const limit = limitOf(args.limit, config.inbox.limit);
+  const at = new Date(now).toISOString();
   const id = Number(String(args.id ?? "").replace(/^#/, "")) || 0;
   if (id) {
     const message = store?.get(id);
@@ -83,6 +84,10 @@ export function inbox(engine: MailEngine, me: string, args: InboxArgs, now: numb
         tool: "seatwork_inbox",
         args: { view: "all" },
       });
+    const held = store
+      .deliveries(id)
+      .some((to) => to.seat === me && to.state === "queued" && to.heldUntil !== null && to.heldUntil > at);
+    if (held) return `mail #${id} is held until the rest of its round reports`;
     return envelope({ message, from: engine.label(message.sender, me) });
   }
   const view = text(args.view) ?? (text(args.thread) ? "thread" : text(args.q) ? "search" : "new");
@@ -91,7 +96,7 @@ export function inbox(engine: MailEngine, me: string, args: InboxArgs, now: numb
   const from = (sender: string) => engine.label(sender, me);
   const none = (what: string) => [what, owedLine(engine, me, now)].filter(Boolean).join("\n");
   const project = text(args.project);
-  if (project) return acrossProjects(engine, me, project, view, args, limit);
+  if (project) return acrossProjects(engine, me, project, view, args, limit, at);
   if (view === "new") {
     const mails = engine.takeHeld(me, args.peek === true);
     if (mails.length === 0) return none("inbox empty");
@@ -101,7 +106,7 @@ export function inbox(engine: MailEngine, me: string, args: InboxArgs, now: numb
   }
   if (!store) return none("no mail yet");
   if (view === "all") {
-    const mails = store.received(me, limit, { since: text(args.since), signal: text(args.signal) });
+    const mails = store.received(me, limit, at, { since: text(args.since), signal: text(args.signal) });
     return mails.map((mail) => line(mail, from(mail.sender), mail.state)).join("\n") || "no mail yet";
   }
   if (view === "sent") {
@@ -129,9 +134,9 @@ export function inbox(engine: MailEngine, me: string, args: InboxArgs, now: numb
     const thread = text(args.thread);
     if (!thread) throw new MailError("INVALID_ARGUMENT", "give `thread`: the thread a mail names");
     const seenBy = engine.seenBy(me);
-    const mails = store.thread(thread, seenBy, limit);
+    const mails = store.thread(thread, seenBy, limit, me, at);
     if (mails.length === 0) return `no mail in thread ${thread} that you may read`;
-    const older = store.threadCount(thread, seenBy) - mails.length;
+    const older = store.threadCount(thread, seenBy, me, at) - mails.length;
     const body =
       args.bodies === true
         ? mails.map((message) => envelope({ message, from: from(message.sender) })).join("\n\n")
@@ -140,12 +145,13 @@ export function inbox(engine: MailEngine, me: string, args: InboxArgs, now: numb
   }
   const q = text(args.q);
   if (!q) throw new MailError("INVALID_ARGUMENT", "give `q`: the words to look for");
-  const hits = store.search(q, engine.seenBy(me), {
-    limit,
-    thread: text(args.thread),
-    signal: text(args.signal),
-    since: text(args.since),
-  });
+  const hits = store.search(
+    q,
+    engine.seenBy(me),
+    { limit, thread: text(args.thread), signal: text(args.signal), since: text(args.since) },
+    me,
+    at,
+  );
   return hits.map((hit) => hitLine(hit, from(hit.sender))).join("\n") || `nothing matches \`${q}\``;
 }
 
@@ -157,6 +163,7 @@ function acrossProjects(
   view: string,
   args: InboxArgs,
   limit: number,
+  at: string,
 ): string {
   if (engine.seenBy(me) !== null)
     throw new MailError("INVALID_ARGUMENT", "`project` is for a seat that reads every project; yours reads its own");
@@ -175,9 +182,11 @@ function acrossProjects(
     if (!store) continue;
     const found =
       view === "thread"
-        ? store.thread(text(args.thread) ?? "", null, limit).map((message) => line(message, from(message.sender)))
+        ? store
+            .thread(text(args.thread) ?? "", null, limit, me, at)
+            .map((message) => line(message, from(message.sender)))
         : store
-            .search(text(args.q) ?? "", null, { limit, signal: text(args.signal), since: text(args.since) })
+            .search(text(args.q) ?? "", null, { limit, signal: text(args.signal), since: text(args.since) }, me, at)
             .map((hit) => hitLine(hit, from(hit.sender)));
     if (found.length > 0) out.push(`[${folder}]`, ...found);
   }

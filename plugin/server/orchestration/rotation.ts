@@ -13,7 +13,6 @@ import { traits, unaware } from "../../shared/workflow";
 /** A seat is replaced when its Owner asks: its handoff is asked for and read, and its successor starts on it. */
 
 const HANDOFF_CHARS = 10_000;
-const RAISE_AFTER_REJECTIONS = 2;
 
 /** The mail that asks a seat for its handoff; `plain` in the Owner's voice, for a seat told nothing of the room. */
 export function handoffRequest(why: string, plain = false): string {
@@ -182,12 +181,12 @@ export interface TableInForce {
 export type Successor =
   { provider: string; model: string; thinking: string | null | undefined; raised: boolean } | { refused: string };
 
-/** The seat a successor starts on, from the old seat, its live model, the table in force at its folder, its task's rejections and the seat of the row its asker named: that seat, at its level, where one is named and the row of a role of one model lists it, refused otherwise; with none named, on the old seat's provider while the table lists it for the role, on the old model while listed, else the table's, a tier up for a task sent back twice where the table lists one; a role of one model whose provider the table lists no more moves to the row's first seat; a role of tiers does not move. */
+/** The seat a successor starts on, from the old seat, its live model, the table in force at its folder, whether it is `raised` for the work sent back (`raisesTier`) and the seat of the row its asker named: that seat, at its level, where one is named and the row of a role of one model lists it, refused otherwise; with none named, on the old seat's provider while the table lists it for the role, on the old model while listed, else the table's, a tier up where it is raised and the table lists one; a role of one model whose provider the table lists no more moves to the row's first seat; a role of tiers does not move. */
 export function successorSeat(
   table: TableInForce,
   old: Pick<SeatRecord, "role" | "provider">,
   now: Pick<LiveSeat, "cwd" | "model" | "thinking">,
-  rejected: number,
+  raised: boolean,
   named?: string,
 ): Successor {
   if (named) {
@@ -211,8 +210,7 @@ export function successorSeat(
     return { provider: seat.provider, model: seat.model, thinking: seat.thinking, raised: false };
   }
   const same = fit.model ?? now.model ?? "";
-  const higher =
-    rejected >= RAISE_AFTER_REJECTIONS && same ? table.up(now.cwd, old.role, old.provider, same) : undefined;
+  const higher = raised && same ? table.up(now.cwd, old.role, old.provider, same) : undefined;
   const thinking = fit.model ? (fit.thinking === "default" ? undefined : fit.thinking) : now.thinking;
   return { provider: old.provider, model: higher ?? same, thinking, raised: higher !== undefined };
 }
@@ -227,19 +225,19 @@ interface RotateDeps extends TableInForce {
   handOver(from: string, to: string): void;
 }
 
-/** Starts a seat's successor on the seat `successorSeat` gives it (the row's `named` one where its asker named one), with its brief, handoff and `kept` lines, hands it over and archives the seat; throws, starting nothing, where no successor can start. The successor's prompt holds nothing the old seat's creator asked for. */
+/** Starts a seat's successor on the seat `successorSeat` gives it (the row's `named` one where its asker named one), with its brief, handoff and `kept` lines, a tier up where `raise` asks it and the table lists one, hands it over and archives the seat; throws, starting nothing, where no successor can start. The successor's prompt holds nothing the old seat's creator asked for. */
 export async function rotate(
   deps: RotateDeps,
   old: SeatRecord,
   handoff: Handoff,
   kept: readonly string[] = [],
-  rejected = 0,
+  raise = false,
   named?: string,
 ): Promise<{ id: string; provider: string; model: string; raised: boolean; left: string[] }> {
   const { host, engine } = deps;
   const now = await host.seat(old.agentId);
   if (!now) throw new Error("the app no longer has the seat");
-  const next = successorSeat(deps, old, now, rejected, named);
+  const next = successorSeat(deps, old, now, raise, named);
   if ("refused" in next) throw new Error(next.refused);
   const { provider, model, thinking, raised } = next;
   const received = await host.prompts(old.agentId, 4000);

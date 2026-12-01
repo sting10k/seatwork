@@ -14,6 +14,7 @@ import { pluginRoom } from "./support/plugin";
 import { startsNoted, turnHeadNoted } from "./support/start";
 import { databaseIn } from "../server/acceptance/store";
 import { ACCEPTANCE_DIR } from "../server/paths";
+import { Rounds, SeatRounds } from "../server/orchestration/rounds";
 
 const {
   call,
@@ -238,6 +239,34 @@ test("a Lead's verdict on the hand-in of a Peer it archived, sent to the short i
     /"code":"RECIPIENT_GONE"/,
   );
   assert.deepEqual(unjudged([peer.agent.id]), [], "the recorded verdict left the hand-in unjudged");
+});
+
+test("a REJECT recorded on the hand-in of a Peer its Lead archived ends no round: it counts nothing on the run card, the task or the seat, and carries no note", async () => {
+  const { lead, peer } = await handedIn("verdict-archived-rounds");
+  const report = Number(mailId(candidates(lead).at(-1)!));
+  const roundsOf = () =>
+    cardsOf(lead.agent.id).flatMap((card) => card.seats.filter((row) => row.seat === peer.agent.id));
+  const before = roundsOf();
+  await archived(peer);
+  const receipt = await lead.mail({
+    to: peer.agent.id,
+    reply_to: report,
+    signal: "REJECT",
+    subject: "one more constant",
+    body: "Name it n10.",
+    needs: "nothing",
+  });
+  assert.match(JSON.parse(receipt).state, new RegExp(`is recorded on its hand-in #${report}\\b`));
+  assert.doesNotMatch(receipt, /"note"/);
+  assert.deepEqual(roundsOf(), before, "the verdict on a gone seat's hand-in counted a round on the run card");
+  assert.deepEqual(
+    [
+      new Rounds(join(ROOM_HOME, "rounds.json")).open(peer.agent.id),
+      new SeatRounds(join(ROOM_HOME, "seat-rounds.json")).count(peer.agent.id),
+    ],
+    [false, 0],
+    "the verdict on a gone seat's hand-in counted its task or its seat again",
+  );
 });
 
 test("a verdict to the successor of a Peer replaced after its hand-in judges the hand-ins of both", async () => {

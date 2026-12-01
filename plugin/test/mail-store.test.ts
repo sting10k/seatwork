@@ -58,7 +58,7 @@ test("a message is stored once with a line per recipient, and a thread of its ow
     { seat: "lead", kind: "to", priority: "fyi" },
   ]);
   assert.deepEqual(
-    store.thread(first.thread, null, 10).map((m) => m.id),
+    store.thread(first.thread, null, 10, "p1", NOW).map((m) => m.id),
     [first.id, reply.id],
   );
   assert.equal(store.count(), 2);
@@ -151,23 +151,23 @@ test("a reader sees the mail it wrote or got, and the mail of the seats it is ha
   assert.equal(store.seen(mine.id, ["lead"]), true);
   assert.equal(store.seen(other.id, ["p1", "lead"]), false);
   assert.deepEqual(
-    store.search("offset", ["p1"], { limit: 10 }).map((hit) => hit.id),
+    store.search("offset", ["p1"], { limit: 10 }, "p1", NOW).map((hit) => hit.id),
     [mine.id],
   );
   assert.deepEqual(
     store
-      .search("offset", null, { limit: 10 })
+      .search("offset", null, { limit: 10 }, "p1", NOW)
       .map((hit) => hit.id)
       .sort(),
     [mine.id, other.id],
   );
   assert.deepEqual(
-    store.search("tax tab", null, { limit: 10, signal: "CANDIDATE" }).map((hit) => hit.id),
+    store.search("tax tab", null, { limit: 10, signal: "CANDIDATE" }, "p1", NOW).map((hit) => hit.id),
     [other.id],
     "the last word may be the start of one",
   );
-  assert.deepEqual(store.search('"*) OR 1', null, { limit: 10 }), [], "odd input is no query");
-  assert.match(store.search("offset", ["p1"], { limit: 1 })[0].snippet, /\[offset\]/);
+  assert.deepEqual(store.search('"*) OR 1', null, { limit: 10 }, "p1", NOW), [], "odd input is no query");
+  assert.match(store.search("offset", ["p1"], { limit: 1 }, "p1", NOW)[0].snippet, /\[offset\]/);
 });
 
 test("mail that waits for a replaced seat waits for its successor; what it already got stays its own", () => {
@@ -212,7 +212,7 @@ test("pruning drops finished mail and its posted line older than the line, and k
   );
   assert.deepEqual(
     store
-      .search("offset", null, { limit: 10 })
+      .search("offset", null, { limit: 10 }, "p1", NOW)
       .map((hit) => hit.id)
       .sort(),
     [waiting.id, owed.id],
@@ -301,10 +301,10 @@ test("every query the store runs is served by an index, but the rare whole-store
   store.owedTo("p1");
   store.duplicate("p1", "p1|DECISION_NEEDED: which unit", "2026");
   store.byKey("p1", "k", "2026");
-  store.thread(ask.thread, ["lead"], 10);
+  store.thread(ask.thread, ["lead"], 10, "lead", NOW);
   store.sent("p1", 10);
-  store.received("lead", 10, { signal: "DECISION_NEEDED" });
-  store.search("unit", ["lead"], { limit: 5 });
+  store.received("lead", 10, NOW, { signal: "DECISION_NEEDED" });
+  store.search("unit", ["lead"], { limit: 5 }, "lead", NOW);
   store.posted("2026");
   store.openAsks("p1", "lead", null, 5, []);
   store.kept();
@@ -450,7 +450,7 @@ test("a search reads only its first words: the words past them do not narrow it"
   const hit = store.insert(mail("p1", "offset"), [{ seat: "lead", kind: "to", priority: "fyi" }]);
   const query = `${"offset ".repeat(config.searchWords)}${"nothing-like-it ".repeat(500)}`;
   assert.deepEqual(
-    store.search(query, null, { limit: 5 }).map((found) => found.id),
+    store.search(query, null, { limit: 5 }, "p1", NOW).map((found) => found.id),
     [hit.id],
   );
 });
@@ -488,7 +488,7 @@ test("a subject longer than the store keeps is cut in its search and in the reco
   const subject = `${"word ".repeat(100)}beyond`;
   store.insert(mail("p1", subject), [{ seat: "lead", kind: "to", priority: "fyi" }]);
   assert.equal(store.posted("2026")[0].subject.length, config.subjectChars);
-  assert.deepEqual(store.search("beyond", null, { limit: 5 }), [], "the cut part is not searched");
+  assert.deepEqual(store.search("beyond", null, { limit: 5 }, "p1", NOW), [], "the cut part is not searched");
 });
 
 test("what waits for a seat and what it owes are counted, with the age of the oldest, as the lists they stand for read them", () => {

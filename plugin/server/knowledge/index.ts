@@ -548,8 +548,8 @@ export class Knowledge {
     return this.attempt("the decisions in force were not read", () => this.decisions.promptFor(cwd, toldOf(role)));
   }
 
-  /** What a seat should be told now, and the call that marks it told; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */
-  noticesFor(agent: string, opening = false): { text: string; told(): void } | null {
+  /** What a seat should be told now, the call that marks it told, and the one that says it did not go, so it waits for the next; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */
+  noticesFor(agent: string, opening = false): { text: string; told(): void; unsent(): void } | null {
     if (unaware(this.deps.roleOf(agent))) return null;
     const now = this.now().getTime();
     const flight = this.telling.get(agent);
@@ -579,6 +579,9 @@ export class Knowledge {
             if (left.length) this.notes.set(agent, left);
             else this.notes.delete(agent);
           });
+        },
+        unsent: () => {
+          if (this.telling.get(agent) === sent) this.telling.delete(agent);
         },
       };
     } catch (error) {
@@ -615,11 +618,11 @@ export class Knowledge {
   }
 
   /** What goes out with a seat's mail: what it should be told, marked as the room's own words. */
-  appendix(agent: string): { text: string; told(): void } | null {
+  appendix(agent: string): { text: string; told(): void; unsent(): void } | null {
     const notices = this.noticesFor(agent, true);
     // the room's own words are marked, so the record never reads them as a person's
     if (!notices) return null;
-    return { text: `<knowledge>\n${notices.text}\n</knowledge>`, told: notices.told };
+    return { text: `<knowledge>\n${notices.text}\n</knowledge>`, told: notices.told, unsent: notices.unsent };
   }
 
   /** The minute's pass: mail read into the record. */

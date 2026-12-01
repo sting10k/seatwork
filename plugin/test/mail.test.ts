@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test } from "node:test";
+import { until } from "./support/until";
 import { MailError } from "../server/coordination/address";
 import { MailEngine, type EngineOptions, type NewMail } from "../server/coordination/engine";
 import { capabilitiesOf, hookNoteChars } from "../shared/harness";
@@ -129,7 +130,7 @@ test("a body of the most a seat is shown, with a full decisions note and a ridin
   const riding = hookNoteChars(capabilitiesOf("claude"));
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n${"r".repeat(riding)}\n</knowledge>`;
   let told = 0;
-  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
   const body = "p".repeat(MAIL_CHARS);
   const sent = await engine.post(mail(id.lead, "the plan", { body }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
@@ -145,7 +146,7 @@ test("a body that fits one delivery alone but not beside a full decisions note r
   const { id, got, engine } = takesUpTo(DAEMON_CHARS, { mailChars: 2 * config.deliveryChars });
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`;
   let told = 0;
-  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
   const body = "p".repeat(config.deliveryChars - settings.decisionsChars);
   const sent = await engine.post(mail(id.lead, "the plan", { body }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
@@ -222,7 +223,7 @@ test("what another district adds to a delivery waits for a later one where the f
   const files = paths(config.namedMost, Math.floor((config.deliveryChars - 5_000) / config.namedMost));
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`;
   let told = 0;
-  engine.appendix = () => ({ text: note, told: () => void (told += 1) });
+  engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
   const sent = await engine.post(mail(id.lead, "the run", { body: "r".repeat(MAIL_CHARS), files }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
   for (const text of got) assert.ok(text.length <= config.deliveryChars, `a delivery of ${text.length} characters`);
@@ -369,6 +370,7 @@ test("a second mail that would fit one delivery only without the note riding und
   engine.appendix = () => ({
     text: `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`,
     told: () => {},
+    unsent: () => {},
   });
   const half = Math.floor((config.deliveryChars - settings.decisionsChars) / 2) + 500;
   assert.ok(2 * half < config.deliveryChars - 1000, "the two mails would not fit without the note");
@@ -572,7 +574,7 @@ test("quiet mail waits for the next mail that starts a turn, cut to its opening;
   await engine.post(mail(id.other, "NOTED: noted", { quiet: true }));
   assert.match(inbox(engine, id.other, {}, Date.now()), /^<mail [^>]*subject="NOTED: noted"/);
   assert.equal(inbox(engine, id.other, {}, Date.now()), "inbox empty");
-  assert.equal(engine.storeOf(id.other)!.received(id.other, 5)[0].state, "read");
+  assert.equal(engine.storeOf(id.other)!.received(id.other, 5, new Date().toISOString())[0].state, "read");
 });
 
 test("a held review starts no turn until its hold runs out or its round is released", async () => {
@@ -759,6 +761,7 @@ test("mail past the length the app takes goes alone, without what the room adds;
   engine.appendix = () => ({
     text: `<knowledge>\n${"k".repeat(most / 2)}\n</knowledge>`,
     told: () => void (told += 1),
+    unsent: () => {},
   });
   const from = { agentId: id.lead, role: "lead" };
 
@@ -800,7 +803,7 @@ test("an answer settles the ask it names, or the oldest open ask of its recipien
   assert.equal(store.get(first.id)!.answeredBy, other.id);
   assert.equal(inbox(engine, id.lead, { view: "owed" }, Date.now()), "nothing is owed");
   assert.deepEqual(
-    store.thread(second.thread, null, 10).map((message) => message.id),
+    store.thread(second.thread, null, 10, id.lead, new Date().toISOString()).map((message) => message.id),
     [second.id, answer.id],
   );
 });
@@ -1295,5 +1298,320 @@ test("a mail withdrawn while it waits for its seat never reaches it and says why
   const kept = engine.storeOf(id.supervisor)!.get(waiting.id)!;
   assert.match(kept.why, /withdrawn unread: its lines were read/);
   assert.match(readFileSync(kept.file!, "utf8"), /withdrawn/);
+  engine.close();
+});
+
+/** A Lead at rest whose turn opens with the room's text `opening` after its mail, beside a note another district adds of `noteChars` characters; what it got and what the note was told. */
+function opensWithNote(opening: string, noteChars: number) {
+  const room = takesUpTo(DAEMON_CHARS);
+  const note = { told: 0, unsent: 0, text: `<knowledge>\n${"k".repeat(noteChars)}\n</knowledge>` };
+  room.engine.appendix = () => ({
+    text: note.text,
+    told: () => void (note.told += 1),
+    unsent: () => void (note.unsent += 1),
+  });
+  room.engine.opensWith = async () => opening;
+  return { ...room, note };
+}
+
+test("the text a turn opens with goes last, after the mail and the note another district adds, where all fit one delivery", async () => {
+  const opening = "[room] 2 open seats under you, 1 at work.";
+  const { id, got, engine, note } = opensWithNote(opening, 200);
+  await engine.post(mail(id.lead, "the plan"));
+  assert.equal(got.length, 1);
+  assert.ok(got[0].endsWith(`${note.text}\n\n${opening}`), "the text did not go last, after the note");
+  assert.deepEqual([note.told, note.unsent], [1, 0]);
+  engine.close();
+});
+
+test("where the text a turn opens with does not fit beside the mail and the note, it is left out and the note goes whole, told; where the note does not fit either, it is told it did not go", async () => {
+  const note = 2_000;
+  const { id, got, engine, note: told } = opensWithNote(`[room] ${"s".repeat(config.deliveryChars)}`, note);
+  await engine.post(mail(id.lead, "the plan"));
+  assert.equal(got.length, 1);
+  assert.ok(got[0].endsWith(told.text), "the note did not ride whole");
+  assert.doesNotMatch(got[0], /\[room\] s/, "the text that does not fit went");
+  assert.deepEqual([told.told, told.unsent], [1, 0]);
+  engine.close();
+
+  const big = opensWithNote("[room] 2 open seats under you, 1 at work.", config.deliveryChars);
+  await big.engine.post(mail(big.id.lead, "the plan"));
+  assert.equal(big.got.length, 1);
+  assert.doesNotMatch(big.got[0], /<knowledge>/, "a note past one delivery went");
+  assert.deepEqual([big.note.told, big.note.unsent], [0, 1], "the note left out was not told it did not go");
+  big.engine.close();
+});
+
+test("a stop order, and mail to a seat in a turn, go without the text a turn opens with; the room is asked for none where only a stop order or mail to a running seat waits", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  let asked = 0;
+  engine.opensWith = async () => {
+    asked += 1;
+    return "[room] 2 open seats under you, 1 at work.";
+  };
+  await engine.post(mail(id.lead, "STOP: halt", { priority: "blocking", urgent: true }));
+  assert.equal(asked, 0, "the room was asked for the text of a stop order alone");
+  engine.pause(id.lead);
+  await engine.post(mail(id.lead, "the plan"));
+  await engine.post(mail(id.lead, "STOP: halt again", { priority: "blocking", urgent: true }));
+  engine.unpause(id.lead);
+  await engine.deliver(id.lead);
+  assert.equal(got.length, 2);
+  assert.equal(asked, 0, "the room was asked beside a stop order");
+  assert.doesNotMatch(got.join("\n"), /\[room\]/, "a stop order went with the text");
+  turnBegins(engine, id.lead);
+  const before = asked;
+  await engine.post(mail(id.lead, "the next plan"));
+  assert.equal(asked, before, "the room was asked for the text while the seat runs");
+  engine.close();
+});
+
+test("a stop order posted while the room is read for the text a turn opens with goes without waiting for the read", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  let answer!: (text: string) => void;
+  let asked = 0;
+  engine.opensWith = () => {
+    asked += 1;
+    return new Promise<string>((done) => (answer = done));
+  };
+  const posting = engine.post(mail(id.lead, "the plan"));
+  await until("the room asked for the text", () => asked === 1);
+  await engine.post(mail(id.lead, "STOP: halt", { priority: "blocking", urgent: true }));
+  assert.match(got.join("\n"), /STOP: halt/, "the stop order waited for the read");
+  answer("[room] 2 open seats under you, 1 at work.");
+  await posting;
+  assert.doesNotMatch(got.join("\n"), /\[room\]/, "a stop order went with the text");
+  engine.close();
+});
+
+/** A Lead at rest whose pass waits on the room's text its turn opens with, while `meanwhile` happens; what it got and the mail's delivery after. */
+async function whileOpening(meanwhile: (engine: MailEngine, lead: string, mail: number) => void) {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  let answer!: (text: string) => void;
+  let asked = 0;
+  engine.opensWith = () => {
+    asked += 1;
+    return new Promise<string>((done) => (answer = done));
+  };
+  const posting = engine.post(mail(id.lead, "the plan"));
+  await until("the room asked for the text", () => asked === 1);
+  const waiting = held(engine, id.lead)[0];
+  meanwhile(engine, id.lead, waiting.id);
+  answer("[room] 2 open seats under you, 1 at work.");
+  await posting;
+  const state = engine.storeOf(id.lead)!.deliveries(waiting.id)[0].state;
+  engine.close();
+  return { got, state };
+}
+
+test("what lands while a pass waits on the text a turn opens with is seen by it: a mail withdrawn is not handed over, a seat paused or begun a turn takes nothing", async () => {
+  const withdrawn = await whileOpening((engine, lead, id) => assert.ok(engine.withdraw(lead, id, "changed")));
+  assert.deepEqual(
+    [withdrawn.got.length, withdrawn.state],
+    [0, "withdrawn"],
+    "a mail withdrawn meanwhile was handed over",
+  );
+  const paused = await whileOpening((engine, lead) => engine.pause(lead));
+  assert.deepEqual([paused.got.length, paused.state], [0, "queued"], "a seat paused meanwhile was handed mail");
+  const began = await whileOpening((engine, lead) => turnBegins(engine, lead));
+  assert.deepEqual(
+    [began.got.length, began.state],
+    [0, "queued"],
+    "a seat that began a turn meanwhile was handed mail",
+  );
+});
+
+test("a pass whose read of the room's text a turn opens with fails hands the mail over without it", async () => {
+  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  engine.opensWith = async () => {
+    throw new Error("the app did not answer");
+  };
+  await engine.post(mail(id.lead, "the plan"));
+  assert.equal(got.length, 1, "the mail waited on a failed read");
+  assert.doesNotMatch(got[0], /\[room\]/);
+  engine.close();
+});
+
+test("a note that went with mail the app refused as too long, the mail then going alone, is told it did not go", async () => {
+  const most = 4_000;
+  const { id, got, engine } = takesUpTo(most);
+  const note = { told: 0, unsent: 0 };
+  engine.appendix = () => ({
+    text: `<knowledge>\n${"k".repeat(1_000)}\n</knowledge>`,
+    told: () => void (note.told += 1),
+    unsent: () => void (note.unsent += 1),
+  });
+  await engine.post(mail(id.lead, "the plan", { body: "p".repeat(most - 500) }));
+  assert.equal(got.length, 1, "the mail did not go alone");
+  assert.doesNotMatch(got[0], /<knowledge>/);
+  assert.deepEqual([note.told, note.unsent], [0, 1], "a note that did not go was not told so");
+  engine.close();
+});
+
+/** A seat of `role` in a turn that opened its work, its mail waiting since then counted, on an app that refuses a text as its queue full where `full` says so. */
+function inItsTurn(role = "lead") {
+  const id = names(role, "peer");
+  let full = false;
+  const handle = {
+    ...IDLE,
+    deliver: delivered((text) => (full ? Promise.reject(refusal("queue_full")) : undefined)),
+  };
+  const engine = engineOver({ [id[role]]: handle });
+  engine.rememberSeat(seat(id[role], role));
+  engine.rememberSeat(seat(id.peer, "peer", id[role]));
+  turnBegins(engine, id[role]);
+  engine.markWaiting(id[role]);
+  return { seat: id[role], peer: id.peer, engine, refuses: (now: boolean) => void (full = now) };
+}
+
+/** The mail ids a note that mail waits names, in its order, and the count it gives. */
+const namedIn = (note: { text: string } | null) =>
+  note
+    ? {
+        count: Number(/\((\d+)\)/.exec(note.text)![1]),
+        ids: [...note.text.matchAll(/#(\d+)/g)].map((m) => Number(m[1])),
+      }
+    : null;
+
+/** The signal a note that mail waits names beside mail `id`; null for none. */
+const signalNamed = (text: string, id: number): string | null =>
+  /\(([A-Z_ ]+)\)/.exec(text.split(`#${id} `)[1]?.split(/, (?:#|\+)/)[0] ?? "")?.[1] ?? null;
+
+test("a seat in its turn is told once that mail waits which opens its next turn, by id, sender and signal, three named and the rest counted; newer mail tells it again", async () => {
+  const { seat: lead, peer, engine } = inItsTurn();
+  assert.equal(engine.waitingNote(lead), null, "a note with no mail waiting");
+  const from = { agentId: peer, role: "peer" };
+  const first = await engine.post(mail(lead, "the plan"));
+  const note = engine.waitingNote(lead)!;
+  assert.ok(note.text.startsWith("[room] "), "the note is not marked as the room's");
+  assert.deepEqual(namedIn(note), { count: 1, ids: [first.id] });
+  assert.match(note.text, new RegExp(`#${first.id} from room\\b`), "the note does not name the sender");
+  note.told();
+  assert.equal(engine.waitingNote(lead), null, "the same mail was told twice");
+  const later = [];
+  for (const subject of ["REVIEW: the parser", "the lexer", "REVIEW: the lexer", "the tests"])
+    later.push(await engine.post(mail(lead, subject, { from })));
+  const again = engine.waitingNote(lead)!;
+  assert.deepEqual(namedIn(again), { count: 4, ids: later.slice(0, 3).map((one) => one.id) });
+  assert.deepEqual(
+    later.slice(0, 3).map((one) => signalNamed(again.text, one.id)),
+    ["REVIEW", null, "REVIEW"],
+    "a signal is not named where the mail has one, or is where it has none",
+  );
+  assert.match(again.text, /\+1 more\b/, "the mail past three is not counted");
+  engine.close();
+});
+
+test("the note that mail waits counts no quiet mail, stop order, mail held for its round or mail for now its carrier hands into the turn; mail for now too long for that carrier counts", async () => {
+  const { seat: lead, engine, refuses } = inItsTurn();
+  await engine.post(mail(lead, "ACCEPT: the parser", { quiet: true }));
+  assert.equal(engine.waitingNote(lead), null, "quiet mail was counted");
+  refuses(true);
+  await engine.post(mail(lead, "STOP: halt", { priority: "blocking", urgent: true }));
+  refuses(false);
+  assert.ok(
+    held(engine, lead).some((one) => one.urgent && one.state === "queued"),
+    "the stop order does not wait",
+  );
+  assert.equal(engine.waitingNote(lead), null, "a stop order was counted");
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  await engine.post(mail(lead, "REVIEW: one", { round: "r1", heldUntil: later }));
+  assert.equal(engine.waitingNote(lead), null, "mail held for its round was counted");
+  const now = await engine.post(mail(lead, "the order", { now: true, body: "n".repeat(2_000) }));
+  assert.equal(engine.waitingNote(lead, 10_000), null, "mail for now its carrier hands in was counted");
+  assert.deepEqual(
+    namedIn(engine.waitingNote(lead, 50))?.ids,
+    [now.id],
+    "mail for now too long for its carrier was not counted",
+  );
+  engine.close();
+});
+
+test("mail whose delivery the app may have taken as the turn opened is not told as waiting, and is told once the app refuses it for good, as it then waits for the next turn", async () => {
+  const id = names("lead");
+  let answers = 0;
+  const handle = {
+    ...IDLE,
+    deliver: delivered(() =>
+      (answers += 1) === 1
+        ? Promise.reject(new Error("the app did not answer in time"))
+        : Promise.reject(refusal("queue_full")),
+    ),
+  };
+  const engine = engineOver({ [id.lead]: handle });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  const sent = await engine.post(mail(id.lead, "the plan"));
+  assert.equal(answers, 1);
+  turnBegins(engine, id.lead);
+  engine.markWaiting(id.lead);
+  assert.equal(engine.waitingNote(id.lead), null, "mail the app may have was told as waiting");
+  await engine.deliver(id.lead);
+  assert.equal(answers, 2, "the delivery in doubt was not sent again");
+  assert.deepEqual(namedIn(engine.waitingNote(id.lead))?.ids, [sent.id], "mail the app refused was not told");
+  engine.close();
+});
+
+test("mail held for its round when newer mail was told is told once its round lets it go in the same turn", async () => {
+  const { seat: lead, engine } = inItsTurn();
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  const round = await engine.post(mail(lead, "REVIEW: one", { round: "r1", heldUntil: later }));
+  const plain = await engine.post(mail(lead, "the plan"));
+  const first = engine.waitingNote(lead);
+  assert.deepEqual(namedIn(first)?.ids, [plain.id]);
+  first!.told();
+  assert.equal(engine.waitingNote(lead), null);
+  await engine.release(lead, "r1");
+  assert.deepEqual(namedIn(engine.waitingNote(lead))?.ids, [round.id], "mail its round let go was not told");
+  engine.close();
+});
+
+test("the note that mail waits is not for a seat with no turn that opened its work, nor for one told nothing of the room, a narrator or a paused seat, and mail that waited when its turn opened is not news", async () => {
+  const lead = inItsTurn();
+  await lead.engine.post(mail(lead.seat, "the plan"));
+  lead.engine.unmarkWaiting(lead.seat);
+  assert.equal(lead.engine.waitingNote(lead.seat), null, "a seat with no mark was told");
+  lead.engine.markWaiting(lead.seat);
+  assert.equal(lead.engine.waitingNote(lead.seat), null, "mail that waited as its turn opened was told");
+  await lead.engine.post(mail(lead.seat, "the next plan"));
+  assert.ok(lead.engine.waitingNote(lead.seat));
+  lead.engine.pause(lead.seat);
+  assert.equal(lead.engine.waitingNote(lead.seat), null, "a paused seat was told");
+  lead.engine.close();
+  for (const role of ["peer", "scribe"]) {
+    const other = inItsTurn(role);
+    await other.engine.post(mail(other.seat, "the plan"));
+    assert.equal(other.engine.waitingNote(other.seat), null, `a ${role} was told`);
+    other.engine.close();
+  }
+});
+
+test("a read of the text a turn opens with that answers while a stop order's pass still hands over leaves the mail to that pass: nothing is handed again beside it", async () => {
+  const id = names("lead");
+  const texts: string[] = [];
+  let stopped!: () => void;
+  const handle = {
+    ...IDLE,
+    deliver: delivered(async (text) => {
+      texts.push(text);
+      if (text.includes("STOP")) await new Promise<void>((done) => (stopped = done));
+    }),
+  };
+  const engine = engineOver({ [id.lead]: handle });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  let answer!: (text: string) => void;
+  let asked = 0;
+  engine.opensWith = () => {
+    asked += 1;
+    return new Promise<string>((done) => (answer = done));
+  };
+  const posting = engine.post(mail(id.lead, "the plan"));
+  await until("the room asked for the text", () => asked === 1);
+  const stopping = engine.post(mail(id.lead, "STOP: halt", { priority: "blocking", urgent: true }));
+  await until("the stop order handed", () => texts.length === 1);
+  answer("[room] 2 open seats under you, 1 at work.");
+  await posting;
+  stopped();
+  await stopping;
+  assert.equal(texts.length, 1, "the stop order was handed again while its first hand-over ran");
   engine.close();
 });

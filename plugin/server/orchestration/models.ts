@@ -238,7 +238,7 @@ export function fitSeat(m: Models, role: string, provider: string, model: string
 }
 
 /** A tier's model on one provider, with what the tier is for. */
-interface TierModel {
+export interface TierModel {
   tier: string;
   model: string;
 }
@@ -251,11 +251,11 @@ function tiersOn(m: Models, role: string, provider: string): TierModel[] {
   });
 }
 
-/** The model of the next tier up on the same provider, as the table orders its tiers; undefined where there is none. */
-export function stepUp(m: Models, role: string, provider: string, model: string): string | undefined {
+/** The next tier up on the same provider, as the table orders its tiers, and its model there; undefined where there is none. */
+export function tierUp(m: Models, role: string, provider: string, model: string): TierModel | undefined {
   const tiers = tiersOn(m, role, provider);
   const at = tiers.findIndex((one) => isModel(model, one.model));
-  return at < 0 ? undefined : tiers[at + 1]?.model;
+  return at < 0 ? undefined : tiers[at + 1];
 }
 
 /** A model's family by the parts of its id, else its agent CLI's; null when neither tells. */

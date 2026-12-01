@@ -7,6 +7,8 @@ import type { MailError } from "../server/coordination/address";
 import type { EngineOptions, MailEngine } from "../server/coordination/engine";
 import { Collector, KEEP_LOG_DAYS } from "../server/gc";
 import { sendMail } from "../server/room/mail-tools";
+import { openSeatsText } from "../server/room/tools";
+import { Rounds, SeatRounds } from "../server/orchestration/rounds";
 import mailConfig from "../shared/mail.json";
 import {
   atBound,
@@ -86,7 +88,7 @@ test("a mail with no signal is plain, headed by the seat's words; one with a sig
   const id = names("lead", "peer", "boss");
   const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.boss]: IDLE }, [id.lead, id.peer]);
   tree(engine, id, [[id.peer]]);
-  const store = () => engine.storeOf(id.peer, false)?.received(id.peer, 5, {}) ?? [];
+  const store = () => engine.storeOf(id.peer, false)?.received(id.peer, 5, new Date().toISOString()) ?? [];
   const offRoute = await refusedWith(
     sendMail(room, id.lead, { to: id.peer, signal: "DONE", subject: "start", body: "Go." }),
   );
@@ -454,9 +456,9 @@ test("a seat at rest under a stopped one that knows nothing of the room is told 
     }),
   );
   assert.deepEqual(stopped.stopped_with_it, ["peer [Peer] deep"]);
-  assert.deepEqual(engine.storeOf(id.peer, false)?.received(id.peer, 5, {}) ?? [], []);
+  assert.deepEqual(engine.storeOf(id.peer, false)?.received(id.peer, 5, new Date().toISOString()) ?? [], []);
   assert.deepEqual(heard, []);
-  const toLead = engine.storeOf(id.lead, false)?.received(id.lead, 5, {}) ?? [];
+  const toLead = engine.storeOf(id.lead, false)?.received(id.lead, 5, new Date().toISOString()) ?? [];
   assert.deepEqual(
     toLead.map((mail) => mail.id),
     [stopped.sent],
@@ -561,7 +563,11 @@ test("a mail one delivery could not hand alone is refused at the call: to a Peer
   );
   assert.equal(toLead.code, "INVALID_ARGUMENT");
   assert.match(toLead.message, /does not fit one delivery to .*: name fewer files/);
-  assert.equal(engine.storeOf(id.lead, false)?.received(id.lead, 5, {}).length ?? 0, 0, "the Lead was sent it");
+  assert.equal(
+    engine.storeOf(id.lead, false)?.received(id.lead, 5, new Date().toISOString()).length ?? 0,
+    0,
+    "the Lead was sent it",
+  );
   engine.close();
 });
 
@@ -644,4 +650,78 @@ test("the call refuses a mail to a seat of the room whose header would fit one d
   );
   assert.ok(over > 0 && over <= mailConfig.roomNoteChars, refused.message.slice(0, 300));
   engine.close();
+});
+
+test("a Lead's open seats are read from the app for the text its turn opens with only where two seats are registered under it, and go only where the app has two open", async () => {
+  const id = names("lead", "parser", "lexer");
+  const engine = engineOver({});
+  engine.rememberSeat(seatRecord(id.lead, "lead", null, {}));
+  engine.rememberSeat(seatRecord(id.parser, "peer", id.lead, {}));
+  let reads = 0;
+  let open = [id.parser];
+  const live = async () => {
+    reads += 1;
+    return openList(open)();
+  };
+  const room = mailRoom(engine, { host: { live }, lastUsage: new Map(), recovery: { pending: () => null } });
+  assert.equal(await openSeatsText(room, id.lead), null);
+  assert.equal(reads, 0, "the app was read for a Lead with one seat under it");
+  engine.rememberSeat(seatRecord(id.lexer, "peer", id.lead, {}));
+  assert.equal(await openSeatsText(room, id.lead), null, "a Lead the app has one seat open under was handed its seats");
+  open = [id.parser, id.lexer];
+  assert.match((await openSeatsText(room, id.lead)) ?? "", /^\[room\] 2 open seats under you, 0 at work\.\n/);
+  assert.equal(reads, 2);
+  engine.close();
+});
+
+test("a REJECT whose post fails before it is stored gives back the rejection it counted, of its task and its seat; one stored before its post failed keeps it, and its retry is answered as the first", async () => {
+  const { id, room, engine } = leadAndPeer();
+  const dir = mkdtempSync(join(PROJECT, "tools-rounds-"));
+  Object.assign(room, {
+    rounds: new Rounds(join(dir, "rounds.json")),
+    seatRounds: new SeatRounds(join(dir, "seat-rounds.json")),
+  });
+  const verdict = { to: id.peer, signal: "REJECT", subject: "abc1 fails its test", body: "Repair it." };
+  const post = engine.post.bind(engine);
+  engine.post = async () => {
+    throw new Error("the store is full");
+  };
+  await assert.rejects(sendMail(room, id.lead, verdict), /the store is full/);
+  assert.deepEqual([room.rounds.rejected(id.peer), room.seatRounds.count(id.peer)], [0, 0]);
+  engine.post = async (mail) => {
+    await post(mail);
+    throw new Error("handed to nobody");
+  };
+  await assert.rejects(sendMail(room, id.lead, verdict), /handed to nobody/);
+  engine.post = post;
+  await sendMail(room, id.lead, verdict);
+  assert.deepEqual([room.rounds.rejected(id.peer), room.seatRounds.count(id.peer)], [1, 1]);
+});
+
+test("a REJECT to two Peers whose post fails before it is stored gives back what it counted of each, and one that goes counts each once", async () => {
+  const id = names("lead", "peer", "other", "boss");
+  const { room, engine } = roomOf({ [id.lead]: IDLE, [id.peer]: IDLE, [id.other]: IDLE, [id.boss]: IDLE }, []);
+  tree(engine, id, [[id.peer], [id.other]]);
+  const dir = mkdtempSync(join(PROJECT, "tools-rounds-two-"));
+  Object.assign(room, {
+    rounds: new Rounds(join(dir, "rounds.json")),
+    seatRounds: new SeatRounds(join(dir, "seat-rounds.json")),
+  });
+  const counts = () => [id.peer, id.other].map((seat) => [room.rounds.rejected(seat), room.seatRounds.count(seat)]);
+  const verdict = { to: [id.peer, id.other], signal: "REJECT", subject: "abc1 fails its test", body: "Repair it." };
+  const post = engine.post.bind(engine);
+  engine.post = async () => {
+    throw new Error("the store is full");
+  };
+  await assert.rejects(sendMail(room, id.lead, verdict), /the store is full/);
+  assert.deepEqual(counts(), [
+    [0, 0],
+    [0, 0],
+  ]);
+  engine.post = post;
+  await sendMail(room, id.lead, verdict);
+  assert.deepEqual(counts(), [
+    [1, 1],
+    [1, 1],
+  ]);
 });

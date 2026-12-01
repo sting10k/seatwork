@@ -2152,7 +2152,7 @@ test("seatwork_seats shows an orchestrating seat every open seat under it: its s
   assert.deepEqual(fields[0].slice(0, 3), ["- peer [Peer] store", "peer-view-a", "at work"]);
   for (const [field, shown] of [
     ["context", /^context 267K tokens$/],
-    ["rounds", /^1 rejection\b/],
+    ["rounds", /^its task sent back once since its last ACCEPT$/],
     ["what it owes", /^owes an answer\b/],
   ] as const)
     assert.ok(
@@ -2160,100 +2160,6 @@ test("seatwork_seats shows an orchestrating seat every open seat under it: its s
       `the writer's ${field} is shown: ${lines[0]}`,
     );
   assert.deepEqual(fields[1], ["- peer [Peer] scout-01", "peer-view-b", "waiting for a permission"]);
-});
-
-test("the reviewers a Lead launched in one turn report together: the Lead is woken once, by the last of them", async () => {
-  const lead = await seat("lead-gate", "claude-lead", null, "[Lead] stream");
-  const lens = await seat(
-    "lens-gate",
-    "codex-peer",
-    lead.agent.id,
-    "[Peer:search] abc1: correctness",
-    PROJECT,
-    "search",
-  );
-  const review = await seat("peer-gate-r", "claude-peer", lead.agent.id, "[Peer:review] abc1", PROJECT, "review");
-  const scout = await seat("peer-gate-s", "claude-peer", lead.agent.id, "[Peer] scout-01 closure", PROJECT, "scout");
-  const writer = await seat("peer-gate-w", "claude-peer", lead.agent.id, "[Peer] store");
-  await turnEnds(lens, "REVIEW\nACCEPTABLE: holds");
-  await turnEnds(review, "REVIEW\nNOT YET: one case");
-  assert.equal(lead.inbox.length, 0);
-  await turnEnds(scout, "REVIEW\ntwo findings");
-  assert.equal(lead.inbox.length, 1);
-  assert.equal(mails(lead.inbox[0]), 3);
-  assert.match(
-    lead.inbox[0],
-    /subject="REVIEW from peer \[Peer:search\] abc1: correctness"[^>]*note="held for the 2 others of its review round">\n/,
-  );
-  assert.match(
-    lead.inbox[0],
-    /subject="REVIEW from peer \[Peer\] scout-01 closure" needs="nothing" thread="m\d+" note="this round's 3 answers came from these model families: [^"]*">\n/,
-  );
-
-  // a writer is no reviewer: its candidate waits for nobody
-  await handsIn(writer, "CANDIDATE abc2\ndone");
-  assert.equal(lead.inbox.length, 2);
-});
-
-test("a Supervisor's view of its Lead counts the reports held for the Lead's round, apart from the mail waiting for it", async () => {
-  const supervisor = await seat("sup-held", "claude-supervisor", null, "[Supervisor] held");
-  const lead = await seat("lead-held", "claude-lead", supervisor.agent.id, "[Lead] held");
-  const first = await seat(
-    "peer-held-a",
-    "claude-peer",
-    lead.agent.id,
-    "[Peer:review] abc1: correctness",
-    PROJECT,
-    "review",
-  );
-  await seat("peer-held-b", "claude-peer", lead.agent.id, "[Peer:review] abc1: compatibility", PROJECT, "review");
-  await turnEnds(first, "REVIEW\nACCEPTABLE: holds");
-  assert.equal(lead.inbox.length, 0, "held for the other reviewer");
-  const view = await supervisor.call("seatwork_seats", {});
-  const line = view.split("\n").find((one) => one.includes("lead-held"))!;
-  assert.match(line, / · 1 report held for a round, due in \d+ min$/);
-  assert.doesNotMatch(line, /mails? held for it/, "a held report is not mail waiting for the seat");
-});
-
-test("the last answer of a round says which model families its answers came from, whatever their briefs ask", async () => {
-  const brief = (question: string) =>
-    [
-      "Outcome: decide the store's layout before any code.",
-      "Write scope: none, the seat reads only",
-      "Non-goals: no change to the CLI or its flags",
-      "Acceptance evidence: a REVIEW with a position and its reasons",
-      `Question: ${question}`,
-    ].join("\n");
-  const answers = (who: TestSeat, question: string) =>
-    endTurn(who, [
-      { type: "user_message", text: brief(question) },
-      { type: "assistant_message", text: "REVIEW\nposition: one log" },
-    ]);
-  const lead = await seat("lead-family", "claude-lead", null, "[Lead] stream");
-  const lenses = [
-    await seat("family-a", "claude-peer", lead.agent.id, "[Peer:review] layout", PROJECT, "review"),
-    await seat("family-b", "claude-peer", lead.agent.id, "[Peer:review] layout", PROJECT, "review"),
-    await seat("family-c", "codex-peer", lead.agent.id, "[Peer:review] layout", PROJECT, "review"),
-  ];
-  const questions = ["one log with offsets?", "how are records compacted?", "what does a crash leave behind?"];
-  for (const [i, lens] of lenses.entries()) await answers(lens, questions[i]);
-  assert.equal(lead.inbox.length, 1);
-  assert.equal(
-    lead.inbox[0].match(/this round's 3 answers came from these model families: anthropic 2, openai 1/g)?.length,
-    1,
-  );
-  assert.doesNotMatch(lead.inbox[0], /one question/, "briefs that ask different questions were read as one");
-
-  const other = await seat("lead-family-2", "claude-lead", null, "[Lead] stream");
-  const mixed = [
-    await seat("family-d", "claude-peer", other.agent.id, "[Peer:review] layout", PROJECT, "review"),
-    await seat("family-e", "codex-peer", other.agent.id, "[Peer:review] layout", PROJECT, "review"),
-  ];
-  await answers(mixed[0], questions[0]);
-  assert.equal(other.inbox.length, 0);
-  await answers(mixed[1], questions[0]);
-  assert.equal(other.inbox.length, 1);
-  assert.match(other.inbox[0], /this round's 2 answers came from these model families: anthropic 1, openai 1/);
 });
 
 test("a copy of a writer's candidate is asked for by its Owner or a seat beside it under that Owner, and by no other seat", async () => {
@@ -2275,31 +2181,6 @@ test("a copy of a writer's candidate is asked for by its Owner or a seat beside 
     await other.call("seatwork_acceptance", { seat: writer.agent.id }).catch((error: Error) => error.message),
     /"code":"NOT_YOUR_SEAT"/,
   );
-});
-
-test("a reviewer archived before its report holds its round back no longer", async () => {
-  const lead = await seat("lead-gate2", "claude-lead", null, "[Lead] stream");
-  const first = await seat(
-    "lens-gate2-a",
-    "codex-peer",
-    lead.agent.id,
-    "[Peer:review] abc1: correctness",
-    PROJECT,
-    "review",
-  );
-  const second = await seat(
-    "lens-gate2-b",
-    "claude-peer",
-    lead.agent.id,
-    "[Peer:review] abc1: compatibility",
-    PROJECT,
-    "review",
-  );
-  await turnEnds(first, "REVIEW\nACCEPTABLE");
-  assert.equal(lead.inbox.length, 0);
-  await call("agent.archive.after", { agent: second.agent, archivedAt: new Date().toISOString() }, context);
-  assert.equal(lead.inbox.length, 1);
-  assert.match(lead.inbox[0], /subject="REVIEW from peer \[Peer:review\] abc1: correctness/);
 });
 
 test("a turn that fails on the model service is not reported: the room resumes the seat, and tells the Owner when its tries are used or the account is refused", async () => {
@@ -2553,7 +2434,7 @@ test("a Peer's reply goes up under the REPLY signal, whatever its title holds, a
     { type: "assistant_message", text: "I'll write variance with its tests." },
     { type: "assistant_message", text: "\n\n---\n\nCommitted 5f6330a on seatwork/sw-3id.1." },
   ]);
-  assert.match(lead.inbox[0], /">\nCommitted 5f6330a on seatwork\/sw-3id\.1\.\n<\/mail>$/);
+  assert.match(lead.inbox[0], /">\nCommitted 5f6330a on seatwork\/sw-3id\.1\.\n<\/mail>/);
   await turnEnds(judge, "## What I would ship\n\nShifted two-pass.");
   const replies = await lead.call("seatwork_inbox", { view: "all", signal: "REPLY" });
   assert.equal(replies.split("\n").length, 2, replies);

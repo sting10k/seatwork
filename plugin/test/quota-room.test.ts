@@ -17,6 +17,7 @@ const {
   context,
   seat: openSeat,
   cutTurn,
+  startsSeats,
   turnEnds,
   endTurn,
   fails,
@@ -26,8 +27,11 @@ const {
   shows,
   notified,
 } = pluginRoom(["claude-hq", "claude-lead", "claude-peer", "codex-peer", "pi-peer"], {
-  // a cut-off turn is resumed at the next minute's sweep
-  policy: (policy) => void (policy.room.recovery.delaysSeconds = [0, 0, 0]),
+  // a cut-off turn is resumed at the next minute's sweep; a round waits out any outage here
+  policy: (policy) => {
+    policy.room.recovery.delaysSeconds = [0, 0, 0];
+    policy.room.params.reviewStallMinutes = 24 * 60;
+  },
   // a Peer on a CLI whose quota nothing reads, whatever the shipped table holds
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
@@ -310,6 +314,34 @@ test("a seat whose quota is read as not back at every mark is given up at the ou
     await hq.call("seatwork_room", { do: "incidents" }),
     /turn of peer-quota-end \(peer\) failed \(limited\): \\"given up on its quota, its quota comes back only at /,
   );
+});
+
+test("a member of a round given up on its quota at the outage's end is waited for no more: its FAILED and the report its round held open one turn of the seat above", async () => {
+  const lead = await seat("lead-quota-round", "claude-lead", null, "[Lead] stream");
+  const starts = startsSeats();
+  for (const [title, tier] of [
+    ["first", "standard"],
+    ["waits", "outside"],
+  ])
+    await lead.call("seatwork_open", { role: "peer", tier, title, brief: `Look at ${title}.`, round: "q" });
+  const [first, waits] = starts.map((one) => one.seat!);
+  opened.push(waits);
+  usage.codex = "full";
+  await turnEnds(first, "First holds.");
+  await fails(waits, "You\u2019ve hit your usage limit. Try again later.");
+  await until("the word to the seat above", () => lead.inbox.length > 0);
+  assert.doesNotMatch(lead.inbox.join("\n"), /First holds/, "the round went before its member was given up");
+  const reads = usageReads;
+  const marks = [3, 13, 33, 63, 123, 183, 243, 303];
+  for (let minute = 1; minute <= 6 * 60; minute += 1) {
+    minutes(1);
+    const due = marks.indexOf(minute) + 1;
+    if (due > 0) await until(`the read at minute ${minute}`, () => usageReads === reads + due);
+  }
+  await until("the FAILED", () => lead.inbox.some((one) => /subject="FAILED/.test(one)));
+  const failed = lead.inbox.find((one) => /subject="FAILED/.test(one))!;
+  assert.match(failed, /First holds\./);
+  assert.equal(failed.match(/^<mail /gm)?.length, 2);
 });
 
 test("a seat whose reports nobody above reads, given up on its quota at the outage's end, is left FAILED on the person's list, the person notified as its wait begins and as it is given up, and the operator woken", async () => {

@@ -65,7 +65,7 @@
           "action": {
             "type": "string",
             "enum": ["send", "wake", "wakes", "unwake"],
-            "description": "`send` is the default and needs `body`; `wakes` lists the wake-ups for you or set by you; `unwake` cancels one."
+            "description": "`send` is the default and needs `body`; `wake` sets a timed wake-up (not needed to wait for a Peer under you: its report opens your turn); `wakes` lists the wake-ups for you or set by you; `unwake` cancels one."
           },
           "at": {
             "type": "string",
@@ -435,14 +435,18 @@
             "type": "string",
             "description": "A few words for its task after the role's tag, which the room writes, as `Review the parser change`."
           },
-          "brief": { "type": "string", "description": "Its first prompt, given as written." }
+          "brief": { "type": "string", "description": "Its first prompt, given as written." },
+          "round": {
+            "type": "string",
+            "description": "A name shared by Peers you open in this turn whose first reports should reach you together, as a dual-seat pair's do. Omit it otherwise."
+          }
         },
         "required": ["role", "title", "brief"]
       }
     },
     "seatwork_seats": {
       "callers": "spawners",
-      "description": "The open seats under you, one line each: role, title and id; its state and for how long; context held; the signal its last turn ended with; the rejections of its task since its last {{accept}}; mail held for it and the answers it owes.",
+      "description": "The open seats under you, one line each: role, title and id; its state and for how long; context held; the signal its last turn ended with; the rejections of its task since its last {{accept}}, and the seat's own over all its tasks where they are more; mail held for it and the answers it owes.",
       "inputSchema": {
         "type": "object",
         "properties": {},

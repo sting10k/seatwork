@@ -10,6 +10,8 @@ import { TimelineStore } from "../server/timeline/store";
 import { deliveryId } from "../server/paseo/timeline";
 import { deliveredRow } from "./support/stand-in-app";
 import { readCards } from "./support/cards";
+import { MailStore } from "../server/coordination/store";
+import { PROJECT_FILES } from "../server/paths";
 
 /** A Lead's turn that ends as progress, through the room's own turn end, its narrator and its minute's pass. */
 
@@ -606,4 +608,115 @@ test("a project in shadow by its own settings in a room that is on: its Lead's t
   assert.ok(kept.line > 0, "the project in shadow kept no line");
   assert.ok(kept.shadow > 0, "the digest a project in shadow would have sent was not recorded");
   assert.equal(readCards().find((card) => card.lead === lead.agent.id)?.timeline, "shadow");
+});
+
+/** The narrator of the project whose home is `at` answers the prompt that shows the report holding `report`: `line` on that report, and courses as given. */
+async function narratedOnReport(report: string, line: string, courses: object[] = [], at = home): Promise<void> {
+  const shown = () =>
+    (starts ?? [])
+      .filter((one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(at) && one.seat)
+      .flatMap((one) => [one.request.prompt, ...one.seat!.inbox].map((prompt) => ({ narrator: one.seat!, prompt })))
+      .findLast((one) => one.prompt.includes(report));
+  await settle(() => shown() !== undefined);
+  const found = shown();
+  assert.ok(found, "no narrator was shown the report");
+  const item = found.prompt.match(/^\[(\d+)\] [^\n]*sent as its report/m)?.[1];
+  assert.ok(item, "the narrator was shown no report");
+  await found.narrator.call("seatwork_narrate", { lines: [{ text: line, sources: [Number(item)] }], courses });
+  await turnEnds(found.narrator, "Narrated.");
+}
+
+/** The last report a Lead's turn sent up, as the mail store of the project whose home is `at` holds it: its id, its delivery to `to`, and the file it was written to. */
+function reportOf(lead: TestSeat, to: TestSeat, at = home): { id: number; state: string | undefined; file: string } {
+  const store = new MailStore(join(at, PROJECT_FILES.mail), 2000);
+  try {
+    const sent = store.sent(lead.agent.id, 20).filter((mail) => mail.signal === "TURN ENDED");
+    const last = sent.reduce((newest, mail) => (mail.id > newest.id ? mail : newest));
+    return {
+      id: last.id,
+      state: store.deliveries(last.id).find((one) => one.seat === to.agent.id)?.state,
+      file: readFileSync(store.get(last.id)!.file!, "utf8"),
+    };
+  } finally {
+    store.close();
+  }
+}
+
+/** What `address` opens with seatwork_knowledge for `who` once the minute's pass has read the mail it names into the record. */
+async function keptView(who: TestSeat, address: string): Promise<string> {
+  const view = () => who.call("seatwork_knowledge", { do: "view", address });
+  let seen = await view();
+  for (let minute = 0; minute < 3 && seen.includes('"not yet"'); minute += 1) {
+    mock.timers.tick(60_000);
+    for (const end = performance.now() + 1_000; seen.includes('"not yet"') && performance.now() < end;) {
+      await new Promise((resolve) => setImmediate(resolve));
+      seen = await view();
+    }
+  }
+  return seen;
+}
+
+test("a Lead's quiet progress report still waiting when its turn is narrated is withdrawn from the Supervisor: its lines tell the turn, the report opens from the line's source and no inbox view holds it", async () => {
+  const { supervisor, lead } = await leadOn("told", "the parser in two passes");
+  await caughtUp(supervisor);
+  mock.timers.tick(1000);
+  await progressTurn(lead, "t1", "Twelve of forty parser cases pass on the streaming branch.");
+  assert.equal(reportOf(lead, supervisor).state, "queued", "the report went up quiet and waits");
+  await narratedOnReport("Twelve of forty", "Payments has the streaming parser passing a third of its cases.");
+  const report = reportOf(lead, supervisor);
+  assert.equal(report.state, "withdrawn", "the report narrated still waits for the Supervisor");
+  assert.match(report.file, /withdrawn unread: its turn is told in the timeline/);
+  assert.doesNotMatch(await supervisor.call("seatwork_inbox", {}), /Twelve of forty/, "the inbox hands the report out");
+  const view = await keptView(supervisor, `mail:${report.id}#0`);
+  assert.match(view, /Twelve of forty parser cases pass/, "the line's source does not open the report");
+  const opened = await opensItsTurn(supervisor);
+  assert.match(opened, /passing a third of its cases/, "the line did not reach the Supervisor's turn");
+  assert.doesNotMatch(opened, /Twelve of forty/, "the report rode into the Supervisor's turn beside its line");
+});
+
+test("a Lead's progress report that reached its Supervisor before its turn was narrated stays as it went: its lines are the Supervisor's, and no digest brings them", async () => {
+  const { supervisor, lead } = await leadOn("reached", "the parser in two passes");
+  await caughtUp(supervisor);
+  mock.timers.tick(1000);
+  await progressTurn(lead, "t1", "Nine of forty parser cases pass on the streaming branch.");
+  assert.match(await opensItsTurn(supervisor), /Nine of forty/, "the report rode into the Supervisor's turn");
+  await turnEnds(supervisor, "Noted.");
+  await narratedOnReport("Nine of forty", "Payments has the streaming parser passing a third of its cases.");
+  assert.notEqual(reportOf(lead, supervisor).state, "withdrawn", "a report that reached its reader was withdrawn");
+  assert.doesNotMatch(
+    await opensItsTurn(supervisor),
+    /passing a third/,
+    "a digest told the Supervisor its report's lines",
+  );
+});
+
+test("a progress report re-addressed to the Supervisor that took its rotated predecessor's place before the turn was narrated is withdrawn from the successor", async () => {
+  const dir = parserRepo("report-told-rotated");
+  const at = registerProject(dir, "report-told-rotated");
+  const hq = await seat("hq-told-rotates", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const old = await seat("sup-told-rotated", "claude-supervisor", hq.agent.id, "[Supervisor] report-told-rotated", dir);
+  const lead = await seat("lead-told-rotated", "claude-lead", old.agent.id, "[Lead] parser", dir);
+  const known = new TimelineStore(join(at, "timeline"), 1000);
+  known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
+  known.close();
+  narratorStarts();
+  Object.assign(agents[old.agent.id], {
+    current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
+    archive: async () => {},
+  });
+  await hq.call("seatwork_rotate", { agent_id: old.agent.id });
+  await startTurn(old, "h1");
+  mock.timers.tick(1000);
+  await progressTurn(lead, "t1", "Seven of forty parser cases pass on the streaming branch.");
+  await endTurn(
+    old,
+    [{ type: "assistant_message", text: "HANDOFF\nCURRENT TASK: watch the parser\nPROGRESS: none\nBLOCKERS: none" }],
+    "h1",
+  );
+  const next = successor();
+  assert.ok(next, "the room started no successor");
+  await turnEnds(next, "Took over.");
+  assert.equal(reportOf(lead, next, at).state, "queued", "the report did not go on to the successor");
+  await narratedOnReport("Seven of forty", "Payments has the streaming parser passing a third of its cases.", [], at);
+  assert.equal(reportOf(lead, next, at).state, "withdrawn", "the report narrated still waits for the successor");
 });

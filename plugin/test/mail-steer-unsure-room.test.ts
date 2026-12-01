@@ -102,7 +102,10 @@ test("a mail for now whose send into the turn the app did not answer in time sta
   await settled(answers);
   assert.equal(sentTo(lead).length, 2, "not sent again at the next pass");
   assert.equal(new Set(sentTo(lead).map((one) => one.options.messageId)).size, 1, "sent again under another id");
-  assert.equal(addedBy(await lead.hook("Bash", { command: "ls" })), "", "the hook handed it after the app took it");
+  const after = addedBy(await lead.hook("Bash", { command: "ls" }));
+  assert.ok(!after.includes(body), "the hook handed it after the app took it");
+  const id = /<mail id="(\d+)"/.exec(sentTo(lead)[0].text)![1];
+  assert.doesNotMatch(after, new RegExp(`#${id}\\b`), "the mail the app took was told as waiting");
   await turnEnds(lead, "On the docs port.");
   assert.equal(rowsHolding(lead, body), 1);
   assert.ok(!lead.inbox.some((one) => one.includes(body)), "the turn's end handed it again");

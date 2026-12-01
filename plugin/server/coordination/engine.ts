@@ -114,7 +114,14 @@ interface Attempt {
   text: string;
   now: boolean;
   mails: Mail[];
-  extra: { text: string; told(): void } | null;
+  extra: Addition | null;
+}
+
+/** What another district adds to a delivery: its text, `told` once the text went with the mail, `unsent` where the pass left it out, so it waits for a later one. */
+interface Addition {
+  text: string;
+  told(): void;
+  unsent(): void;
 }
 
 /** A text the room handed a seat that no turn of it has named yet: its id, its mails, its length, the app's receipt once it came, absent before, and `maybeRead` true once a turn of the seat the app cut, reporting nothing of it, may have carried it. */
@@ -136,6 +143,9 @@ const DEFAULTS: Omit<MailLimits, "mailChars"> = {
 };
 const PRIORITY_RANK: Record<Priority, number> = { blocking: 0, action: 1, fyi: 2 };
 const MORE_CHARS = 100;
+const WAITING_NAMED = 3;
+export const INBOX_TOOL = "seatwork_inbox";
+const BETWEEN = "\n\n";
 const CUT_LINE_CHARS = 100;
 
 /** How much a mail tells its reader, for which of a seat's unread mail goes on first: an open ask, then one that starts a turn, then the rest. */
@@ -196,9 +206,10 @@ const sum = (counts: readonly number[]) => counts.reduce((total, count) => total
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 
-/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `runs` naming a seat in a turn, `steers` one whose app takes a text into its running turn now, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
+/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `opensWith`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `opensWith` the text the room puts last in a delivery that opens a seat's turn, read before the pass decides anything, null for none, `runs` naming a seat in a turn, `steers` one whose app takes a text into its running turn now, `waits` one that takes only urgent mail until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
 export class MailEngine implements Directory {
-  appendix: ((agentId: string) => { text: string; told(): void } | null) | null = null;
+  appendix: ((agentId: string) => Addition | null) | null = null;
+  opensWith: ((agentId: string) => Promise<string | null>) | null = null;
   holds: ((agentId: string) => string | null) | null = null;
   runs: ((agentId: string) => boolean) | null = null;
   steers: ((agentId: string) => boolean) | null = null;
@@ -213,6 +224,7 @@ export class MailEngine implements Directory {
   private closed = false;
   private readonly delivering = new Set<string>();
   private readonly again = new Set<string>();
+  private readonly reading = new Set<string>();
   private readonly firing = new Set<MailStore>();
   private looked = false;
   private readonly wakeTurns = new Map<MailStore, number[]>();
@@ -226,6 +238,7 @@ export class MailEngine implements Directory {
   private readonly unsure = new Map<string, Attempt>();
   private readonly listedAt = new Map<string, number>();
   private readonly paused = new Set<string>();
+  private readonly toldWaiting = new Map<string, Set<number>>();
   private readonly tasks = new Map<string, SeatTasks>();
   private readonly unwell = new Map<
     string,
@@ -1055,13 +1068,19 @@ export class MailEngine implements Directory {
       .map((mail) => mail.id);
   }
 
-  /** The replies of `seat` the verdict `verdict` answered while they waited for `judge` unread: handed to the judge now, read, as its inbox hands mail. */
+  /** The replies of `seat` the verdict `verdict` answered while they waited for `judge` unread: handed to the judge now, read, as its inbox hands mail; one held for its round is not. */
   takeAnswered(judge: string, seat: string, verdict: number): Mail[] {
     const store = this.storeOf(judge, false);
     if (!store) return [];
     const mails = store
       .queued(judge)
-      .filter((mail) => mail.state === "queued" && mail.sender === seat && mail.answeredBy === verdict);
+      .filter(
+        (mail) =>
+          mail.state === "queued" &&
+          mail.sender === seat &&
+          mail.answeredBy === verdict &&
+          !heldAt(mail, this.now().getTime()),
+      );
     store.mark(
       judge,
       mails.map((mail) => mail.id),
@@ -1193,10 +1212,15 @@ export class MailEngine implements Directory {
     };
   }
 
-  /** The last reviewer of a round is in, or will not come: its held reports wait no longer. */
+  /** A round is over: the reports it held for the seat wait no longer. */
   async release(agentId: string, round: string): Promise<void> {
     this.storeOf(agentId, false)?.release(agentId, round);
     await this.deliver(agentId);
+  }
+
+  /** No round is known at the room's start: every report held for one waits no longer; returns the seats they wait for. */
+  releaseRounds(): string[] {
+    return [...new Set(this.across("releasing the reports held for a round", (store) => store.releaseRounds()).flat())];
   }
 
   /** A seat being replaced takes no mail: it waits until the successor can be handed it. */
@@ -1280,6 +1304,49 @@ export class MailEngine implements Directory {
     const around = (shown: string) => `${head}\n\n${shown}`;
     const send = this.fitted(agentId, mails, around("").length, most);
     return { send, text: this.fit(agentId, send, around, most) };
+  }
+
+  /** A seat's turn opened its work, or the room found it in one at its start: the mail waiting now that opens its next turn is what its turn opened with or beside, so no note tells it. */
+  markWaiting(agentId: string): void {
+    this.toldWaiting.set(agentId, new Set(this.waitingFor(agentId).map((mail) => mail.id)));
+  }
+
+  /** A seat's run finished or it was forgotten: none of its turns counts mail waiting until one opens its work again. */
+  unmarkWaiting(agentId: string): void {
+    this.toldWaiting.delete(agentId);
+  }
+
+  /** The mail waiting for a seat that opens its next turn and goes only then, oldest first. */
+  private waitingFor(agentId: string): Held[] {
+    const now = this.now().getTime();
+    return (this.storeOf(agentId, false)?.queued(agentId) ?? [])
+      .filter((mail) => mail.state === "queued" && !mail.urgent && !heldAt(mail, now) && this.opensTurn(agentId, mail))
+      .sort((a, b) => a.id - b.id);
+  }
+
+  /** The line that tells a seat of the room whose turn opened its work and is not paused, that mail waits which opens its next turn, none of it told before or waiting when its turn opened its work, and `told` to call once a carrier took it: then that mail is told. Mail for now a carrier of `most` characters hands into the turn is none of it, nor is mail while the seat has no turn that opened its work; null for none. What is kept of it ends with the mail that waits. */
+  waitingNote(agentId: string, most: number = config.deliveryChars): { text: string; told(): void } | null {
+    const known = this.toldWaiting.get(agentId);
+    const role = this.seats.get(agentId)?.role;
+    if (!known || unaware(role) || this.paused.has(agentId)) return null;
+    const queued = this.waitingFor(agentId);
+    // mail no longer waiting is let go, so what is kept is no more than what waits
+    for (const id of known) if (!queued.some((mail) => mail.id === id)) known.delete(id);
+    const carried = this.takesNow(agentId) ? (this.forNow.get(agentId) ?? []) : [];
+    const waiting = queued.filter(
+      (mail) => !known.has(mail.id) && !(carried.includes(mail.id) && this.fitsInTurn(agentId, mail, most)),
+    );
+    if (waiting.length === 0) return null;
+    const named = waiting
+      .slice(0, WAITING_NAMED)
+      .map((mail) => `#${mail.id} from ${this.label(mail.sender, agentId)}${mail.signal ? ` (${mail.signal})` : ""}`);
+    if (waiting.length > WAITING_NAMED) named.push(`+${waiting.length - WAITING_NAMED} more`);
+    return {
+      text: `[room] Mail waits for you (${waiting.length}): ${named.join(", ")}. It opens your next turn; read it now with ${INBOX_TOOL} if it bears on what you are doing.`,
+      told: () => {
+        for (const mail of waiting) this.toldWaiting.get(agentId)?.add(mail.id);
+      },
+    };
   }
 
   /** Whether this mail alone reaches a seat in its turn by a carrier of `most` characters: cut as far as its inbox allows for a seat of the room, whole for one told nothing of the room. */
@@ -1524,23 +1591,43 @@ export class MailEngine implements Directory {
     return passed;
   }
 
-  /** Delivery pass for one recipient, with what another district's `appendix` adds to it. Safe to call often. */
+  /** Delivery pass for one recipient, with what another district's `appendix` adds to it, and the text its turn opens with read before the pass decides anything; a stop order never waits for that read. Safe to call often. */
   async deliver(agentId: string): Promise<void> {
     if (this.paused.has(agentId)) return;
-    // mail posted while a pass is under way gets a pass of its own right after, not at the next sweep
-    if (this.delivering.has(agentId)) {
+    const store = this.storeOf(agentId, false);
+    if (!store) return;
+    const stops = store.queued(agentId).some((mail) => mail.urgent);
+    // mail posted while a pass, or the read before one, is under way gets a pass of its own right after, not at the next sweep
+    if (this.delivering.has(agentId) || (this.reading.has(agentId) && !stops)) {
       this.again.add(agentId);
       return;
     }
-    const store = this.storeOf(agentId, false);
-    if (!store) return;
+    let opening: string | null = null;
+    if (!stops && this.mayOpen(agentId)) {
+      this.reading.add(agentId);
+      try {
+        opening = await this.opensWith!(agentId).catch((error) => {
+          this.log(`mail: the text ${agentId}'s turn opens with was not read: ${errorText(error)}`);
+          return null;
+        });
+      } finally {
+        this.reading.delete(agentId);
+      }
+      // a stop order went meanwhile, by a pass of its own: what it left goes at the pass after it
+      if (this.delivering.has(agentId)) {
+        this.again.add(agentId);
+        return;
+      }
+    }
+    // what the pass decides is read after the read: a pause, a withdrawal or a turn begun meanwhile among it
+    if (this.paused.has(agentId)) return;
     // a held seat takes only a stop order, which ends a running turn and its spending; a waiting one only what is urgent, at rest too
     const held = this.holds?.(agentId) != null;
     const waits = this.waits?.(agentId) === true;
     if ((held || waits) && !store.queued(agentId).some((mail) => mail.urgent)) return;
     this.delivering.add(agentId);
     try {
-      await this.pass(store, agentId, held, waits);
+      await this.pass(store, agentId, held, waits, opening);
     } finally {
       this.delivering.delete(agentId);
       if (this.again.delete(agentId))
@@ -1550,8 +1637,21 @@ export class MailEngine implements Directory {
     }
   }
 
-  /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it, or the seat is in a turn that takes no text now, as one waiting on a permission; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. */
-  private async pass(store: MailStore, agentId: string, held: boolean, waits = false): Promise<void> {
+  /** Whether a pass may open the seat's turn with mail that is no stop order, so the text it opens with is worth reading: the room adds one, the seat is at rest with no text of the room's on its way, and such mail waits for it, due. */
+  private mayOpen(agentId: string): boolean {
+    if (!this.opensWith || this.runs?.(agentId) === true || this.unsure.has(agentId) || this.steering.has(agentId))
+      return false;
+    return this.waitingFor(agentId).length > 0;
+  }
+
+  /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it, or the seat is in a turn that takes no text now, as one waiting on a permission; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. What another district adds is left out, and told so, wherever it does not go; the text a turn opens with, `opening`, goes last where the mail taken opens the seat's turn with no stop order, only where it fits beside all else as it would go without it. */
+  private async pass(
+    store: MailStore,
+    agentId: string,
+    held: boolean,
+    waits: boolean,
+    opening: string | null,
+  ): Promise<void> {
     const running = this.runs?.(agentId) === true;
     if (running) this.cutAway(store, agentId);
     const queue = store.queued(agentId);
@@ -1591,10 +1691,15 @@ export class MailEngine implements Directory {
     let first = this.attemptOf(agentId, send, stops, taken.length - send.length, extra);
     // what another district adds waits for a later text where the first mail, cut as far as it goes, leaves it no room
     if (first.extra && first.text.length > config.deliveryChars) {
+      first.extra.unsent();
       send = this.fitted(agentId, taken, MORE_CHARS);
       first = this.attemptOf(agentId, send, stops, taken.length - send.length, null);
     }
+    const opens = opening && !running && !taken.some((mail) => mail.urgent) ? opening : null;
+    if (opens && first.text.length + BETWEEN.length + opens.length <= config.deliveryChars)
+      first = this.attemptOf(agentId, send, stops, taken.length - send.length, first.extra, opens);
     if ((await this.handOver(store, agentId, queue, first)) !== "long") return;
+    first.extra?.unsent();
     if (send.length === 1 && !first.extra) return this.bounce(store, agentId, send, "long");
     const alone = this.attemptOf(agentId, send.slice(0, 1), stops, taken.length - 1, null);
     if ((await this.handOver(store, agentId, queue, alone)) === "long")
@@ -1696,7 +1801,8 @@ export class MailEngine implements Directory {
     send: Mail[],
     stops: boolean,
     left: number,
-    extra: { text: string; told(): void } | null,
+    extra: Addition | null,
+    opens: string | null = null,
   ): Attempt {
     const plain = unaware(this.seats.get(agentId)?.role);
     const more =
@@ -1705,7 +1811,7 @@ export class MailEngine implements Directory {
         : plain
           ? "(More follows when you have answered this.)"
           : `[${left} more mail${left === 1 ? "" : "s"} wait for you: they come when this turn ends]`;
-    const text = this.fit(agentId, send, (mails) => [mails, more, extra?.text].filter(Boolean).join("\n\n"));
+    const text = this.fit(agentId, send, (mails) => [mails, more, extra?.text, opens].filter(Boolean).join(BETWEEN));
     const ids = send.map((mail) => mail.id);
     return { id: hashOf([agentId, ids, text, stops]), ids, text, now: stops, mails: send, extra };
   }

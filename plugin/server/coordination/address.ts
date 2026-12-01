@@ -52,6 +52,7 @@ type MailErrorCode =
   | "KEY_REUSED"
   | "UNKNOWN_WAKE"
   | "INVALID_ARGUMENT"
+  | "ROUNDS_SPENT"
   | "STORE_UNAVAILABLE";
 
 /** The room itself as a mail's sender: no seat, the role no seat holds. */

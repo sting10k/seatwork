@@ -39,7 +39,13 @@ interface Delivered {
 /** A room for the timeline: a Supervisor, a Lead under it and a Peer under that, and what the narrator was sent. */
 function room(
   policy: Partial<TimelinePolicy> = {},
-  options: { startFails?: string; noModel?: boolean; refused?: string; whole?: (body: string) => boolean } = {},
+  options: {
+    startFails?: string;
+    noModel?: boolean;
+    refused?: string;
+    whole?: (body: string) => boolean;
+    knowledge?: boolean;
+  } = {},
 ) {
   const home = join(ROOM_HOME, `timeline-${(homes += 1)}`);
   rmSync(home, { recursive: true, force: true });
@@ -57,6 +63,7 @@ function room(
   const queued: { seat: string; mail: MailItem }[] = [];
   const records = new Map<string, RecordEntry[]>();
   const posted: { to: string; subject: string; body: string; id: number }[] = [];
+  const posts: { failing: number; held: Promise<void> | null; tried: number } = { failing: 0, held: null, tried: 0 };
   const withdrawn: number[] = [];
   const timers: (() => void)[] = [];
   const scribe = {
@@ -110,6 +117,9 @@ function room(
       posted: (_root, afterId, before) =>
         mails.filter((mail) => mail.id > afterId && mail.at <= before).map((mail) => ({ ...mail, answered: false })),
       post: async (to, subject, body) => {
+        posts.tried += 1;
+        if (posts.held) await posts.held;
+        if (posts.failing > 0 && (posts.failing -= 1) >= 0) throw new Error("the mail store is busy");
         posted.push({ to, subject, body, id: (nextId += 1) });
         return nextId;
       },
@@ -120,6 +130,7 @@ function room(
       },
     },
     held: () => null,
+    knowledge: () => options.knowledge ?? true,
     scribe: {
       model: (): ScribeModel | null =>
         options.noModel ? null : { provider: "claude-scribe", model: "claude-haiku-5-5" },
@@ -248,6 +259,7 @@ function room(
     lastPrompt,
     scribe,
     posted,
+    posts,
     withdrawn,
     running,
     store,
@@ -1800,12 +1812,12 @@ test("once digestLines lines wait about open work and have gathered for coalesce
   assert.deepEqual(kept(r, "digest"), { sent: 1, shadow: 0 });
 });
 
-test("a digest of twelve lines each as long as a line may be goes to the Supervisor as one mail, whole, as the room's mail engine hands a body", async () => {
+test("a digest of digestLines lines each as long as a line may be goes to the Supervisor as one mail, whole, as the room's mail engine hands a body", async () => {
   const engine = engineOver({});
   const r = room({ mode: "on" }, { whole: (body) => engine.showsWhole(body) });
   r.running.add("lead-1");
   const texts: string[] = [];
-  while (texts.length < 12) {
+  while (texts.length < POLICY.digestLines) {
     const steps = Array.from({ length: bounds.linesMost }, () => {
       const head = `Payments did step ${(stepsDone += 1)} `;
       return head + "x".repeat(bounds.lineChars - head.length);
@@ -2305,4 +2317,181 @@ test("a line is known to the seats that know every item it rests on: one on the 
   const known = (text: string) => lines.find((line) => line.text.startsWith(text))!.knownTo;
   assert.ok(known("The Supervisor asked").includes("sup-1"), "the Supervisor's own mail is known to it");
   assert.ok(!known("Payments found").includes("sup-1"), "the Supervisor was told nothing of the unkept step");
+});
+
+/** A Lead's quiet report of its turn, still waiting for the Supervisor when the narrator answers: whether the timeline withdrew it, as `setup` sets the room, and the narrator keeps a line on the report (`line`) or not, beside a change of course. */
+async function reportNarrated(setup: {
+  mode?: TimelinePolicy["mode"];
+  knowledge?: boolean;
+  progress?: boolean;
+  line?: boolean;
+  course?: boolean;
+  asked?: boolean;
+  newerWatcher?: boolean;
+  leadClosed?: boolean;
+}): Promise<boolean> {
+  const r = room({ mode: setup.mode ?? "on" }, { knowledge: setup.knowledge });
+  r.course("the parser in two passes");
+  if (setup.asked) r.mail("sup-1", ["lead-1"], "Stream the parser", "Stream it rather than two passes.");
+  if (setup.newerWatcher)
+    r.seats.set("sup-2", {
+      seat: "sup-2",
+      name: "Steward",
+      role: "supervisor",
+      parent: null,
+      project: ROOT,
+      open: true,
+    });
+  const said = "Twelve of forty parser cases pass on the streaming branch.";
+  const report = r.mail("lead-1", ["sup-1"], "TURN ENDED: Payments", said);
+  r.hold(report);
+  r.leadTurn([said], undefined, report, { to: ["sup-1"], quiet: true, progress: setup.progress ?? true });
+  await r.fire();
+  if (setup.leadClosed) r.seats.get("lead-1")!.open = false;
+  const item = r.lastPrompt().match(/^\[(\d+)\] [^\n]*sent as its report/m)?.[1];
+  assert.ok(item, "the narrator was shown no report");
+  await r.answer({
+    lines:
+      setup.line === false ? [] : [{ text: "Payments passes a third of its parser cases.", sources: [Number(item)] }],
+    courses: setup.course === false ? [] : [{ ...SET, now: "a streaming parser" }],
+  });
+  return r.withdrawn.includes(report.id);
+}
+
+test("a quiet progress report waiting at its narration is withdrawn from the watching seat where a kept line of its turn is one that seat does not know, while the timeline mails, the record is on and its Lead is open", async () => {
+  assert.equal(await reportNarrated({}), true, "a report its lines tell still waits");
+  assert.equal(
+    await reportNarrated({ line: false }),
+    true,
+    "a change of course the Supervisor does not know tells the turn",
+  );
+  assert.equal(await reportNarrated({ mode: "shadow" }), false, "a report was withdrawn while no digest is mailed");
+  assert.equal(
+    await reportNarrated({ knowledge: false }),
+    false,
+    "a report was withdrawn while its line's source opens nothing",
+  );
+  assert.equal(await reportNarrated({ progress: false }), false, "a quiet report other than progress was withdrawn");
+  assert.equal(
+    await reportNarrated({ line: false, course: false }),
+    false,
+    "a report whose turn kept no line was withdrawn",
+  );
+  assert.equal(
+    await reportNarrated({ asked: true, line: false }),
+    false,
+    "a report was withdrawn whose only line the Supervisor knows from its own mail",
+  );
+  assert.equal(
+    await reportNarrated({ newerWatcher: true }),
+    false,
+    "a report was withdrawn from a seat that gets no digest",
+  );
+  assert.equal(
+    await reportNarrated({ leadClosed: true }),
+    false,
+    "a report was withdrawn whose Lead's lines no digest shows",
+  );
+});
+
+test("a digest whose mail could not be posted leaves its lines owed: the next pass sends them", async () => {
+  const r = room({ mode: "on" });
+  r.course("the parser in two passes");
+  const [text] = await worked(r, 1);
+  r.now = Date.parse(linesOf(r)[0].at) + POLICY.digestMinutes * 60_000;
+  r.posts.failing = 1;
+  await r.timeline.tick();
+  assert.equal(r.posts.failing, 0, "no post was tried");
+  assert.equal(r.posted.length, 0);
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1, "the lines of a digest not posted were not sent again");
+  assert.ok(r.posted[0].body.includes(text));
+});
+
+test("a wake whose mail could not be posted leaves its lines owed: the next pass wakes with them", async () => {
+  const r = room({ mode: "on" });
+  r.seats.set("hq-1", HQ);
+  overdue(r, 1);
+  await r.timeline.tick();
+  r.now += POLICY.coalesceMinutes * 60_000;
+  r.posts.failing = 1;
+  await r.timeline.tick();
+  assert.equal(r.posts.failing, 0, "no wake was tried");
+  assert.equal(r.posted.length, 0);
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1, "the lines of a wake not posted woke no one again");
+  assert.match(r.posted[0].body, /to HQ has waited/);
+});
+
+/** How many of the mails the timeline posted tell `text`. */
+const postedWith = (r: ReturnType<typeof room>, text: string) =>
+  r.posted.filter((one) => one.body.includes(text)).length;
+
+/** A room whose reader is handed one narrated line whole per mail, two such lines due in a digest. */
+async function twoDigestLines() {
+  const r = room({ mode: "on" }, { whole: (body) => (body.match(/did step/g) ?? []).length <= 1 });
+  r.course("the parser in two passes");
+  const texts = await worked(r, 2);
+  r.now = Date.parse(linesOf(r)[0].at) + POLICY.digestMinutes * 60_000;
+  return { r, texts };
+}
+
+/** The minute's pass, `n` times, a digest's wait apart. */
+async function laterPasses(r: ReturnType<typeof room>, n = 3): Promise<void> {
+  for (let pass = 0; pass < n; pass += 1) {
+    r.now += POLICY.digestMinutes * 60_000;
+    await r.timeline.tick();
+  }
+}
+
+test("two passes asked at once mail each digest line once: where the first one's mail could not be posted, its line reaches the Supervisor by a later pass", async () => {
+  const sent = await twoDigestLines();
+  await Promise.all([sent.r.timeline.evaluate(ROOT), sent.r.timeline.evaluate(ROOT)]);
+  await laterPasses(sent.r);
+  for (const text of sent.texts) assert.equal(postedWith(sent.r, text), 1, `"${text}" was not mailed once`);
+
+  const failed = await twoDigestLines();
+  failed.r.posts.failing = 1;
+  await Promise.all([failed.r.timeline.evaluate(ROOT), failed.r.timeline.evaluate(ROOT)]);
+  assert.equal(failed.r.posts.failing, 0, "no post was tried");
+  await laterPasses(failed.r);
+  for (const text of failed.texts) assert.equal(postedWith(failed.r, text), 1, `"${text}" was not mailed once`);
+});
+
+test("a pass asked while a wake waits on its post runs after it: where that wake could not be posted, its line and the next wake the Supervisor once, by a later pass", async () => {
+  const r = room({ mode: "on" });
+  r.seats.set("hq-1", HQ);
+  r.timeline.act("sup-1", { do: "pace", seat: "Payments", pace: "close", hours: 2 });
+  let posted!: () => void;
+  r.posts.held = new Promise((done) => (posted = done));
+  r.posts.failing = 1;
+  overdue(r, 1);
+  const first = r.timeline.tick();
+  while (r.posts.tried === 0) await new Promise((done) => setImmediate(done));
+  overdue(r, 2);
+  const second = r.timeline.tick();
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setImmediate(done));
+  posted();
+  await Promise.all([first, second]);
+  r.posts.held = null;
+  await laterPasses(r);
+  for (const n of [1, 2]) assert.equal(postedWith(r, `which host ${n}`), 1, `the line of ask ${n} did not wake once`);
+});
+
+test("a digest that rides on a turn of the Supervisor while a mailed digest waits on its post, which then fails, leaves the mailed digest's line owed and its own not mailed again", async () => {
+  const { r, texts } = await twoDigestLines();
+  const [first, second] = texts;
+  let posted!: () => void;
+  r.posts.held = new Promise((done) => (posted = done));
+  r.posts.failing = 1;
+  const mailing = r.timeline.evaluate(ROOT);
+  const riding = r.timeline.ridingAt("sup-1", true);
+  assert.ok(riding && riding.line.includes(second) && !riding.line.includes(first), riding?.line);
+  riding.told();
+  posted();
+  await mailing;
+  r.posts.held = null;
+  await laterPasses(r);
+  assert.equal(postedWith(r, first), 1, "the line of the digest not posted was not mailed once");
+  assert.equal(postedWith(r, second), 0, "the line that rode was mailed again");
 });

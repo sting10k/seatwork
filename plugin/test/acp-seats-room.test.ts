@@ -816,3 +816,30 @@ test("what an ACP agent writes into a seat's folder stays out of its commits by 
   const exclude = readFileSync(join(repo, ".git", "info", "exclude"), "utf8");
   assert.equal(exclude.split("\n").filter((line) => line === "/.kite/").length, 1, exclude);
 });
+
+test("a Lead on Antigravity in its turn reads that mail waits before its next model call or in a room tool's answer, whichever comes first, once, and never in seatwork_inbox's answer", async () => {
+  signInAgy();
+  const supervisor = await seat("supervisor-agy-waits", "claude-supervisor", null, "[Supervisor] project");
+  const lead = await seat("lead-agy-waits", "agy-lead", supervisor.agent.id, "[Lead] mesh");
+  await startTurn(lead, "agy-waits");
+  const waits = /\[room\] Mail waits for you \(1\): #(\d+) from owner\./;
+  const first = JSON.parse(await supervisor.mail({ to: lead.agent.id, subject: "the parser", body: "Stream it." }));
+  assert.doesNotMatch(
+    await lead.call("seatwork_inbox", { view: "sent" }),
+    waits,
+    "seatwork_inbox's answer carried the line",
+  );
+  const injected = String(JSON.parse(await lead.invocation("agy", 1)).injectSteps?.[0]?.userMessage ?? "");
+  assert.equal(waits.exec(injected)?.[1], String(first.sent), "the line did not wait for the next model call");
+  assert.doesNotMatch(await lead.call("seatwork_seats", {}), waits, "a room tool's answer carried the line again");
+  const second = JSON.parse(
+    await supervisor.mail({ to: lead.agent.id, subject: "the lexer", body: "Then the lexer." }),
+  );
+  assert.equal(
+    waits.exec(await lead.call("seatwork_seats", {}))?.[1],
+    String(second.sent),
+    "a room tool's answer did not carry the line",
+  );
+  assert.equal(await lead.invocation("agy", 2), "{}", "the line was injected after a room tool carried it");
+  await turnEnds(lead, "Streamed it.");
+});

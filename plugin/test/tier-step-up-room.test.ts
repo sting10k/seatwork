@@ -34,7 +34,7 @@ test("a task sent back twice: its Lead is told the tier a new Peer starts on, an
   assert.doesNotMatch(receipts[0], /tier up/);
   assert.match(
     receipts[1],
-    /"note":"Sent back twice: a new peer for the repair starts a tier up, on claude-peer\/claude-sonnet-5-5\. Name that model when you create it\."/,
+    /"note":"Sent back twice on this task: a new peer for the repair starts a tier up: open it with `tier` standard and `provider` claude-peer\/claude-sonnet-5-5\."/,
   );
   const starts = startsSeats();
   Object.assign(agents[peer.agent.id], {
@@ -45,6 +45,28 @@ test("a task sent back twice: its Lead is told the tier a new Peer starts on, an
   assert.equal(starts[0].request.config.provider, "claude-peer/claude-sonnet-5-5");
   assert.match(
     await lead.call("seatwork_inbox", {}),
-    /on claude-sonnet-5-5 \(a tier up: its task was sent back twice\)/,
+    /on claude-sonnet-5-5 \(a tier up: it was sent back twice on its task or 3 times in all\)/,
   );
+});
+
+test("a Peer whose task was sent back once, and which was sent back twice over its tasks, is succeeded on its own tier", async () => {
+  const project = projectFolder("tier-stay");
+  const lead = await seat("lead-stay", "claude-lead", null, "[Lead] stream", project);
+  const peer = await seat("peer-stay", "claude-peer", lead.agent.id, "[Peer] store", project);
+  Object.assign(agents[peer.agent.id], {
+    current: () => ({ status: "idle", provider: "claude-peer", model: "claude-haiku-5-5", cwd: project }),
+    archive: async () => {},
+  });
+  for (const [round, signal] of [
+    ["abc1", "REJECT"],
+    ["abc2", "ACCEPT"],
+    ["def1", "REJECT"],
+  ]) {
+    await turnEnds(peer, `CANDIDATE ${round}\ntry`);
+    await lead.mail({ to: peer.agent.id, signal, subject: `${round}: verdict`, body: "Read.", needs: "nothing" });
+  }
+  const starts = startsSeats();
+  await lead.call("seatwork_rotate", { agent_id: peer.agent.id });
+  await turnEnds(peer, "HANDOFF\nCURRENT TASK: the store\nPROGRESS: half\nBLOCKERS: none");
+  assert.equal(starts[0].request.config.provider, "claude-peer/claude-haiku-5-5");
 });

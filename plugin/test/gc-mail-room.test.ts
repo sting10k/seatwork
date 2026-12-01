@@ -7,7 +7,7 @@ import { parserRepo, type TestSeat } from "./support/seats";
 import { startsNoted } from "./support/start";
 import { git } from "./support/git";
 import { MailStore } from "../server/coordination/store";
-import { Rounds } from "../server/orchestration/rounds";
+import { Rounds, SeatRounds } from "../server/orchestration/rounds";
 import { AcceptanceStore } from "../server/acceptance/store";
 import { PROJECT_FILES, ACCEPTANCE_DIR } from "../server/paths";
 import acceptanceTable from "../shared/acceptance.json";
@@ -16,10 +16,11 @@ import acceptanceTable from "../shared/acceptance.json";
 
 const DAY_MS = 86_400_000;
 const ROUNDS = join(ROOM_HOME, "rounds.json");
+const SEAT_ROUNDS = join(ROOM_HOME, "seat-rounds.json");
 let home = "";
 let finished = 0;
 
-/** A finished mail in the project's store, a start of a writer the room no longer sees, and a task's round, all written now. */
+/** A finished mail in the project's store, a start of a writer the room no longer sees, a task's round and the rejections of a seat the room no longer sees, all written now. */
 function seedNow(): void {
   home = registerProject(PROJECT, "keep");
   const mail = new MailStore(join(home, PROJECT_FILES.mail), 2000);
@@ -42,6 +43,7 @@ function seedNow(): void {
   acceptance.noteStart("gone-writer", PROJECT, null);
   acceptance.close();
   new Rounds(ROUNDS).handedIn("gone-task");
+  new SeatRounds(SEAT_ROUNDS).rejected("gone-seat");
 }
 
 const { seat, call, context, agents, handsIn, restart } = pluginRoom(
@@ -80,7 +82,7 @@ function mailKept(): boolean {
   }
 }
 
-test("finished mail ten days old stays while a seat start, a task round and an archived seat of that age go as before; past thirty days the mail goes too", async () => {
+test("finished mail ten days old stays while a seat start, a task round, a gone seat's rejections and an archived seat of that age go as before; past thirty days the mail goes too", async () => {
   const sup = await seat("sup-keep", "claude-supervisor", null, "[Supervisor] keep");
   const lead = await seat("lead-keep", "claude-lead", sup.agent.id, "[Lead] keep");
   // a newer seat in the project, so the archived Lead is not the one the room keeps for it, under an id that does not start with the Lead's, which would name it once the Lead is forgotten
@@ -96,6 +98,7 @@ test("finished mail ten days old stays while a seat start, a task round and an a
   acceptance.close();
   assert.equal(start, null, "a seat start ten days old was kept");
   assert.equal(new Rounds(ROUNDS).open("gone-task"), false, "a task round ten days old was kept");
+  assert.equal(new SeatRounds(SEAT_ROUNDS).count("gone-seat"), 0, "the rejections of a seat gone ten days were kept");
   assert.equal(await refusal(sup, lead), "UNKNOWN_RECIPIENT", "an archived seat gone ten days is still remembered");
 
   await cleanAfter(31);
@@ -152,6 +155,19 @@ async function handedIn(name: string) {
 async function cleanDaily(from: number, days: number): Promise<void> {
   for (let day = 1; day <= days; day += 1) await at(from, day, () => call("rpc room.clean", {}, context));
 }
+
+test("an open Peer idle ten days keeps the rejections it met", async () => {
+  const from = Date.now();
+  const lead = await seat("lead-gc-rejected", "claude-lead", null, "[Lead] rejected");
+  const peer = await seat("peer-gc-rejected", "claude-peer", lead.agent.id, "[Peer] rejected");
+  await lead.mail({ to: peer.agent.id, signal: "REJECT", subject: "abc1", body: "Repair it.", needs: "nothing" });
+  await cleanDaily(from, 10);
+  assert.equal(
+    new SeatRounds(SEAT_ROUNDS).count(peer.agent.id),
+    1,
+    "the rejections of an open Peer idle ten days went",
+  );
+});
 
 test("an open Peer idle ten days keeps its start: its commit is copied, and an ACCEPT given once it is archived keeps its base and head; its start stays three days from its archive, then goes", async () => {
   const from = Date.now();

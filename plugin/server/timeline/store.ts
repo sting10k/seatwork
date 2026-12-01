@@ -683,6 +683,11 @@ export class TimelineStore extends Sqlite {
     );
   }
 
+  /** Moves the reader `name` back to `to`. */
+  moveBack(name: string, to: number): void {
+    this.run("UPDATE cursors SET last = ? WHERE name = ?", to, name);
+  }
+
   /** Drops these readers. */
   dropCursors(names: readonly string[]): number {
     return this.run("DELETE FROM cursors WHERE name IN (SELECT value FROM json_each(?))", JSON.stringify(names))
