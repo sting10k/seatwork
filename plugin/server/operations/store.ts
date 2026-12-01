@@ -4,7 +4,7 @@ import cards from "../../shared/cards.json";
 import { SQL_DIR } from "../paths";
 import { Sqlite } from "../sqlite";
 
-/** The operations store in the room home: the room's log, its incidents, the traces of their causes, the changes made to its policy, and what each project spends with the holds on it and the skills seats load. */
+/** The operations store in the room home: the room's log, its incidents, the traces of their causes, the changes made to its policy, and the turns each project's seats end with the holds on it and the skills seats load. */
 
 /** Where an incident stands with the operator. */
 export type IncidentState = "open" | "acknowledged" | "snoozed" | "resolved";
@@ -21,12 +21,6 @@ export interface Incident {
   note: string;
   back: boolean;
   toldAt: string | null;
-}
-
-/** What one project's seats spent in a UTC day: dollars and turns that ended. */
-export interface Sums {
-  usd: number;
-  turns: number;
 }
 
 /** A project the breaker holds for a UTC day, why, and whether it was told. */
@@ -408,88 +402,47 @@ export class OperationsStore extends Sqlite {
     ).map(({ at, kind, text }) => ({ at, kind, text }));
   }
 
-  /** A seat is new: its next reading counts whole. */
-  baseline(seat: string): void {
-    this.run("INSERT OR IGNORE INTO spend_seats (seat, total, at) VALUES (?, 0, ?)", seat, this.now().toISOString());
-  }
-
-  /** A seat is gone: its last total is not kept, but while a card it worked under is open, whose last turn it dates. */
-  dropSeat(seat: string): void {
-    this.run(
-      `DELETE FROM spend_seats WHERE seat = ?1 AND NOT EXISTS (
-         SELECT 1 FROM run_card_seats rcs INDEXED BY run_card_seats_by_seat JOIN run_cards rc ON rc.id = rcs.card
-           WHERE rcs.seat = ?1 AND rc.closed_at IS NULL)`,
-      seat,
-    );
-  }
-
-  /** Counts a turn for a project's day and a `role`, costing the change in the seat's `total` since it was last read (nothing at a first reading; a fallen total is a seat resumed), and on the seat's run card once per turn; a turn with no total still dates the seat's last turn; returns the day's sums. */
-  spend(
-    project: string,
-    day: string,
-    seat: string,
-    total: number | null,
-    role?: string,
-    outTokens?: number,
-    card?: CardTurn,
-  ): Sums {
+  /** Counts a turn for a project's day and a `role`, with its output tokens, and on the seat's run card with when the turn ended; returns the project's turns today. */
+  spend(project: string, day: string, role?: string, outTokens?: number, card?: CardTurn): number {
     return this.transaction("write", () => {
-      let added = 0;
-      if (total !== null) {
-        const last = this.row<{ total: number }>("SELECT total FROM spend_seats WHERE seat = ?", seat)?.total;
-        added = last === undefined ? 0 : total >= last ? total - last : total;
-        this.run(
-          `INSERT INTO spend_seats (seat, total, at) VALUES (?, ?, ?)
-             ON CONFLICT (seat) DO UPDATE SET total = excluded.total, at = excluded.at`,
-          seat,
-          total,
-          this.now().toISOString(),
-        );
-      } else
-        this.run(
-          "INSERT INTO spend_seats (seat, total, at) VALUES (?, 0, ?) ON CONFLICT (seat) DO UPDATE SET at = excluded.at",
-          seat,
-          this.now().toISOString(),
-        );
+      const out = Math.max(0, Math.round(outTokens ?? 0));
       if (role)
         this.run(
-          `INSERT INTO spend_roles (project, day, role, usd, turns, out_tokens) VALUES (?, ?, ?, ?, 1, ?)
-             ON CONFLICT (project, day, role) DO UPDATE SET usd = usd + excluded.usd, turns = turns + 1,
+          `INSERT INTO spend_roles (project, day, role, turns, out_tokens) VALUES (?, ?, ?, 1, ?)
+             ON CONFLICT (project, day, role) DO UPDATE SET turns = turns + 1,
                out_tokens = out_tokens + excluded.out_tokens`,
           project,
           day,
           role,
-          added,
-          Math.max(0, Math.round(outTokens ?? 0)),
+          out,
         );
       if (card)
         this.run(
-          "UPDATE run_card_seats SET turns = turns + 1, usd = usd + ?, out_tokens = out_tokens + ? WHERE card = ? AND seat = ?",
-          added,
-          Math.max(0, Math.round(outTokens ?? 0)),
+          "UPDATE run_card_seats SET turns = turns + 1, out_tokens = out_tokens + ?, last_turn_at = ? WHERE card = ? AND seat = ?",
+          out,
+          this.now().toISOString(),
           card.card,
           card.seat,
         );
-      return this.row<Sums>(
-        `INSERT INTO spend (project, day, usd, turns) VALUES (?, ?, ?, 1)
-           ON CONFLICT (project, day) DO UPDATE SET usd = usd + excluded.usd, turns = turns + 1
-           RETURNING usd, turns`,
+      return this.row<{ turns: number }>(
+        `INSERT INTO spend (project, day, turns) VALUES (?, ?, 1)
+           ON CONFLICT (project, day) DO UPDATE SET turns = turns + 1
+           RETURNING turns`,
         project,
         day,
-        added,
-      )!;
+      )!.turns;
     });
   }
 
-  /** What each project spent on a UTC day. */
-  spendOn(day: string): (Sums & { project: string })[] {
-    return this.rows<Sums & { project: string }>("SELECT project, usd, turns FROM spend WHERE day = ?", day);
+  /** The turns each project's seats ended on a UTC day. */
+  spendOn(day: string): { project: string; turns: number }[] {
+    return this.rows<{ project: string; turns: number }>("SELECT project, turns FROM spend WHERE day = ?", day);
   }
 
-  /** What each project spent on each UTC day from `since` on, the newest days first and `SPEND_ROWS` rows at most; `leftOut` counts the older rows past them. */
-  spendFrom(since: string): { rows: (Sums & { project: string; day: string })[]; leftOut: number } {
-    const rows = this.rows<Sums & { project: string; day: string }>(
-      "SELECT project, day, usd, turns FROM spend WHERE day >= ? ORDER BY day DESC, project DESC LIMIT ?",
+  /** The turns each project's seats ended on each UTC day from `since` on, the newest days first and `SPEND_ROWS` rows at most; `leftOut` counts the older rows past them. */
+  spendFrom(since: string): { rows: { project: string; day: string; turns: number }[]; leftOut: number } {
+    const rows = this.rows<{ project: string; day: string; turns: number }>(
+      "SELECT project, day, turns FROM spend WHERE day >= ? ORDER BY day DESC, project DESC LIMIT ?",
       since,
       SPEND_ROWS + 1,
     );
@@ -498,20 +451,20 @@ export class OperationsStore extends Sqlite {
     return { rows: rows.slice(0, SPEND_ROWS), leftOut: total - SPEND_ROWS };
   }
 
-  /** What each role's seats spent in each project on one UTC day. */
+  /** The turns and output tokens of each role's seats in each project on one UTC day. */
   spendByRole(
     day: string,
     projects: readonly string[],
-  ): (Sums & { project: string; role: string; outTokens: number })[] {
+  ): { project: string; role: string; turns: number; outTokens: number }[] {
     if (projects.length === 0) return [];
-    return this.rows<Sums & { project: string; role: string; outTokens: number }>(
-      `SELECT project, role, usd, turns, out_tokens AS outTokens FROM spend_roles WHERE day = ? AND project IN (${projects.map(() => "?").join(", ")})`,
+    return this.rows<{ project: string; role: string; turns: number; outTokens: number }>(
+      `SELECT project, role, turns, out_tokens AS outTokens FROM spend_roles WHERE day = ? AND project IN (${projects.map(() => "?").join(", ")})`,
       day,
       ...projects,
     );
   }
 
-  /** Whether any day of a project's spend is kept. */
+  /** Whether any day of a project's turns is kept. */
   knowsProject(project: string): boolean {
     return this.row("SELECT 1 FROM spend WHERE project = ? LIMIT 1", project) !== undefined;
   }
@@ -544,19 +497,14 @@ export class OperationsStore extends Sqlite {
     this.run("DELETE FROM holds WHERE project = ?", project);
   }
 
-  /** Drops days of spend, holds and skill loads before the UTC day `before`, and totals of seats not read since `seatsBefore` but the `openSeats`, whose next turn is costed from theirs; how many rows went. */
-  expireSpend(before: string, seatsBefore: string, openSeats: readonly string[]): number {
+  /** Drops days of turns, holds and skill loads before the UTC day `before`; how many rows went. */
+  expireSpend(before: string): number {
     return this.transaction(
       "write",
       () =>
         this.run("DELETE FROM spend WHERE day < ?", before).changes +
         this.run("DELETE FROM spend_roles WHERE day < ?", before).changes +
         this.run("DELETE FROM holds WHERE day < ?", before).changes +
-        this.run(
-          "DELETE FROM spend_seats INDEXED BY spend_seats_by_at WHERE at < ? AND seat NOT IN (SELECT value FROM json_each(?))",
-          seatsBefore,
-          JSON.stringify(openSeats),
-        ).changes +
         this.run("DELETE FROM skill_loads WHERE day < ?", before).changes,
     );
   }
@@ -810,8 +758,8 @@ export class OperationsStore extends Sqlite {
     return this.rows<{ id: number }>(
       `SELECT id FROM run_cards INDEXED BY run_cards_by_opened
          WHERE opened_at < ?1 AND closed_at IS NULL AND lead NOT IN (SELECT value FROM json_each(?2))
-           AND NOT EXISTS (SELECT 1 FROM run_card_seats rcs JOIN spend_seats ss ON ss.seat = rcs.seat
-             WHERE rcs.card = run_cards.id AND ss.at >= ?1)
+           AND NOT EXISTS (SELECT 1 FROM run_card_seats rcs
+             WHERE rcs.card = run_cards.id AND rcs.last_turn_at >= ?1)
          ORDER BY opened_at LIMIT ?3`,
       before,
       JSON.stringify(activeLeads),

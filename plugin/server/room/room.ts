@@ -29,17 +29,17 @@ import {
   projectRootOf,
   projectSwitches,
   projectsNamed,
-  realOrSelf,
   registeredRoots,
   roomProjectDir,
 } from "../orchestration/registry";
+import { isInside, realOrSelf } from "../files";
 import type { SettingsChanged } from "../orchestration/onboard";
 import { findingLine, ProjectConfig, scanProjectConfig } from "../orchestration/project-config";
 import PROJECT_CONFIG from "../../shared/project-config.json";
 import { Recovery, resumeDue, rowOf, type QuotaReader } from "../orchestration/recovery";
 import { ReviewGate } from "../orchestration/review-gate";
 import { nextTitle, Rotations } from "../orchestration/rotation";
-import { Draws, drawName, shownTitle } from "../orchestration/names";
+import { appTitle, Draws, drawName, shownTitle } from "../orchestration/names";
 import { keepOperator, operatorState, type Keeping } from "../orchestration/operator";
 import { Rounds } from "../orchestration/rounds";
 import { TaskKeys } from "../orchestration/task-keys";
@@ -110,6 +110,7 @@ import {
   type Finish,
 } from "./turns";
 import { startTimeline } from "./timeline";
+import { notifyFailed } from "./notify";
 import { finishWorktrees } from "./worktrees";
 
 /** The running room: it wires the districts, answers the seats' calls of its tools, and reacts to the app's events. */
@@ -118,6 +119,7 @@ export type { SeatEvent, TurnEnd } from "./turns";
 
 const OPERATOR_EVERY_MINUTES = 5;
 const ASKED_MOST = 64;
+const STOP_DRAIN_MS = 1500;
 
 /** A room seat about to be created: its start as the app asks for it, the id it will have, the agent creating it (null for none), and the names of the MCP servers its creator passed it. */
 export interface SeatCreate extends SeatLaunch {
@@ -235,8 +237,44 @@ function startKnowledge(
   });
 }
 
-/** The acceptance district over the room's seats: the mode in force for a seat is its project's own where it gives one, else the room's. */
-function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (message: string) => void): Acceptance {
+/** The worktree the room made that a writer's folder `cwd` lies in, read in any form its platform takes for the same folder, and whether the writer may still change it: at work, waiting on someone, its work going past its turn, a turn on its way, or a resume planned; null where the folder lies in none, or another seat the room or the app holds open works in it. */
+async function writerWorktree(
+  room: Pick<RoomContext, "host" | "engine" | "works" | "finishes" | "recovery">,
+  writer: string,
+  cwd: string,
+): Promise<{ folder: string; busy: boolean } | null> {
+  const { engine } = room;
+  const store = room.works.existing(engine.projectOf(writer));
+  const real = realOrSelf(cwd);
+  const tree = store?.worktreesAll().find((one) => one.made_by !== null && isInside(real, realOrSelf(one.folder)));
+  if (!tree) return null;
+  const folder = realOrSelf(tree.folder);
+  const inTree = (at: string) => isInside(realOrSelf(at), folder);
+  const live = await room.host.live();
+  const there = new Set([
+    ...[...live.values()].filter((seat) => inTree(seat.cwd)).map((seat) => seat.id),
+    ...engine
+      .allSeats()
+      .filter((seat) => !seat.archived && inTree(seat.cwd ?? ""))
+      .map((seat) => seat.agentId),
+  ]);
+  if ([...there].some((id) => id !== writer)) return null;
+  const seat = live.get(writer);
+  const busy =
+    engine.hasPendingTurn(writer) ||
+    (seat !== undefined && (seat.status === "running" || seat.status === "initializing" || seat.waiting)) ||
+    room.finishes.atWork(writer) ||
+    room.recovery.holding(writer);
+  return { folder, busy };
+}
+
+/** The acceptance district over the room's seats: the mode in force for a seat is its project's own where it gives one, else the room's; a writer's own worktree is read from the room, made after it. */
+function startAcceptance(
+  engine: MailEngine,
+  policy: RuntimePolicy,
+  room: () => RoomContext,
+  log: (message: string) => void,
+): Acceptance {
   return new Acceptance({
     dir: ACCEPTANCE_DIR,
     modeOf: (id) => {
@@ -245,6 +283,8 @@ function startAcceptance(engine: MailEngine, policy: RuntimePolicy, log: (messag
     },
     seat: (id) => engine.seat(id) ?? null,
     log,
+    projectOf: (id) => engine.projectOf(id),
+    ownWorktree: (id, cwd) => writerWorktree(room(), id, cwd),
   });
 }
 
@@ -348,7 +388,7 @@ function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   return { routes, started, port: () => port, unbound: () => unbound };
 }
 
-/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and its Owner told once the tries are used; a turn another superseded goes on in that one. */
+/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and once the tries are used its Owner told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
 async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) {
@@ -361,11 +401,24 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
     if (cut) room.log(`the turn of ${agentId} was cut off when its session closed; the room resumes it`);
     return;
   }
-  const owner = room.engine.parentOf(agentId);
-  if (!owner) return;
+  const to = room.engine.ownerOf(agentId);
+  room.operations.log(
+    `turn of ${agentId} (${record.role}) failed (cut after ${cut.gaveUpAfter} tries): "its session closed in the middle of a turn"`,
+    !to && !inRoom(record.role),
+  );
+  if (!to) {
+    const key = `${agentId}:${Date.now()}`;
+    room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
+    return notifyFailed(
+      room,
+      agentId,
+      key,
+      `Its session closed in the middle of a turn (${cut.gaveUpAfter} times); work is stopped.`,
+    );
+  }
   await room.engine.post({
     from: fromRoom,
-    to: owner,
+    to,
     priority: "blocking",
     signal: "FAILED",
     about: agentId,
@@ -652,7 +705,6 @@ async function seatCreated(
     room.log(`the worktree ${agent.cwd} was not bound to ${agent.id}: ${errorText(error)}`);
   }
   room.operations.cards.created(agent.id, predecessor?.agentId ?? null);
-  room.operations.opened(agent.id);
   if (parent && room.policy.mail.gatherReviews && reviews(record)) room.gate.launched(parent.agentId, agent.id);
   try {
     await room.acceptance.started(agent.id, agent.cwd);
@@ -949,7 +1001,7 @@ export function startRoom(input: {
     },
     log,
   });
-  const acceptance = startAcceptance(engine, policy, log);
+  const acceptance = startAcceptance(engine, policy, () => room, log);
   const hook = startHook(engine, policy, log);
   const operators = new Set<string>();
   operations = startOperations(policy, version, input.seams, operators, () => room);
@@ -1128,6 +1180,7 @@ export function startRoom(input: {
     policy.mail.expireUnreadDays,
     [
       { what: "seat starts", expire: (before) => acceptance.expire(before, openSeatIds(), retainedWriters()) },
+      { what: "acceptance worktrees", expire: (before) => acceptance.expireControls(before) },
       {
         what: "verdict records (accepts, hand-ins)",
         expire: () => acceptance.expireGates(new Date(), openOwnerTasks()),
@@ -1141,7 +1194,7 @@ export function startRoom(input: {
         keepDays: KEEP_CLOSED_FOLLOWUPS_DAYS,
         expire: (before) => room.works.expire(before, engine.swept()),
       },
-      { what: "operations rows (log, spend, holds)", expire: () => operations.expire(openSeatIds()) },
+      { what: "operations rows (log, spend, holds)", expire: () => operations.expire() },
       // a card open past its days is closed stale first
       {
         what: "run cards (with their seats and counts)",
@@ -1310,7 +1363,11 @@ export function startRoom(input: {
     },
     ownSeat: () =>
       operatorState(
-        { host, provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider },
+        {
+          host,
+          provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider,
+          stopped: (id) => room.owed.hasFailedTurn(id),
+        },
         timers.keeping,
       ),
     /** Each registered project whose own config works against the room, by name, a line a finding. */
@@ -1372,6 +1429,8 @@ export function startRoom(input: {
       knowledge.close();
       timeline.close();
       operations.close();
+      // a control worktree being deleted is waited on last, within the time the app gives a plugin to stop
+      await acceptance.drain(STOP_DRAIN_MS);
     },
   };
 }

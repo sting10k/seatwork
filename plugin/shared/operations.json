@@ -1,5 +1,5 @@
 {
-  "$comment": "The room's operations: when its operator seat is told of incidents and gets its digest; how long its log, closed traces and days of spend are kept, the log long enough for a review weeks after a change; incidentDays: an incident not seen that long is dropped, so a resolved one seen again within it is back and after it new; it is also the most days of incidents a reading shows, and how long an open trace nobody touched stays open; how much of the spend the budget reading shows; how a change is weighed (its baseline, the reverts it must answer, the undone changes after which a trace goes to the owner); and the policy keys the seat may tune, each with its range. only: lower, the one way the seat may move the key, never reverting a change to it. [*] in a key stands for one project's folder. A key not listed here is changed by the owner only. vitals: an event loop held past heldMs and a write-ahead log past walMb are trouble at once; ownHeldMs: a step of the room's own work that holds the event loop this long in one run is a fault of its code, which wakes the operator whatever the host's load; each measure is also kept a minute at a time for keepMinutes, and one whose lowest value over the last lowPointMinutes of a windowMinutes window stands its kind's `rise` above the lowest at the window's start is trouble too: a level says little, a low point that keeps rising is a leak or a backlog. wakes: whether each kind of vitals line (held, the event loop; slow, a store's slow statements; wal, a large write-ahead log; rising, a low point) mails the operator, or is kept for the digest and the readings only: a seat is woken by what a key it tunes bears on or a fault of the room it writes up once, and an event loop held in a minute, with no step of the room's own held past ownHeldMs, is read as the host's load, which it can neither tune nor fix; a low point that rises, which the system's own trimming of the room's memory makes too, is kept for the digest and the readings: no key the seat tunes bears on it. A district's own line of trouble always wakes.",
+  "$comment": "The room's operations: when its operator seat is told of incidents and gets its digest; how long its log, closed traces and days of turns are kept, the log long enough for a review weeks after a change; incidentDays: an incident not seen that long is dropped, so a resolved one seen again within it is back and after it new; it is also the most days of incidents a reading shows, and how long an open trace nobody touched stays open; how much of the turns the budget reading shows; how a change is weighed (its baseline, the reverts it must answer, the undone changes after which a trace goes to the owner); and the policy keys the seat may tune, each with its range. only: lower, the one way the seat may move the key, never reverting a change to it. [*] in a key stands for one project's folder. A key not listed here is changed by the owner only. vitals: an event loop held past heldMs and a write-ahead log past walMb are trouble at once; severeHeldMs: an event loop held at least this long wakes the operator as a stall, while a shorter hold past heldMs is kept for the digest and the readings as the host's load; ownHeldMs: a step of the room's own work, or a store's statement, that holds at least this long wakes the operator as a fault of the room, while a slower statement under it stays in the digest; suspendMs: a tick at least this late during which the process used under ownHeldMs of CPU is read as the host sleeping and dropped; each measure is also kept a minute at a time for keepMinutes, and one whose lowest value over the last lowPointMinutes of a windowMinutes window stands its kind's `rise` above the lowest at the window's start is trouble too: a level says little, a low point that keeps rising is a leak or a backlog. wakes: whether each remaining kind of vitals line (wal, a large write-ahead log; rising, a low point) mails the operator, or is kept for the digest and the readings only: a low point that rises, which the system's own trimming of the room's memory makes too, is kept for the digest and the readings, as no key the seat tunes bears on it. A district's own line of trouble always wakes.",
   "incidentMinutes": 15,
   "retellHours": 1,
   "digestHours": 24,
@@ -20,19 +20,11 @@
   "tunables": {
     "knowledge.keepDays": { "district": "knowledge", "type": "integer", "min": 7, "max": 365 },
     "knowledge.maxEntries": { "district": "knowledge", "type": "integer", "min": 10000, "max": 2000000 },
-    "budget.default.dailyUsd": { "district": "budget", "type": "number", "min": 1, "max": 10000, "only": "lower" },
     "budget.default.dailyTurns": {
       "district": "budget",
       "type": "integer",
       "min": 10,
       "max": 100000,
-      "only": "lower"
-    },
-    "budget.projects[*].dailyUsd": {
-      "district": "budget",
-      "type": "number",
-      "min": 1,
-      "max": 10000,
       "only": "lower"
     },
     "budget.projects[*].dailyTurns": {
@@ -45,9 +37,11 @@
   },
   "vitals": {
     "heldMs": 200,
+    "severeHeldMs": 5000,
     "ownHeldMs": 1000,
+    "suspendMs": 120000,
     "walMb": 64,
-    "wakes": { "held": false, "slow": true, "wal": true, "rising": false },
+    "wakes": { "wal": true, "rising": false },
     "trend": {
       "keepMinutes": 1440,
       "windowMinutes": 60,

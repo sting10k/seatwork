@@ -599,7 +599,7 @@ test("setting the room up again keeps what was changed in the room's policy and 
   await setUpRoom(source, { notify: true }, paseoAccepts);
   const file = join(ROOM_HOME, "policy.json");
   const changed = JSON.parse(readFileSync(file, "utf8"));
-  changed.budget.projects["/work/app"] = { dailyUsd: 5 };
+  changed.budget.projects["/work/app"] = { dailyTurns: 500 };
   changed.knowledge.keepDays = 30;
   delete changed.knowledge.mode;
   changed.owner.notify = false;
@@ -616,7 +616,7 @@ test("setting the room up again keeps what was changed in the room's policy and 
   const { warnings } = await setUpRoom({ ...source, pluginDir: next }, { notify: true }, paseoAccepts);
 
   const policy = JSON.parse(readFileSync(file, "utf8"));
-  assert.deepEqual(policy.budget.projects, { "/work/app": { dailyUsd: 5 } });
+  assert.deepEqual(policy.budget.projects, { "/work/app": { dailyTurns: 500 } });
   assert.equal(policy.knowledge.keepDays, 30);
   assert.equal("mode" in policy.knowledge, false);
   assert.equal(policy.mail.dedupeSeconds, 7);

@@ -152,6 +152,16 @@ async function within<T>(seconds: number, what: string, call: () => Promise<T>):
   }
 }
 
+/** What the room reads of a seat's usage: its output tokens and context held, each where the app reports it; null where it reports none. */
+function usageOf(usage: SeatUsage | null | undefined): SeatUsage | null {
+  if (!usage) return null;
+  const { outputTokens, contextWindowUsedTokens } = usage;
+  return {
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(contextWindowUsedTokens !== undefined ? { contextWindowUsedTokens } : {}),
+  };
+}
+
 /** A Paseo agent as the room reads a seat. */
 function liveSeat(agent: Agent): LiveSeat {
   const waiting = Array.isArray(agent.pendingPermissions) && agent.pendingPermissions.length > 0;
@@ -167,7 +177,7 @@ function liveSeat(agent: Agent): LiveSeat {
     updatedAt: agent.updatedAt ?? "",
     turnStartedAt: agent.activeTurn?.startedAt ?? null,
     error: agent.lastError ?? null,
-    usage: agent.lastUsage ?? null,
+    usage: usageOf(agent.lastUsage),
     model: agent.model ?? null,
     thinking: agent.thinkingOptionId ?? agent.effectiveThinkingOptionId ?? null,
   };

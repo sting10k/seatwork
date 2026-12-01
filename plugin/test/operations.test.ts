@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { Operations, OperationsRefused } from "../server/operations/index";
 import { DOWN, LOCKED, NO_CARDS, operationsAt } from "./support/operations";
 import { districtOf, incidentOf } from "../server/operations/lines";
@@ -363,7 +363,7 @@ test("an open trace nobody touched for three days is closed by the room with its
   ops.act("hq-1", { do: "tune", path: "knowledge.keepDays", value: 50, trace: tuned, ...GROUNDS });
 
   at("2026-10-18T01:00:00.000Z");
-  ops.expire([]);
+  ops.expire();
   const openIds = () => (ops.act("hq-1", { do: "traces" }).traces as { id: number }[]).map((one) => one.id);
   assert.deepEqual(openIds(), [noted, tuned]);
   assert.throws(() => ops.act("hq-1", { do: "close", id: idle, conclusion: "Closing it a second time." }), /is closed/);
@@ -374,7 +374,7 @@ test("an open trace nobody touched for three days is closed by the room with its
 
   // a month on, the room's closed trace is gone as any closed one; the two touched ones have gone idle in their turn
   at("2026-11-18T00:00:00.000Z");
-  ops.expire([]);
+  ops.expire();
   assert.deepEqual(openIds(), []);
   assert.throws(
     () => ops.act("hq-1", { do: "trace", id: idle, kind: "evidence", text: "Looking at it after it went." }),
@@ -396,7 +396,7 @@ test("the room keeps its log a month, while an incident not seen for three days 
   ops.log("gc: deleted /tmp/a/b, a handoff older than 3 days");
   ops.act("hq-1", { do: "resolve", id: 1, note: "The knowledge store's busy timeout was raised to five seconds." });
   at("2026-10-19T01:00:00.000Z");
-  ops.expire([]);
+  ops.expire();
   ops.log(LOCKED(2));
   assert.deepEqual(
     held().incidents,
@@ -404,10 +404,10 @@ test("the room keeps its log a month, while an incident not seen for three days 
     "a fix that held past the incident's days came back as a return",
   );
   at("2026-10-25T00:00:00.000Z");
-  ops.expire([]);
+  ops.expire();
   assert.equal(held().lines.length, 3, "a line ten days old is still in the log");
   at("2026-11-15T01:00:00.000Z");
-  ops.expire([]);
+  ops.expire();
   assert.deepEqual(held().lines, [LOCKED(2)], "past a month the first day's lines went, the later one stays");
   ops.close();
 });
@@ -658,29 +658,29 @@ test("a minute that held the loop says how long its longest garbage collection t
   assert.ok(reading.trend.some((one) => one.name === "room external MB" && one.now === 610));
 });
 
-/** A project's knowledge store with one statement that holds it a few hundred ms. */
+/** How a statement made slow takes its time: by the clock itself, unless a test steps a clock of its own. */
+let holdFor = (ms: number) => {
+  for (const until = performance.now() + ms; performance.now() < until;);
+};
+
+/** Runs on a store's own connection one statement that holds it `ms`. */
+function holdStatement(db: DatabaseSync, row: (sql: string, ms: number) => unknown, ms: number): void {
+  db.function("hold", (wait) => (holdFor(Number(wait)), 0));
+  row("SELECT hold(?) AS c", ms);
+}
+
+/** A project's knowledge store with one statement that holds it `ms`, a few hundred unless asked. */
 class SlowKnowledge extends KnowledgeStore {
-  slowCall(): void {
-    this.row(
-      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500000) SELECT count(*) AS c FROM n",
-    );
+  slowCall(ms = 300): void {
+    holdStatement(this.db, (sql, wait) => this.row(sql, wait), ms);
   }
 }
 
 /** A timeline store with one statement made slow on purpose. */
 class SlowTimeline extends TimelineStore {
-  slowCall(): void {
-    this.row(
-      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1500000) SELECT count(*) AS c FROM n",
-    );
+  slowCall(ms = 300): void {
+    holdStatement(this.db, (sql, wait) => this.row(sql, wait), ms);
   }
-}
-
-/** Holds the event loop past the vitals' bound, then lets their timer see it. */
-async function holdLoop(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  for (const until = Date.now() + 400; Date.now() < until;);
-  await new Promise((resolve) => setTimeout(resolve, 150));
 }
 
 test("a slow statement is told once, whether its file is held by one handle or two, and whether its handle closes before the minute or opens again after", () => {
@@ -753,49 +753,135 @@ test("a large write-ahead log is told once while it stays large, again after it 
   vitals.close();
 });
 
-test("an event loop held under the host's load waits for the digest and wakes no one, while a slow store a key reaches still wakes its operator", async () => {
+test("an event loop held under the host's load, and a statement slow but quicker than the room's own bound, wait for the digest and wake no one; a loop stalled to severeHeldMs wakes its operator though the slow loop's incident was acknowledged, and so does a statement as slow as the room's own bound", async () => {
+  const { heldMs, severeHeldMs, ownHeldMs } = settings.vitals;
   const dir = join(ROOM_HOME, "vitals-wakes", "knowledge");
   rmSync(dirname(dir), { recursive: true, force: true });
-  const vitals = new Vitals(() => []);
-  vitals.minute();
-  const { ops, mailed, at } = operationsAt("operations-wakes", {
-    start: "2026-10-15T00:00:00.000Z",
-    policy: {},
-    deps: { vitals },
-  });
-  await holdLoop();
-  // another store was slow in the same minute, as one under the host's load may be
-  const elsewhere = new SlowTimeline(join(ROOM_HOME, "vitals-wakes-elsewhere", "timeline"), 1000);
-  elsewhere.slowCall();
-  elsewhere.close();
-  await ops.tick();
-  assert.ok(
-    mailed.every((one) => !/event loop/.test(one.body)),
-    `the held loop is in an incident mail: ${mailed.map((one) => one.body).join(" | ")}`,
-  );
-  // past the spacing of incident mails, which another store's slow line may have begun
-  at("2026-10-15T00:20:00.000Z");
-  const knowledge = new SlowKnowledge(dir, 1000);
-  knowledge.slowCall();
-  knowledge.close();
-  await ops.tick();
-  const incidents = mailed.filter((one) => one.subject.startsWith("INCIDENT: "));
-  assert.ok(
-    incidents.some((one) => /sqlite: the knowledge store was slow/.test(one.body)),
-    `the slow store woke no operator: ${incidents.map((one) => one.body).join(" | ")}`,
-  );
-  assert.ok(
-    incidents.every((one) => !/event loop/.test(one.body)),
-    "the held loop is in an incident mail",
-  );
-  at("2026-10-16T00:00:00.000Z");
-  await ops.tick();
-  const digest = mailed.find((one) => one.subject === "DIGEST: the room in the last day");
-  assert.match(digest?.body ?? "", /\[room\] room: the event loop was slow/, "the digest keeps the reading");
-  ops.close();
+  // one clock, stepped by what a statement or the loop holds; the vitals' timer runs when the test says
+  let stepped = 0;
+  const realHold = holdFor;
+  holdFor = (ms) => void (stepped += ms);
+  mock.method(performance, "now", () => stepped);
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const vitals = new Vitals(
+      () => [],
+      undefined,
+      undefined,
+      () => 0,
+    );
+    /** The vitals' timer runs `ms` late once: the event loop was held that long since its last run. */
+    const held = (ms: number) => {
+      stepped += ms + 100;
+      mock.timers.tick(100);
+    };
+    vitals.minute();
+    const { ops, mailed, at } = operationsAt("operations-wakes", {
+      start: "2026-10-15T00:00:00.000Z",
+      policy: {},
+      deps: { vitals },
+    });
+    const incidents = () => mailed.filter((one) => one.subject.startsWith("INCIDENT: ")).map((one) => one.body);
+    held(severeHeldMs - 1);
+    const elsewhere = new SlowTimeline(join(ROOM_HOME, "vitals-wakes-elsewhere", "timeline"), 1000);
+    elsewhere.slowCall(ownHeldMs - 1);
+    elsewhere.close();
+    held(0);
+    await ops.tick();
+    assert.deepEqual(incidents(), [], "a held loop or a statement under the room's own bound woke the operator");
+    const listed = (ops.act("hq-1", { do: "incidents" }) as { incidents: string[] }).incidents;
+    const slowLoop = listed.find((line) => /\[room\] room: the event loop was slow, held up to \d+ ms/.test(line));
+    assert.ok(slowLoop && heldMs <= severeHeldMs - 1, listed.join(" | "));
+    ops.act("hq-1", { do: "ack", id: Number(/^#(\d+)/.exec(slowLoop)![1]), note: "Known: the host is loaded." });
+
+    at("2026-10-15T00:20:00.000Z");
+    held(severeHeldMs);
+    await ops.tick();
+    assert.equal(incidents().length, 1, "the stalled loop woke no operator");
+    assert.match(incidents()[0], new RegExp(`\\[room\\] room: the event loop stalled, held up to ${severeHeldMs} ms`));
+    assert.doesNotMatch(incidents()[0], /was slow|timeline store/);
+
+    at("2026-10-15T00:40:00.000Z");
+    const knowledge = new SlowKnowledge(dir, 1000);
+    knowledge.slowCall(ownHeldMs);
+    knowledge.close();
+    await ops.tick();
+    assert.equal(incidents().length, 2, "a statement as slow as the room's own bound woke no operator");
+    assert.match(
+      incidents()[1],
+      new RegExp(`sqlite: the knowledge store was slow 1 times in the last minute, its slowest ${ownHeldMs} ms`),
+    );
+
+    at("2026-10-16T00:00:00.000Z");
+    await ops.tick();
+    const digest = mailed.find((one) => one.subject === "DIGEST: the room in the last day");
+    assert.match(digest?.body ?? "", /\[room\] room: the event loop was slow/, "the digest keeps the reading");
+    assert.match(
+      digest?.body ?? "",
+      /\[sqlite\] sqlite: the timeline store was slow/,
+      "the digest keeps the statement",
+    );
+    ops.close();
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+    holdFor = realHold;
+  }
 });
 
-test("a low point that keeps rising opens its incident for the readings and wakes no one, nor sends a digest by itself; a slow store still wakes, and the digest it opens lists the rise", async () => {
+test("the event loop's hold is read on the monotonic clock: a wall clock that steps is no hold, a gap of suspendMs with the process near idle is a host that slept, and a shorter gap, or one with the process busy, is a stall", () => {
+  const { suspendMs, ownHeldMs } = settings.vitals;
+  let now = 0;
+  let cpuUs = 0;
+  mock.method(performance, "now", () => now);
+  mock.method(process, "cpuUsage", (since?: NodeJS.CpuUsage) => ({
+    user: cpuUs - (since?.user ?? 0),
+    system: 0 - (since?.system ?? 0),
+  }));
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.parse("2026-10-15T00:00:00.000Z") });
+  try {
+    const vitals = new Vitals(
+      () => [],
+      undefined,
+      undefined,
+      () => 0,
+    );
+    /** The vitals' timer runs `ms` late once, the process having spent `cpuMs` of CPU since its last run. */
+    const late = (ms: number, cpuMs = 0) => {
+      now += ms + 100;
+      cpuUs += cpuMs * 1000;
+      mock.timers.tick(100);
+    };
+    const loop = () =>
+      vitals
+        .minute()
+        .filter(({ line }) => line.startsWith("room: the event loop"))
+        .map(({ line, wakes }) => [line.replace(/;.*/, ""), wakes]);
+    for (const step of [suspendMs - 1, 3_600_000]) {
+      mock.timers.setTime(Date.now() + step);
+      late(0);
+      assert.deepEqual(loop(), [], `a wall clock ${step} ms on read as a hold`);
+    }
+    late(suspendMs, ownHeldMs - 1);
+    assert.deepEqual(loop(), [], "a host that slept read as a hold");
+    late(suspendMs - 1);
+    assert.deepEqual(loop(), [
+      [`room: the event loop stalled, held up to ${suspendMs - 1} ms in the last minute`, true],
+    ]);
+    late(31_563);
+    assert.deepEqual(loop(), [["room: the event loop stalled, held up to 31563 ms in the last minute", true]]);
+    late(suspendMs, ownHeldMs);
+    assert.deepEqual(loop(), [[`room: the event loop stalled, held up to ${suspendMs} ms in the last minute`, true]]);
+    late(suspendMs, ownHeldMs - 1);
+    assert.deepEqual(loop(), [], "the CPU a host that slept spent was read since before its gap");
+    vitals.close();
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+  }
+});
+
+test("a low point that keeps rising opens its incident for the readings and wakes no one, nor sends a digest by itself; a store as slow as the room's own bound still wakes, and the digest it opens lists the rise", async () => {
   const MB = 1024 * 1024;
   const WINDOW = settings.vitals.trend.windowMinutes;
   let minute = 0;
@@ -838,7 +924,7 @@ test("a low point that keeps rising opens its incident for the readings and wake
   const dir = join(ROOM_HOME, "vitals-rising-slow", "knowledge");
   rmSync(dirname(dir), { recursive: true, force: true });
   const knowledge = new SlowKnowledge(dir, 1000);
-  knowledge.slowCall();
+  knowledge.slowCall(settings.vitals.ownHeldMs + 50);
   knowledge.close();
   at("2026-10-16T00:20:00.000Z");
   await ops.tick();

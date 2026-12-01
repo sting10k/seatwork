@@ -21,17 +21,8 @@ export interface SeatRow {
   failed: boolean;
   error: string | null;
   contextTokens: number | null;
-  costUsd: number | null;
   lastSignal: string | null;
   rejected: number;
-}
-
-/** What the caller's project spent on the UTC day, in all and by role, beside its daily cap; a cap field left out is no cap. */
-export interface ProjectSpend {
-  usd: number;
-  turns: number;
-  byRole: { role: string; usd: number }[];
-  cap: { dailyUsd?: number; dailyTurns?: number } | null;
 }
 
 /** A seat of a project as the room's records hold it, in the list a removal answers with: whether the app listed it open at the removal, and the day the room learned of its archive, which may be later than the archive (ISO, absent while not). */
@@ -50,19 +41,6 @@ const HAD_MOST = 12;
 const lineHead = (row: { role: string; name?: string; depth: number }) =>
   `${"  ".repeat(row.depth)}- ${row.role}${row.name ? ` ${row.name}` : ""}`;
 
-const turnsOf = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
-
-/** The line of what the caller's project spent today, beside its cap. */
-function spendLine(spend: ProjectSpend): string {
-  const caps = [
-    spend.cap?.dailyUsd !== undefined ? `$${spend.cap.dailyUsd.toFixed(2)}` : null,
-    spend.cap?.dailyTurns !== undefined ? turnsOf(spend.cap.dailyTurns) : null,
-  ].filter((cap) => cap !== null);
-  const roles = spend.byRole.map(({ role, usd }) => `${role} $${usd.toFixed(2)}`).join(", ");
-  const capped = caps.length ? `of a daily cap of ${caps.join(" and ")}` : "with no daily cap";
-  return `Your project spent $${spend.usd.toFixed(2)} over ${turnsOf(spend.turns)} today (UTC), ${capped}${roles ? `: ${roles}` : ""}.`;
-}
-
 const minutesSince = (at: string | null, now: number) =>
   at ? Math.max(0, Math.floor((now - Date.parse(at)) / 60_000)) : null;
 
@@ -80,11 +58,10 @@ function state(row: SeatRow, now: number): string {
   return rested === null ? "at rest" : `at rest for ${rested} min`;
 }
 
-/** A seat's line: its place in the nesting, its title and id, what it is doing, and what it spent, signalled and holds. */
+/** A seat's line: its place in the nesting, its title and id, what it is doing, and its context, last signal and what it holds. */
 function seatLine(row: SeatRow, now: number): string {
   const parts = [row.title ?? "(no title)", row.agentId, state(row, now)];
   if (row.contextTokens !== null) parts.push(`context ${Math.round(row.contextTokens / 1000)}K tokens`);
-  if (row.costUsd !== null) parts.push(`$${row.costUsd.toFixed(2)}`);
   if (row.lastSignal) parts.push(`last turn ended with ${row.lastSignal}`);
   if (row.rejected > 0)
     parts.push(`${row.rejected} rejection${row.rejected === 1 ? "" : "s"} since its last ${ACCEPT}`);
@@ -108,14 +85,12 @@ function seatLine(row: SeatRow, now: number): string {
 
 const atWorkOf = (rows: readonly SeatRow[]) => rows.filter((row) => row.status === "running" && !row.waiting).length;
 
-/** One line per seat, nested by depth, under a head line that counts them, and a last line of what the caller's project spent today. */
-export function describeSeats(rows: readonly SeatRow[], now: number, spend: ProjectSpend | null = null): string {
-  const spent = spend ? [spendLine(spend)] : [];
-  if (rows.length === 0) return ["No seat you launched is open.", ...spent].join("\n");
+/** One line per seat, nested by depth, under a head line that counts them. */
+export function describeSeats(rows: readonly SeatRow[], now: number): string {
+  if (rows.length === 0) return "No seat you launched is open.";
   return [
     `${rows.length} open seat${rows.length === 1 ? "" : "s"} under you, ${atWorkOf(rows)} at work.`,
     ...rows.map((row) => seatLine(row, now)),
-    ...spent,
   ].join("\n");
 }
 

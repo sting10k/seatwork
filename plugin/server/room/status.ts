@@ -2,9 +2,9 @@ import { readJson, writeJson } from "../persisted";
 import { basename } from "node:path";
 import type { LiveSeat } from "../host";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
-import { loadRegistry, realOrSelf, type Registry } from "../orchestration/registry";
+import { loadRegistry, type Registry } from "../orchestration/registry";
 import { inRoom, rolesWhere, traits } from "../../shared/workflow";
-import { samePath } from "../files";
+import { realOrSelf, samePath } from "../files";
 import { appTitle } from "../orchestration/names";
 
 /** What the app shows of the room: what waits on its Owner, and its seats by project. */
@@ -60,6 +60,11 @@ export class OwedList {
   /** A seat's last turn's entry was answered elsewhere: it goes, and its questions stay. */
   turnSettled(agentId: string): void {
     if (this.turns.delete(agentId)) this.save();
+  }
+
+  /** Whether a seat's last turn failed for good, nothing having started or settled it since. */
+  hasFailedTurn(agentId: string): boolean {
+    return this.turns.get(agentId)?.what === "FAILED";
   }
 
   /** The questions a seat has open, oldest first. */

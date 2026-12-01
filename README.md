@@ -18,7 +18,7 @@ You ── daily work ──▶ Supervisor     one per project
 | **Supervisor** | Hands your request to a Lead, in the project's own workspace, apart from the Supervisor's, or to a Peer when you ask for one; watches how the work goes and proposes the smallest correction. Brings you the decisions that are yours. Writes no code, and reads it only when you ask. |
 | **Lead** | Owns one request: plans, briefs Peers, integrates, accepts or sends work back. Writes no code. |
 | **Peer** | Does one task inside the scope its brief names. A spec in its title (`search`, `scout`, `review`, `arch`) makes it answer a question or judge a candidate, a plan or a design instead. It knows nothing of the room: it takes its Lead for the person it works for. |
-| **HQ** | Sees every project, adds new ones and runs the room: incidents, spend, the settings it may tune. |
+| **HQ** | Sees every project, adds new ones and runs the room: incidents, turn budgets, the settings it may tune. |
 | **Scribe** | One per project, started by the room: reads each Lead's turn and the mail around it and tells the project's timeline in a few checked lines. With `timeline.mode` `on` in the policy, the lines that show the work going other than its Lead said wake the Supervisor, and the rest reach it as a digest; as shipped (`shadow`) they are only kept. It writes nothing and runs on Claude Code or Codex. |
 
 The room is built around attention: each seat should see what changes its
@@ -60,7 +60,7 @@ What the plugin adds to Paseo:
   next time its session opens.
 - **Mail.** Agents write to each other without interrupting a running turn.
   The plugin checks who may mail whom and who may create whom.
-- **Checks in code.** A daily spend cap per project. No code reads an
+- **Checks in code.** A daily turn cap per project. No code reads an
   agent's commands: what refuses one is its agent CLI's own deny rules,
   which the room lays for nested agent CLIs, Paseo's acting commands and,
   on Claude, Paseo's key files. How
@@ -243,7 +243,7 @@ archived.
   policy). The room's tools, mail among them, come with Paseo's own.
 - `~/.config/seatwork`: logs, copies of your agent CLI config and each
   agent's temporary files, readable by your user only. Its `policy.json`
-  holds the spend caps and the room's other settings:
+  holds the turn caps and the room's other settings:
   what you change there stays through Apply and plugin updates. Nothing
   there grows without end: logs and what seats leave behind go after three
   days; finished mail, the operations log, the timeline and closed

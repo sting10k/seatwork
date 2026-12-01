@@ -3,9 +3,8 @@
 /** What a seat is doing; `idle` is any seat a message starts a turn in: at rest, closed, or after a failed turn. */
 export type SeatState = "idle" | "running" | "permission" | "gone" | "unknown";
 
-/** What a seat's agent CLI reports after a turn: dollars so far, context held now. */
+/** What a seat's agent CLI reports after a turn: output tokens and context held now. */
 export interface SeatUsage {
-  totalCostUsd?: number;
   outputTokens?: number;
   contextWindowUsedTokens?: number;
 }

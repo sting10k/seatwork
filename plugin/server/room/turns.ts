@@ -1,4 +1,4 @@
-import { handsIn, narrates, reviews, REVIEW_STALL, routeOpen, traits, unaware } from "../../shared/workflow";
+import { handsIn, inRoom, narrates, reviews, REVIEW_STALL, routeOpen, traits, unaware } from "../../shared/workflow";
 import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination/engine";
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
@@ -17,6 +17,7 @@ import { promptMarks, TABLE_IN_FORCE } from "./launch";
 import { ROOM_SENDER } from "../coordination/address";
 import { worktreesLine } from "./worktrees";
 import { notifyDone, notifyFailed, notifyQuota, rowWaits } from "./notify";
+import { cleanError } from "../redact";
 import type { Run, TurnRecord } from "./finishes";
 import { entriesOf } from "../knowledge/record";
 import { NARRATED_KINDS } from "../timeline/episodes";
@@ -435,7 +436,7 @@ async function familySpread(room: RoomContext, members: readonly string[]): Prom
     .join(", ");
 }
 
-/** A turn of a seat ended: what each turn owes is done now, its spend counted and, for a seat that is no narrator, its record kept and the skills it loaded counted; the turn, the task its seat holds and the mail of the room's texts the app reports among its `prompts` are kept toward the seat's finish. */
+/** A turn of a seat ended: what each turn owes is done now, the turn counted and, for a seat that is no narrator, its record kept and the skills it loaded counted; the turn, the task its seat holds and the mail of the room's texts the app reports among its `prompts` are kept toward the seat's finish. */
 export async function turnEnded(
   room: RoomContext,
   end: TurnEnd,
@@ -449,7 +450,7 @@ export async function turnEnded(
   let task = "";
   if (role && narrates(role)) {
     const usage = (await room.host.seat(id).catch(() => null))?.usage ?? null;
-    room.operations.spent(id, usage?.totalCostUsd, role, usage?.outputTokens);
+    room.operations.spent(id, role, usage?.outputTokens);
   } else if (role) {
     task = taskOf(room, id);
     record = noteTurn(room, end, role, task, startedAt);
@@ -642,7 +643,7 @@ async function gather(
   const mailed = room.mailedUp.get(id) ?? new Set<string>();
   room.mailedUp.delete(id);
   const reportsTo = readerOf(room, end.seat, role);
-  const failure = await mend(room, end);
+  const failure = await mend(room, end, role, reportsTo);
   // the app shows a named seat by its name and task: what it is was kept with its record
   const kind = room.engine.seat(id) ?? { role };
   const reviewer = reviews(kind);
@@ -700,14 +701,14 @@ function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, s
   return kept;
 }
 
-/** Counts what a turn cost, on its run card too with the person's words in it and the model it ran on, and reads a compaction the timeline did not show from the seat's context falling; the seat's usage, null when the app has none. */
+/** Counts a turn, on its run card too with the person's words in it and the model it ran on, and reads a compaction the timeline did not show from the seat's context falling; the seat's usage, null when the app has none. */
 async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<SeatUsage | null> {
   const id = end.seat.id;
   const live = await room.host.seat(id).catch(() => null);
   const usage = live?.usage ?? null;
   const personWrote = end.events.some((event) => event.kind === "prompt" && event.from === "person");
   const card = room.operations.cards.turnEnded(id, personWrote, live);
-  room.operations.spent(id, usage?.totalCostUsd, role, usage?.outputTokens, card);
+  room.operations.spent(id, role, usage?.outputTokens, card);
   const shown = end.events.some((event) => event.kind === "compaction");
   const before = room.lastUsage.get(id);
   if (usage) room.lastUsage.set(id, { ...usage });
@@ -718,8 +719,8 @@ async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<Sea
   return usage;
 }
 
-/** A failed turn is the room's to mend first: a quota is waited out and shown to the person, a service error tried again; any other end is the Owner's word, and no retry stays planned. */
-async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
+/** A failed turn is the room's to mend first: a quota is waited out and shown to the person, a service error tried again; any other end is the Owner's word, and no retry stays planned, its line waking the operator where no seat above reads the seat and the seat is not the operator's own. */
+async function mend(room: RoomContext, end: TurnEnd, role: string, reportsTo: string | null): Promise<Failure | null> {
   const id = end.seat.id;
   const { outcome } = end;
   if (outcome.kind !== "failed") {
@@ -730,7 +731,16 @@ async function mend(room: RoomContext, end: TurnEnd): Promise<Failure | null> {
   const rowOut = rowWaits(room, end.seat.provider);
   const failure = room.recovery.failed(id, end.seat.provider, outcome.error, Date.now(), outcome.code);
   if ("retry" in failure && failure.retry.kind !== "limited")
-    room.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`);
+    room.operations.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`, false);
+  if (!("retry" in failure)) {
+    const tries = failure.gaveUpAfter > 0 ? ` after ${failure.gaveUpAfter} tries` : "";
+    const clean = cleanError(outcome.error);
+    const reason = clean ? `: "${clean.replaceAll('"', "'")}"` : "";
+    room.operations.log(
+      `turn of ${id} (${role}) failed (${failure.kind}${tries})${reason}`,
+      reportsTo === null && !inRoom(role),
+    );
+  }
   if ("retry" in failure && failure.retry.kind === "limited") {
     quotaShown(room, failure.retry);
     if (!rowOut) await notifyQuota(room, failure.retry, rowOf(end.seat.provider));
@@ -753,8 +763,12 @@ export function quotaShown(room: RoomContext, retry: Retry): void {
 export async function quotaGaveUp(room: RoomContext, agentId: string, why: string): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) return;
-  room.log(`${agentId} is given up on its quota: ${why}`);
   const to = readerOf(room, { id: agentId, parentId: record.parentAgentId } as SeatEvent, record.role);
+  const clean = cleanError(why).replaceAll('"', "'");
+  room.operations.log(
+    `turn of ${agentId} (${record.role}) failed (limited): "given up on its quota${clean ? `, ${clean}` : ""}"`,
+    !to && !inRoom(record.role),
+  );
   if (!to) {
     const key = `${agentId}:${Date.now()}`;
     room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });

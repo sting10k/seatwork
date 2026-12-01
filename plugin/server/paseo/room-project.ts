@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { PaseoApi } from "./api";
-import { realOrSelf, roomProjectDir } from "../orchestration/registry";
-import { isInside, samePath } from "../files";
+import { roomProjectDir } from "../orchestration/registry";
+import { isInside, realOrSelf, samePath } from "../files";
 import { ROOM_HOME } from "../paths";
 import { ROOM_PROJECT, ROOM_ROLE, traits } from "../../shared/workflow";
 

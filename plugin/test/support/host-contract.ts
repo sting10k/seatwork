@@ -340,7 +340,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
   ],
   seat: [
     {
-      says: "an open agent is read whole: its provider, title, folder, workspace, status, turn, usage and model",
+      says: "an open agent is read whole: its provider, title, folder, workspace, status, turn, the usage the room reads (output tokens and context held) and model",
       async run({ host, app }) {
         app.put({
           id: "a",
@@ -351,7 +351,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
           status: "running",
           updatedAt: "2026-10-16T10:00:00.000Z",
           activeTurn: { startedAt: "2026-10-16T09:59:00.000Z" } as never,
-          lastUsage: { totalCostUsd: 1.5, outputTokens: 900 } as never,
+          lastUsage: { inputTokens: 4000, outputTokens: 900, contextWindowUsedTokens: 30_000 } as never,
           model: "opus",
         });
         const seat = await host.seat("a");
@@ -373,7 +373,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
             "wks-p",
             "running",
             "2026-10-16T09:59:00.000Z",
-            { totalCostUsd: 1.5, outputTokens: 900 },
+            { outputTokens: 900, contextWindowUsedTokens: 30_000 },
             "opus",
           ],
         );

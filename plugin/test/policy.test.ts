@@ -26,8 +26,8 @@ test("a room policy saved by a Windows editor, with a byte order mark and CRLF l
   assert.equal(running.knowledge?.keepDays, 30);
 
   const follow = followOwned(running);
-  policy.budget.projects = { "/work/app": { dailyUsd: 5 } };
+  policy.budget.projects = { "/work/app": { dailyTurns: 500 } };
   writeFileSync(file, windows(policy));
   follow();
-  assert.deepEqual(running.budget?.projects, { "/work/app": { dailyUsd: 5 } });
+  assert.deepEqual(running.budget?.projects, { "/work/app": { dailyTurns: 500 } });
 });

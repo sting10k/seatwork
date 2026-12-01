@@ -334,6 +334,11 @@ export class WorkStore extends Sqlite {
     }));
   }
 
+  /** Every worktree the project holds. */
+  worktreesAll(): Worktree[] {
+    return this.rows<Worktree>("SELECT * FROM worktrees");
+  }
+
   /** Forgets a worktree the app removed. */
   releaseWorktree(folder: string): void {
     this.run("DELETE FROM worktrees WHERE folder = ?", folder);

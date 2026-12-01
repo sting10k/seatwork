@@ -299,7 +299,7 @@
     "keepDays": 30
   },
   "budget": {
-    "$comment": "What a project's seats may spend in a UTC day. projects: a cap for a project folder, however written (`~`, a trailing slash, a link): dailyUsd (dollars as the agent CLIs report them) and, besides, dailyTurns. default: the cap of a project with none of its own. A cap is above 0; with none set the room only measures. A project that reaches its cap starts no turn from mail and no new seat until the next UTC day or until its cap is raised; running turns finish. The room's operator seat may lower a cap and never raise one: the owner does, here, and a change here holds within a minute with no restart.",
+    "$comment": "What a project's seats may run in a UTC day. projects: a cap for a project folder, however written (`~`, a trailing slash, a link): dailyTurns (turns that ended). default: the cap of a project with none of its own. A cap is above 0; with none set the room only counts. A project that reaches its cap starts no turn from mail and no new seat until the next UTC day or until its cap is raised; running turns finish. The room's operator seat may lower a cap and never raise one: the owner does, here, and a change here holds within a minute with no restart.",
     "projects": {}
   }
 }

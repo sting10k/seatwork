@@ -23,7 +23,7 @@ const { agents, client, seat, startsSeats, turnEnds } = pluginRoom(
     // Antigravity's program named and its home never signed in, a Peer of the standard tier on it; a project past its cap
     policy: (policy) => {
       policy.acp.agents.agy = { command: AGY };
-      policy.budget = { projects: { [join(PROJECT, "..", "open-capped")]: { dailyUsd: 1 } } };
+      policy.budget = { projects: { [join(PROJECT, "..", "open-capped")]: { dailyTurns: 1 } } };
     },
     before: () => {
       registerProject(PROJECT, "demo");
@@ -240,7 +240,7 @@ test("a create the room's hook refuses is the tool's answer in the hook's own se
   await lead.call("seatwork_open", { role: "peer", tier: "light", title: "First pass", brief: "Pass." });
   const first = made(starts[0]);
   Object.assign(agents[first.agent.id], {
-    current: () => ({ status: "idle", provider: "claude-peer", lastUsage: { totalCostUsd: 1.4 } }),
+    current: () => ({ status: "idle", provider: "claude-peer" }),
   });
   await turnEnds(first, "A first pass.");
   const held = await lead.call("seatwork_open", { role: "peer", tier: "light", title: "Second", brief: "Again." }).then(
