@@ -123,7 +123,7 @@ test("a room seat an agent outside the room creates keeps Paseo's finish notice 
   );
 });
 
-test("a seat that knows its creator only as its Owner gets a first prompt that names the creator by id alone, without the title that tags its role; a seat that knows its creator's role reads it whole", async () => {
+test("the create hook answers Paseo that a seat's creator is named by id alone, without the title that tags its role, where the seat knows its creator only as its Owner, and whole where it knows its creator's role", async () => {
   const hq = await seat("hq-named", "claude-hq", null, "[HQ] room", roomProjectDir());
   const supervisor = await seat("supervisor-named", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
   const lead = await seat("lead-named", "claude-lead", supervisor.agent.id, "[Lead] named");
@@ -142,7 +142,7 @@ test("a seat that knows its creator only as its Owner gets a first prompt that n
   assert.equal(await named(create("claude-supervisor", hq, "[Supervisor] next")), "full", "HQ's Supervisor");
 });
 
-test("a seat whose creator is no seat above it, as when an agent creates it detached or no room seat creates it, reads that creator by id alone: the envelope names whoever created it, the hook sees no parent", async () => {
+test("the create hook answers Paseo that a seat's creator is named by id alone where the creator is no seat above it, as when an agent creates it detached or no room seat creates it: the hook sees no parent", async () => {
   const named = async (parentAgentId: string | null) =>
     (
       (await call(

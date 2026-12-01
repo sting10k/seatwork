@@ -257,17 +257,19 @@ test("a successor is given what the room kept for its task", () => {
   assert.doesNotMatch(successorPrompt({ brief: null, handoff: "h" }), /The old seat's record/);
 });
 
-test("a successor starts in its predecessor's workspace, so a rotation makes no workspace of its own", async () => {
+/** What a rotation of a Supervisor under HQ asks the app to start, the old seat in `workspaceId` or none, HQ open in the room's record or not: the seats asked, or the error. */
+async function successorAsked(workspaceId: string | null, ownerOpen: boolean): Promise<NewSeat[] | Error> {
   const made: NewSeat[] = [];
   const deps = {
     host: {
-      seat: async () => ({ cwd: "/work/p", model: "opus", thinking: null, workspaceId: "wks-p" }),
+      seat: async () => ({ cwd: "/work/p", model: "opus", thinking: null, workspaceId }),
       prompts: async () => ["Brief: run the project."],
       create: async (seat: NewSeat) => (made.push(seat), "supervisor-new"),
       archive: async () => {},
     } as unknown as Host,
     engine: {
       parentOf: () => "hq-1",
+      isOpen: (id: string) => id === "hq-1" && ownerOpen,
       projectOf: () => null,
       storeOf: () => null,
       rememberSeat: () => {},
@@ -290,11 +292,27 @@ test("a successor starts in its predecessor's workspace, so a rotation makes no 
     cwd: "/work/p",
     project: null,
   };
-  await rotate(deps, old, handoffOf("HANDOFF\nCURRENT TASK: the project\nPROGRESS: waiting\nBLOCKERS: none")!);
-  assert.deepEqual(
-    made.map((seat) => [seat.cwd, seat.workspaceId]),
-    [["/work/p", "wks-p"]],
+  const handoff = handoffOf("HANDOFF\nCURRENT TASK: the project\nPROGRESS: waiting\nBLOCKERS: none")!;
+  return rotate(deps, old, handoff).then(
+    () => made,
+    (error: Error) => (assert.deepEqual(made, []), error),
   );
+}
+
+test("a successor is asked under its predecessor's owner in its predecessor's workspace, and with no workspace the rotation names none, so a rotation makes no workspace of its own where the old seat had one", async () => {
+  assert.deepEqual(
+    ((await successorAsked("wks-p", true)) as NewSeat[]).map((seat) => [seat.parent, seat.cwd, seat.workspaceId]),
+    [["hq-1", "/work/p", "wks-p"]],
+  );
+  assert.deepEqual(
+    ((await successorAsked(null, true)) as NewSeat[]).map((seat) => [seat.parent, seat.cwd, seat.workspaceId]),
+    [["hq-1", "/work/p", undefined]],
+  );
+});
+
+test("a successor whose owner the room holds archived or gone is not asked of the app: the rotation fails and says so", async () => {
+  const refused = await successorAsked("wks-p", false);
+  assert.ok(refused instanceof Error && /hq-1 is archived or gone/.test(refused.message), String(refused));
 });
 
 test("a rotation leaves out the seats its predecessor launched that are archived: nothing of theirs is left behind, and the old seat goes", async () => {
@@ -318,6 +336,7 @@ test("a rotation leaves out the seats its predecessor launched that are archived
     } as unknown as Host,
     engine: {
       parentOf: (id: string) => (id.startsWith("peer") ? "lead-old" : "supervisor-1"),
+      isOpen: () => true,
       projectOf: () => null,
       storeOf: () => null,
       rememberSeat: () => {},

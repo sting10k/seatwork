@@ -74,6 +74,11 @@ const REFUSALS: Record<string, "gone" | "full" | "long"> = {
 
 const OUTCOME_UNKNOWN = "agent_request_outcome_unknown";
 
+const PARENT_LABEL = "paseo.parent-agent-id";
+
+/** A text with the opening bracket of Paseo's own tags written as an entity, so that Paseo hands it on as it is, as no one's message. */
+const withoutPaseoTags = (text: string): string => text.replace(/<(paseo-(?:message|system))\b/g, "&lt;$1");
+
 const HOOK_REFUSED = new RegExp(`^Plugin ${callLimits.pluginId} agent\\.create\\.before failed: ([\\s\\S]+)$`);
 
 /** How long each kind of call to the app may take, in seconds. */
@@ -299,7 +304,7 @@ export class PaseoHost implements Host {
     // Paseo's parent link is a label; moving it keeps the parent's archive from cascading to the adopted child
     const handle = this.paseo.agents.ref(child);
     await within(this.limits.writeSeconds, `the parent of ${child}`, () =>
-      handle.update({ labels: { "paseo.parent-agent-id": parent } }),
+      handle.update({ labels: { [PARENT_LABEL]: parent } }),
     );
   }
 
@@ -454,8 +459,12 @@ export class PaseoHost implements Host {
     return agent && !agent.archivedAt ? liveSeat(agent) : null;
   }
 
-  /** A start cut off is asked once more under its key: the app hands back the seat it was starting, never a second; a create hook's refusal is its own sentence, without the app's words around it. */
+  /** A start cut off is asked once more under its key, the same request: the app hands back the seat it was starting, never a second; a create hook's refusal is its own sentence, without the app's words around it. The parent is named by Paseo's parent label, not as the create's caller, so Paseo writes no sender into the brief. */
   async create(seat: NewSeat): Promise<string> {
+    const labels = {
+      ...(seat.parent ? { [PARENT_LABEL]: seat.parent } : {}),
+      ...(seat.spec ? { [SPEC_LABEL]: seat.spec } : {}),
+    };
     const options = {
       idempotencyKey: seat.key,
       agentId: agentIdOf(seat.key),
@@ -464,11 +473,10 @@ export class PaseoHost implements Host {
         ...(seat.thinking ? { thinkingOptionId: seat.thinking } : {}),
       },
       cwd: seat.cwd,
-      ...(seat.parent ? { parent: seat.parent } : {}),
       title: seat.title,
-      ...(seat.spec ? { labels: { [SPEC_LABEL]: seat.spec } } : {}),
+      ...(Object.keys(labels).length > 0 ? { labels } : {}),
       ...(seat.background ? { background: true } : {}),
-      prompt: seat.prompt,
+      prompt: withoutPaseoTags(seat.prompt),
     };
     const start = () =>
       within(this.limits.startSeconds, `the start of "${seat.title}"`, () => {

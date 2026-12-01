@@ -225,7 +225,7 @@ interface RotateDeps extends TableInForce {
   handOver(from: string, to: string): void;
 }
 
-/** Starts a seat's successor on the seat `successorSeat` gives it (the row's `named` one where its asker named one), with its brief, handoff and `kept` lines, a tier up where `raise` asks it and the table lists one, hands it over and archives the seat; throws, starting nothing, where no successor can start. The successor's prompt holds nothing the old seat's creator asked for. */
+/** Starts a seat's successor on the seat `successorSeat` gives it (the row's `named` one where its asker named one), with its brief, handoff and `kept` lines, a tier up where `raise` asks it and the table lists one, hands it over and archives the seat; throws, starting nothing, where no successor can start, as under an owner the room holds archived or gone. The successor's prompt holds nothing the old seat's creator asked for. */
 export async function rotate(
   deps: RotateDeps,
   old: SeatRecord,
@@ -247,6 +247,7 @@ export async function rotate(
   const home = root ? engine.homeOf(root) : null;
   writeHandoff(home ? join(home, PROJECT_FILES.handoffs) : ROOM_HANDOFFS, old, handoff, stamp);
   const owner = engine.parentOf(old.agentId);
+  if (owner && !engine.isOpen(owner)) throw new Error(`its owner ${owner} is archived or gone`);
   const title = nextTitle(old.title);
   const id = await host.create({
     key: `rotation:${old.agentId}:${stamp}`,

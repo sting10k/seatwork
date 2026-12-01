@@ -100,8 +100,7 @@ test("a Supervisor opens a Lead in a worktree it made, and the Lead a Peer: one 
   });
   assert.equal(starts.length, 2, "one create");
   const peer = made(starts[1]);
-  assert.equal(starts[1].request.parent, lead.agent.id);
-  assert.deepEqual(starts[1].request.labels, { [SPEC_LABEL]: "review" });
+  assert.deepEqual(starts[1].request.labels, { "paseo.parent-agent-id": lead.agent.id, [SPEC_LABEL]: "review" });
   assert.equal(starts[1].request.prompt, "Review the parser change on this branch.");
   assert.equal(starts[1].request.title, "[Peer] Review the parser change");
   assert.deepEqual(
@@ -288,7 +287,7 @@ test("a Supervisor's Lead and HQ's Supervisor open in the workspace on the proje
   assert.ok(!answer.includes("report"), answer);
   assert.equal(starts[1].cwd, fresh);
   assert.ok(starts[1].workspaceId && starts[1].workspaceId !== standing.id, "no workspace made on the fresh root");
-  assert.equal(starts[1].request.parent, hq.agent.id);
+  assert.equal(starts[1].request.labels?.["paseo.parent-agent-id"], hq.agent.id);
   assert.deepEqual(named, [], "a workspace was named");
 });
 
@@ -303,8 +302,8 @@ test("a seat the tool opened is the room's as Paseo's create would have made it:
   await lead.call("seatwork_open", same);
   assert.equal(new Set(starts.map((one) => made(one).agent.id)).size, 2);
   const peer = made(starts[0]);
-  // Paseo archives a seat's children with it by the parent its create named (agent-manager.ts cascadeArchiveChildren)
-  assert.equal(starts[0].request.parent, lead.agent.id);
+  // Paseo archives a seat's children with it by the parent label its create named (agent-manager.ts cascadeArchiveChildren)
+  assert.equal(starts[0].request.labels?.["paseo.parent-agent-id"], lead.agent.id);
   assert.ok((await lead.call("seatwork_seats", {})).includes(peer.agent.id), "not listed under its caller");
   await turnEnds(peer, "The store is written; npm test passes.");
   assert.ok(
