@@ -1519,7 +1519,7 @@ export class MailEngine implements Directory {
   /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over: quiet mail short, but a seat's report to the seat it is addressed to as far as mail that starts a turn. */
   shown(mail: Mail, reader: string, whole = false): Shown & { rank: number } {
     whole ||= unaware(this.seats.get(reader)?.role);
-    const short = mail.quiet && !(mail.kind === "to" && READ_WHOLE.has(mail.signal));
+    const short = mail.quiet && !READ_WHOLE.has(mail.signal);
     return {
       message: mail,
       delivery: mail,
