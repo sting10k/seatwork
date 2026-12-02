@@ -1419,7 +1419,7 @@ function kept(r: ReturnType<typeof room>, tier: "now" | "digest"): { sent: numbe
 /** The line of a mail's body that tells `text`. */
 const lineOf = (body: string, text: string): string => body.split("\n").find((line) => line.includes(text)) ?? "";
 
-test("once digestLines lines wait about open work and have gathered for coalesceMinutes, the Supervisor is mailed them: each with its time, Lead and source, a narrator's line marked as its reading, and each Lead as the room holds it, with no reading of the narrator's", async () => {
+test("once digestLines lines wait about open work and have gathered for coalesceMinutes, the Supervisor is mailed them: each with its time, Lead and source, a narrator's line marked as its reading, and each Lead as the room holds it, at work or at rest, with no reading of the narrator's", async () => {
   const r = room({ mode: "on" });
   r.running.add("lead-1");
   const texts = await worked(r, POLICY.digestLines);
@@ -1444,6 +1444,13 @@ test("once digestLines lines wait about open work and have gathered for coalesce
   assert.match(lead, /2 seats/);
   assert.ok(!lead.includes(bounds.reading), `the room's line of a Lead tells a reading: ${lead}`);
   assert.deepEqual(kept(r, "digest"), { sent: 1, shadow: 0 });
+  r.running.delete("lead-1");
+  await worked(r, POLICY.digestLines);
+  r.now += POLICY.coalesceMinutes * 60_000;
+  await r.timeline.tick();
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 2);
+  assert.match(lineOf(r.posted[1].body, "- Payments: "), /at rest/);
 });
 
 test("a digest of digestLines lines each as long as a line may be goes to the Supervisor as one mail, whole, as the room's mail engine hands a body", async () => {
