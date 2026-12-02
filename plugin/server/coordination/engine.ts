@@ -1430,7 +1430,12 @@ export class MailEngine implements Directory {
 
   /** Whether mail is on its way to start a turn of a seat: handed and not yet carried by any turn the app reported, one being handed or with no answer known among them, as a text is on the record before the app is called and leaves it only where the app refuses it; or waiting to start its next turn, one the app refused among them. */
   hasPendingTurn(agentId: string): boolean {
-    return (this.handing.get(agentId) ?? []).some((one) => !one.maybeRead) || this.startsTurn(agentId);
+    return this.handedTo(agentId) || this.startsTurn(agentId);
+  }
+
+  /** Whether a text of the room's was handed to a seat and no turn the app reported carried it yet: the turn under way opened with it, or the next will. */
+  handedTo(agentId: string): boolean {
+    return (this.handing.get(agentId) ?? []).some((one) => !one.maybeRead);
   }
 
   /** The asks that reached a seat and still wait for its answer; undefined when it owes none. Reads no body. */

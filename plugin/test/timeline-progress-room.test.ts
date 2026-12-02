@@ -778,6 +778,19 @@ async function promptsPast(who: TestSeat, seen: number, most = 3): Promise<strin
   return who.inbox.slice(seen);
 }
 
+/** The body of the pointer a text holds, a TIMELINE mail the timeline of the project whose home is `at` kept as a digest of no line; null for none. */
+function pointerIn(text: string, at = home): string | null {
+  const store = new TimelineStore(join(at, "timeline"), 1000);
+  try {
+    for (const [, id, body] of text.matchAll(/<mail id="(\d+)"[^>]*subject="TIMELINE: [^>]*>\n([\s\S]*?)\n<\/mail>/g))
+      if (store.wakesByMail(Number(id)).some((wake) => wake.tier === "digest" && wake.lineIds.length === 0))
+        return body;
+    return null;
+  } finally {
+    store.close();
+  }
+}
+
 /** Whether a text is a TIMELINE mail or carries a digest that rode it. */
 const timelineIn = (text: string) => /subject="TIMELINE: |^TIMELINE: /m.test(text);
 
@@ -823,6 +836,58 @@ test("a line resting only on a Lead's quiet report still waiting for its Supervi
   );
 });
 
+test("a line resting only on a Lead's quiet report still waiting rides the first call of a Supervisor's turn no mail opened, as no report came with it; no later opening brings it again, and the report still reaches a later opening whole", async () => {
+  const { supervisor, lead } = await leadOn("unopened", "the parser in two passes");
+  await caughtUp(supervisor);
+  mock.timers.tick(1000);
+  const report =
+    "Twenty-two of forty parser cases pass on the unopened branch. The rest fail on unicode, which I take next.";
+  await progressTurn(lead, "u1", report);
+  await narratedOnReport("Twenty-two of forty", "Payments has over half its parser cases passing.");
+  assert.equal(reportOf(lead, supervisor).state, "queued", "the report reached the Supervisor");
+  const seen = supervisor.inbox.length;
+  await startTurn(supervisor, "u-own");
+  assert.match(
+    await supervisor.hook("Bash", { command: "git status" }, PROJECT),
+    /over half its parser cases/,
+    "a turn no mail opened was kept from a line its report, still waiting, would tell",
+  );
+  await turnEnds(supervisor, "Where things stand.");
+  await wakesItselfSoon(supervisor);
+  const prompts = await promptsPast(supervisor, seen);
+  assert.ok(
+    prompts.some((text) => text.includes("The rest fail on unicode, which I take next.")),
+    `the report reached no later opening whole:\n${prompts.join("\n---\n")}`,
+  );
+  for (const text of prompts) assert.doesNotMatch(text, /over half its parser cases/, "a line shown was told again");
+});
+
+test("a Supervisor's turn a mail opened, its Lead's quiet report riding that mail, holds no line resting only on that report in its opening nor at its first call", async () => {
+  const { supervisor, lead } = await leadOn("mail-opened", "the parser in two passes");
+  await caughtUp(supervisor);
+  mock.timers.tick(1000);
+  const report =
+    "Twenty-four of forty parser cases pass on the opened branch. The rest fail on tabs, which I take next.";
+  await progressTurn(lead, "m1", report);
+  await narratedOnReport("Twenty-four of forty", "Payments has three fifths of its parser cases passing.");
+  assert.equal(reportOf(lead, supervisor).state, "queued", "the report reached the Supervisor");
+  const seen = supervisor.inbox.length;
+  await lead.mail({ to: supervisor.agent.id, subject: "tabs", body: "Do tabs count as indentation in the spec?" });
+  await settle(() => supervisor.inbox.length > seen, 1000);
+  const prompts = supervisor.inbox.slice(seen);
+  assert.equal(prompts.length, 1, "the mail opened no turn of the Supervisor");
+  assert.match(prompts[0], /which I take next\./, "the report did not ride the mail that opened the turn");
+  assert.doesNotMatch(prompts[0], /three fifths/, "a line on the report rode beside it");
+  // the turn the mail opened begins, as the app reports it after the text that opens it
+  await startTurn(supervisor, "m-turn");
+  assert.doesNotMatch(
+    await supervisor.hook("Bash", { command: "git status" }, PROJECT),
+    /three fifths/,
+    "a line on the report the opening mail brought rode the turn's first call",
+  );
+  await turnEnds(supervisor, "Noted.");
+});
+
 test("a Lead's plan for new work from above, told only by its quiet report still waiting though a note of the same turn reached the Supervisor, makes the Supervisor's digest due at the plan's timing; as every line due waits on that report, it goes as a pointer naming the report by its id, with no line, opens the Supervisor's turn with the report, and goes once", async () => {
   const { supervisor, lead } = await leadOn("pointer", null);
   await caughtUp(supervisor);
@@ -847,8 +912,9 @@ test("a Lead's plan for new work from above, told only by its quiet report still
   const prompts = await promptsPast(supervisor, seen, coalesce + 2);
   assert.equal(prompts.length, 1, "no single text opened the Supervisor's turn at the plan's timing");
   const [opening] = prompts;
-  assert.match(opening, /subject="TIMELINE: new lines about [^"]*rest on reports waiting in your mail"/);
-  assert.match(opening, new RegExp(`: m${id}\\b`), "the pointer does not name the report by its id");
+  const pointer = pointerIn(opening);
+  assert.ok(pointer, `no pointer opened the Supervisor's turn:\n${opening}`);
+  assert.match(pointer, new RegExp(`\\bm${id}\\b`), "the pointer does not name the report by its id");
   assert.match(opening, /then its tests\./, "the report did not open the Supervisor's turn with the pointer");
   assert.doesNotMatch(opening, /plans a JSON export|set its course/, "a line the report tells went beside it");
   assert.doesNotMatch(opening, /came with this turn/, "a digest of no line rode the pointer");

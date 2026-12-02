@@ -25,12 +25,14 @@ export interface RecordEntry {
   text: string;
 }
 
-/** A seat as an episode names it. */
+/** A seat as an episode names it; `role` is ROOM_LABEL for the room itself. */
 export interface Named {
   seat: string;
   name: string;
   role: string;
 }
+
+export const ROOM_LABEL = "room";
 
 /** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
 export interface RawItem {
@@ -165,7 +167,7 @@ function itemHead(item: Item): string {
       return `${step}: the owner typed to ${to}`;
     case "brief":
       if (!to) return `${step}: the brief ${item.from.name} was started on`;
-      return `${step}: ${item.from.name}'s ${item.from.role === "room" ? "handoff" : "brief"} to ${to}`;
+      return `${step}: ${item.from.name}'s ${item.from.role === ROOM_LABEL ? "handoff" : "brief"} to ${to}`;
     case "mail":
       return `${hhmmss(item.at)} mail m${item.address.slice(5, -2)} from ${item.from.name} (${item.from.role}) to ${to || "nobody"}${item.report ? ", the turn's last words, sent as its report" : ""}`;
   }

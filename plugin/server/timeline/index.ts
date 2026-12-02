@@ -14,6 +14,7 @@ import {
   knownTo,
   mailItem,
   promptOf,
+  ROOM_LABEL,
   toldOf,
   turnItems,
   unreadOf,
@@ -66,7 +67,7 @@ export interface SeatInfo extends Named {
   open: boolean;
 }
 
-/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a project's mail after an id or up to a time, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, the wake mail, a wake withdrawn while it still waits for its seat (false once it went), and whether a body it posts reaches the seat whole. */
+/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a project's mail after an id or up to a time, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, whether a text of the room's opened the seat's turn under way, the wake mail, a wake withdrawn while it still waits for its seat (false once it went), and whether a body it posts reaches the seat whole. */
 export interface TimelineMail {
   received(seat: string, afterMs: number, untilMs: number, limit: number): MailItem[];
   waiting(seat: string, limit: number): MailItem[];
@@ -76,6 +77,7 @@ export interface TimelineMail {
   reached(root: string, id: number): { reached: string[]; waiting: string[] };
   heir(root: string, id: number, seat: string): string | null;
   replaced(seat: string): string[];
+  opened(seat: string): boolean;
   post(to: string, subject: string, body: string): Promise<number>;
   withdraw(seat: string, id: number, why: string): boolean;
   whole(body: string): boolean;
@@ -252,7 +254,7 @@ export class Timeline {
   /** A seat by id as a narration names it: the owner and the room by those words, a seat the room does not know by its id. */
   named(seat: string): Named {
     if (seat === "owner" || seat === "human") return { seat, name: "the owner", role: "owner" };
-    if (seat === "room") return { seat, name: "the room", role: "room" };
+    if (seat === "room") return { seat, name: "the room", role: ROOM_LABEL };
     const info = this.deps.seat(seat);
     return info ? { seat, name: info.name, role: info.role } : { seat, name: seat.slice(0, 8), role: "seat" };
   }
@@ -1119,12 +1121,13 @@ export class Timeline {
     });
   }
 
-  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and those that wait, and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the first digestMost written, shown by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. A line that waits for a quiet report to reach the watcher counts toward when a digest goes but is not in it, as the report tells it; `reports` the reports such lines wait for, by Lead, which a digest of no line of its own points to. */
+  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and those that wait, and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the first digestMost written, shown by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. A line that waits for a quiet report to reach the watcher counts toward when a digest goes but is not in it, as the report tells it, unless `waiting` (a turn no report came with); `reports` the reports such lines wait for, by Lead, which a digest of no line of its own points to. */
   private digestOf(
     project: Project,
     watcher: string,
     woke: readonly Line[] | null,
     riding = false,
+    waiting = false,
   ): (Digest & { last: number; reports: DigestReports; first(count: number): Digest & { last: number } }) | null {
     const { store } = project;
     const from = store.cursor(CURSOR.digest(watcher));
@@ -1171,7 +1174,7 @@ export class Timeline {
       watcher,
       lines.map((line) => line.id),
     );
-    const told = lines.filter((line) => !waits.has(line.id));
+    const told = waiting ? lines : lines.filter((line) => !waits.has(line.id));
     const reports = new Map<string, Set<number>>();
     for (const line of lines)
       for (const mail of waits.get(line.id) ?? [])
@@ -1213,14 +1216,16 @@ export class Timeline {
     this.opening.add(seat);
   }
 
-  /** The digest a watching seat is owed where a turn of it opens for another reason (`opening`: in the text that opens it, its mail; else at its first call in a turn that began since), while the timeline is on: the lines a digest would hold, whatever their count, the newest left for the next past RIDING_CHARS so a hook's answer carries it whole; with the call that marks them shown, as a mailed digest's are, and moves the place past them. A mailed digest moved the place before it went, so its lines ride on nothing. */
+  /** The digest a watching seat is owed where a turn of it opens for another reason (`opening`: in the text that opens it, its mail; else at its first call in a turn that began since), while the timeline is on: the lines a digest would hold, whatever their count, the newest left for the next past RIDING_CHARS so a hook's answer carries it whole; with the call that marks them shown, as a mailed digest's are, and moves the place past them. A mailed digest moved the place before it went, so its lines ride on nothing. A line that waits for a quiet report rides only at the first call of a turn no text of the room's opened, as no report came with it. */
   ridingAt(seat: string, opening: boolean): { line: string; told(): void } | null {
     if (this.closed) return null;
     if (!opening && !this.opening.has(seat)) return null;
     const root = this.deps.seat(seat)?.project;
     const project = root && this.watcherOf(root) === seat && this.modeAt(root) === "on" ? this.project(root) : null;
     const digest = project
-      ? this.attempt(`the digest of ${seat} was not read`, () => this.digestOf(project, seat, null, true))
+      ? this.attempt(`the digest of ${seat} was not read`, () =>
+          this.digestOf(project, seat, null, true, !opening && !this.deps.mail.opened(seat)),
+        )
       : null;
     // lines that only wait for reports are told by those reports, which a turn's opening brings
     if (!project || !digest || digest.lines.length === 0) {

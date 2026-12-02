@@ -83,13 +83,13 @@ export function ridingDigest(digest: Digest): string {
 /** The quiet reports a digest's lines wait for, by the Lead each came from, as their mail ids, oldest first. */
 export type DigestReports = readonly { lead: string; mails: readonly number[] }[];
 
-/** A digest whose lines all wait for quiet reports to reach its reader, as its own mail: it holds no line, names each report by its id, and claims none of them read. */
+/** A digest whose lines all wait for quiet reports to reach its reader, as its own mail: it holds no line, names each Lead's reports in its mail by id, and why it went. */
 export function pointerMail(reports: DigestReports, why: string | null): { subject: string; body: string } {
   const leads = reports.map((one) => one.lead).join(", ");
   return {
-    subject: `TIMELINE: new lines about ${leads} rest on reports waiting in your mail`.slice(0, SUBJECT_CHARS + 10),
+    subject: `TIMELINE: nothing new about ${leads} beyond reports in your mail`.slice(0, SUBJECT_CHARS + 10),
     body: [
-      "The new lines rest only on these reports and mail you have; the reports wait in your mail, and seatwork_inbox reads one by its id:",
+      "These reports are in your mail; the narrator's lines add nothing to them:",
       ...reports.map((one) => `- ${one.lead}: ${one.mails.map((mail) => `m${mail}`).join(", ")}`),
       "",
       `Sent because ${why ?? "lines wait"}.`,

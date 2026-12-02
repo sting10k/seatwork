@@ -89,6 +89,7 @@ function timelineMail(engine: MailEngine): TimelineMail {
       );
     },
     replaced: (seat) => own(seat)?.replaced(seat) ?? [],
+    opened: (seat) => engine.handedTo(seat),
     post: async (to, subject, body) =>
       (
         await engine.post({

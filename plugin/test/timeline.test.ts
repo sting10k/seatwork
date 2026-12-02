@@ -106,6 +106,7 @@ function room(
       heir: () => null,
       whole: options.whole ?? (() => true),
       replaced: () => [],
+      opened: () => false,
       reached: (_root, id) => ({
         reached: delivered.filter((one) => one.mail.id === id).map((one) => one.seat),
         waiting: queued.filter((one) => one.mail.id === id).map((one) => one.seat),
@@ -2085,9 +2086,15 @@ test("lines that wait for quiet reports hold back no line written after them: wh
   const told = await worked(r, POLICY.digestLines);
   r.now += POLICY.coalesceMinutes * 60_000;
   for (let pass = 0; pass < 4; pass += 1) await r.timeline.tick();
-  const pointer = r.posted.find((one) => /rest on reports waiting in your mail/.test(one.subject));
+  // a pointer is the digest the timeline kept with no line
+  const store = r.store();
+  const pointer = r.posted.find((one) =>
+    store.wakesByMail(one.id).some((wake) => wake.tier === "digest" && wake.lineIds.length === 0),
+  );
+  store.close();
   assert.ok(pointer, "no pointer went for the lines that all wait");
-  assert.match(pointer.body, new RegExp(`Payments: m${reports[0].id}, m${reports[1].id}\\b`));
+  for (const report of reports.slice(0, 2))
+    assert.match(pointer.body, new RegExp(`\\bm${report.id}\\b`), `the pointer does not name m${report.id}`);
   const bodies = r.posted.map((one) => one.body).join("\n");
   assert.ok(
     told.every((text) => bodies.includes(text)),

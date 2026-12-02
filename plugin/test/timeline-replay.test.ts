@@ -141,6 +141,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       heir: () => null,
       whole: () => true,
       replaced: () => [],
+      opened: () => false,
       reached: (_root, id) => {
         const mail = posted.get(id);
         const at = (seat: string) => (mail ? reachedAt(mail, seat) : null);
