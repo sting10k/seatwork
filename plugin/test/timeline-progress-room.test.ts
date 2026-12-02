@@ -694,6 +694,81 @@ test("a Supervisor's turn a mail opened, its Lead's quiet report riding that mai
   await turnEnds(supervisor, "Noted.");
 });
 
+test("a Lead's first report on the brief its Supervisor wrote reaches the Supervisor in a turn at that turn's end: a line resting on that report alone rides neither a call of that turn nor a digest before the report, nor an opening after it", async () => {
+  const supervisor = await seat("sup-loud-busy", "claude-supervisor", null, "[Supervisor] demo");
+  const lead = await seat("lead-loud-busy", "claude-lead", supervisor.agent.id, "[Lead] Payments");
+  narratorStarts();
+  await caughtUp(supervisor);
+  await startTurn(supervisor, "loud-busy");
+  const seen = supervisor.inbox.length;
+  mock.timers.tick(1000);
+  const report = "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.";
+  await progressTurn(lead, "l1", report);
+  await narratedOnReport("The lexer comes first", "Payments starts its parser with the lexer.");
+  assert.equal(supervisor.inbox.length, seen, "the report cut into the Supervisor's turn");
+  assert.doesNotMatch(
+    await supervisor.hook("Bash", { command: "git status" }, PROJECT),
+    /starts its parser with the lexer/,
+    "a line on the report rode the turn's call before the report came",
+  );
+  await minutes(DIGEST_MINUTES + 2);
+  assert.doesNotMatch(
+    await supervisor.hook("Bash", { command: "git log" }, PROJECT),
+    /starts its parser with the lexer/,
+    "a line on the report rode a later call before the report came",
+  );
+  await turnEnds(supervisor, "Looked at the store.");
+  const { id } = reportOf(lead, supervisor);
+  const opened = supervisor.inbox.slice(seen);
+  assert.ok(
+    opened.some((text) => mailIn(text, id)?.includes("then its tests.")),
+    `the report did not open the Supervisor's next turn whole:\n${opened.join("\n---\n")}`,
+  );
+  for (const text of opened)
+    assert.doesNotMatch(text, /starts its parser with the lexer/, "a line on the report came before or beside it");
+  await turnEnds(supervisor, "Noted.");
+  const after = supervisor.inbox.length;
+  await minutes(DIGEST_MINUTES + 2);
+  assert.doesNotMatch(
+    await opensItsTurn(supervisor),
+    /starts its parser with the lexer/,
+    "an opening told the line again",
+  );
+  for (const text of supervisor.inbox.slice(after))
+    assert.doesNotMatch(text, /starts its parser with the lexer/, "a digest told the line again");
+});
+
+test("a Lead's first report on its brief refused at delivery, its Supervisor archived where the room was not told: the line resting on that report alone is not lost with it, the project's next Supervisor gets it once, by a digest", async () => {
+  const dir = parserRepo("loud-bounced");
+  const at = registerProject(dir, "loud-bounced");
+  const gone = await seat("sup-loud-gone", "claude-supervisor", null, "[Supervisor] loud-bounced", dir);
+  const lead = await seat("lead-loud-gone", "claude-lead", gone.agent.id, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(gone);
+  mock.timers.tick(1000);
+  await startTurn(lead, "g1");
+  const archivedAt = new Date().toISOString();
+  Object.assign(agents[gone.agent.id], {
+    current: () => ({ status: "idle", archivedAt }),
+    deliver: async () => {
+      throw Object.assign(new Error(`${gone.agent.id} is archived`), { code: "agent_archived" });
+    },
+  });
+  await lead.mail({ action: "wake", in_minutes: 60, note: "look at the parser" });
+  await turnEnds(lead, "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.");
+  assert.equal(reportOf(lead, gone, at).state, "bounced", "the app took the report");
+  await narratedOnReport("The lexer comes first", "Payments starts its parser with the lexer.", at);
+  const next = await seat("sup-loud-next", "claude-supervisor", null, "[Supervisor] loud-bounced again", dir);
+  await minutes(DIGEST_MINUTES + 2);
+  await turnEnds(next, "Noted.");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    next.inbox.filter((text) => text.includes("starts its parser with the lexer")).length,
+    1,
+    "the line on the bounced report did not reach the next Supervisor once",
+  );
+});
+
 test("a line told only by a Lead's quiet report still waiting, though a note of the same turn reached the Supervisor, makes the Supervisor's digest due once it waited digestMinutes; as every line due waits on that report, it goes as a pointer naming the report by its id, with no line, opens the Supervisor's turn with the report, and goes once", async () => {
   const { supervisor, lead } = await leadOn("pointer");
   await caughtUp(supervisor);
