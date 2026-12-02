@@ -744,34 +744,38 @@ test("a Lead's first report on the brief its Supervisor wrote reaches the Superv
     assert.doesNotMatch(text, /starts its parser with the lexer/, "a digest told the line again");
 });
 
-test("a Lead's first report on its brief refused at delivery, its Supervisor archived where the room was not told: the line resting on that report alone is not lost with it, the project's next Supervisor gets it once, by a digest", async () => {
-  const dir = parserRepo("loud-bounced");
-  const at = registerProject(dir, "loud-bounced");
-  const gone = await seat("sup-loud-gone", "claude-supervisor", null, "[Supervisor] loud-bounced", dir);
+test("a line resting on a Lead's loud first report, which its Supervisor got, is news to the Supervisor the project opens once that one is archived: what an archived Supervisor knew counts for no other, and the next one gets the line once, by a digest", async () => {
+  const dir = parserRepo("loud-archived");
+  const at = registerProject(dir, "loud-archived");
+  const gone = await seat("sup-loud-gone", "claude-supervisor", null, "[Supervisor] loud-archived", dir);
   const lead = await seat("lead-loud-gone", "claude-lead", gone.agent.id, "[Lead] parser", dir);
   narratorStarts();
   await caughtUp(gone);
   mock.timers.tick(1000);
-  await startTurn(lead, "g1");
-  const archivedAt = new Date().toISOString();
-  Object.assign(agents[gone.agent.id], {
-    current: () => ({ status: "idle", archivedAt }),
-    deliver: async () => {
-      throw Object.assign(new Error(`${gone.agent.id} is archived`), { code: "agent_archived" });
-    },
-  });
-  await lead.mail({ action: "wake", in_minutes: 60, note: "look at the parser" });
-  await turnEnds(lead, "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.");
-  assert.equal(reportOf(lead, gone, at).state, "bounced", "the app took the report");
+  const seen = gone.inbox.length;
+  await progressTurn(
+    lead,
+    "g1",
+    "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.",
+  );
+  assert.ok(
+    gone.inbox.slice(seen).some((text) => text.includes("then its tests.")),
+    "the report did not reach the Supervisor",
+  );
   await narratedOnReport("The lexer comes first", "Payments starts its parser with the lexer.", at);
-  const next = await seat("sup-loud-next", "claude-supervisor", null, "[Supervisor] loud-bounced again", dir);
+  await turnEnds(gone, "Noted.");
+  const handle = agents[gone.agent.id] as { current(): object };
+  const shown = handle.current.bind(handle);
+  Object.assign(handle, { current: () => ({ ...shown(), archivedAt: new Date().toISOString() }) });
+  await call("agent.archive.after", { agent: gone.agent, archivedAt: new Date().toISOString() }, context);
+  const next = await seat("sup-loud-next", "claude-supervisor", null, "[Supervisor] loud-archived again", dir);
   await minutes(DIGEST_MINUTES + 2);
   await turnEnds(next, "Noted.");
   await minutes(DIGEST_MINUTES + 2);
   assert.equal(
     next.inbox.filter((text) => text.includes("starts its parser with the lexer")).length,
     1,
-    "the line on the bounced report did not reach the next Supervisor once",
+    "the line the archived Supervisor knew did not reach the next one once",
   );
 });
 
