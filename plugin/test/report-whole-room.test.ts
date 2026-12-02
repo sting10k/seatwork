@@ -118,6 +118,23 @@ test("a DONE mailed again after mail that asked nothing goes quiet and still rea
   assert.doesNotMatch(opening, /\[cut at /);
 });
 
+test("two quiet reports too long for one delivery do not keep a later report that opens the turn out of it", async () => {
+  const { supervisor, lead } = await room(3);
+  const size = Math.floor(mailConfig.deliveryChars / 2) + 500;
+  assert.ok(size < MAIL_CHARS, "each report must be one a mail shows whole");
+  await quietReport(supervisor, lead[0], words(size, "First report ends here."));
+  await quietReport(supervisor, lead[1], words(size, "Second report ends here."));
+  await opens(lead[2], "The third part is ready.");
+  assert.equal(supervisor.inbox.length, 1);
+  const opening = supervisor.inbox[0];
+  assert.ok(opening.includes("The third part is ready."), "the report that opens the turn was left out");
+  assert.ok(opening.includes("First report ends here."), "the older quiet report was not whole beside it");
+  assert.ok(!opening.includes("Second report ends here."));
+  const waiting = store().queued(supervisor.agent.id);
+  assert.equal(waiting.length, 1);
+  assert.ok(waiting[0].body.endsWith("Second report ends here."));
+});
+
 test("a quiet report that holds the room's mail tag is shown whole as one mail", async () => {
   const { supervisor, lead } = await room(2);
   const last = "Last sentence after the tag.";

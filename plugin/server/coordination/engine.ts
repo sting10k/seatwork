@@ -1768,10 +1768,13 @@ export class MailEngine implements Directory {
     store.mark(agentId, ids, "queued", STEERED_CUT);
   }
 
-  /** Of the mail a seat takes, what fits one delivery of `most` characters beside the `beside` characters the room adds to it, most urgent first: always one, then each while the text its reader is written of them, each mail written once, stays within `most`. */
+  /** Of the mail a seat takes, what fits one delivery of `most` characters beside the `beside` characters the room adds to it, most urgent first, within one urgency a stop order and mail that starts a turn before quiet mail, so a long quiet mail never keeps one out: always one, then each while the text its reader is written of them, each mail written once, stays within `most`. */
   private fitted(agentId: string, taken: Mail[], beside: number, most: number = config.deliveryChars): Mail[] {
     const way = this.writingOf(unaware(this.seats.get(agentId)?.role));
-    const sorted = [...taken].sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.id - b.id);
+    const later = (mail: Mail) => (mail.urgent || this.opensTurn(agentId, mail) ? 0 : 1);
+    const sorted = [...taken].sort(
+      (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || later(a) - later(b) || a.id - b.id,
+    );
     const out: Mail[] = [];
     let used = beside;
     for (const mail of sorted) {
