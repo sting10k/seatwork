@@ -542,7 +542,7 @@ test("a Lead a Supervisor opened reaches the narrator with the prompt its create
   assert.doesNotMatch(digest, /was asked for the install page/, "the Supervisor was told its own brief");
 });
 
-test("with the record off in its project and the timeline on, a Lead's turn reaches the narrator from the turn itself: the prompt its create carried as its opener's brief, after a restart before that turn ends too, and what it said, none of it kept in the record; a later turn's first prompt is no brief", async () => {
+test("with the record off in its project and the timeline on, a Lead's turn reaches the narrator from the turn itself: the prompt its create carried as its opener's brief, after a restart before that turn ends too, and what it said, none of it kept in the record; a later turn's first prompt is no brief, after a restart between them too", async () => {
   const { supervisor, desk, root } = await supervised("unkept", true);
   const { lead, prompt } = await opens(supervisor, "Write the install page of the docs site.");
   await restart();
@@ -563,6 +563,8 @@ test("with the record off in its project and the timeline on, a Lead's turn reac
     "a record that is off was made a store",
   );
   await answered(desk);
+  // the brief was taken as the first turn ended: a restart brings back no brief for the turn after
+  await restart();
   seen = given(desk).length;
   await endTurn(lead, [opening("Add the upgrade page too."), ...saying("I added the upgrade page.", "Done.")]);
   prompts = await promptsAfter(desk, seen);
