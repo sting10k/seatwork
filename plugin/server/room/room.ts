@@ -795,7 +795,6 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
     room.log(`the asks ${id} sent were not settled: ${String(error)}`);
   }
   room.mailedUp.delete(id);
-  room.lastSignal.delete(id);
   room.recovery.forget(id);
   // a rotation archives the seat it replaced itself, once the successor stands, and ends itself
   const asked = room.rotations.get(id);
@@ -1043,7 +1042,11 @@ export function startRoom(input: {
   engine.expired = () => input.changed("status");
   engine.refused = (seat, code) => operations.cards.refused(seat, code);
   const running = new RunningTurns();
-  const finishes = new Finishes(join(ROOM_HOME, "finishes.json"), join(ROOM_HOME, "finishes-at-work.json"));
+  const finishes = new Finishes(
+    join(ROOM_HOME, "finishes.json"),
+    join(ROOM_HOME, "finishes-at-work.json"),
+    join(ROOM_HOME, "finishes-left.json"),
+  );
   engine.runs = (seat) => running.has(seat) || finishes.atWork(seat);
   engine.steers = (seat) => {
     // the app's send into a turn denies the permission the turn waits on
@@ -1110,7 +1113,6 @@ export function startRoom(input: {
     timeline,
     operators,
     mailedUp: new Map(),
-    lastSignal: new Map(),
     lastUsage: new Map(),
     briefs: new Map(),
     reloads,

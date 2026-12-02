@@ -43,7 +43,7 @@ export interface TurnEnd {
   events: TurnEvent[];
 }
 
-/** A room seat's turn as the room read it before it decides what goes up: its task key, who reads it by mail, the mail it ended with, a failure being mended, the context it filled, for a writer told nothing of the room whether it changed its work in this turn, beyond what the room last checked, where the record keeps each turn since the seat's last finish or the timeline was last handed them, the final words of each turn since the seat's last finish, when the first of them began (ISO, null where unknown), whether one of them no mail started, whether mail marked for now came inside one, whether the first of them is the seat's first turn and a seat wrote its opening prompt, and whether the finish before them left work of the seat's going. */
+/** A room seat's turn as the room read it before it decides what goes up: its task key, who reads it by mail, the mail it ended with, a failure being mended, the context it filled, for a writer told nothing of the room whether it changed its work in this turn, beyond what the room last checked, where the record keeps each turn since the seat's last finish or the timeline was last handed them, the final words of each turn since the seat's last finish, when the first of them began (ISO, null where unknown), whether one of them no mail started, whether mail marked for now came inside one and who sent such mail that starts a turn, whether the first of them is the seat's first turn and a seat wrote its opening prompt, and whether the finish before them left work of the seat's going. */
 interface Gathered {
   end: TurnEnd;
   role: string;
@@ -60,6 +60,7 @@ interface Gathered {
   since: string | null;
   bare: boolean;
   cutIn: boolean;
+  cutInFrom: readonly string[];
   briefed: boolean;
   atWorkBefore: boolean;
 }
@@ -170,12 +171,13 @@ function readerOf(room: RoomContext, seat: SeatEvent, role: string): string | nu
   return parent && routeOpen(role, parent.role) ? parent.agentId : null;
 }
 
-/** Which kind of report a turn sends up; `retried` and `carried` send none, a report the seat kept or a mailed one that closes its work or asks a decision carrying its turn, any other mailed one carrying it unless the seat comes to rest, and the words of a seat that mailed no signal go up as said, unless its last signal closed its work and `stands`. */
+/** Which kind of report a turn sends up; `retried` and `carried` send none, a report the seat kept or a mailed one that closes its work or asks a decision carrying its turn, any other mailed one carrying it unless the seat comes to rest, and the words of a seat that mailed no signal go up as said, unless its last signal closed its work and `stands`; `newWork`: its last signal closed its work, and the seat above spoke to it since. */
 async function kindOf(
   room: RoomContext,
   turn: Gathered,
   signal: string | undefined,
   stands: boolean,
+  newWork: boolean,
 ): Promise<ReportKind | "retried" | "carried"> {
   const { end, role, wake, mailed, kept, failure } = turn;
   if (end.outcome.kind === "failed") return failure && "retry" in failure ? "retried" : "failed";
@@ -187,10 +189,11 @@ async function kindOf(
   room.finishes.left(end.seat.id, !atRest);
   if (atRest && !receiptOnly(room, end.seat.id, turn)) return "rests";
   if (mailed.size > 0) return "carried";
-  // the report of a seat's first turn on the brief a seat wrote it carries its plan; any other asks nothing of the seat above where mail started it or the timeline tells it
+  // the report of a seat's first turn on the brief a seat wrote it, or of new work the seat above gave it once its work closed, carries its plan; any other asks nothing of the seat above where mail started it or the timeline tells it
   if (
     traits(role).progress === true &&
     !turn.briefed &&
+    !newWork &&
     (wake.length > 0 || room.timeline.silencesStatus(room.engine.projectOf(end.seat.id)))
   )
     return "progress";
@@ -228,10 +231,11 @@ async function reportOf(
   to: string,
   signal: string | undefined,
   stands: boolean,
+  newWork: boolean,
 ): Promise<{ mail: NewMail; kind: ReportKind } | null> {
   const { end, role, failure } = turn;
   const { seat, outcome, text } = end;
-  const kind = await kindOf(room, turn, signal, stands);
+  const kind = await kindOf(room, turn, signal, stands, newWork);
   if (kind === "retried") return null;
   if (kind === "carried") {
     room.log(
@@ -329,8 +333,7 @@ async function answerRotation(
             room.engine.inheritHandIns(from, to);
             room.operations.cards.moved(from, to);
             room.acceptance.inherit(from, to);
-            const last = room.lastSignal.get(from);
-            if (last) room.lastSignal.set(to, last);
+            room.finishes.inherit(from, to);
           },
         },
         record,
@@ -491,6 +494,7 @@ export async function turnEnded(
     record = noteTurn(room, end, role, task, startedAt, opener);
     await spent(room, end, role);
   }
+  const cut = room.engine.takeCutIn(id);
   room.finishes.ended(id, {
     turnId: end.turnId,
     text: end.text,
@@ -498,10 +502,20 @@ export async function turnEnded(
     task,
     record,
     wake,
-    cutIn: room.engine.takeCutIn(id).length > 0,
+    cutIn: cut.length > 0,
+    cutInFrom: startersOf(room, id, cut),
     briefed: opener !== null && opener !== ROOM_SENDER.agentId,
     events: end.events,
   });
+}
+
+/** Who sent the mail of `ids`, handed to seat `id` inside its turn, that starts a turn, each once: a word that starts no turn is not counted. */
+function startersOf(room: RoomContext, id: string, ids: readonly number[]): string[] {
+  const from = ids.flatMap((mailId) => {
+    const mail = room.engine.lookupMail(mailId, id);
+    return mail && !QUIET.has(mail.signal) ? [mail.from] : [];
+  });
+  return [...new Set(from)];
 }
 
 /** How a seat came to rest, in the words of a turn's end: a Stop, a person's or a seat's cancel alike, as a turn canceled, an error as a failed turn, and a rest as its last turn ended. */
@@ -707,6 +721,7 @@ async function gather(
     since: run.startedAt,
     bare: run.bare === true,
     cutIn: run.cutIn === true,
+    cutInFrom: run.cutInFrom ?? [],
     briefed: run.briefed === true,
     atWorkBefore: run.atWorkBefore,
   };
@@ -857,19 +872,21 @@ async function oweOwner(room: RoomContext, turn: Gathered): Promise<void> {
   await notifyFailed(room, id, key, end.outcome.error || "Stopped on an unrecovered error.");
 }
 
-/** What a turn sends: the reports up with the room's lines under them, or the mail that returns a candidate to its seat in their place; the signal it ended with is noted as the seat's last, a seat told nothing of the room having handed its work over when its work changed. */
+/** What a turn sends: the reports up with the room's lines under them, or the mail that returns a candidate to its seat in their place; the signal it ended with is kept as the seat's last, read before it changes, a seat told nothing of the room having handed its work over when its work changed, and a first turn on a seat's brief the room tries again leaves its mark to the next finish. */
 async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
   const { end, reportsTo } = turn;
   const id = end.seat.id;
   const canceled = end.outcome.kind === "canceled";
   const signal = signalOfTurn(turn);
   const ended = signal ?? (turn.changed ? CANDIDATE : undefined);
-  const before = room.lastSignal.get(id);
+  const before = room.finishes.lastSignal(id);
   const stands = !ended && standing(turn, before);
-  if (reportsTo && !canceled && ended) room.lastSignal.set(id, ended);
-  else if (reportsTo && !canceled && !stands) room.lastSignal.delete(id);
+  const newWork = before !== undefined && CLOSES_WORK.has(before) && aboveSpoke(turn);
+  if (reportsTo && !canceled && ended) room.finishes.signalled(id, ended);
+  else if (reportsTo && !canceled && !stands) room.finishes.signalled(id, undefined);
+  if (turn.briefed && turn.failure && "retry" in turn.failure) room.finishes.retried(id);
   let kept = turn.kept && again(turn, before) ? quietAgain(turn.kept) : turn.kept;
-  const made = reportsTo && !canceled ? await reportOf(room, turn, reportsTo, signal, stands) : null;
+  const made = reportsTo && !canceled ? await reportOf(room, turn, reportsTo, signal, stands, newWork) : null;
   const report = made?.mail ?? null;
   const handed = handedIn(turn, kept ?? report);
   await keepClosed(room, turn, kept ?? report);
@@ -886,13 +903,18 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
 const again = (turn: Gathered, before: string | undefined): boolean =>
   turn.kept?.signal === DONE && before === DONE && askedNothing(turn.wake);
 
-/** Whether a turn that sent no signal leaves the seat's last one standing: that one closed its work, the turn completed, no person wrote to it since, and the seat above did not either, beyond a word that starts no turn. */
+/** Whether a turn that sent no signal leaves the seat's last one standing: that one closed its work, the turn completed, no person wrote to it since, and the seat above did not speak to it. */
 const standing = (turn: Gathered, before: string | undefined): boolean =>
   before !== undefined &&
   CLOSES_WORK.has(before) &&
   turn.end.outcome.kind === "completed" &&
-  !turn.wake.some((mail) => mail.sender === turn.reportsTo && !QUIET.has(mail.signal)) &&
+  !aboveSpoke(turn) &&
   !turn.end.events.some((event) => event.kind === "prompt" && event.from === "person");
+
+/** Whether the seat above spoke to the seat in its turns: its mail that starts a turn opened one of them or was handed in inside one; a word that starts no turn is not speaking. */
+const aboveSpoke = (turn: Gathered): boolean =>
+  turn.wake.some((mail) => mail.sender === turn.reportsTo && !QUIET.has(mail.signal)) ||
+  (turn.reportsTo !== null && turn.cutInFrom.includes(turn.reportsTo));
 
 /** A kept report that says nothing new, made one that starts no turn. */
 function quietAgain(kept: NewMail): NewMail {
