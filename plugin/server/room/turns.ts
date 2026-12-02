@@ -898,9 +898,9 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
   return { kept, report, handedIn: handed, closes, member };
 }
 
-/** Whether a kept DONE says again what the seat above has: the seat's last turn ended with it too, and only mail that asked nothing started this one. */
+/** Whether a kept DONE says again what the seat above has: the seat's last turn ended with it too, only mail that asked nothing started this one, and the seat above did not speak to it inside its turns. */
 const again = (turn: Gathered, before: string | undefined): boolean =>
-  turn.kept?.signal === DONE && before === DONE && askedNothing(turn.wake);
+  turn.kept?.signal === DONE && before === DONE && askedNothing(turn.wake) && !aboveSpoke(turn);
 
 /** Whether a turn that sent no signal leaves the seat's last one standing: that one closed its work, the turn completed, no person wrote to it since, and the seat above did not speak to it. */
 const standing = (turn: Gathered, before: string | undefined): boolean =>

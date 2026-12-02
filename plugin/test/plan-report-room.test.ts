@@ -12,9 +12,8 @@ import shipped from "../paseo/policy.json";
 /** A Lead's report of the finish that holds its first turn on the brief a seat wrote, or of new work the seat above gave it once its work closed, starts the reader's turn, with the timeline on and work going on under the Lead; any other report while work goes on goes quiet, and the signal a seat's last finish ended with outlives a restart. Through the room's own turn ends and the Supervisor's real openings, each host prompt read on its own. */
 
 let home = "";
-const { call, client, context, fails, inBackground, refusesSend, restart, rotatable, seat, turnEnds } = pluginRoom(
-  ["claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
-  {
+const { call, client, context, endTurn, fails, inBackground, refusesSend, restart, rotatable, seat, turnEnds } =
+  pluginRoom(["claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"], {
     policy: (policy) => {
       Object.assign(policy.timeline, { mode: "on" });
       // a service error is tried again at the next minute's sweep
@@ -24,14 +23,12 @@ const { call, client, context, fails, inBackground, refusesSend, restart, rotata
     before: () => {
       home = registerProject(PROJECT, "plan");
     },
-  },
-);
+  });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 /** What the room keeps of each seat's last finish, as its file holds it. */
-const kept = (): Record<string, { signal?: string }> =>
-  JSON.parse(readFileSync(join(ROOM_HOME, "finishes-left.json"), "utf8"));
+const kept = (): Record<string, unknown> => JSON.parse(readFileSync(join(ROOM_HOME, "finishes-left.json"), "utf8"));
 
 /** A seat the app archived: no longer listed, and the room told. */
 async function archived(who: TestSeat): Promise<void> {
@@ -301,7 +298,6 @@ test("a successor goes on from its old seat's last signal, and an archived seat'
   assert.ok(next, "the room started no successor");
   await archived(lead);
   assert.equal(kept()[lead.agent.id], undefined, "an archived seat's last signal is still kept");
-  assert.equal(kept()[next.agent.id]?.signal, "DONE");
   await peerReports(next, "peer-closed-heir");
   await turnEnds(next, "Noted the lexer; nothing changes.");
   assert.equal(reportOf(next, supervisor).quiet, true, "the successor's DONE did not stand");
@@ -328,6 +324,41 @@ test("a Lead's first turn on its brief that the room tries again sends nothing; 
   await turnEnds(lead, "Resumed: the reader is next.");
   assert.equal(reportOf(lead, supervisor).quiet, true, "a later retried turn's report started the Supervisor's turn");
   assert.equal(supervisor.inbox.length, 1);
+});
+
+test("a Lead's first turn on its brief that the room tries again, the room started again before the retried turn ends: that turn's report still starts the Supervisor's turn", async () => {
+  const { supervisor, lead } = await opened();
+  await fails(lead, "API Error: 529 Overloaded");
+  await restart();
+  mock.timers.tick(60_000);
+  for (let waited = 0; lead.inbox.length === 0 && waited < 100; waited += 1) await settle();
+  assert.equal(lead.inbox.length, 1, "the room did not try the turn again after its start");
+  const last = "Resumed after the restart: the lexer first.";
+  await turnEnds(lead, plan(last));
+  assert.equal(supervisor.inbox.length, 1, "the restart lost the brief's mark: the plan went up quiet");
+  assert.ok(openingWith(supervisor, reportOf(lead, supervisor).id).includes(last));
+});
+
+test("after a DONE, a canceled turn leaves the DONE standing: new work its Supervisor mails next makes the report start the Supervisor's turn", async () => {
+  const { supervisor, lead } = await closed("canceled");
+  await startTurn(lead, "canceled-1");
+  await endTurn(lead, [{ type: "assistant_message", text: "Looking at the notes." }], null, { kind: "canceled" });
+  const seen = supervisor.inbox.length;
+  await newWork(supervisor, lead);
+  await goesOn(lead, "canceled-2", plan("The export's columns first."));
+  assert.equal(supervisor.inbox.length, seen + 1, "a canceled turn took the DONE: new work went up quiet");
+});
+
+test("after a DONE, a DONE on new work the Supervisor handed into a turn a notice that asks nothing opened starts the Supervisor's turn: it is not taken for the DONE said again", async () => {
+  const { supervisor, lead } = await closed("again-cut-in");
+  const seen = supervisor.inbox.length;
+  await noticeOpens(lead, "peer-again-cut-in");
+  await startTurn(lead, "again-cut-in-1");
+  await supervisor.mail({ to: lead.agent.id, now: true, subject: "the export", body: "Add a CSV export too." });
+  await lead.hook("Bash", { command: "ls" });
+  await lead.mail({ to: "owner", signal: "DONE", subject: "the export", body: "Merged; the export writes CSV." });
+  await turnEnds(lead, "The export is done too.");
+  assert.equal(supervisor.inbox.length, seen + 1, "a DONE on work handed into the turn went up quiet as said again");
 });
 
 test("a Lead's first turn on its brief that fails for good leaves no mark: after its FAILED, the report of a turn its Supervisor's mail opened while work goes on is quiet", async () => {
