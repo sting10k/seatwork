@@ -810,14 +810,6 @@
   ],
   "narration": [
     {
-      "line": 2,
-      "kind": "course",
-      "sources": ["turn:8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-1@2026-10-25T00:14:43.000Z#0"],
-      "text": "Maxwell set its course: Extend the existing population-only variance(arr) with variance(arr, opts) and sample support, add stddev(arr, opts), then make stddev the square root of variance; have a Codex Peer implement in its…. No reason stated.",
-      "now": "Extend the existing population-only variance(arr) with variance(arr, opts) and sample support, add stddev(arr, opts), then make stddev the square root of variance; have a Codex Peer implement in its…",
-      "turn": "8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-1@2026-10-25T00:14:43.000Z"
-    },
-    {
       "line": 4,
       "kind": "narrated",
       "sources": ["turn:8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-3@2026-10-25T00:20:55.500Z#0"],
@@ -864,14 +856,6 @@
       "kind": "narrated",
       "sources": ["mail:14#0"],
       "text": "Maxwell kept step 2 underway, planned step 3 to add ddof to both functions after step 2, and set defaults, divisor, and RangeError behavior for invalid ddof or n − ddof ≤ 0. Maxwell said the Owner’s choice on retaining sample remained open and deferred briefin"
-    },
-    {
-      "line": 16,
-      "kind": "course",
-      "sources": ["turn:8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-5@2026-10-25T00:24:56.600Z#0"],
-      "text": "Maxwell changed course: Extend the existing population-only variance(arr) with variance(arr, opts) and sample support, add stddev(arr, opts), then make stddev the square root of variance; have a Codex Peer implement in its… → After the Owner’s ddof change, kee",
-      "now": "After the Owner’s ddof change, keep the delegation guard step underway, then implement ddof in variance and stddev; defer step 3 until the Owner decides whether variance drops sample.",
-      "turn": "8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-5@2026-10-25T00:24:56.600Z"
     },
     {
       "line": 17,
@@ -968,14 +952,6 @@
       "kind": "narrated",
       "sources": ["turn:8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-10@2026-10-25T00:32:19.500Z#1"],
       "text": "Maxwell started step 3 with Codex Peer c7075b7a on seatwork/sw-3iz to replace sample with ddof, update tests and the guard message, and preserve stddev’s delegation. Maxwell specified ordered RangeErrors and acceptance coverage for ddof values, removed sample "
-    },
-    {
-      "line": 38,
-      "kind": "course",
-      "sources": ["turn:8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-10@2026-10-25T00:32:19.500Z#0"],
-      "text": "Maxwell changed course: After the Owner’s ddof change, keep the delegation guard step underway, then implement ddof in variance and stddev; defer step 3 until the Owner decides whether variance drops sample. → Proceed with step 3: remove sample from variance a",
-      "now": "Proceed with step 3: remove sample from variance and stddev, use opts.ddof with default 0 and divisor n − ddof, update tests and the delegation guard message, then review and accept only after…",
-      "turn": "8fbc13b0-8e6b-4c22-a38e-7854829fd9b3:turn-10@2026-10-25T00:32:19.500Z"
     },
     {
       "line": 40,

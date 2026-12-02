@@ -46,7 +46,6 @@ export interface RoomContext {
   timeline: Timeline;
   operators: Set<string>;
   mailedUp: Map<string, Set<string>>;
-  lastSignal: Map<string, string>;
   lastUsage: Map<string, SeatUsage>;
   briefs: Map<string, string>;
   reloads: PromptReloads;

@@ -175,7 +175,7 @@ function rowOf(room: RoomContext, live: ReadonlyMap<string, LiveSeat>, seat: Sea
     failed,
     error: failed ? (now.error ?? "").slice(0, 160) || null : null,
     contextTokens: usage?.contextWindowUsedTokens ?? null,
-    lastSignal: room.lastSignal.get(seat.agentId) ?? null,
+    lastSignal: room.finishes.lastSignal(seat.agentId) ?? null,
     rejected: room.rounds.rejected(taskOf(room, seat.agentId)),
     seatRejected: room.seatRounds.count(seat.agentId),
   };

@@ -53,21 +53,18 @@ export interface Item extends RawItem {
   truncated: boolean;
 }
 
-/** One unit of narration: a Lead's turns since they were last given, up to its rest or while it goes on, with the mail around them, or reports from below to it as they came, before its turn that takes them; `turn` when the first turn began and the last ended, whether the last sent the report that closed its Lead's work, each turn's ref and span, oldest first, and `goesOn` when the Lead has not come to rest and these are its turns so far, null for reports alone; `course` its Lead's course as recorded when its prompt was built, null for none; `closed` when the newest report that closed its Lead's work since that course was set went up before this episode, null for none, so a course stated after it is new work's. */
+/** One unit of narration: a Lead's turns since they were last given, up to its rest or while it goes on, with the mail around them, or reports from below to it as they came, before its turn that takes them; `turn` when the first turn began and the last ended, each turn's ref and span, oldest first, and `goesOn` when the Lead has not come to rest and these are its turns so far, null for reports alone. */
 export interface Episode {
   lead: Named;
   at: string;
   turn: {
     startedAt: string;
     endedAt: string;
-    closes: boolean;
     turns: { ref: string; startedAt: string; endedAt: string }[];
     goesOn?: boolean;
   } | null;
   refs: string[];
   items: Item[];
-  course: string | null;
-  closed: string | null;
   flushed: boolean;
 }
 
@@ -195,23 +192,22 @@ function partHead(episode: Episode, part: string, ref: string | undefined, same:
 
 export const MORE_LINES = "much to tell takes more lines, each resting on its own items, not a longer one";
 
-/** One prompt to the narrator: the episodes, each with its course, then the flags to learn from. */
+/** One prompt to the narrator: the episodes, then the flags to learn from. */
 export function promptOf(
   episodes: readonly Episode[],
-  options: { flags: readonly ShownFlag[]; bounds?: { linesMost: number; lineChars: number; courseChars: number } },
+  options: { flags: readonly ShownFlag[]; bounds?: { linesMost: number; lineChars: number } },
 ): string {
   const out: string[] = ["Narrate the episodes below and answer their questions with one call of seatwork_narrate."];
   const bounds = options.bounds;
   if (bounds)
     out.push(
-      `At most ${bounds.linesMost} lines an episode, each at most ${bounds.lineChars} characters: ${MORE_LINES}; a course at most ${bounds.courseChars}.`,
+      `At most ${bounds.linesMost} lines an episode, each at most ${bounds.lineChars} characters: ${MORE_LINES}.`,
     );
   let n = 0;
   episodes.forEach((episode, index) => {
     out.push(
       "",
       `## Episode ${index + 1}: ${episode.lead.name} (${episode.lead.role})${episode.flushed ? ": reports from below as they came; the Lead's answer comes with a later episode" : episode.turn?.goesOn ? ": its turns so far; it has not come to rest, and its turns after come with a later episode" : ""}`,
-      `Current course: ${episode.course ?? (episode.closed ? "none: its last work closed with its report; state a course only if this episode starts new work" : "none recorded yet")}`,
     );
     out.push("Items:");
     let part = "got";
@@ -255,35 +251,6 @@ export function knownTo(items: readonly Item[], reached: readonly string[]): str
     if (known.length === 0) return [];
   }
   return known ?? [];
-}
-
-/** The seats an episode's mail reached or came from, its report among it, sent quiet, only for the seats it reached, `reached`: a Lead's course in it is theirs, whether their mail began the change or the report told it. */
-export function toldOf(items: readonly Item[], reached: readonly string[]): string[] {
-  return [
-    ...new Set(
-      items.flatMap((item) =>
-        item.kind !== "mail"
-          ? []
-          : [
-              item.from.seat,
-              ...item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.includes(seat)),
-            ],
-      ),
-    ),
-  ];
-}
-
-/** The seats an episode's mail reached, its report among it, sent quiet, only for the seats it reached, `reached`: a Lead's plan in it is theirs only when a mail told it them, not when their own mail asked for the work. */
-export function heardOf(items: readonly Item[], reached: readonly string[]): string[] {
-  return [
-    ...new Set(
-      items.flatMap((item) =>
-        item.kind !== "mail"
-          ? []
-          : item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.includes(seat)),
-      ),
-    ),
-  ];
 }
 
 /** The addresses an episode rests on that open what they name, as a line that says it was not narrated names them. */

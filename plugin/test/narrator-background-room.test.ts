@@ -39,7 +39,7 @@ async function narratedTurn(starts: SeatStart[], lead: TestSeat, turnId: string,
       Object.assign(handle, { current: () => ({ ...shown(), archivedAt: new Date().toISOString() }) });
     },
   });
-  await narrator.call("seatwork_narrate", { lines: [], courses: [] }).catch(() => undefined);
+  await narrator.call("seatwork_narrate", { lines: [] }).catch(() => undefined);
   await turnEnds(narrator, "Narrated.");
 }
 

@@ -51,27 +51,22 @@ const scribe = (): TestSeat | null =>
 const successor = (): TestSeat | null =>
   starts?.slice(from).find((one) => one.workspaceId === null && one.seat)?.seat ?? null;
 
-/** The narrator's answer to the Lead's turn that ended last, its course `now`: the narrator the room starts for it, or the one standing, given it next. */
-async function narrated(now: string): Promise<void> {
+/** The narrator's answer to the Lead's turn that ended last, no line: the narrator the room starts for it, or the one standing, given it next. */
+async function narrated(): Promise<void> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
   await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
   const narrator = scribe();
   assert.ok(narrator, "the narrator was not started");
-  await narrator.call("seatwork_narrate", {
-    lines: [],
-    courses: [{ episode: 1, now, reason_quote: null }],
-  });
+  await narrator.call("seatwork_narrate", { lines: [] });
   await turnEnds(narrator, "Narrated.");
 }
 
-/** The narrator's answer to the Lead's turn that ended last: its course stands. */
-async function narratedSame(): Promise<void> {
-  const standing = scribe();
-  const seen = standing?.inbox.length ?? 0;
-  await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
-  await scribe()!.call("seatwork_narrate", { lines: [], courses: [] });
-  await turnEnds(scribe()!, "Narrated.");
+/** A Lead a person opened in `cwd`, which `supervisor` adopted: no first turn of it on a seat's brief carries a plan up, so its reports while its work goes on are progress from the first. */
+async function adopted(id: string, supervisor: TestSeat, title: string, cwd = PROJECT): Promise<TestSeat> {
+  const lead = await seat(id, "claude-lead", null, title, cwd);
+  await supervisor.adopt(lead.agent.id);
+  return lead;
 }
 
 /** A turn of `who` begins. */
@@ -84,13 +79,10 @@ async function endsAsProgress(lead: TestSeat, report: string): Promise<void> {
   await turnEnds(lead, report);
 }
 
-/** A Supervisor and a Lead under it on `course`, or on none yet, the narrator ready for the Lead's turns. */
-async function leadOn(name: string, course: string | null): Promise<{ supervisor: TestSeat; lead: TestSeat }> {
+/** A Supervisor and a Lead under it, the narrator ready for the Lead's turns. */
+async function leadOn(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat }> {
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo");
-  const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Payments");
-  const known = new TimelineStore(join(home, "timeline"), 1000);
-  if (course !== null) known.setCourse(lead.agent.id, course, new Date().toISOString(), null);
-  known.close();
+  const lead = await adopted(`lead-${name}`, supervisor, "[Lead] Payments");
   narratorStarts();
   return { supervisor, lead };
 }
@@ -102,84 +94,11 @@ async function progressTurn(lead: TestSeat, turnId: string, report: string): Pro
   await turnEnds(lead, report);
 }
 
-/** How many of the TIMELINE mails a seat got carried a wake, as the timeline of the project whose home is `at` recorded them: a digest of new lines alone wakes it for nothing. */
-function wakesIn(who: TestSeat, at: string): number {
-  const ids = who.inbox.flatMap((text) =>
-    [...text.matchAll(/<mail id="(\d+)"[^>]*subject="TIMELINE: /g)].map((found) => Number(found[1])),
-  );
-  const store = new TimelineStore(join(at, "timeline"), 1000);
-  try {
-    return ids.filter((id) => store.wakesByMail(id).some((wake) => wake.tier === "now")).length;
-  } finally {
-    store.close();
-  }
-}
-
-/** Whether the timeline woke the Supervisor within five minutes of the room's clock, past the wakes it had. */
-async function wokenIn5(supervisor: TestSeat, at = home): Promise<boolean> {
-  const had = wakesIn(supervisor, at);
-  const woken = () => wakesIn(supervisor, at) > had;
-  for (let minute = 0; minute < 5 && !woken(); minute += 1) {
-    mock.timers.tick(60_000);
-    await settle(woken, 250);
-  }
-  return woken();
-}
-
-test("a Lead's first course, set in the turn its brief opened, and its change of course, as the narrator read them, wake no one (win215 F4, live240 F1)", async () => {
-  const supervisor = await seat("sup-first-course", "claude-supervisor", null, "[Supervisor] demo");
-  const lead = await seat("lead-first-course", "claude-lead", supervisor.agent.id, "[Lead] Payments");
-  narratorStarts();
-
-  mock.timers.tick(1000);
-  await progressTurn(lead, "f1", "Plan: stream the parser.");
-  await narrated("a streaming parser");
-  assert.equal(await wokenIn5(supervisor), false, "a plan that only follows the brief woke the Supervisor");
-
-  await progressTurn(lead, "f2", "We drop streaming and parse in two passes.");
-  await narrated("the parser in two passes");
-  assert.equal(await wokenIn5(supervisor), false, "the narrator's reading of a course change woke the Supervisor");
-});
-
-/** A Lead sends its DONE, which closes its work, and the narrator keeps its course: new work it sets after, with no mail from above, is the course line that wakes. */
-async function closesWork(lead: TestSeat, turnId: string): Promise<void> {
-  mock.timers.tick(1000);
-  await startTurn(lead, turnId);
-  await lead.mail({ to: "owner", signal: "DONE", subject: "the parser", body: "Merged; 41 of 41 tests pass." });
-  await turnEnds(lead, "The parser is done.");
-  await narratedSame();
-  mock.timers.tick(1000);
-}
-
-/** A Lead on `course` that closed its work with a DONE. */
-async function doneOn(name: string, course: string): Promise<{ supervisor: TestSeat; lead: TestSeat }> {
-  const placed = await leadOn(name, course);
-  await closesWork(placed.lead, `${name}-done`);
-  return placed;
-}
-
-test("a course a Lead sets after its DONE wakes its Supervisor only when no mail from above reached it since: new work the Supervisor gave is no change, work it started on its own is", async () => {
-  const given = await doneOn("given-work", "the parser in two passes");
-  await given.supervisor.mail({ to: given.lead.agent.id, body: "Add a CSV export of the orders." });
-  await startTurn(given.lead, "g1");
-  await endsAsProgress(given.lead, "I build the CSV export on the streaming writer.");
-  await narrated("the CSV export on the streaming writer");
-  assert.equal(await wokenIn5(given.supervisor), false, "the Supervisor was woken by the work it gave");
-
-  const own = await doneOn("own-work", "the parser in two passes");
-  const peer = await seat("peer-own-work", "claude-peer", own.lead.agent.id, "[Peer] writer", PROJECT);
-  await turnEnds(peer, "The CSV writer is slow on large rows; a streaming one would fix it.");
-  await startTurn(own.lead, "o1");
-  await endsAsProgress(own.lead, "I build a streaming CSV writer.");
-  await narrated("a streaming CSV writer");
-  assert.ok(await wokenIn5(own.supervisor), "the Supervisor was told nothing of work no one above asked for");
-});
-
 test("a turn of another of the room's texts the standing narrator ends while the room's prompt waits for it, as one a restart cut and the room resumed, is no answer of that prompt: the narrator's answer to it is taken (audit 2.1.8)", async () => {
-  const { lead } = await leadOn("resumed", "the parser in two passes");
+  const { lead } = await leadOn("resumed");
   mock.timers.tick(1000);
   await progressTurn(lead, "r1", "We stream the parser instead.");
-  await narrated("a streaming parser");
+  await narrated();
   const narrator = scribe()!;
   const seen = narrator.inbox.length;
   const handle = agents[narrator.agent.id] as { deliver: (...args: unknown[]) => Promise<unknown> };
@@ -200,16 +119,16 @@ test("a turn of another of the room's texts the standing narrator ends while the
     "resumed",
   );
   assert.ok(narrator.inbox.length > seen, "the prompt went to the narrator that stands");
-  await narrator.call("seatwork_narrate", { lines: [], courses: [] });
+  await narrator.call("seatwork_narrate", { lines: [] });
   await turnEnds(narrator, "Narrated.");
   assert.equal(scribe(), narrator, "the narrator was let go");
 });
 
 test("after a restart, a narrator the app holds outside its project's narrator folder, as one started where the timeline's store now lies, is archived and not taken up: the next prompt starts a narrator in the narrator folder", async () => {
-  const { lead } = await leadOn("moved-scribe", "the parser in two passes");
+  const { lead } = await leadOn("moved-scribe");
   mock.timers.tick(1000);
   await progressTurn(lead, "m1", "We stream the parser instead.");
-  await narrated("a streaming parser");
+  await narrated();
   const old = scribe()!;
   const handle = agents[old.agent.id] as { current(): object; archive?: () => Promise<void> };
   const shown = handle.current.bind(handle);
@@ -224,7 +143,7 @@ test("after a restart, a narrator the app holds outside its project's narrator f
   narratorStarts();
   mock.timers.tick(1000);
   await progressTurn(lead, "m2", "The streaming parser reads the first file.");
-  await narrated("a streaming parser");
+  await narrated();
   assert.equal(archived, true, "the narrator outside its folder stands");
   const fresh = scribe()!;
   assert.notEqual(fresh, old, "the narrator outside its folder was taken up");
@@ -257,136 +176,36 @@ async function caughtUp(supervisor: TestSeat): Promise<void> {
   await supervisor.call("seatwork_timeline", { do: "read" });
 }
 
-test("a report the room delivered into its Supervisor's turn, opened by other mail, told it that turn: the new work after a DONE the narration then keeps wakes it no more (win218 F3a)", async () => {
-  const { supervisor, lead } = await doneOn("report-read", "the parser in two passes");
-  await caughtUp(supervisor);
-  mock.timers.tick(1000);
-  await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
-  assert.match(await opensItsTurn(supervisor), /We drop the two passes/, "the report rode into the Supervisor's turn");
-  await narrated("a streaming parser");
-  assert.equal(await wokenIn5(supervisor), false, "the Supervisor was woken for a report it had been given");
-});
-
-test("a report delivered into its Supervisor's turn after the narration was kept stops the wake of the new work its Lead set after a DONE", async () => {
-  const { supervisor, lead } = await doneOn("report-later", "the parser in two passes");
-  await caughtUp(supervisor);
-  mock.timers.tick(1000);
-  await progressTurn(lead, "t1", "We stream the parser now.");
-  await narrated("a streaming parser");
-  assert.match(
-    await opensItsTurn(supervisor),
-    /We stream the parser now/,
-    "the report rode into the Supervisor's turn",
-  );
-  assert.equal(await wokenIn5(supervisor), false, "the Supervisor was woken for a report it had been given");
-});
-
-test("a report delivered to its Supervisor after a restart of the room tells it the turn whose lines were kept before the restart, the new work its Lead set after a DONE among them", async () => {
-  const { supervisor, lead } = await doneOn("report-restart", "the parser in two passes");
-  await caughtUp(supervisor);
-  mock.timers.tick(1000);
-  await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
-  await narrated("a streaming parser");
-  const seen = supervisor.inbox.length;
-  await wakesItselfSoon(supervisor);
-  await restart();
-  assert.match(await reachedPast(supervisor, seen), /We drop the two passes/, "the report rode into its turn");
-  assert.equal(await wokenIn5(supervisor), false, "the Supervisor was woken for a report it had been given");
-});
-
-test("a report re-addressed to the Supervisor that took its rotated predecessor's place tells the successor its lines once delivered to it: no wake says them again (audit 2.1.9 R3)", async () => {
-  const dir = parserRepo("report-rotated");
-  const at = registerProject(dir, "report-rotated");
-  const hq = await seat("hq-rotates", "claude-hq", null, "[HQ] room", roomProjectDir());
-  const old = await seat("sup-rotated", "claude-supervisor", hq.agent.id, "[Supervisor] report-rotated", dir);
-  const lead = await seat("lead-rotated", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "timeline"), 1000);
-  known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
-  known.close();
-  narratorStarts();
-  Object.assign(agents[old.agent.id], {
-    current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
-    archive: async () => {},
-  });
-  await closesWork(lead, "done");
-  mock.timers.tick(1000);
-  await hq.call("seatwork_rotate", { agent_id: old.agent.id });
-  await startTurn(old, "h1");
-  mock.timers.tick(1000);
-  await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
-  await narrated("a streaming parser");
-  await endTurn(
-    old,
-    [{ type: "assistant_message", text: "HANDOFF\nCURRENT TASK: watch the parser\nPROGRESS: none\nBLOCKERS: none" }],
-    "h1",
-  );
-  const next = successor();
-  assert.ok(next, "the room started no successor");
-  await turnEnds(next, "Took over.");
-  assert.match(await opensItsTurn(next), /We drop the two passes/, "the report rode into the successor's turn");
-  assert.equal(await wokenIn5(next, at), false, "the successor was woken for a report it had been given");
-});
-
-test("a report its Supervisor, archived since, never read goes to the Supervisor that adopts the Lead and tells it its lines once delivered to it: no wake says them again", async () => {
+test("a report its Supervisor, archived since, never read goes to the Supervisor that adopts the Lead, riding the first mail that opens its turn with no line beside it that only retells the report; no digest says that line after", async () => {
   const dir = parserRepo("report-adopted");
   const at = registerProject(dir, "report-adopted");
   const old = await seat("sup-adopted-from", "claude-supervisor", null, "[Supervisor] report-adopted", dir);
-  const lead = await seat("lead-adopted", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "timeline"), 1000);
-  known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
-  known.close();
+  const lead = await adopted("lead-adopted", old, "[Lead] parser", dir);
   narratorStarts();
-  await closesWork(lead, "done");
   await caughtUp(old);
   mock.timers.tick(1000);
   await progressTurn(lead, "t1", "We drop the two passes and stream the parser instead.");
-  await narrated("a streaming parser");
+  await narratedOnReport("We drop the two passes", "Payments streams its parser now.", at);
   const handle = agents[old.agent.id] as { current(): object };
   const now = handle.current.bind(handle);
   Object.assign(handle, { current: () => ({ ...now(), archivedAt: new Date().toISOString() }) });
   await call("agent.archive.after", { agent: old.agent, archivedAt: new Date().toISOString() }, context);
   const next = await seat("sup-adopted-to", "claude-supervisor", null, "[Supervisor] report-adopted again", dir);
   await next.adopt(lead.agent.id);
-  assert.match(await opensItsTurn(next), /We drop the two passes/, "the report rode into the adopter's turn");
-  assert.equal(await wokenIn5(next, at), false, "the adopter was woken for a report it had been given");
-});
-
-test("a course a Lead sets after its DONE on work the Supervisor gave just before HQ rotated it wakes no one: mail from the seat its successor replaced is mail from above", async () => {
-  const dir = parserRepo("given-rotated");
-  const at = registerProject(dir, "given-rotated");
-  const hq = await seat("hq-gives", "claude-hq", null, "[HQ] room", roomProjectDir());
-  const old = await seat("sup-gives", "claude-supervisor", hq.agent.id, "[Supervisor] given-rotated", dir);
-  const lead = await seat("lead-given", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "timeline"), 1000);
-  known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
-  known.close();
-  narratorStarts();
-  Object.assign(agents[old.agent.id], {
-    current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
-    archive: async () => {},
-  });
-  mock.timers.tick(1000);
-  await startTurn(lead, "d1");
-  await lead.mail({ to: "owner", signal: "DONE", subject: "the parser", body: "Merged; 41 of 41 tests pass." });
-  await turnEnds(lead, "The parser is done.");
-  await narratedSame();
-  mock.timers.tick(1000);
-  await old.mail({ to: lead.agent.id, body: "Add a CSV export of the orders." });
-  await hq.call("seatwork_rotate", { agent_id: old.agent.id });
-  await startTurn(old, "h1");
-  await endTurn(
-    old,
-    [{ type: "assistant_message", text: "HANDOFF\nCURRENT TASK: watch the parser\nPROGRESS: none\nBLOCKERS: none" }],
-    "h1",
+  // the Lead's question opens the adopter's turn before the room's minute passes again
+  const seen = next.inbox.length;
+  await lead.mail({ to: next.agent.id, subject: "parser", body: "Does the streaming parser suit the spec?" });
+  await settle(() => next.inbox.length > seen, 1000);
+  const opening = next.inbox.slice(seen).join("\n");
+  assert.match(opening, /We drop the two passes/, "the report did not ride the mail that opened the adopter's turn");
+  assert.doesNotMatch(opening, /streams its parser now/, "a line that only retells the report rode beside it");
+  await turnEnds(next, "Noted.");
+  const after = next.inbox.length;
+  await minutes(DIGEST_MINUTES + 2);
+  assert.ok(
+    next.inbox.slice(after).every((text) => !/streams its parser now/.test(text)),
+    "the adopter was told again a line its report told",
   );
-  const next = successor();
-  assert.ok(next, "the room started no successor");
-  await turnEnds(next, "Took over.");
-  mock.timers.tick(1000);
-  await startTurn(lead, "g1");
-  await endsAsProgress(lead, "I build the CSV export on the streaming writer.");
-  await narrated("the CSV export on the streaming writer");
-  assert.equal(await wokenIn5(next, at), false, "the successor was woken by work its predecessor gave");
 });
 
 /** A project beside demo that HQ registers, its own settings turning its timeline off unless `timeline` says otherwise. */
@@ -450,7 +269,7 @@ test("a project whose own settings turn its timeline off: its Lead's first repor
   await turnEnds(lead, "The Peer streams the parser; I review it next.");
   assert.equal(supervisor.inbox.length, 1, "a report a mail started opened the Supervisor's turn");
 
-  const beside = await leadOn("beside-quiet", "a streaming parser");
+  const beside = await leadOn("beside-quiet");
   mock.timers.tick(1000);
   const demoNarrators = () =>
     starts!.filter(
@@ -463,10 +282,7 @@ test("a project whose own settings turn its timeline off: its Lead's first repor
   await settle(() => told() > before);
   const narrator = demoNarrators().find((one) => one.seat!.inbox.length > (had.get(one.seat!) ?? 0))?.seat;
   assert.ok(told() > before && narrator, "the project beside it was not narrated");
-  await narrator.call("seatwork_narrate", {
-    lines: [],
-    courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
-  });
+  await narrator.call("seatwork_narrate", { lines: [] });
   await turnEnds(narrator, "Narrated.");
 
   await minutes(2);
@@ -590,12 +406,12 @@ test("a project in shadow by its own settings in a room that is on: its Lead's t
   await progressTurn(lead, "s1", "Plan: stream the parser.");
   assert.equal(supervisor.inbox.length, 1, "the first report carries the plan where no digest tells it");
   await turnEnds(supervisor, "Read the plan.");
-  await shadyNarrated(before, { lines: [], courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }] });
+  await shadyNarrated(before, { lines: [] });
   // a turn a report from below started goes up quiet, so the line told of it is one the Supervisor has not seen
   before = shadyStanding();
   await turnEnds(peer, "The parser streams.");
   await turnEnds(lead, "The Peer streams the parser; I review it next.");
-  await shadyNarrated(before, { lines: [{ text: "The Lead went on with its work.", sources: [1] }], courses: [] });
+  await shadyNarrated(before, { lines: [{ text: "The Lead went on with its work.", sources: [1] }] });
   const digestMinutes: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
     .digestMinutes;
   await minutes(digestMinutes + 2);
@@ -610,8 +426,8 @@ test("a project in shadow by its own settings in a room that is on: its Lead's t
   assert.equal(readCards().find((card) => card.lead === lead.agent.id)?.timeline, "shadow");
 });
 
-/** The narrator of the project whose home is `at` answers the prompt that shows the report holding `report`: `line` on that report, and courses as given. */
-async function narratedOnReport(report: string, line: string, courses: object[] = [], at = home): Promise<void> {
+/** The narrator of the project whose home is `at` answers the prompt that shows the report holding `report`: `line` on that report. */
+async function narratedOnReport(report: string, line: string, at = home): Promise<void> {
   const shown = () =>
     (starts ?? [])
       .filter((one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(at) && one.seat)
@@ -622,7 +438,7 @@ async function narratedOnReport(report: string, line: string, courses: object[] 
   assert.ok(found, "no narrator was shown the report");
   const item = found.prompt.match(/^\[(\d+)\] [^\n]*sent as its report/m)?.[1];
   assert.ok(item, "the narrator was shown no report");
-  await found.narrator.call("seatwork_narrate", { lines: [{ text: line, sources: [Number(item)] }], courses });
+  await found.narrator.call("seatwork_narrate", { lines: [{ text: line, sources: [Number(item)] }] });
   await turnEnds(found.narrator, "Narrated.");
 }
 
@@ -642,13 +458,8 @@ function reportOf(lead: TestSeat, to: TestSeat, at = home): { id: number; state:
   }
 }
 
-/** The narrator of the project whose home is `at` answers the prompt that shows `report` with `lines`, each resting on the items holding its words, `report` itself meaning the turn's report, and with `courses`. */
-async function narratedWith(
-  report: string,
-  lines: { text: string; on: string[] }[],
-  at = home,
-  courses: object[] = [],
-): Promise<void> {
+/** The narrator of the project whose home is `at` answers the prompt that shows `report` with `lines`, each resting on the items holding its words, `report` itself meaning the turn's report. */
+async function narratedWith(report: string, lines: { text: string; on: string[] }[], at = home): Promise<void> {
   const shown = () =>
     (starts ?? [])
       .filter((one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(at) && one.seat)
@@ -666,13 +477,12 @@ async function narratedWith(
   };
   await found.narrator.call("seatwork_narrate", {
     lines: lines.map((line) => ({ text: line.text, sources: line.on.map(item) })),
-    courses,
   });
   await turnEnds(found.narrator, "Narrated.");
 }
 
 test("a Lead's quiet progress report still waiting when its turn is narrated with a line the Supervisor does not know stays in its mail and reaches its next opening whole", async () => {
-  const { supervisor, lead } = await leadOn("told", "the parser in two passes");
+  const { supervisor, lead } = await leadOn("told");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   await progressTurn(
@@ -691,7 +501,7 @@ test("a Lead's quiet progress report still waiting when its turn is narrated wit
 });
 
 test("a Lead's progress report that reached its Supervisor before its turn was narrated stays as it went: its lines are the Supervisor's, and no digest brings them", async () => {
-  const { supervisor, lead } = await leadOn("reached", "the parser in two passes");
+  const { supervisor, lead } = await leadOn("reached");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   await progressTurn(lead, "t1", "Nine of forty parser cases pass on the streaming branch.");
@@ -710,10 +520,7 @@ test("a progress report re-addressed to the Supervisor that took its rotated pre
   const at = registerProject(dir, "report-told-rotated");
   const hq = await seat("hq-told-rotates", "claude-hq", null, "[HQ] room", roomProjectDir());
   const old = await seat("sup-told-rotated", "claude-supervisor", hq.agent.id, "[Supervisor] report-told-rotated", dir);
-  const lead = await seat("lead-told-rotated", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "timeline"), 1000);
-  known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
-  known.close();
+  const lead = await adopted("lead-told-rotated", old, "[Lead] parser", dir);
   narratorStarts();
   Object.assign(agents[old.agent.id], {
     current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
@@ -732,13 +539,13 @@ test("a progress report re-addressed to the Supervisor that took its rotated pre
   assert.ok(next, "the room started no successor");
   await turnEnds(next, "Took over.");
   assert.equal(reportOf(lead, next, at).state, "queued", "the report did not go on to the successor");
-  await narratedOnReport("Seven of forty", "Payments has the streaming parser passing a third of its cases.", [], at);
+  await narratedOnReport("Seven of forty", "Payments has the streaming parser passing a third of its cases.", at);
   assert.equal(reportOf(lead, next, at).state, "queued", "the narrated report left the successor's mail");
   assert.match(await opensItsTurn(next), /Seven of forty parser cases pass/, "the report did not reach the successor");
 });
 
 test("a Lead's report marks only itself known to the Supervisor it reached: a line on that report alone is no news to it, while a line on a step of the turn, on the Lead's mail to a Peer, or on the report and a step together still is", async () => {
-  const { supervisor, lead } = await leadOn("narrow", "the parser in two passes");
+  const { supervisor, lead } = await leadOn("narrow");
   const peer = await seat("peer-narrow", "claude-peer", lead.agent.id, "[Peer] quotes");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
@@ -799,7 +606,7 @@ function pointerIn(text: string, at = home): string | null {
 const timelineIn = (text: string) => /subject="TIMELINE: |^TIMELINE: /m.test(text);
 
 test("a line resting only on a Lead's quiet report still waiting for its Supervisor rides no opening, after a restart and a read of the report by its id too: the report reaches the opening whole beside the line it does not tell, and no later opening brings the line", async () => {
-  const { supervisor, lead } = await leadOn("withheld", "the parser in two passes");
+  const { supervisor, lead } = await leadOn("withheld");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   await startTurn(lead, "w1");
@@ -841,7 +648,7 @@ test("a line resting only on a Lead's quiet report still waiting for its Supervi
 });
 
 test("a line resting only on a Lead's quiet report still waiting rides the first call of a Supervisor's turn no mail opened, as no report came with it; no later opening brings it again, and the report still reaches a later opening whole", async () => {
-  const { supervisor, lead } = await leadOn("unopened", "the parser in two passes");
+  const { supervisor, lead } = await leadOn("unopened");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   const report =
@@ -868,7 +675,7 @@ test("a line resting only on a Lead's quiet report still waiting rides the first
 });
 
 test("a Supervisor's turn a mail opened, its Lead's quiet report riding that mail, holds no line resting only on that report in its opening nor at its first call", async () => {
-  const { supervisor, lead } = await leadOn("mail-opened", "the parser in two passes");
+  const { supervisor, lead } = await leadOn("mail-opened");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   const report =
@@ -893,8 +700,87 @@ test("a Supervisor's turn a mail opened, its Lead's quiet report riding that mai
   await turnEnds(supervisor, "Noted.");
 });
 
-test("a Lead's plan for new work from above, told only by its quiet report still waiting though a note of the same turn reached the Supervisor, makes the Supervisor's digest due at the plan's timing; as every line due waits on that report, it goes as a pointer naming the report by its id, with no line, opens the Supervisor's turn with the report, and goes once", async () => {
-  const { supervisor, lead } = await leadOn("pointer", null);
+test("a Lead's first report on the brief its Supervisor wrote reaches the Supervisor in a turn at that turn's end: a line resting on that report alone rides neither a call of that turn nor a digest before the report, nor an opening after it", async () => {
+  const supervisor = await seat("sup-loud-busy", "claude-supervisor", null, "[Supervisor] demo");
+  const lead = await seat("lead-loud-busy", "claude-lead", supervisor.agent.id, "[Lead] Payments");
+  narratorStarts();
+  await caughtUp(supervisor);
+  await startTurn(supervisor, "loud-busy");
+  const seen = supervisor.inbox.length;
+  mock.timers.tick(1000);
+  const report = "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.";
+  await progressTurn(lead, "l1", report);
+  await narratedOnReport("The lexer comes first", "Payments starts its parser with the lexer.");
+  assert.equal(supervisor.inbox.length, seen, "the report cut into the Supervisor's turn");
+  assert.doesNotMatch(
+    await supervisor.hook("Bash", { command: "git status" }, PROJECT),
+    /starts its parser with the lexer/,
+    "a line on the report rode the turn's call before the report came",
+  );
+  await minutes(DIGEST_MINUTES + 2);
+  assert.doesNotMatch(
+    await supervisor.hook("Bash", { command: "git log" }, PROJECT),
+    /starts its parser with the lexer/,
+    "a line on the report rode a later call before the report came",
+  );
+  await turnEnds(supervisor, "Looked at the store.");
+  const { id } = reportOf(lead, supervisor);
+  const opened = supervisor.inbox.slice(seen);
+  assert.ok(
+    opened.some((text) => mailIn(text, id)?.includes("then its tests.")),
+    `the report did not open the Supervisor's next turn whole:\n${opened.join("\n---\n")}`,
+  );
+  for (const text of opened)
+    assert.doesNotMatch(text, /starts its parser with the lexer/, "a line on the report came before or beside it");
+  await turnEnds(supervisor, "Noted.");
+  const after = supervisor.inbox.length;
+  await minutes(DIGEST_MINUTES + 2);
+  assert.doesNotMatch(
+    await opensItsTurn(supervisor),
+    /starts its parser with the lexer/,
+    "an opening told the line again",
+  );
+  for (const text of supervisor.inbox.slice(after))
+    assert.doesNotMatch(text, /starts its parser with the lexer/, "a digest told the line again");
+});
+
+test("a line resting on a Lead's loud first report, which its Supervisor got, is news to the Supervisor the project opens once that one is archived: what an archived Supervisor knew counts for no other, and the next one gets the line once, by a digest", async () => {
+  const dir = parserRepo("loud-archived");
+  const at = registerProject(dir, "loud-archived");
+  const gone = await seat("sup-loud-gone", "claude-supervisor", null, "[Supervisor] loud-archived", dir);
+  const lead = await seat("lead-loud-gone", "claude-lead", gone.agent.id, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(gone);
+  mock.timers.tick(1000);
+  const seen = gone.inbox.length;
+  await progressTurn(
+    lead,
+    "g1",
+    "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.",
+  );
+  assert.ok(
+    gone.inbox.slice(seen).some((text) => text.includes("then its tests.")),
+    "the report did not reach the Supervisor",
+  );
+  await narratedOnReport("The lexer comes first", "Payments starts its parser with the lexer.", at);
+  await turnEnds(gone, "Noted.");
+  const handle = agents[gone.agent.id] as { current(): object };
+  const shown = handle.current.bind(handle);
+  Object.assign(handle, { current: () => ({ ...shown(), archivedAt: new Date().toISOString() }) });
+  await call("agent.archive.after", { agent: gone.agent, archivedAt: new Date().toISOString() }, context);
+  const next = await seat("sup-loud-next", "claude-supervisor", null, "[Supervisor] loud-archived again", dir);
+  await minutes(DIGEST_MINUTES + 2);
+  await turnEnds(next, "Noted.");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    next.inbox.filter((text) => text.includes("starts its parser with the lexer")).length,
+    1,
+    "the line the archived Supervisor knew did not reach the next one once",
+  );
+});
+
+test("a line told only by a Lead's quiet report still waiting, though a note of the same turn reached the Supervisor, makes the Supervisor's digest due once it waited digestMinutes; as every line due waits on that report, it goes as a pointer naming the report by its id, with no line, opens the Supervisor's turn with the report, and goes once", async () => {
+  const { supervisor, lead } = await leadOn("pointer");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   await supervisor.mail({ to: lead.agent.id, body: "Add a JSON export of the orders." });
@@ -908,23 +794,19 @@ test("a Lead's plan for new work from above, told only by its quiet report still
   await endsAsProgress(lead, report);
   const { id, state } = reportOf(lead, supervisor);
   assert.equal(state, "queued", "the report went up loud");
-  await narratedWith(report, [{ text: "Payments plans a JSON export of its orders.", on: [report] }], home, [
-    { episode: 1, now: "a JSON export on the streaming writer", reason_quote: null },
-  ]);
-  const coalesce: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
-    .coalesceMinutes;
+  await narratedWith(report, [{ text: "Payments plans a JSON export of its orders.", on: [report] }]);
   const seen = supervisor.inbox.length;
-  const prompts = await promptsPast(supervisor, seen, coalesce + 2);
-  assert.equal(prompts.length, 1, "no single text opened the Supervisor's turn at the plan's timing");
+  const prompts = await promptsPast(supervisor, seen, DIGEST_MINUTES + 2);
+  assert.equal(prompts.length, 1, "no single text opened the Supervisor's turn once the line waited digestMinutes");
   const [opening] = prompts;
   const pointer = pointerIn(opening);
   assert.ok(pointer, `no pointer opened the Supervisor's turn:\n${opening}`);
   assert.match(pointer, new RegExp(`\\bm${id}\\b`), "the pointer does not name the report by its id");
   assert.match(opening, /then its tests\./, "the report did not open the Supervisor's turn with the pointer");
-  assert.doesNotMatch(opening, /plans a JSON export|set its course/, "a line the report tells went beside it");
+  assert.doesNotMatch(opening, /plans a JSON export/, "a line the report tells went beside it");
   assert.doesNotMatch(opening, /came with this turn/, "a digest of no line rode the pointer");
   await turnEnds(supervisor, "Noted.");
-  await minutes(coalesce + 2);
+  await minutes(DIGEST_MINUTES + 2);
   assert.equal(
     supervisor.inbox.slice(seen).filter(timelineIn).length,
     1,
@@ -937,10 +819,7 @@ test("a quiet report that went on to the Supervisor that took its rotated predec
   const at = registerProject(dir, "waits-heir");
   const hq = await seat("hq-waits-heir", "claude-hq", null, "[HQ] room", roomProjectDir());
   const old = await seat("sup-waits-heir", "claude-supervisor", hq.agent.id, "[Supervisor] waits-heir", dir);
-  const lead = await seat("lead-waits-heir", "claude-lead", old.agent.id, "[Lead] parser", dir);
-  const known = new TimelineStore(join(at, "timeline"), 1000);
-  known.setCourse(lead.agent.id, "the parser in two passes", new Date().toISOString(), null);
-  known.close();
+  const lead = await adopted("lead-waits-heir", old, "[Lead] parser", dir);
   narratorStarts();
   Object.assign(agents[old.agent.id], {
     current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
@@ -989,14 +868,17 @@ test("a quiet report that went on to the Supervisor that took its rotated predec
     assert.doesNotMatch(text, /has half its cases passing/, "a line on the report alone was told beside it");
 });
 
+const DIGEST_MINUTES: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
+  .digestMinutes;
+
 const HUSHED = join(PROJECT, "..", "hushed");
 const HUSHED_HOME = join(ROOM_HOME, "projects", "hushed");
 
-test("in shadow, a Lead's plan told only by its quiet report still waiting is recorded once as the pointer the room would send, and nothing goes to the Supervisor: the report stays in its queue", async () => {
+test("in shadow, a line told only by a Lead's quiet report still waiting is recorded once as the pointer the room would send, and nothing goes to the Supervisor: the report stays in its queue", async () => {
   assert.match(await ownProject("hushed", "shadow"), /\| timeline: shadow\./);
   narratorStarts();
   const supervisor = await seat("sup-hushed", "claude-supervisor", null, "[Supervisor] hushed", HUSHED);
-  const lead = await seat("lead-hushed", "claude-lead", supervisor.agent.id, "[Lead] hushed", HUSHED);
+  const lead = await adopted("lead-hushed", supervisor, "[Lead] hushed", HUSHED);
   mock.timers.tick(1000);
   const opened = lead.inbox.length;
   await supervisor.mail({ to: lead.agent.id, body: "Add a YAML export of the orders." });
@@ -1005,12 +887,8 @@ test("in shadow, a Lead's plan told only by its quiet report still waiting is re
   await endsAsProgress(lead, report);
   assert.equal(reportOf(lead, supervisor, HUSHED_HOME).state, "queued", "the report went up loud");
   const recorded = keptIn(HUSHED_HOME).shadow;
-  await narratedWith(report, [{ text: "The hushed Lead plans a YAML export.", on: [report] }], HUSHED_HOME, [
-    { episode: 1, now: "a YAML export on the streaming writer", reason_quote: null },
-  ]);
-  const coalesce: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
-    .coalesceMinutes;
-  await minutes(coalesce + 4);
+  await narratedWith(report, [{ text: "The hushed Lead plans a YAML export.", on: [report] }], HUSHED_HOME);
+  await minutes(DIGEST_MINUTES + 4);
   assert.equal(keptIn(HUSHED_HOME).shadow - recorded, 1, "the pointer was recorded other than once");
   assert.deepEqual(supervisor.inbox.filter(timelineIn), [], "a digest or pointer went from a project in shadow");
   assert.equal(reportOf(lead, supervisor, HUSHED_HOME).state, "queued", "a report was released in shadow");
@@ -1024,7 +902,7 @@ const longWords = (first: string, chars: number, last: string) =>
   `${first} ${"The export plan holds as written. ".repeat(Math.ceil(chars / 34)).slice(0, chars)} ${last}`;
 
 test("a Lead's quiet report longer than quiet mail was once shown reaches its Supervisor's opening whole, and no line that only retells it rides beside it, while a line on a step of its turn does", async () => {
-  const { supervisor, lead } = await leadOn("long-whole", "the parser in two passes");
+  const { supervisor, lead } = await leadOn("long-whole");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
   await startTurn(lead, "lw1");
@@ -1057,9 +935,9 @@ test("a Lead's quiet report longer than quiet mail was once shown reaches its Su
   await turnEnds(supervisor, "Noted.");
 });
 
-test("a plan due behind a quiet report that does not fit its delivery: the pointer opens the Supervisor's turn with the older report that fits, the plan's report waits, the turn's first call holds none of its lines, and after a restart the next opening brings it whole, its lines never shown", async () => {
-  const { supervisor, lead } = await leadOn("behind", null);
-  const other = await seat("lead-behind-b", "claude-lead", supervisor.agent.id, "[Lead] Search");
+test("a digest due behind a quiet report that does not fit its delivery: the pointer opens the Supervisor's turn with the older report that fits, the plan's report waits, the turn's first call holds none of its lines, and after a restart the next opening brings it whole, its lines never shown", async () => {
+  const { supervisor, lead } = await leadOn("behind");
+  const other = await adopted("lead-behind-b", supervisor, "[Lead] Search");
   await caughtUp(supervisor);
   const big = QUIET_CHARS * 52;
   mock.timers.tick(1000);
@@ -1077,19 +955,15 @@ test("a plan due behind a quiet report that does not fit its delivery: the point
   await endsAsProgress(lead, longWords(first, big, last));
   const plan = reportOf(lead, supervisor);
   assert.equal(plan.state, "queued", "the plan's report went up loud");
-  await narratedWith(first, [{ text: "Payments plans a CSV import of its orders.", on: [first] }], home, [
-    { episode: 1, now: "a CSV import on the streaming reader", reason_quote: null },
-  ]);
+  await narratedWith(first, [{ text: "Payments plans a CSV import of its orders.", on: [first] }]);
   const known = new TimelineStore(join(home, "timeline"), 1000);
   const planLines = known.lines({ afterId: 0, limit: 1000 }).filter((line) => line.seat === lead.agent.id);
   const waiting = planLines.map((line) => line.id);
   known.close();
-  assert.equal(waiting.length, 2, "the plan's report is not told by one line and the course");
-  const coalesce: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
-    .coalesceMinutes;
+  assert.equal(waiting.length, 1, "the plan's report is not told by one line");
   const seen = supervisor.inbox.length;
-  const opened = await promptsPast(supervisor, seen, coalesce + 2);
-  assert.equal(opened.length, 1, "no single text opened the Supervisor's turn at the plan's timing");
+  const opened = await promptsPast(supervisor, seen, DIGEST_MINUTES + 2);
+  assert.equal(opened.length, 1, "no single text opened the Supervisor's turn once the line waited digestMinutes");
   const pointer = pointerIn(opened[0]);
   assert.ok(pointer, `no pointer opened the Supervisor's turn:\n${opened[0]}`);
   assert.match(pointer, new RegExp(`\\bm${plan.id}\\b`), "the pointer does not name the plan's report");
@@ -1102,7 +976,7 @@ test("a plan due behind a quiet report that does not fit its delivery: the point
   await startTurn(supervisor, "b-turn");
   assert.doesNotMatch(
     await supervisor.hook("Bash", { command: "git status" }, PROJECT),
-    /plans a CSV import|CSV import on the streaming reader/,
+    /plans a CSV import/,
     "a turn a mail opened carried a line its waiting report tells",
   );
   await turnEnds(supervisor, "Noted.");

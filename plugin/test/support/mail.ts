@@ -111,13 +111,16 @@ export function mailRoom(engine: MailEngine, over: Record<string, unknown> = {})
     engine,
     host: { live: openList([]) },
     mailedUp: new Map(),
-    lastSignal: new Map(),
     rounds: { rejected: () => 0, open: () => false, answered: () => 0, saved: () => () => {} },
     seatRounds: { rejected: () => 0, count: () => 0, lastAt: () => null, saved: () => () => {} },
     works: { existing: () => null },
     taskKeys: { of: (seat: string) => seat },
     running: new RunningTurns(),
-    finishes: new Finishes(join(ROOM_HOME, "mail-room-finishes.json"), join(ROOM_HOME, "mail-room-at-work.json")),
+    finishes: new Finishes(
+      join(ROOM_HOME, "mail-room-finishes.json"),
+      join(ROOM_HOME, "mail-room-at-work.json"),
+      join(ROOM_HOME, "mail-room-left.json"),
+    ),
     acceptance: {
       judged: () => {},
       accepted: async () => {},

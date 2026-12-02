@@ -88,7 +88,6 @@ function timelineMail(engine: MailEngine): TimelineMail {
         store.deliveries(id).find((one) => store.replaced(one.seat).includes(seat))?.seat ?? store.passedFrom(id, seat)
       );
     },
-    replaced: (seat) => own(seat)?.replaced(seat) ?? [],
     opened: (seat) => engine.handedTo(seat),
     post: async (to, subject, body) =>
       (

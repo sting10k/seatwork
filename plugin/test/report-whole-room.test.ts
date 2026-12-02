@@ -21,13 +21,16 @@ const { endTurn, seat } = pluginRoom(["claude-supervisor", "claude-lead", "claud
 const QUIET_CHARS = shipped.mail.quietChars;
 
 let made = 0;
-/** A fresh Supervisor with `leads` Leads under it, each at rest. */
+/** A fresh Supervisor with `leads` Leads under it, each at rest past the turn of its brief, whose report, its plan, the Supervisor read in a turn of its own: the texts it was handed for them are no part of a test's claims. */
 async function room(leads = 1): Promise<{ supervisor: TestSeat; lead: TestSeat[] }> {
   const n = (made += 1);
   const supervisor = await seat(`supervisor-whole-${n}`, "claude-supervisor", null, "[Supervisor] project");
   const lead: TestSeat[] = [];
   for (let i = 0; i < leads; i += 1)
     lead.push(await seat(`lead-whole-${n}-${i}`, "claude-lead", supervisor.agent.id, `[Lead] part ${i}`));
+  for (const one of lead) await turnEnds(one, "I read the brief.");
+  await turnEnds(supervisor, "Read the plans.");
+  supervisor.inbox.length = 0;
   return { supervisor, lead };
 }
 

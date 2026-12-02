@@ -14,13 +14,6 @@ export interface CheckedLine {
   truncated: boolean;
 }
 
-/** A course the narrator stated for a Lead in one episode, with the quote its items hold, null for none. */
-export interface CheckedCourse {
-  episode: number;
-  now: string;
-  quote: string | null;
-}
-
 /** A seat's objection in a mail of an episode, in the narrator's words, and what its Lead did with it. */
 export interface CheckedObjection {
   episode: number;
@@ -32,7 +25,6 @@ export interface CheckedObjection {
 /** An answer that holds. */
 export interface Checked {
   lines: CheckedLine[];
-  courses: CheckedCourse[];
   objections: CheckedObjection[];
 }
 
@@ -40,8 +32,6 @@ export interface Checked {
 export interface AnswerLimits {
   linesMost: number;
   lineChars: number;
-  quoteChars: number;
-  courseChars: number;
 }
 
 export const OUTCOMES: readonly Outcome[] = ["taken", "set aside", "open"];
@@ -51,16 +41,6 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const whole = (value: unknown): value is number => Number.isInteger(value);
 const said = (value: unknown): string => (typeof value === "string" ? value.normalize("NFC").trim() : "");
-
-/** Text as compared for a quote: one space for any run, one case. */
-const norm = (text: string): string => text.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
-
-/** A quote given, trimmed; null for none or an empty one; undefined for one that is not a string. */
-function quoteOf(value: unknown): string | null | undefined {
-  if (value === null || value === undefined) return null;
-  if (typeof value !== "string") return undefined;
-  return value.normalize("NFC").trim() || null;
-}
 
 /** A mail id as the narrator names one (`m412`, `412` or 412); null for anything else. */
 function mailId(value: unknown): string | null {
@@ -81,7 +61,7 @@ const outcomeOf = (value: unknown): Outcome | undefined =>
         .replace(/[_-]/g, " "),
   );
 
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown and stays within its bounds; a course or objection rests on its episode, a course is one line within its bound, one an episode, and its reason quotes what its Lead said or mailed in it, an objection is on another seat's mail. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown and stays within its bounds; an objection rests on its episode, on another seat's mail; any other key is not read. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
@@ -143,47 +123,6 @@ export function checkAnswer(
     });
   });
 
-  const given = new Map<number, { raw: Record<string, unknown>; label: string }>();
-  listOf("courses", false).forEach((raw, index) => {
-    const label = `courses[${index}]`;
-    if (!isObject(raw)) return problems.push(`${label} has \`episode\` and \`now\``);
-    const episode = episodeOf(raw.episode, label);
-    if (episode === null) return;
-    if (given.has(episode)) return problems.push(`${label}: episode ${episode + 1} has a course already`);
-    given.set(episode, { raw, label });
-  });
-  const courses: CheckedCourse[] = [];
-  episodes.forEach((episode, index) => {
-    const entry = given.get(index);
-    if (!entry) return;
-    const lead = episode.lead;
-    const { raw, label } = entry;
-    const now = said(raw.now);
-    if (!now)
-      return problems.push(
-        `${label}: \`now\` is the course in one line; an episode that sets or changes no course has no entry`,
-      );
-    if (now.length > limits.courseChars)
-      problems.push(`${label}: \`now\` is ${now.length} characters; at most ${limits.courseChars}`);
-    const quote = quoteOf(raw.reason_quote);
-    if (quote === undefined) problems.push(`${label}: \`reason_quote\` is a string, empty for none`);
-    else if (quote !== null && quote.length > limits.quoteChars)
-      problems.push(`${label}: its reason_quote is ${quote.length} characters; at most ${limits.quoteChars}`);
-    else if (
-      quote !== null &&
-      !norm(
-        episode.items
-          .filter((item) => item.kind === "said" || (item.kind === "mail" && item.from.seat === lead.seat))
-          .map((item) => item.text)
-          .join("\n"),
-      ).includes(norm(quote))
-    )
-      problems.push(
-        `${label}: its reason_quote is not in ${lead.name}'s own items of episode ${index + 1} word for word: copy the Lead's words, or leave it empty`,
-      );
-    courses.push({ episode: index, now, quote: quote ?? null });
-  });
-
   const objections: CheckedObjection[] = [];
   listOf("objections", true).forEach((raw, index) => {
     const label = `objections[${index}]`;
@@ -217,5 +156,5 @@ export function checkAnswer(
   if (problems.length > PROBLEMS_MOST)
     return { problems: [...problems.slice(0, PROBLEMS_MOST), `${problems.length - PROBLEMS_MOST} more like these`] };
   if (problems.length) return { problems };
-  return { checked: { lines, courses, objections } };
+  return { checked: { lines, objections } };
 }

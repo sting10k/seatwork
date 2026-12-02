@@ -12,7 +12,7 @@ Write what happened, in the order it happened, within the lines an episode and t
 - questions left unanswered;
 - anything that cannot be undone: a push, a migration, data deleted or sent outside.
 
-Leave out greetings, acknowledgements and steps that changed nothing. The course and the objections have their own answers below.
+Leave out greetings, acknowledgements and steps that changed nothing. The objections have their own answer below.
 
 - Never judge. "The Lead skipped the review" is a judgment unless an item says it; write what was done and what was said.
 - Keep the order of acts as the items give it: a turn's steps in their order, mail by its time. Where they leave two acts unordered, as a step and a mail sent in the same turn or one that came while it ran, never write one as after the other.
@@ -27,8 +27,6 @@ Leave out greetings, acknowledgements and steps that changed nothing. The course
 
 Answer these from an episode's items alone.
 
-**The course.** A Lead's course is the overall way it means to reach the outcome: the method, the order of the parts, what it builds on. A single step, a review round, a send-back or a retry is not a course, and a step that follows the plan never changes it. Each episode shows the Lead's current course. Give a course only for an episode that sets it or changes it: in one line, with the Lead's reason in its words when it wrote one.
-
 **The objections.** A seat objects when it says a decision, the course or the work is wrong and must change before the work goes on. A verdict that approves, with notes or without, is no objection; nor is a note, a suggestion or a question. Name each mail of the episode, by its id, in which a seat other than the Lead objects. Say what it objects to in one sentence, and what the Lead did with it in the episode: `taken`, `set aside`, or `open` when the Lead has not answered it.
 
 ## Flags
@@ -37,4 +35,4 @@ A message may list lines a reader found wrong or missing. Do not write that way 
 
 ## The answer
 
-Answer each message with one call of seatwork_narrate that holds all of it: the lines, the courses set or changed and the objections, empty where there are none. The room holds the call to the episodes; when it refuses one, it says what to fix and keeps nothing, so fix that and call again with the whole answer. Once a call is taken, end your turn: nobody reads the words of your turn.
+Answer each message with one call of seatwork_narrate that holds all of it: the lines and the objections, empty where there are none. The room holds the call to the episodes; when it refuses one, it says what to fix and keeps nothing, so fix that and call again with the whole answer. Once a call is taken, end your turn: nobody reads the words of your turn.

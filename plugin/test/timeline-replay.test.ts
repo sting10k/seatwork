@@ -42,14 +42,12 @@ interface RunTurn {
   entries: RecordEntry[];
 }
 
-/** A line the narrator wrote, by the live line id: what it rests on and, for a course, what it stated and the turn it was of. */
+/** A line the narrator wrote, by the live line id: what it rests on. */
 interface RunLine {
   line: number;
   kind: string;
   sources: string[];
   text: string;
-  now?: string;
-  turn?: string;
   mail?: string;
 }
 
@@ -140,7 +138,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     mail: {
       heir: () => null,
       whole: () => true,
-      replaced: () => [],
       opened: () => false,
       reached: (_root, id) => {
         const mail = posted.get(id);
@@ -196,7 +193,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     },
   });
   const unsaid = new Set(run.narration.map((line) => line.line));
-  /** The narrator's answer to a prompt: each run line whose sources it shows in one episode, and the course of each episode's turn that sets one. */
+  /** The narrator's answer to a prompt: each run line whose sources it shows in one episode. */
   const answerTo = (prompt: string): string => {
     const numbers = new Map<string, { episode: number; n: number }>();
     const episodeTurns: (string | null)[] = [];
@@ -215,19 +212,13 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     }
     const lines = [];
     for (const line of run.narration) {
-      if (!unsaid.has(line.line) || line.kind === "course") continue;
+      if (!unsaid.has(line.line)) continue;
       const at = line.sources.map((source) => numbers.get(source) ?? numbers.get(reportOf.get(source) ?? source));
       if (at.some((one) => !one) || new Set(at.map((one) => one!.episode)).size !== 1) continue;
       unsaid.delete(line.line);
       if (line.kind !== "ask") lines.push({ text: line.text, sources: at.map((one) => one!.n) });
     }
-    const courses = episodeTurns.flatMap((ref, index) => {
-      const course = run.narration.find((line) => line.kind === "course" && ref && line.turn === ref);
-      if (!course) return [];
-      unsaid.delete(course.line);
-      return [{ episode: index + 1, now: course.now, reason_quote: null }];
-    });
-    return JSON.stringify({ lines, courses, objections: [] });
+    return JSON.stringify({ lines, objections: [] });
   };
   const events: { at: number; order: number; act: () => unknown }[] = [
     {
@@ -303,7 +294,7 @@ test("the Linux run of 1.9.4 replayed: every line the room still makes is kept a
   const run = linux as Run;
   const replayed = await replay(run, "linux");
   assert.deepEqual(replayed.unsaid, [], "the narrator said every line of the run");
-  assert.deepEqual(kinds(replayed.lines), { course: 4, fact: 5, narrated: 42 });
+  assert.deepEqual(kinds(replayed.lines), { fact: 5, narrated: 42 });
   assert.equal(run.live.wakes.length, 6);
   assert.deepEqual(
     replayed.wakes.map((wake) => wake.lines.map((line) => line.text)),
@@ -316,7 +307,7 @@ test("the Windows run of 1.9.4 replayed: none of its six wakes is left", async (
   const run = windows as Run;
   const replayed = await replay(run, "windows");
   assert.deepEqual(replayed.unsaid, [], "the narrator said every line of the run");
-  assert.deepEqual(kinds(replayed.lines), { fact: 3, course: 3, narrated: 31 });
+  assert.deepEqual(kinds(replayed.lines), { fact: 3, narrated: 31 });
   assert.equal(run.live.wakes.length, 6);
   assert.deepEqual(
     replayed.wakes.map((wake) => wake.lines.map((line) => line.text)),

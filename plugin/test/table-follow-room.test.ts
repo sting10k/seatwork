@@ -142,6 +142,9 @@ test("at a change of a project's Peer tiers by HQ, its open Lead and Supervisor 
   const hq = await seat("hq-table-tiers", "claude-hq", null, "[HQ] room", roomProjectDir());
   const supervisor = await seat("sup-table-tiers", "claude-supervisor", hq.agent.id, "[Supervisor] tiers", folder);
   const lead = await seat("lead-table-tiers", "claude-lead", supervisor.agent.id, "[Lead] tiers", folder);
+  // the Lead's first turn, on its brief, and the Supervisor's turn its report opens, come before the change
+  await endTurn(lead, [{ type: "assistant_message", text: "Read the brief." }]);
+  await endTurn(supervisor, [{ type: "assistant_message", text: "Read the plan." }]);
   await hq.call("seatwork_register_project", { path: folder, name: "table-tiers", models: peerTiers() });
   const toLead = await mailed(supervisor, lead, "Take the printer.");
   assert.equal(notes(toLead), 1);

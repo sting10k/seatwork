@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { SQL_DIR } from "../paths";
 import { keptOutOfGit, Sqlite } from "../sqlite";
 
-/** A project's timeline in its own store: lines, courses, paces, wakes, flags and the turns waiting for the narrator. */
+/** A project's timeline in its own store: lines, paces, wakes, flags and the turns waiting for the narrator. */
 
 /** What a line does: now, it shows the work going other than its Lead said and wakes the watching seat that does not know it, at the pace that seat set; store, it is kept to be read. */
 export type Tier = "store" | "now";
@@ -67,13 +67,12 @@ export interface Flag {
   lineText: string | null;
 }
 
-/** A turn given to the narrator and not told, as kept: its row, its Lead, its episode as JSON; `sent` the prompt it went in, its `job` that prompt's first row, `narrator` the seat it went to and `key` the start of that seat, null for one that stood; null while it is queued; `gone` its Lead was archived. */
+/** A turn given to the narrator and not told, as kept: its row, its Lead, its episode as JSON; `sent` the prompt it went in, its `job` that prompt's first row, `narrator` the seat it went to and `key` the start of that seat, null for one that stood; null while it is queued. */
 export interface WaitingRow {
   id: number;
   lead: string;
   episode: string;
   sent: { job: number; narrator: string; key: string | null } | null;
-  gone: boolean;
 }
 
 /** What a read narrows to: lines after `afterId` or from `since`, of one Lead, holding `q`, that no read showed `unshownTo`. */
@@ -332,78 +331,6 @@ export class TimelineStore extends Sqlite {
     ).map(toLine);
   }
 
-  /** A Lead's course, or null. */
-  course(seat: string): { now: string; since: string; lineId: number | null } | null {
-    const row = this.row<{ now: string; since: string; line_id: number | null }>(
-      "SELECT now, since, line_id FROM timeline_courses WHERE seat = ?",
-      seat,
-    );
-    return row ? { now: row.now, since: row.since, lineId: row.line_id } : null;
-  }
-
-  /** Sets a Lead's course from `since`: a close before it closes no course any more. */
-  setCourse(seat: string, now: string, since: string, lineId: number | null): void {
-    this.run(
-      `INSERT INTO timeline_courses (seat, now, since, line_id) VALUES (?, ?, ?, ?)
-         ON CONFLICT (seat) DO UPDATE SET now = excluded.now, since = excluded.since, line_id = excluded.line_id`,
-      seat,
-      now,
-      since,
-      lineId,
-    );
-    this.run("DELETE FROM timeline_closes WHERE seat = ? AND at <= ?", seat, since);
-  }
-
-  /** A report that closed a Lead's work went up `at`; only its newest `most` closes are kept. */
-  closeCourse(seat: string, at: string, most: number): void {
-    this.run("INSERT OR IGNORE INTO timeline_closes (seat, at) VALUES (?, ?)", seat, at);
-    this.run(
-      "DELETE FROM timeline_closes WHERE seat = ? AND at NOT IN (SELECT at FROM timeline_closes WHERE seat = ? ORDER BY at DESC LIMIT ?)",
-      seat,
-      seat,
-      most,
-    );
-  }
-
-  /** When reports that closed a Lead's work went up, oldest first: those at or after `from` and before `until`. */
-  closes(seat: string, from: string, until: string): string[] {
-    return this.rows<{ at: string }>(
-      "SELECT at FROM timeline_closes WHERE seat = ? AND at >= ? AND at < ? ORDER BY at",
-      seat,
-      from,
-      until,
-    ).map((row) => row.at);
-  }
-
-  /** The Leads' courses, newest first; `closedAt` when the last report that closed its work went up after it was set, null while it is open. */
-  courses(
-    limit: number,
-  ): { seat: string; now: string; since: string; lineId: number | null; closedAt: string | null }[] {
-    return this.rows<{ seat: string; now: string; since: string; line_id: number | null; closed_at: string | null }>(
-      `SELECT seat, now, since, line_id,
-         (SELECT MAX(at) FROM timeline_closes c WHERE c.seat = timeline_courses.seat AND c.at > timeline_courses.since) AS closed_at
-         FROM timeline_courses ORDER BY since DESC LIMIT ?`,
-      limit,
-    ).map((row) => ({ seat: row.seat, now: row.now, since: row.since, lineId: row.line_id, closedAt: row.closed_at }));
-  }
-
-  /** The course lines, newest first, of one Lead or all. */
-  courseLines(seat: string, limit: number): Line[] {
-    return this.rows<Record<string, unknown>>(
-      `SELECT ${LINE} FROM timeline_lines INDEXED BY timeline_lines_by_kind
-         WHERE kind = 'course' AND (? = '' OR seat = ?) ORDER BY id DESC LIMIT ?`,
-      seat,
-      seat,
-      limit,
-    ).map(toLine);
-  }
-
-  /** Drops the course of a Lead that is gone, and its closes. */
-  dropCourse(seat: string): void {
-    this.run("DELETE FROM timeline_courses WHERE seat = ?", seat);
-    this.run("DELETE FROM timeline_closes WHERE seat = ?", seat);
-  }
-
   /** Sets a Lead's pace, in place of the one it had. */
   setPace(pace: Pace): void {
     this.run(
@@ -623,7 +550,7 @@ export class TimelineStore extends Sqlite {
   /** The turns given to the narrator that were neither told nor failed, oldest first, at most `most`. */
   waiting(most: number): WaitingRow[] {
     return this.rows<Record<string, unknown>>(
-      `SELECT id, lead, episode, state, job, narrator, start_key, gone FROM timeline_waiting
+      `SELECT id, lead, episode, state, job, narrator, start_key FROM timeline_waiting
          WHERE state IN ('queued', 'sent') ORDER BY id LIMIT ?`,
       most,
     ).map((row) => ({
@@ -634,7 +561,6 @@ export class TimelineStore extends Sqlite {
         row.state === "sent"
           ? { job: Number(row.job), narrator: String(row.narrator), key: (row.start_key as string | null) ?? null }
           : null,
-      gone: row.gone === 1,
     }));
   }
 
@@ -683,11 +609,6 @@ export class TimelineStore extends Sqlite {
   /** The timeline is back: the turns that failed are counted no more. */
   dropUnnarrated(): void {
     this.run("DELETE FROM timeline_waiting WHERE state = 'failed'");
-  }
-
-  /** A Lead was archived: its turns still waiting keep no course when they are told. */
-  waitingGone(lead: string): void {
-    this.run("UPDATE timeline_waiting SET gone = 1 WHERE lead = ?", lead);
   }
 
   /** Where the reader `name` stopped; 0 before its first read. */

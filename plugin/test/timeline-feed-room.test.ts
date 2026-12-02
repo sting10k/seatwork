@@ -90,7 +90,7 @@ async function promptsAfter(desk: Desk, seen: number, minutes = 3): Promise<stri
 /** The desk's narrator answers the prompt it was given last with `lines` and ends its turn. */
 async function answered(desk: Desk, lines: object[] = []): Promise<void> {
   const narrator = narrators(desk).at(-1)!;
-  await narrator.call("seatwork_narrate", { lines, courses: [] });
+  await narrator.call("seatwork_narrate", { lines });
   await turnEnds(narrator, "Narrated.");
 }
 
@@ -137,7 +137,7 @@ const itemNumber = (prompt: string, text: string): number => {
   return Number(line.slice(1, line.indexOf("]")));
 };
 
-/** A project of its own for one test, so no test reads another's prompts: a Supervisor in it, a Lead under it with a course the narrator knows, and a Peer under the Lead. */
+/** A project of its own for one test, so no test reads another's prompts: a Supervisor in it, a Lead under it, and a Peer under the Lead. */
 async function team(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat; peer: TestSeat; desk: Desk }> {
   const root = `${PROJECT}-${name}`;
   const home = registerProject(root, name);
@@ -146,7 +146,6 @@ async function team(name: string): Promise<{ supervisor: TestSeat; lead: TestSea
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
   const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
   const peer = await seat(`peer-${name}`, "claude-peer", lead.agent.id, "[Peer] pages", root);
-  desk.kept.setCourse(lead.agent.id, "the docs site", new Date().toISOString(), null);
   narratorStarts();
   return { supervisor, lead, peer, desk };
 }
@@ -369,7 +368,6 @@ test("a Lead's turn a STOP cut, and the turn the STOP opened a minute later, are
     {
       text: "The index was left as it was.",
       sources: [itemNumber(told[0], "I left the index as it was.")],
-      reason_quote: null,
     },
   ]);
   const read = JSON.parse((await supervisor.call("seatwork_timeline", { do: "read" })) as string) as {
@@ -444,7 +442,7 @@ test("a Lead that takes more turns than the room keeps toward its finish has eve
   await comesToRest(lead, 24);
   const rest = await promptsAfter(desk, 1);
   count(rest, 1, "the turns after the bound were not given once the Lead came to rest");
-  holds(rest[0], [stepOf(21), stepOf(24), "the docs site"], "the turns after the bound lack");
+  holds(rest[0], [stepOf(21), stepOf(24)], "the turns after the bound lack");
   for (let n = 1; n <= 24; n += 1)
     assert.equal(holding(given(desk), stepOf(n)), 1, `turn ${n}'s step was not given once${shown(given(desk))}`);
   for (const mail of ["Write the guide page by page.", "Read the guide's pages so far."])

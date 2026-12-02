@@ -13,7 +13,7 @@ Is this work heading to the outcome your Owner asked for, and is there a cheaper
 
 ## Look
 
-- The timeline since your last read and each Lead's `course`: a change of course with no reason stated, an objection set aside, a number against the course, an ask nobody answered. Open the source before you judge.
+- The timeline since your last read: a change of course with no reason stated, an objection set aside, a number against the course, an ask nobody answered. Open the source before you judge.
 - `seatwork_seats`: a seat at rest with work open, context near the line, rejections climbing, mail held for a busy seat, answers owed.
 - Commits: is anything moving?
 - The mail of seats under you: the same question twice, a challenge raised again, a brief revised again and again.
