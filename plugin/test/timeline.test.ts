@@ -1,10 +1,13 @@
 import { ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Timeline, type LeadTurn, type SeatInfo, type TimelinePolicy } from "../server/timeline/index";
 import { TimelineStore } from "../server/timeline/store";
+import { SQL_DIR } from "../server/paths";
+import { Sqlite } from "../server/sqlite";
 import type { MailItem, RecordEntry } from "../server/timeline/episodes";
 import type { ScribeModel } from "../server/timeline/scribe";
 import { TimelineRefused } from "../server/timeline/tool";
@@ -866,6 +869,121 @@ test("the timeline is the Supervisor's to flag and pace, the room's own seat onl
   await r.fire();
   assert.match(r.lastPrompt(), /do not narrate like this\n- wrong: "Payments did one."; why: it did two/);
   assert.ok(Array.isArray(act("hq-1", { do: "stats", project: "shop" }).wakes));
+});
+
+test("a timeline store of the first layout, a row in each of its tables, is opened by this code with every line, wait, unread report, flag, wake, pace, flushed report and reader's place as it was, and what the next layouts drop gone, its layout that of a store made new", () => {
+  const dir = join(ROOM_HOME, "timeline-first-layout");
+  const layout = join(ROOM_HOME, "timeline-layout-1");
+  const fresh = join(ROOM_HOME, "timeline-made-new");
+  for (const one of [dir, layout, fresh]) {
+    rmSync(one, { recursive: true, force: true });
+    mkdirSync(one, { recursive: true });
+  }
+  const version = (name: string) => Number(/^V(\d+)__/.exec(name)?.[1]);
+  const scripts = readdirSync(join(SQL_DIR, "timeline"));
+  for (const name of scripts.filter((one) => version(one) === 1))
+    cpSync(join(SQL_DIR, "timeline", name), join(layout, name));
+  new Sqlite(join(dir, "timeline.db"), { busyTimeoutMs: 1000, scripts: layout, name: "the old store" }).close();
+  const old = new DatabaseSync(join(dir, "timeline.db"));
+  const at = "2026-11-20T00:00:00.000Z";
+  const line = old.prepare(
+    `INSERT INTO timeline_lines (at, seat, name, role, text, sources, by_code, kind, tier, model, known_to, shown_to)
+       VALUES (?, 'lead-o', 'Payments', 'lead', ?, '["mail:3#0"]', ?, ?, ?, 'codex/m', '["lead-o"]', '["sup-o"]')`,
+  );
+  for (const kind of ["narrated", "fact", "course", "ask", "objection", "missed", "degraded", "back"])
+    line.run(at, `A ${kind} line.`, kind === "fact" ? 1 : 0, kind, kind === "objection" ? "now" : "store");
+  old.exec(`INSERT INTO timeline_waiting (at, lead, episode, sources, state, job, narrator, start_key, gone)
+    VALUES ('${at}', 'lead-o', '{}', '["mail:3#0"]', 'sent', 4, 'scribe-o', 'key-o', 1)`);
+  old.exec(`INSERT INTO timeline_unread (mail, seat, line_id, at) VALUES (3, 'sup-o', 1, '${at}')`);
+  old.exec(`INSERT INTO timeline_flags (line_id, source, kind, why, by, at, scribe_model)
+    VALUES (1, NULL, 'wrong', 'misread', 'sup-o', '${at}', 'codex/m')`);
+  old.exec(`INSERT INTO timeline_wakes (at, tier, reason, line_ids, sent, acted, seat, mail_id)
+    VALUES ('${at}', 'digest', 'lines waited', '[1]', 1, NULL, 'sup-o', 9)`);
+  old.exec(
+    `INSERT INTO timeline_paces (seat, pace, until, by, at) VALUES ('lead-o', 'close', '${at}', 'sup-o', '${at}')`,
+  );
+  old.exec("INSERT INTO timeline_flushed (seat, mail) VALUES ('lead-o', 3)");
+  old.exec(
+    "INSERT INTO cursors (name, last) VALUES ('timeline:read:sup-o', 2), ('timeline:digest:sup-o', 5), ('timeline:plan:lead-o', 3)",
+  );
+  old.exec(`INSERT INTO timeline_courses (seat, now, since, line_id) VALUES ('lead-o', 'two passes', '${at}', 3)`);
+  old.exec(`INSERT INTO timeline_closes (seat, at) VALUES ('lead-o', '${at}')`);
+  const made = new TimelineStore(fresh, 1000);
+  const dbOf = (store: TimelineStore) => (store as unknown as { db: DatabaseSync }).db;
+  const columns = (db: DatabaseSync, table: string) =>
+    db
+      .prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+      .all(table)
+      .map((row) => String(row.name));
+  const layoutOf = (db: DatabaseSync) =>
+    db
+      .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")
+      .all()
+      .map((row) => ({
+        type: String(row.type),
+        name: String(row.name),
+        columns: row.type === "table" ? columns(db, String(row.name)) : [],
+      }));
+  const kept = (db: DatabaseSync) =>
+    Object.fromEntries(
+      [
+        "timeline_lines",
+        "timeline_waiting",
+        "timeline_unread",
+        "timeline_flags",
+        "timeline_wakes",
+        "timeline_paces",
+        "timeline_flushed",
+      ].map((table) => [
+        table,
+        db
+          .prepare(`SELECT ${columns(dbOf(made), table).join(", ")} FROM ${table} ORDER BY 1, 2`)
+          .all()
+          .map((row) => ({ ...row })),
+      ]),
+    );
+  const before = kept(old);
+  const first = layoutOf(old);
+  old.close();
+
+  const store = new TimelineStore(dir, 1000);
+  assert.deepEqual(
+    store.laid,
+    scripts
+      .map(version)
+      .filter((one) => one > 1)
+      .sort((a, b) => a - b),
+  );
+  const db = dbOf(store);
+  assert.deepEqual(kept(db), before, "a kept row changed");
+  assert.deepEqual(
+    db
+      .prepare("SELECT name, last FROM cursors ORDER BY name")
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      { name: "timeline:digest:sup-o", last: 5 },
+      { name: "timeline:read:sup-o", last: 2 },
+    ],
+  );
+  const now = layoutOf(db);
+  const dropped = first.flatMap((one) => {
+    const still = now.find((other) => other.type === one.type && other.name === one.name);
+    if (!still) return [`${one.type} ${one.name}`];
+    return one.columns
+      .filter((column) => !still.columns.includes(column))
+      .map((column) => `column ${one.name}.${column}`);
+  });
+  assert.deepEqual(dropped.sort(), [
+    "column timeline_waiting.gone",
+    "index timeline_waiting_by_lead",
+    "table timeline_closes",
+    "table timeline_courses",
+  ]);
+  assert.deepEqual(now, layoutOf(dbOf(made)), "the layout is not that of a store made new");
+  assert.equal(store.lines({ limit: 20 }).length, 8);
+  store.close();
+  made.close();
 });
 
 test("the timeline's every statement uses an index, and what is past keepDays goes", async () => {
