@@ -642,36 +642,47 @@ function reportOf(lead: TestSeat, to: TestSeat, at = home): { id: number; state:
   }
 }
 
-/** What `address` opens with seatwork_knowledge for `who` once the minute's pass has read the mail it names into the record. */
-async function keptView(who: TestSeat, address: string): Promise<string> {
-  const view = () => who.call("seatwork_knowledge", { do: "view", address });
-  let seen = await view();
-  for (let minute = 0; minute < 3 && seen.includes('"not yet"'); minute += 1) {
-    mock.timers.tick(60_000);
-    for (const end = performance.now() + 1_000; seen.includes('"not yet"') && performance.now() < end;) {
-      await new Promise((resolve) => setImmediate(resolve));
-      seen = await view();
-    }
-  }
-  return seen;
+/** The narrator of the project whose home is `at` answers the prompt that shows `report` with `lines`, each resting on the items holding its words, `report` itself meaning the turn's report. */
+async function narratedWith(report: string, lines: { text: string; on: string[] }[], at = home): Promise<void> {
+  const shown = () =>
+    (starts ?? [])
+      .filter((one) => one.request.config.provider.startsWith("codex-scribe/") && one.cwd.startsWith(at) && one.seat)
+      .flatMap((one) => [one.request.prompt, ...one.seat!.inbox].map((prompt) => ({ narrator: one.seat!, prompt })))
+      .findLast((one) => one.prompt.includes(report));
+  await settle(() => shown() !== undefined);
+  const found = shown();
+  assert.ok(found, "no narrator was shown the report");
+  // an item runs from its number to the next item's or the next head
+  const items = found.prompt.split(/^(?=\[\d+\] |\S.*:$)/m).filter((one) => /^\[\d+\] /.test(one));
+  const item = (words: string) => {
+    const one = items.find((text) => (words === report ? /sent as its report/.test(text) : text.includes(words)));
+    assert.ok(one, `no item holds: ${words}\n${found.prompt}`);
+    return Number(one.slice(1, one.indexOf("]")));
+  };
+  await found.narrator.call("seatwork_narrate", {
+    lines: lines.map((line) => ({ text: line.text, sources: line.on.map(item) })),
+    courses: [],
+  });
+  await turnEnds(found.narrator, "Narrated.");
 }
 
-test("a Lead's quiet progress report still waiting when its turn is narrated is withdrawn from the Supervisor: its lines tell the turn, the report opens from the line's source and no inbox view holds it", async () => {
+test("a Lead's quiet progress report still waiting when its turn is narrated with a line the Supervisor does not know stays in its mail and reaches its next opening whole", async () => {
   const { supervisor, lead } = await leadOn("told", "the parser in two passes");
   await caughtUp(supervisor);
   mock.timers.tick(1000);
-  await progressTurn(lead, "t1", "Twelve of forty parser cases pass on the streaming branch.");
+  await progressTurn(
+    lead,
+    "t1",
+    "Twelve of forty parser cases pass on the streaming branch. The rest fail on nested quotes, which I take next.",
+  );
   assert.equal(reportOf(lead, supervisor).state, "queued", "the report went up quiet and waits");
   await narratedOnReport("Twelve of forty", "Payments has the streaming parser passing a third of its cases.");
-  const report = reportOf(lead, supervisor);
-  assert.equal(report.state, "withdrawn", "the report narrated still waits for the Supervisor");
-  assert.match(report.file, /withdrawn unread: its turn is told in the timeline/);
-  assert.doesNotMatch(await supervisor.call("seatwork_inbox", {}), /Twelve of forty/, "the inbox hands the report out");
-  const view = await keptView(supervisor, `mail:${report.id}#0`);
-  assert.match(view, /Twelve of forty parser cases pass/, "the line's source does not open the report");
-  const opened = await opensItsTurn(supervisor);
-  assert.match(opened, /passing a third of its cases/, "the line did not reach the Supervisor's turn");
-  assert.doesNotMatch(opened, /Twelve of forty/, "the report rode into the Supervisor's turn beside its line");
+  assert.equal(reportOf(lead, supervisor).state, "queued", "the narrated report left the Supervisor's mail");
+  assert.match(
+    await opensItsTurn(supervisor),
+    /The rest fail on nested quotes, which I take next\./,
+    "the report did not reach the Supervisor's opening whole",
+  );
 });
 
 test("a Lead's progress report that reached its Supervisor before its turn was narrated stays as it went: its lines are the Supervisor's, and no digest brings them", async () => {
@@ -690,7 +701,7 @@ test("a Lead's progress report that reached its Supervisor before its turn was n
   );
 });
 
-test("a progress report re-addressed to the Supervisor that took its rotated predecessor's place before the turn was narrated is withdrawn from the successor", async () => {
+test("a progress report re-addressed to the Supervisor that took its rotated predecessor's place before the turn was narrated stays in the successor's mail and reaches its opening", async () => {
   const dir = parserRepo("report-told-rotated");
   const at = registerProject(dir, "report-told-rotated");
   const hq = await seat("hq-told-rotates", "claude-hq", null, "[HQ] room", roomProjectDir());
@@ -718,5 +729,37 @@ test("a progress report re-addressed to the Supervisor that took its rotated pre
   await turnEnds(next, "Took over.");
   assert.equal(reportOf(lead, next, at).state, "queued", "the report did not go on to the successor");
   await narratedOnReport("Seven of forty", "Payments has the streaming parser passing a third of its cases.", [], at);
-  assert.equal(reportOf(lead, next, at).state, "withdrawn", "the report narrated still waits for the successor");
+  assert.equal(reportOf(lead, next, at).state, "queued", "the narrated report left the successor's mail");
+  assert.match(await opensItsTurn(next), /Seven of forty parser cases pass/, "the report did not reach the successor");
+});
+
+test("a Lead's report marks only itself known to the Supervisor it reached: a line on that report alone is no news to it, while a line on a step of the turn, on the Lead's mail to a Peer, or on the report and a step together still is", async () => {
+  const { supervisor, lead } = await leadOn("narrow", "the parser in two passes");
+  const peer = await seat("peer-narrow", "claude-peer", lead.agent.id, "[Peer] quotes");
+  await caughtUp(supervisor);
+  mock.timers.tick(1000);
+  await startTurn(lead, "n1");
+  await lead.mail({ action: "wake", in_minutes: 60, note: "look at the parser" });
+  await lead.mail({ to: peer.agent.id, subject: "quotes", body: "Fix the nested quotes in the lexer." });
+  const report = "Fourteen of forty lexer cases pass on the narrow branch.";
+  await endTurn(
+    lead,
+    [
+      { type: "assistant_message", text: "I traced the failures to nested quotes." },
+      { type: "assistant_message", text: report },
+    ],
+    "n1",
+  );
+  assert.match(await opensItsTurn(supervisor), /Fourteen of forty/, "the report did not reach the Supervisor");
+  await turnEnds(supervisor, "Noted.");
+  await narratedWith(report, [
+    { text: "Payments has a third of its parser cases passing.", on: [report] },
+    { text: "Payments traced its failing cases to nested quotes.", on: ["traced the failures"] },
+    { text: "Payments set a Peer on the lexer's nested quotes.", on: ["Fix the nested quotes"] },
+    { text: "Payments passes a third of its cases and found why the rest fail.", on: [report, "traced the failures"] },
+  ]);
+  const opened = await opensItsTurn(supervisor);
+  for (const told of ["traced its failing cases", "set a Peer on the lexer", "found why the rest fail"])
+    assert.match(opened, new RegExp(told), `a line the report does not hold was kept from the Supervisor: ${told}`);
+  assert.doesNotMatch(opened, /has a third of its parser cases passing/, "a line on the report alone was told again");
 });

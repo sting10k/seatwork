@@ -179,7 +179,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       withdraw: () => false,
     },
     held: () => null,
-    knowledge: () => true,
     scribe: {
       model: () => ({ provider: "claude-scribe", model: "claude-haiku-5-5" }),
       refused: () => null,

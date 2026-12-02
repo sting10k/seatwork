@@ -14,7 +14,6 @@ import {
   knownTo,
   mailItem,
   promptOf,
-  toldBy,
   toldOf,
   turnItems,
   unreadOf,
@@ -74,7 +73,7 @@ export interface TimelineMail {
   whole(body: string): boolean;
 }
 
-/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `ownMode` the mode a project's own settings give its timeline (null for none), `projectsNamed` those a word names; `running` whether a seat is in a turn; `knowledge` whether a project's knowledge record is on, by which a line's sources open. */
+/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `ownMode` the mode a project's own settings give its timeline (null for none), `projectsNamed` those a word names; `running` whether a seat is in a turn. */
 export interface TimelineDeps {
   policy(): TimelinePolicy | undefined;
   log(line: string): void;
@@ -93,11 +92,10 @@ export interface TimelineDeps {
   record(root: string, ref: string): RecordEntry[];
   mail: TimelineMail;
   held(root: string): string | null;
-  knowledge(root: string): boolean;
   scribe: ScribeHost;
 }
 
-/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended and, on the Lead's first, who wrote the prompt it was opened with, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `progress` when the room sent it as the turn's progress, `closes` when it closed the Lead's work; none when no report went. */
+/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended and, on the Lead's first, who wrote the prompt it was opened with, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `closes` when it closed the Lead's work; none when no report went. */
 export interface LeadTurn {
   seat: string;
   turns: readonly {
@@ -110,7 +108,7 @@ export interface LeadTurn {
   startedAt: string;
   endedAt: string;
   report: number | null;
-  up?: { to: string[]; quiet?: boolean; progress?: boolean; closes?: boolean } | null;
+  up?: { to: string[]; quiet?: boolean; closes?: boolean } | null;
   goesOn?: boolean;
 }
 
@@ -168,8 +166,6 @@ const hhmm = (at: string): string => at.slice(11, 16);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const RIDES = "it came with a turn that opened";
-
-const TOLD = "its turn is told in the timeline";
 
 const CURSOR = {
   facts: "timeline:facts",
@@ -384,7 +380,7 @@ export class Timeline {
     });
   }
 
-  /** A Lead came to rest, whatever its turns' outcomes, or goes on past the turns the room holds toward its finish: what its report up told is known to whom it went, once it reached them when it went quiet, its course is closed when that report closed its work, and its episode, each turn's steps under that turn with the mail it sent in it, and the mail it got since its last episode, but reports from below given before, by when it came against when each turn began, goes to the narrator; turns whose records hold no item and that sent no mail go nowhere, and the mail they got waits for the next. */
+  /** A Lead came to rest, whatever its turns' outcomes, or goes on past the turns the room holds toward its finish: its report up, and only that, is known to whom it went, once it reached them where it went quiet, its course is closed when that report closed its work, and its episode, each turn's steps under that turn with the mail it sent in it, and the mail it got since its last episode, but reports from below given before, by when it came against when each turn began, goes to the narrator; turns whose records hold no item and that sent no mail go nowhere, and the mail they got waits for the next. */
   leadTurnEnded(turn: LeadTurn): void {
     const info = this.deps.seat(turn.seat);
     const root = info?.project;
@@ -408,7 +404,6 @@ export class Timeline {
       const reports = new Set(sentAll.filter((mail) => mail.id === turn.report));
       const reportedTo = [...new Set([...reports].flatMap((mail) => mail.to))];
       const quiet = turn.up?.quiet === true;
-      const known = toldBy(reportedTo, quiet);
       const turns = turn.turns;
       // a mail the Lead sent is of the last turn begun by its time; one sent before any is of the first
       const sentIn = (mail: MailItem) =>
@@ -418,10 +413,7 @@ export class Timeline {
         );
       const sent = (mail: MailItem, ref?: string): RawItem => ({
         ...this.item(mail, ref, reports.has(mail)),
-        ...known,
-        ...(quiet && reports.has(mail)
-          ? { unread: true, ...(turn.up?.progress ? { progress: true as const } : {}) }
-          : {}),
+        ...(quiet && reports.has(mail) ? { unread: true } : {}),
       });
       const parts = turns.map((one, index) => [
         // a turn the record did not keep carries the steps a narration reads itself
@@ -430,7 +422,6 @@ export class Timeline {
           one.ref,
           one.entries ?? this.deps.record(root, one.ref),
           one.startedAt,
-          known,
           index === turns.length - 1 && reportedTo.length > 0,
           one.entries !== undefined,
           one.opener === undefined ? null : this.named(one.opener),
@@ -581,34 +572,10 @@ export class Timeline {
 
   /** Keeps a narration whole, with its turns told: its lines, each course stated, each objection as a line of its own; new work set after a Lead's work closed with no mail from above, and an objection set aside, are what may wake the watching seat, while a change of course the narrator read waits for a digest, as a retelling does, and a Lead's first course after new work from above, its plan, is marked for a digest at once. A course is a change of the one its episode showed, or of one this answer stated before it since a report last closed its Lead's work, in a turn that sent the report closing its Lead's work too; a Lead the timeline forgot gets none. */
   private keepNarration(project: Project, job: Job, checked: Checked): void {
-    const told = project.store.atomically(() => {
-      const told = this.keepLines(project, job, checked);
+    project.store.atomically(() => {
+      this.keepLines(project, job, checked);
       project.store.dropWaiting(job.ids);
-      return told;
     });
-    this.withdrawTold(project, told);
-  }
-
-  /** Withdraws unread each quiet progress report of a narrated episode from the watching seat it went to, or went on to, where a line kept from that episode is one the seat does not know, so the lines tell it the turn in its place; only while the timeline mails, the knowledge record opens the lines' sources, and the episode's Lead is open. `told` the seats that know each line kept, by episode. */
-  private withdrawTold(project: Project, told: ReadonlyMap<Episode, readonly (readonly string[])[]>): void {
-    const { root } = project;
-    if (told.size === 0 || this.modeAt(root) !== "on" || !this.deps.knowledge(root)) return;
-    const watcher = this.watcherOf(root);
-    if (!watcher) return;
-    for (const [episode, known] of told) {
-      const unread = unreadOf(episode);
-      const lead = this.deps.seat(episode.lead.seat);
-      if (!unread?.progress || !lead?.open) continue;
-      if (known.every((seats) => seats.includes(watcher))) continue;
-      for (const seat of unread.to)
-        this.attempt(`the report m${unread.mail} was not withdrawn`, () => {
-          const reader = this.deps.mail.heir(root, unread.mail, seat) ?? seat;
-          if (reader === watcher && this.deps.mail.withdraw(reader, unread.mail, TOLD))
-            this.deps.log(
-              `timeline: the report m${unread.mail} of ${episode.lead.seat} was withdrawn from ${reader}: ${TOLD}`,
-            );
-        });
-    }
   }
 
   /** Whether no mail from a seat above a Lead, or a seat one of them replaced, beyond a word that starts no turn, was delivered to it from `closed`, mail waiting for the turn that closed it to end, and by `until`; false for a Lead with no seat above, or whose mail cannot be read. */
@@ -629,10 +596,9 @@ export class Timeline {
     return asked === false;
   }
 
-  /** The lines, courses and objections of a narration; a line its episode's quiet report tells waits for that report to reach the seats it went to; the seats that know each line kept, by episode. */
-  private keepLines(project: Project, job: Job, checked: Checked): Map<Episode, string[][]> {
+  /** The lines, courses and objections of a narration; a line its episode's quiet report tells waits for that report to reach the seats it went to. */
+  private keepLines(project: Project, job: Job, checked: Checked): void {
     const { store } = project;
-    const told = new Map<Episode, string[][]>();
     const model = this.modelOf(project.root);
     const at = this.now().toISOString();
     const keep = (
@@ -641,7 +607,6 @@ export class Timeline {
       known: (reached: readonly string[]) => string[],
     ) => {
       const knownTo = known([]);
-      told.set(episode, [...(told.get(episode) ?? []), knownTo]);
       const id = store.addLine({
         seat: episode.lead.seat,
         name: episode.lead.name,
@@ -735,7 +700,6 @@ export class Timeline {
         (reached) => knownTo([item], reached),
       );
     }
-    return told;
   }
 
   /** The narrator's model in force at a project, as `provider/model`. */

@@ -32,7 +32,7 @@ export interface Named {
   role: string;
 }
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `progress` on one the room sent as the turn's progress; `known` the seats besides its sender and recipients that know it: what a seat said in a turn, and mail it sent in it, is known to whom the turn's report went; `reportTo` the seats that report went to quiet, which know it once the report reached them; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
 export interface RawItem {
   address: string;
   at: string;
@@ -43,9 +43,6 @@ export interface RawItem {
   turn?: string;
   report?: boolean;
   unread?: boolean;
-  progress?: true;
-  known?: string[];
-  reportTo?: string[];
   unkept?: true;
 }
 
@@ -83,17 +80,12 @@ const MIN_SHARE = 40;
 
 const hhmmss = (at: string): string => at.slice(11, 19);
 
-/** How a turn's report tells what the turn said and sent to the seats it went to, `reportedTo`: at once, or, sent `quiet`, once it reached them. */
-export const toldBy = (reportedTo: readonly string[], quiet: boolean): Pick<RawItem, "known" | "reportTo"> =>
-  reportedTo.length === 0 ? {} : quiet ? { reportTo: [...reportedTo] } : { known: [...reportedTo] };
-
-/** The record's turn entries a narration reads: what a person typed, the brief and what the seat said; reasoning is not kept and mail comes from the mail store; `known` the seats that know what the seat said by the report its turns went up with; `reported` when the room sent this turn's last words as that report, which are that mail's and left out here; `unkept` when the record did not keep the turn; `opener` who wrote the brief to the Lead, null where the turn does not say. */
+/** The record's turn entries a narration reads: what a person typed, the brief and what the seat said; reasoning is not kept and mail comes from the mail store, and what the seat said is known to it alone; `reported` when the room sent this turn's last words as that report, which are that mail's and left out here; `unkept` when the record did not keep the turn; `opener` who wrote the brief to the Lead, null where the turn does not say. */
 export function turnItems(
   lead: Named,
   ref: string,
   entries: readonly RecordEntry[],
   at: string,
-  known: Pick<RawItem, "known" | "reportTo"> = {},
   reported = false,
   unkept = false,
   opener: Named | null = null,
@@ -103,8 +95,7 @@ export function turnItems(
   return entries.flatMap((entry): RawItem[] => {
     const address = `turn:${ref}#${entry.ordinal}`;
     const step = { address, at, turn: ref, text: entry.text, ...(unkept ? { unkept: true as const } : {}) };
-    if (entry.kind === "say")
-      return entry === last && reported ? [] : [{ ...step, kind: "said", from: lead, to: [], ...known }];
+    if (entry.kind === "say") return entry === last && reported ? [] : [{ ...step, kind: "said", from: lead, to: [] }];
     if (entry.kind === "owner") return [{ ...step, kind: "owner", from: owner, to: [lead] }];
     if (entry.kind === "prompt")
       return [
@@ -241,27 +232,19 @@ export function promptOf(
   return out.join("\n");
 }
 
-/** The seats an item reached: its sender, its recipients, unless it is a report sent quiet that has not reached them, and the seats a turn's report told of it; `reached` the seats such a report reached. */
+/** The seats an item reached: its sender, and its recipients unless it is a report sent quiet that has not reached them; `reached` the seats such a report reached. */
 const seatsOf = (item: RawItem, reached: readonly string[]): string[] => [
   item.from.seat,
   ...item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.includes(seat)),
-  ...(item.known ?? []),
-  ...(item.reportTo ?? []).filter((seat) => reached.includes(seat)),
 ];
 
-/** The quiet report an episode's turn sent up, which tells its recipients nothing until it reaches them: its mail id, recipients, and whether the room sent it as the turn's progress; null for none. */
-export function unreadOf(episode: Pick<Episode, "items">): { mail: number; to: string[]; progress: boolean } | null {
+/** The quiet report an episode's turn sent up, which tells its recipients nothing until it reaches them: its mail id and recipients; null for none. */
+export function unreadOf(episode: Pick<Episode, "items">): { mail: number; to: string[] } | null {
   const report = episode.items.find((item) => item.unread && item.kind === "mail");
-  return report
-    ? {
-        mail: Number(report.address.slice(5, -2)),
-        to: report.to.map((one) => one.seat),
-        progress: report.progress === true,
-      }
-    : null;
+  return report ? { mail: Number(report.address.slice(5, -2)), to: report.to.map((one) => one.seat) } : null;
 }
 
-/** The seats that know every one of `items`: its sender, its recipients unless it is a report they may not have read, and the seats a turn's report told of it; `reached` the seats the turn's quiet report reached. */
+/** The seats that know every one of `items`: its sender, and its recipients unless it is a report they may not have read; `reached` the seats the turn's quiet report reached. */
 export function knownTo(items: readonly Item[], reached: readonly string[]): string[] {
   let known: string[] | null = null;
   for (const item of items) {

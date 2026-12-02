@@ -65,11 +65,10 @@ interface Gathered {
 
 type Failure = ReturnType<RoomContext["recovery"]["failed"]>;
 
-/** What a turn's end sends: the report the seat kept and the one the room wrote; `progress`: the room wrote that one as the turn's progress; `handedIn`: the report going up hands work in; `member`: for a seat its round waits for, whether its turn failed and its model family. */
+/** What a turn's end sends: the report the seat kept and the one the room wrote; `handedIn`: the report going up hands work in; `member`: for a seat its round waits for, whether its turn failed and its model family. */
 interface Outgoing {
   kept: NewMail | null;
   report: NewMail | null;
-  progress: boolean;
   handedIn: boolean;
   closes: boolean;
   member: { failed: boolean; family: string } | null;
@@ -602,7 +601,6 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
             ? {
                 to: [turn.reportsTo],
                 quiet: !out.kept && out.report?.quiet === true,
-                progress: !out.kept && out.progress,
                 closes: out.closes,
               }
             : null,
@@ -858,7 +856,7 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
   const member =
     up && room.gate.awaits(id) ? { failed: end.outcome.kind === "failed", family: await familyOfSeat(room, id) } : null;
   if (!up && canceled) await leaveRound(room, id);
-  return { kept, report, progress: made?.kind === "progress", handedIn: handed, closes, member };
+  return { kept, report, handedIn: handed, closes, member };
 }
 
 /** Whether a kept DONE says again what the seat above has: the seat's last turn ended with it too, and only mail that asked nothing started this one. */

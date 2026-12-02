@@ -513,8 +513,8 @@ async function riderTo(supervisor: TestSeat, root: string): Promise<string> {
   return told;
 }
 
-test("a Lead a Supervisor opened reaches the narrator with the prompt its create carried as that Supervisor's brief to it, after a restart before its first turn ends too", async () => {
-  const { supervisor, desk } = await supervised("opened");
+test("a Lead a Supervisor opened reaches the narrator with the prompt its create carried as that Supervisor's brief to it, after a restart before its first turn ends too; a line resting on the brief alone is no news to the Supervisor, one on the Lead's own words is", async () => {
+  const { supervisor, desk, root } = await supervised("opened");
   const { lead, prompt } = await opens(supervisor, "Write the install page of the docs site.");
   await restart();
   const seen = given(desk).length;
@@ -526,7 +526,20 @@ test("a Lead a Supervisor opened reaches the narrator with the prompt its create
     [`step 0: ${nameOf(supervisor)}'s brief to ${nameOf(lead)}: Write the install page`],
     "the brief was not told as its writer's to the Lead",
   );
-  await answered(desk);
+  await answered(desk, [
+    { text: "The Lead was asked for the install page.", sources: [itemNumber(prompts[0], "Write the install page")] },
+    {
+      text: "The Lead read the old install page first.",
+      sources: [itemNumber(prompts[0], "I read the old install page")],
+    },
+  ]);
+  const digest = await riderTo(supervisor, root);
+  assert.match(
+    digest,
+    /read the old install page first/,
+    "a line on the Lead's own words was not news to the Supervisor",
+  );
+  assert.doesNotMatch(digest, /was asked for the install page/, "the Supervisor was told its own brief");
 });
 
 test("with the record off in its project and the timeline on, a Lead's turn reaches the narrator from the turn itself: the prompt its create carried as its opener's brief, after a restart before that turn ends too, and what it said, none of it kept in the record; a later turn's first prompt is no brief", async () => {
