@@ -57,7 +57,7 @@ test("the narrator is given its answer tool alone at its opening, and its call r
   mkdirSync(folder, { recursive: true });
   const scribe = await seat("scribe-tool", "codex-scribe", null, "Scribe - demo", folder);
   assert.deepEqual(await scribe.listed(), ["seatwork_narrate"]);
-  await assert.rejects(scribe.call("seatwork_narrate", { lines: [], courses: [] }), /no episodes wait for your answer/);
+  await assert.rejects(scribe.call("seatwork_narrate", { lines: [] }), /no episodes wait for your answer/);
   const lead = await seat("lead-narrate", "claude-lead", null, "[Lead] demo");
   assert.ok(!(await lead.listed()).includes("seatwork_narrate"));
 });

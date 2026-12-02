@@ -852,18 +852,6 @@
       "text": "Ohm reported no change yet and was waiting on the Codex writer; a wake was set for about 20 minutes later."
     },
     {
-      "line": 7,
-      "kind": "course",
-      "sources": [
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-1@2026-10-25T00:14:10.365Z#0",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-1@2026-10-25T00:14:10.365Z#8",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-1@2026-10-25T00:14:10.365Z#14"
-      ],
-      "text": "Ohm set its course: Implement and test variance and stddev in a Codex worktree; check the exact commit and have Claude review before accepting. Then make stddev the square root of variance using the same writer and…. No reason stated.",
-      "now": "Implement and test variance and stddev in a Codex worktree; check the exact commit and have Claude review before accepting. Then make stddev the square root of variance using the same writer and…",
-      "turn": "17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-1@2026-10-25T00:14:10.365Z"
-    },
-    {
       "line": 9,
       "kind": "narrated",
       "sources": ["mail:2#0"],
@@ -986,22 +974,6 @@
       "text": "Ohm reported no change while awaiting the four `ddof` decisions and told Archimedes to keep the branch exactly as it was until a revised brief arrived."
     },
     {
-      "line": 31,
-      "kind": "course",
-      "sources": [
-        "mail:8#0",
-        "mail:11#0",
-        "mail:12#0",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-4@2026-10-25T00:19:28.854Z#4",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-4@2026-10-25T00:19:28.854Z#10",
-        "mail:14#0",
-        "mail:16#0"
-      ],
-      "text": "Ohm changed course: Implement and test variance and stddev in a Codex worktree; check the exact commit and have Claude review before accepting. Then make stddev the square root of variance using the same writer and… → Keep step 1 accepted as the base; pause step 2 until the `ddof` contract is decided, then implement and test it in a Codex worktree and have Claude review.. Reason given: \"Nothing else can go ahead safely: the remaining work is the ddof contract itself.\". Asked first (00:20, m16).",
-      "now": "Keep step 1 accepted as the base; pause step 2 until the `ddof` contract is decided, then implement and test it in a Codex worktree and have Claude review.",
-      "turn": "17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-4@2026-10-25T00:19:28.854Z"
-    },
-    {
       "line": 32,
       "kind": "ask",
       "sources": ["mail:16#0"],
@@ -1035,21 +1007,6 @@
       "kind": "narrated",
       "sources": ["mail:22#0"],
       "text": "Ohm sent Archimedes a revised brief: add `ddof` to `variance` and `stddev`, keep `stddev` exactly `sqrt(variance)`, and test the contract and parity. The brief requires scratch mutations for four faulty implementations; acceptance includes `npm test` and three `node -e` checks."
-    },
-    {
-      "line": 39,
-      "kind": "course",
-      "sources": [
-        "mail:21#0",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-6@2026-10-25T00:29:02.112Z#5",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-6@2026-10-25T00:29:02.112Z#10",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-6@2026-10-25T00:29:02.112Z#16",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-6@2026-10-25T00:29:02.112Z#20",
-        "mail:22#0"
-      ],
-      "text": "Ohm changed course: Keep step 1 accepted as the base; pause step 2 until the `ddof` contract is decided, then implement and test it in a Codex worktree and have Claude review. → Implement the approved `ddof` contract and tests in step 2 on top of accepted step 1; have Claude review, accept on the exact head after checks, then fast-forward main and release both worktrees.. No reason stated. Asked first (00:20, m16).",
-      "now": "Implement the approved `ddof` contract and tests in step 2 on top of accepted step 1; have Claude review, accept on the exact head after checks, then fast-forward main and release both worktrees.",
-      "turn": "17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-6@2026-10-25T00:29:02.112Z"
     },
     {
       "line": 41,
@@ -1103,22 +1060,6 @@
         "mail:32#0"
       ],
       "text": "Ohm assigned the follow-up to Codex writer `c3eda376`, limited to `test/variance.test.js`, with acceptance requiring the loose-conflict mutant to fail. Ohm held the main fast-forward until the follow-up and its review were complete."
-    },
-    {
-      "line": 49,
-      "kind": "course",
-      "sources": [
-        "mail:29#0",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-8@2026-10-25T00:34:39.216Z#2",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-8@2026-10-25T00:34:39.216Z#7",
-        "turn:17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-8@2026-10-25T00:34:39.216Z#16",
-        "mail:30#0",
-        "mail:32#0",
-        "mail:33#0"
-      ],
-      "text": "Ohm changed course: Implement the approved `ddof` contract and tests in step 2 on top of accepted step 1; have Claude review, accept on the exact head after checks, then fast-forward main and release both worktrees. → After accepting step 2, add a test-only follow-up for loose `sample` conflict checks, have Claude review it, then run checks, fast-forward main, test main, and release both worktrees.. Reason: not verified. Not asked first.",
-      "now": "After accepting step 2, add a test-only follow-up for loose `sample` conflict checks, have Claude review it, then run checks, fast-forward main, test main, and release both worktrees.",
-      "turn": "17b37d75-c3af-48b5-b4d0-664226c4878c:foreground-turn-8@2026-10-25T00:34:39.216Z"
     },
     {
       "line": 52,

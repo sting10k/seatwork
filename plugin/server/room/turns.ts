@@ -612,7 +612,6 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
             ? {
                 to: [turn.reportsTo],
                 quiet: !out.kept && out.report?.quiet === true,
-                closes: out.closes,
               }
             : null,
       });
@@ -623,7 +622,7 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
   }
 }
 
-/** A seat began a turn with as many turns kept as the room holds toward its finish: the timeline is given them now, a Lead's as its turns so far, the mail it got until this turn began among them, with no report up, no course closed and nothing marked as told to a report's readers, and its finish tells the turns after; another seat's turns no narrator reads. */
+/** A seat began a turn with as many turns kept as the room holds toward its finish: the timeline is given them now, a Lead's as its turns so far, the mail it got until this turn began among them, with no report up and nothing marked as told to a report's readers, and its finish tells the turns after; another seat's turns no narrator reads. */
 export function handOver(room: RoomContext, seat: string, records: readonly TurnRecord[], startedAt: string): void {
   try {
     room.timeline.leadTurnEnded({

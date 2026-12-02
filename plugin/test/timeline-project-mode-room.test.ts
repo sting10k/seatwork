@@ -67,8 +67,13 @@ const given = (at: string, before: ReturnType<typeof standing>): TestSeat | unde
   return narrator && (narrator !== before.narrator || narrator.inbox.length > before.seen) ? narrator : undefined;
 };
 
-/** The narrator of the project whose home is `at` is given the Lead's turn, a new one in the prompt it starts with, and reads its course, or tells `line` of it, resting on its first item or on the item `on` matches. */
-async function narrated(at: string, before: ReturnType<typeof standing>, line?: string, on?: RegExp): Promise<void> {
+/** The narrator of the project whose home is `at` is given the Lead's turn, a new one in the prompt it starts with, and tells `line` of it, resting on its first item or on the item `on` matches. */
+async function narrated(
+  at: string,
+  before: ReturnType<typeof standing>,
+  line = "The Lead went on with its work.",
+  on?: RegExp,
+): Promise<void> {
   await settle(() => given(at, before) !== undefined);
   const narrator = given(at, before);
   assert.ok(narrator, `no narrator was given the turn in ${at}`);
@@ -79,8 +84,7 @@ async function narrated(at: string, before: ReturnType<typeof standing>, line?: 
   const item = on ? Number(prompt.match(new RegExp(`^\\[(\\d+)\\] ${on.source}`, "m"))?.[1]) : 1;
   assert.ok(item, `no item matches ${on}:\n${prompt}`);
   await narrator.call("seatwork_narrate", {
-    lines: line ? [{ text: line, sources: [item] }] : [],
-    courses: line ? [] : [{ episode: 1, now: "a streaming parser", reason_quote: null }],
+    lines: [{ text: line, sources: [item] }],
   });
   await turnEnds(narrator, "Narrated.");
 }

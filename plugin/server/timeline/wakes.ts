@@ -1,7 +1,7 @@
 import table from "../../shared/timeline.json";
 import { byTime, type Line } from "./store";
 
-/** The timeline's mail to the watching seat: a wake, the lines that woke it with each reason the narrator's reading said as one; a digest, the new lines it has not seen, with its Leads as the room holds them and as the narrator read their courses, or, where those lines all wait for reports in its mail, a pointer to the reports. */
+/** The timeline's mail to the watching seat: a wake, the lines that woke it with each reason the narrator's reading said as one; a digest, the new lines it has not seen, with its Leads as the room holds them, or, where those lines all wait for reports in its mail, a pointer to the reports. */
 
 const ITEMS_SHOWN = 20;
 const SUBJECT_CHARS = 120;
@@ -11,14 +11,11 @@ const READINGS: readonly string[] = table.readings;
 
 const hhmmss = (at: string): string => at.slice(11, 19);
 
-const ended = (text: string): string => (/[.!?…]$/.test(text) ? text : `${text}.`);
-
-/** A Lead as a digest tells it: what the room holds of it (whether it is in a turn, its seats open under it) and its course as the narrator read it, null where none was read since its work last closed. */
+/** A Lead as a digest tells it: what the room holds of it, whether it is in a turn and its seats open under it. */
 export interface DigestLead {
   name: string;
   atWork: boolean;
   open: number;
-  course: string | null;
 }
 
 /** What a digest tells: the lines, oldest first; how many earlier ones wait for a read; the Leads they are about; why it went, null where a wake carries it. */
@@ -97,7 +94,7 @@ export function pointerMail(reports: DigestReports, why: string | null): { subje
   };
 }
 
-/** A digest's lines, each with its time, Lead, who tells it and its sources, then what is left and each Lead: the room's fact of it, then its course as read. */
+/** A digest's lines, each with its time, Lead, who tells it and its sources, then what is left and each Lead as the room holds it. */
 function digestBody(digest: Digest): string[] {
   const body = digest.lines.map((line) => {
     const by = READINGS.includes(line.kind) ? "the narrator" : "the room";
@@ -113,7 +110,7 @@ function digestBody(digest: Digest): string[] {
   body.push("Leads:");
   for (const lead of digest.leads)
     body.push(
-      `- ${lead.name}: ${lead.atWork ? "at work" : "at rest"}, ${lead.open} seat${lead.open === 1 ? "" : "s"} under it open. Course, ${table.reading}: ${ended(lead.course ?? "none stated since its work last closed")}`,
+      `- ${lead.name}: ${lead.atWork ? "at work" : "at rest"}, ${lead.open} seat${lead.open === 1 ? "" : "s"} under it open.`,
     );
   return body;
 }

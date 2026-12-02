@@ -21,10 +21,9 @@ export class TimelineRefused extends Error {
   }
 }
 
-const READS = new Set(["read", "course", "stats"]);
+const READS = new Set(["read", "stats"]);
 const WRITES = new Set(["pace", "flag"]);
 export const PACES = ["close", "quiet", "normal"];
-const COURSES_MOST = 40;
 const SEVERAL_SHOWN = 4;
 const READINGS: readonly string[] = table.readings;
 
@@ -176,20 +175,6 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
       const until = new Date(view.now().getTime() + hours * 3_600_000).toISOString();
       store.setPace({ seat, pace: pace as "close" | "quiet", until, by: me, at: now });
       return { lead, seat, pace, until };
-    }
-    case "course": {
-      const seat = seatArg(args.seat);
-      const kept = store.courses(COURSES_MOST).filter((course) => !seat || course.seat === seat);
-      return {
-        courses: kept.map((course) => ({
-          lead: view.named(course.seat).name,
-          seat: course.seat,
-          course: course.now,
-          since: course.since,
-          ...(course.closedAt ? { closed: course.closedAt } : {}),
-        })),
-        changes: store.courseLines(seat ?? "", COURSES_MOST).map(shown),
-      };
     }
     case "flag": {
       const kind = text(args.kind);

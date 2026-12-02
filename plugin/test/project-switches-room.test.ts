@@ -390,10 +390,7 @@ const narratorsIn = (starts: SeatStart[], root: string): TestSeat[] =>
 
 /** The narrator answers the turn it was given. */
 async function narrates(narrator: TestSeat): Promise<void> {
-  await narrator.call("seatwork_narrate", {
-    lines: [],
-    courses: [{ episode: 1, now: "a streaming parser", reason_quote: null }],
-  });
+  await narrator.call("seatwork_narrate", { lines: [] });
   await turnEnds(narrator, "Narrated.");
 }
 
