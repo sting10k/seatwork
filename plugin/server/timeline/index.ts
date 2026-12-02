@@ -865,8 +865,8 @@ export class Timeline {
     return traits(this.deps.seat(seat)?.role).briefs === true && this.deps.running(seat);
   }
 
-  /** The quiet reports lines wait for, as the mail store has them now: a seat a report reached knows the lines it told, and one it never will reach (it bounced or expired) is owed them again; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one with the lines that rest on it alone, the others its news; the seats that learnt a line. */
-  private reportsRead(project: Project): Set<string> {
+  /** The quiet reports lines wait for, as the mail store has them now: a seat a report reached knows the lines it told, and one it never will reach (it bounced or expired) is owed them again; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one with the lines that rest on it alone, the others its news; the seats that learnt a line. Where not `ending`, only the waits go on, the reached and the lost left to the minute's pass. */
+  private reportsRead(project: Project, ending: boolean): Set<string> {
     const learnt = new Set<string>();
     const { store } = project;
     for (const { mail, seats } of store.awaitedReports(REPORTS_READ)) {
@@ -875,7 +875,7 @@ export class Timeline {
         const held = now.reached.includes(asked) || now.waiting.includes(asked);
         const seat = held ? asked : (this.deps.mail.heir(project.root, mail, asked) ?? asked);
         if (seat !== asked) this.passOn(store, mail, asked, seat);
-        if (now.waiting.includes(seat)) continue;
+        if (!ending || now.waiting.includes(seat)) continue;
         const reached = now.reached.includes(seat);
         const ended = store.reportReached(mail, seat, reached);
         if (reached && ended.length) learnt.add(seat);
@@ -926,7 +926,7 @@ export class Timeline {
     const watcher = this.watcherOf(root);
     if (!project || !watcher) return;
     const { store } = project;
-    const learnt = this.attempt(`the reports read in ${root} were not read`, () => this.reportsRead(project));
+    const learnt = this.attempt(`the reports read in ${root} were not read`, () => this.reportsRead(project, true));
     if (learnt?.has(watcher)) this.withdrawKnown(project, watcher, "a report that reached you told its lines");
     const now = this.now().getTime();
     const due = this.attempt(`the wakes of ${root} were not read`, () => {
@@ -1110,16 +1110,17 @@ export class Timeline {
     this.opening.add(seat);
   }
 
-  /** The digest a watching seat is owed where a turn of it opens for another reason (`opening`: in the text that opens it, its mail; else at its first call in a turn that began since), while the timeline is on: the lines a digest would hold, whatever their count, the newest left for the next past RIDING_CHARS so a hook's answer carries it whole; with the call that marks them shown, as a mailed digest's are, and moves the place past them. A mailed digest moved the place before it went, so its lines ride on nothing. A line that waits for a quiet report rides only at the first call of a turn no text of the room's opened, as no report came with it. */
+  /** The digest a watching seat is owed where a turn of it opens for another reason (`opening`: in the text that opens it, its mail; else at its first call in a turn that began since), while the timeline is on: the lines a digest would hold, whatever their count, the newest left for the next past RIDING_CHARS so a hook's answer carries it whole; with the call that marks them shown, as a mailed digest's are, and moves the place past them. A mailed digest moved the place before it went, so its lines ride on nothing. A line that waits for a quiet report rides only at the first call of a turn no text of the room's opened, as no report came with it; a report handed on to the seat since the minute's last pass takes the wait of its lines with it first. */
   ridingAt(seat: string, opening: boolean): { line: string; told(): void } | null {
     if (this.closed) return null;
     if (!opening && !this.opening.has(seat)) return null;
     const root = this.deps.seat(seat)?.project;
     const project = root && this.watcherOf(root) === seat && this.modeAt(root) === "on" ? this.project(root) : null;
     const digest = project
-      ? this.attempt(`the digest of ${seat} was not read`, () =>
-          this.digestOf(project, seat, null, true, !opening && !this.deps.mail.opened(seat)),
-        )
+      ? this.attempt(`the digest of ${seat} was not read`, () => {
+          this.reportsRead(project, false);
+          return this.digestOf(project, seat, null, true, !opening && !this.deps.mail.opened(seat));
+        })
       : null;
     // lines that only wait for reports are told by those reports, which a turn's opening brings
     if (!project || !digest || digest.lines.length === 0) {

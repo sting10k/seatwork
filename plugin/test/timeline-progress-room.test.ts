@@ -176,7 +176,7 @@ async function caughtUp(supervisor: TestSeat): Promise<void> {
   await supervisor.call("seatwork_timeline", { do: "read" });
 }
 
-test("a report its Supervisor, archived since, never read goes to the Supervisor that adopts the Lead and tells it its lines once delivered to it: no digest says them again", async () => {
+test("a report its Supervisor, archived since, never read goes to the Supervisor that adopts the Lead, riding the first mail that opens its turn with no line beside it that only retells the report; no digest says that line after", async () => {
   const dir = parserRepo("report-adopted");
   const at = registerProject(dir, "report-adopted");
   const old = await seat("sup-adopted-from", "claude-supervisor", null, "[Supervisor] report-adopted", dir);
@@ -192,12 +192,18 @@ test("a report its Supervisor, archived since, never read goes to the Supervisor
   await call("agent.archive.after", { agent: old.agent, archivedAt: new Date().toISOString() }, context);
   const next = await seat("sup-adopted-to", "claude-supervisor", null, "[Supervisor] report-adopted again", dir);
   await next.adopt(lead.agent.id);
-  assert.match(await opensItsTurn(next), /We drop the two passes/, "the report rode into the adopter's turn");
-  await turnEnds(next, "Noted.");
+  // the Lead's question opens the adopter's turn before the room's minute passes again
   const seen = next.inbox.length;
+  await lead.mail({ to: next.agent.id, subject: "parser", body: "Does the streaming parser suit the spec?" });
+  await settle(() => next.inbox.length > seen, 1000);
+  const opening = next.inbox.slice(seen).join("\n");
+  assert.match(opening, /We drop the two passes/, "the report did not ride the mail that opened the adopter's turn");
+  assert.doesNotMatch(opening, /streams its parser now/, "a line that only retells the report rode beside it");
+  await turnEnds(next, "Noted.");
+  const after = next.inbox.length;
   await minutes(DIGEST_MINUTES + 2);
   assert.ok(
-    next.inbox.slice(seen).every((text) => !/streams its parser now/.test(text)),
+    next.inbox.slice(after).every((text) => !/streams its parser now/.test(text)),
     "the adopter was told again a line its report told",
   );
 });
