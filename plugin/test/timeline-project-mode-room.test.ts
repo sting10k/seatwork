@@ -181,7 +181,7 @@ async function team(name: string, root: string): Promise<{ supervisor: TestSeat;
   return { supervisor, lead };
 }
 
-test("a project on by its own settings in a room in shadow: its Supervisor gets the digest and its Lead's first report goes up quiet, while the project beside it with no key of its own stays in shadow", async () => {
+test("a project on by its own settings in a room in shadow: its Supervisor gets the digest, while the project beside it with no key of its own stays in shadow", async () => {
   assert.match(await ownProject("on"), /\| timeline: on\./);
   starts = startsSeats();
   const own = await team("own", OWN);
@@ -189,12 +189,12 @@ test("a project on by its own settings in a room in shadow: its Supervisor gets 
 
   const ownNarrator = standing(OWN_HOME);
   await planTurn(own.lead, "o1");
-  assert.deepEqual(
-    reports(own.supervisor),
-    [],
-    "the first report started the Supervisor's turn where a digest tells it",
-  );
+  await turnEnds(own.supervisor, "Read the plan.");
   await narrated(OWN_HOME, ownNarrator);
+  // the report of the turn of its brief reached the Supervisor; a later one goes up quiet, its line the digest's
+  const ownLater = standing(OWN_HOME);
+  await planTurn(own.lead, "o1b");
+  await narrated(OWN_HOME, ownLater, "The own Lead went on streaming the parser.");
   await minutes(4);
   assert.ok(timelineMail(own.supervisor).length > 0, "no digest reached the Supervisor of a project that is on");
   const ownPeer = await seat("peer-own", "claude-peer", own.lead.agent.id, "[Peer] own", OWN);
@@ -242,7 +242,7 @@ test("a project on by its own settings in a room in shadow: its Supervisor gets 
   assert.equal(cards.find((card) => card.lead === beside.lead.agent.id)?.timeline, "shadow");
 });
 
-test("a project on by its own settings in a room that is off: its narrator answers the turn it was given before the room restarted, its Supervisor gets the digest and reads its timeline, and its Lead's report of a turn no mail started goes up quiet, while the project beside it has no timeline", async () => {
+test("a project on by its own settings in a room that is off: its narrator answers the turn it was given before the room restarted, its Supervisor gets the digest and reads its timeline, and its Lead's report of a later turn no mail started goes up quiet, while the project beside it has no timeline", async () => {
   // the narrator is given a turn, then the room restarts on its policy's mode off before it answers
   const own = await team("own-off", OWN);
   let ownNarrator = standing(OWN_HOME);
@@ -254,9 +254,11 @@ test("a project on by its own settings in a room that is off: its narrator answe
   await narrated(OWN_HOME, ownNarrator);
   const beside = await team("beside-off", PROJECT);
 
+  await turnEnds(own.supervisor, "Read the plan.");
+  const read = reports(own.supervisor).length;
   ownNarrator = standing(OWN_HOME);
   await planTurn(own.lead, "oo2");
-  assert.deepEqual(reports(own.supervisor), [], "a report of a turn no mail started opened the Supervisor's turn");
+  assert.equal(reports(own.supervisor).length, read, "a report of a turn no mail started opened the Supervisor's turn");
   await narrated(OWN_HOME, ownNarrator, "The Lead went on with its work.");
   await minutes(4);
   assert.ok(timelineMail(own.supervisor).length > 0, "no digest reached the Supervisor of a project that is on");

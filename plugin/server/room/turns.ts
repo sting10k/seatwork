@@ -43,7 +43,7 @@ export interface TurnEnd {
   events: TurnEvent[];
 }
 
-/** A room seat's turn as the room read it before it decides what goes up: its task key, who reads it by mail, the mail it ended with, a failure being mended, the context it filled, for a writer told nothing of the room whether it changed its work in this turn, beyond what the room last checked, where the record keeps each turn since the seat's last finish or the timeline was last handed them, the final words of each turn since the seat's last finish, when the first of them began (ISO, null where unknown), whether one of them no mail started, whether mail marked for now came inside one, and whether the finish before them left work of the seat's going. */
+/** A room seat's turn as the room read it before it decides what goes up: its task key, who reads it by mail, the mail it ended with, a failure being mended, the context it filled, for a writer told nothing of the room whether it changed its work in this turn, beyond what the room last checked, where the record keeps each turn since the seat's last finish or the timeline was last handed them, the final words of each turn since the seat's last finish, when the first of them began (ISO, null where unknown), whether one of them no mail started, whether mail marked for now came inside one, whether the first of them is the seat's first turn and a seat wrote its opening prompt, and whether the finish before them left work of the seat's going. */
 interface Gathered {
   end: TurnEnd;
   role: string;
@@ -60,6 +60,7 @@ interface Gathered {
   since: string | null;
   bare: boolean;
   cutIn: boolean;
+  briefed: boolean;
   atWorkBefore: boolean;
 }
 
@@ -186,9 +187,10 @@ async function kindOf(
   room.finishes.left(end.seat.id, !atRest);
   if (atRest && !receiptOnly(room, end.seat.id, turn)) return "rests";
   if (mailed.size > 0) return "carried";
-  // a report of a turn no mail started (its brief, a person's words) carries the plan; any other asks nothing of the seat above, nor any while the timeline tells it
+  // the report of a seat's first turn on the brief a seat wrote it carries its plan; any other asks nothing of the seat above where mail started it or the timeline tells it
   if (
     traits(role).progress === true &&
+    !turn.briefed &&
     (wake.length > 0 || room.timeline.silencesStatus(room.engine.projectOf(end.seat.id)))
   )
     return "progress";
@@ -479,12 +481,14 @@ export async function turnEnded(
   const wake = room.engine.takeWake(id, prompts);
   let record: TurnRecord | null = null;
   let task = "";
+  let opener: string | null = null;
   if (role && narrates(role)) {
     const usage = (await room.host.seat(id).catch(() => null))?.usage ?? null;
     room.operations.spent(id, role, usage?.outputTokens);
   } else if (role) {
     task = taskOf(room, id);
-    record = noteTurn(room, end, role, task, startedAt);
+    opener = room.engine.takeOpener(id);
+    record = noteTurn(room, end, role, task, startedAt, opener);
     await spent(room, end, role);
   }
   room.finishes.ended(id, {
@@ -495,6 +499,7 @@ export async function turnEnded(
     record,
     wake,
     cutIn: room.engine.takeCutIn(id).length > 0,
+    briefed: opener !== null && opener !== ROOM_SENDER.agentId,
     events: end.events,
   });
 }
@@ -702,19 +707,26 @@ async function gather(
     since: run.startedAt,
     bare: run.bare === true,
     cutIn: run.cutIn === true,
+    briefed: run.briefed === true,
     atWorkBefore: run.atWorkBefore,
   };
 }
 
-/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept, the first turn of a seat another opened taking who wrote its opening prompt off the seat's record; where the record keeps it, or for a seat whose turns the timeline narrates where the record is off, the steps of it a narration reads, with that writer; null where neither holds it. */
-function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, startedAt: string): TurnRecord | null {
+/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept, the first turn of a seat another opened with `opener`, who wrote its opening prompt, as the seat's record held it; where the record keeps it, or for a seat whose turns the timeline narrates where the record is off, the steps of it a narration reads, with that writer; null where neither holds it. */
+function noteTurn(
+  room: RoomContext,
+  end: TurnEnd,
+  role: string,
+  task: string,
+  startedAt: string,
+  opener: string | null,
+): TurnRecord | null {
   try {
     room.operations.skillsLoaded(role, skillsLoaded(end.events));
   } catch (error) {
     room.log(`the skills ${end.seat.id} loaded were not counted: ${errorText(error)}`);
   }
   let kept: TurnRecord | null = null;
-  const opener = room.engine.takeOpener(end.seat.id);
   const by = opener === null ? {} : { opener };
   room.knowledge.turnEnded(
     {

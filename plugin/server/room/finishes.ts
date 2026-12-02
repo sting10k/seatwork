@@ -18,7 +18,7 @@ export interface TurnRecord {
   opener?: string;
 }
 
-/** A seat's turns since its last finish: when the first began (ISO, null where the room saw no start of it), the last one's id, words, outcome and the task its seat held then, the final words of each, oldest first and no more than one delivery holds, where the record keeps each, oldest first, since they were last handed to the timeline, the mail that started them, how many ended, whether one of them no mail started (`bare`: its brief, a person's words, its own background work), and whether mail its sender marked for now came inside one (`cutIn`). */
+/** A seat's turns since its last finish: when the first began (ISO, null where the room saw no start of it), the last one's id, words, outcome and the task its seat held then, the final words of each, oldest first and no more than one delivery holds, where the record keeps each, oldest first, since they were last handed to the timeline, the mail that started them, how many ended, whether one of them no mail started (`bare`: its brief, a person's words, its own background work), whether mail its sender marked for now came inside one (`cutIn`), and whether the first of them is the seat's first turn and a seat wrote the prompt it was opened with (`briefed`). */
 export interface Run {
   startedAt: string | null;
   turnId: string | null;
@@ -31,9 +31,10 @@ export interface Run {
   turns: number;
   bare?: boolean;
   cutIn?: boolean;
+  briefed?: boolean;
 }
 
-/** One ended turn as the room keeps it toward the finish; `cutIn`: mail its sender marked for now came inside it. */
+/** One ended turn as the room keeps it toward the finish; `cutIn`: mail its sender marked for now came inside it; `briefed`: it is the seat's first turn, and a seat wrote the prompt it was opened with. */
 export interface EndedTurn {
   turnId: string | null;
   text: string;
@@ -42,6 +43,7 @@ export interface EndedTurn {
   task: string;
   wake: readonly Mail[];
   cutIn: boolean;
+  briefed: boolean;
   events: readonly TurnEvent[];
 }
 
@@ -97,6 +99,7 @@ export class Finishes {
       turns: run.turns + 1,
       ...(run.bare || turn.wake.length === 0 ? { bare: true } : {}),
       ...(run.cutIn || turn.cutIn ? { cutIn: true } : {}),
+      ...(run.briefed || turn.briefed ? { briefed: true } : {}),
     });
     const steps = [...(this.steps.get(agentId) ?? []), ...turn.events];
     this.steps.set(agentId, steps.length > STEPS_MOST ? steps.slice(-STEPS_MOST) : steps);
