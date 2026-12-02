@@ -109,6 +109,13 @@ async function setsAside(
   return objected;
 }
 
+/** A Lead a person opened in `cwd`, which `supervisor` adopted: no first turn of it on a seat's brief carries a plan up, so its reports while its work goes on are progress from the first. */
+async function adopted(id: string, supervisor: TestSeat, title: string, cwd: string): Promise<TestSeat> {
+  const lead = await seat(id, "claude-lead", null, title, cwd);
+  await supervisor.adopt(lead.agent.id);
+  return lead;
+}
+
 /** The app archives a seat and refuses it any text from then on; it tells the room unless the room was not running. */
 async function archive(who: TestSeat, told = true): Promise<void> {
   const archivedAt = new Date().toISOString();
@@ -166,7 +173,7 @@ test("with no open Supervisor nothing is mailed and the lines wait: the Supervis
   const root = join(PROJECT, "..", "unwatched");
   const home = registerProject(root, "unwatched");
   const gone = await seat("sup-unwatched-gone", "claude-supervisor", null, "[Supervisor] unwatched", root);
-  const lead = await seat("lead-unwatched", "claude-lead", gone.agent.id, "[Lead] Search", root);
+  const lead = await adopted("lead-unwatched", gone, "[Lead] Search", root);
 
   await setsAside(lead, root, "a sampled index", () => archive(gone));
   await minutesPass(66);

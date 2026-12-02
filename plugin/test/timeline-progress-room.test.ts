@@ -62,6 +62,13 @@ async function narrated(): Promise<void> {
   await turnEnds(narrator, "Narrated.");
 }
 
+/** A Lead a person opened in `cwd`, which `supervisor` adopted: no first turn of it on a seat's brief carries a plan up, so its reports while its work goes on are progress from the first. */
+async function adopted(id: string, supervisor: TestSeat, title: string, cwd = PROJECT): Promise<TestSeat> {
+  const lead = await seat(id, "claude-lead", null, title, cwd);
+  await supervisor.adopt(lead.agent.id);
+  return lead;
+}
+
 /** A turn of `who` begins. */
 const startTurn = (who: TestSeat, turnId: string) =>
   call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
@@ -75,7 +82,7 @@ async function endsAsProgress(lead: TestSeat, report: string): Promise<void> {
 /** A Supervisor and a Lead under it, the narrator ready for the Lead's turns. */
 async function leadOn(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat }> {
   const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo");
-  const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Payments");
+  const lead = await adopted(`lead-${name}`, supervisor, "[Lead] Payments");
   narratorStarts();
   return { supervisor, lead };
 }
@@ -173,7 +180,7 @@ test("a report its Supervisor, archived since, never read goes to the Supervisor
   const dir = parserRepo("report-adopted");
   const at = registerProject(dir, "report-adopted");
   const old = await seat("sup-adopted-from", "claude-supervisor", null, "[Supervisor] report-adopted", dir);
-  const lead = await seat("lead-adopted", "claude-lead", old.agent.id, "[Lead] parser", dir);
+  const lead = await adopted("lead-adopted", old, "[Lead] parser", dir);
   narratorStarts();
   await caughtUp(old);
   mock.timers.tick(1000);
@@ -507,7 +514,7 @@ test("a progress report re-addressed to the Supervisor that took its rotated pre
   const at = registerProject(dir, "report-told-rotated");
   const hq = await seat("hq-told-rotates", "claude-hq", null, "[HQ] room", roomProjectDir());
   const old = await seat("sup-told-rotated", "claude-supervisor", hq.agent.id, "[Supervisor] report-told-rotated", dir);
-  const lead = await seat("lead-told-rotated", "claude-lead", old.agent.id, "[Lead] parser", dir);
+  const lead = await adopted("lead-told-rotated", old, "[Lead] parser", dir);
   narratorStarts();
   Object.assign(agents[old.agent.id], {
     current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
@@ -727,7 +734,7 @@ test("a quiet report that went on to the Supervisor that took its rotated predec
   const at = registerProject(dir, "waits-heir");
   const hq = await seat("hq-waits-heir", "claude-hq", null, "[HQ] room", roomProjectDir());
   const old = await seat("sup-waits-heir", "claude-supervisor", hq.agent.id, "[Supervisor] waits-heir", dir);
-  const lead = await seat("lead-waits-heir", "claude-lead", old.agent.id, "[Lead] parser", dir);
+  const lead = await adopted("lead-waits-heir", old, "[Lead] parser", dir);
   narratorStarts();
   Object.assign(agents[old.agent.id], {
     current: () => ({ status: "idle", provider: "claude-supervisor", model: "claude-opus-5-5", cwd: dir }),
@@ -786,7 +793,7 @@ test("in shadow, a line told only by a Lead's quiet report still waiting is reco
   assert.match(await ownProject("hushed", "shadow"), /\| timeline: shadow\./);
   narratorStarts();
   const supervisor = await seat("sup-hushed", "claude-supervisor", null, "[Supervisor] hushed", HUSHED);
-  const lead = await seat("lead-hushed", "claude-lead", supervisor.agent.id, "[Lead] hushed", HUSHED);
+  const lead = await adopted("lead-hushed", supervisor, "[Lead] hushed", HUSHED);
   mock.timers.tick(1000);
   const opened = lead.inbox.length;
   await supervisor.mail({ to: lead.agent.id, body: "Add a YAML export of the orders." });
@@ -845,7 +852,7 @@ test("a Lead's quiet report longer than quiet mail was once shown reaches its Su
 
 test("a digest due behind a quiet report that does not fit its delivery: the pointer opens the Supervisor's turn with the older report that fits, the plan's report waits, the turn's first call holds none of its lines, and after a restart the next opening brings it whole, its lines never shown", async () => {
   const { supervisor, lead } = await leadOn("behind");
-  const other = await seat("lead-behind-b", "claude-lead", supervisor.agent.id, "[Lead] Search");
+  const other = await adopted("lead-behind-b", supervisor, "[Lead] Search");
   await caughtUp(supervisor);
   const big = QUIET_CHARS * 52;
   mock.timers.tick(1000);

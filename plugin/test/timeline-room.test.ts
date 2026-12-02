@@ -81,20 +81,23 @@ test("a narrator's turn reaches no record, no report and no Owner", async () => 
   }
 });
 
-test("with the timeline on, a Lead's words while its work goes on start no Supervisor turn, its first neither, whatever word they open with; a DECISION_NEEDED it mails does", async () => {
+test("with the timeline on, a Lead's words while its work goes on, past the turn of its brief, start no Supervisor turn, whatever word they open with; a DECISION_NEEDED it mails does", async () => {
   const supervisor = await seat("sup-status", "claude-supervisor", null, "[Supervisor] demo");
   const lead = await seat("lead-status", "claude-lead", supervisor.agent.id, "[Lead] stream");
   await startTurn(lead, "plan");
   await lead.mail({ action: "wake", in_minutes: 60, note: "look at the writer" });
   await turnEnds(lead, "the plan is written and one Peer runs");
-  assert.equal(supervisor.inbox.length, 0, "the timeline tells the Supervisor what matters");
+  await turnEnds(supervisor, "Read the plan.");
+  const seen = supervisor.inbox.length;
+  await turnEnds(lead, "the writer has its tests; the store comes next");
+  assert.equal(supervisor.inbox.length, seen, "the timeline tells the Supervisor what matters");
   await turnEnds(lead, "Not DONE: the writer is blocked on the store choice; I look again within the hour.");
-  assert.equal(supervisor.inbox.length, 0, "words that name a signal were read as one");
+  assert.equal(supervisor.inbox.length, seen, "words that name a signal were read as one");
   await startTurn(lead, "ask");
   await lead.mail({ to: "owner", signal: "DECISION_NEEDED", body: "the brief does not say which store" });
   await turnEnds(lead, "I asked which store.");
-  assert.equal(supervisor.inbox.length, 1);
-  assert.match(supervisor.inbox[0], /subject="DECISION_NEEDED"/);
+  assert.equal(supervisor.inbox.length, seen + 1);
+  assert.match(supervisor.inbox[seen], /subject="DECISION_NEEDED"/);
 });
 
 test("with the timeline on, a Lead that comes to rest with no signal mailed wakes its Supervisor with its words, as words", async () => {

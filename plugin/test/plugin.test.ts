@@ -888,6 +888,10 @@ test("a Lead's first report starts its Supervisor's turn; later ones while its w
 test("a Lead's turn that only a mail asking nothing started goes up quiet, whatever its words, and starts no Supervisor turn", async () => {
   const supervisor = await seat("supervisor-noted", "claude-supervisor", null, "[Supervisor] project");
   const lead = await seat("lead-noted", "claude-lead", supervisor.agent.id, "[Lead] stream");
+  // the turn of its brief, whose report is its plan, is behind it
+  await turnEnds(lead, "I read the brief; the stream is next.");
+  await turnEnds(supervisor, "Read the plan.");
+  const seen = supervisor.inbox.length;
   await supervisor.mail({
     to: lead.agent.id,
     subject: "main moved before the clean ACCEPT",
@@ -896,7 +900,7 @@ test("a Lead's turn that only a mail asking nothing started goes up quiet, whate
   });
   assert.equal(lead.inbox.length, 1);
   await turnEnds(lead, "NOTED: you're right; for stddev I merge only after a clean ACCEPT.");
-  assert.equal(supervisor.inbox.length, 0, "a receipt started the Supervisor's turn");
+  assert.equal(supervisor.inbox.length, seen, "a receipt started the Supervisor's turn");
   assert.match(await supervisor.held(), /merge only after a clean ACCEPT/);
 });
 
