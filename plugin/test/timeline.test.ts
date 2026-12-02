@@ -464,6 +464,31 @@ test("a narrator whose harness cannot be held to no tool is never started, and t
   );
 });
 
+test("a line resting only on mail its Lead sent the Supervisor is the Supervisor's already: no digest brings it, while a line on a step of the turn goes", async () => {
+  const r = room({ mode: "on" });
+  r.mail("lead-1", ["sup-1"], "the parser", "Two passes doubled the memory; I stream the parser now.");
+  r.leadTurn(["We stream the parser now.", "The bench is green."]);
+  await r.fire();
+  const prompt = r.lastPrompt();
+  const item = (text: string) => Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*${text}`, "m"))?.[1]);
+  const [mailed, step] = [item("to Overseer: the parser"), item("The bench is green")];
+  assert.ok(mailed && step && mailed !== step, `the mail and the step are not items of the prompt:\n${prompt}`);
+  await r.answer({
+    lines: [
+      { text: "Payments told the Supervisor two passes doubled the memory.", sources: [mailed] },
+      { text: "Payments kept the bench green.", sources: [step] },
+    ],
+  });
+  r.now += POLICY.digestMinutes * 60_000;
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1);
+  assert.ok(
+    r.posted[0].body.includes("Payments kept the bench green."),
+    "the line the Supervisor was not told did not go",
+  );
+  assert.doesNotMatch(r.posted[0].body, /doubled the memory/, "a line on mail the Supervisor got came in a digest");
+});
+
 test("an objection set aside that no mail told the Supervisor gathers for coalesceMinutes into one wake, and a narrated line wakes no one; in shadow the wake is only recorded", async () => {
   for (const mode of ["on", "shadow"] as const) {
     const r = room({ mode });
