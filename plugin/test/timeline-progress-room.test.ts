@@ -1009,3 +1009,119 @@ test("in shadow, a Lead's plan told only by its quiet report still waiting is re
   assert.deepEqual(supervisor.inbox.filter(timelineIn), [], "a digest or pointer went from a project in shadow");
   assert.equal(reportOf(lead, supervisor, HUSHED_HOME).state, "queued", "a report was released in shadow");
 });
+
+const QUIET_CHARS: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).mail
+  .quietChars;
+
+/** Words of about `chars` characters that begin with `first` and end with `last`. */
+const longWords = (first: string, chars: number, last: string) =>
+  `${first} ${"The export plan holds as written. ".repeat(Math.ceil(chars / 34)).slice(0, chars)} ${last}`;
+
+test("a Lead's quiet report longer than quiet mail was once shown reaches its Supervisor's opening whole, and no line that only retells it rides beside it, while a line on a step of its turn does", async () => {
+  const { supervisor, lead } = await leadOn("long-whole", "the parser in two passes");
+  await caughtUp(supervisor);
+  mock.timers.tick(1000);
+  await startTurn(lead, "lw1");
+  await lead.mail({ action: "wake", in_minutes: 60, note: "look at the parser" });
+  const first = "Twenty-six of forty parser cases pass on the long branch.";
+  const last = "Last: the escapes in strings come next.";
+  const report = longWords(first, QUIET_CHARS * 3, last);
+  await endTurn(
+    lead,
+    [
+      { type: "assistant_message", text: "I rewrote the string reader." },
+      { type: "assistant_message", text: report },
+    ],
+    "lw1",
+  );
+  await narratedWith(first, [
+    { text: "Payments has two thirds of its parser cases passing.", on: [first] },
+    { text: "Payments rewrote its string reader.", on: ["rewrote the string reader"] },
+  ]);
+  const seen = supervisor.inbox.length;
+  await wakesItselfSoon(supervisor);
+  const prompts = await promptsPast(supervisor, seen);
+  const opening = prompts.find((text) => text.includes(last));
+  assert.ok(opening, `the report did not reach an opening whole:\n${prompts.join("\n---\n")}`);
+  assert.doesNotMatch(opening, /\[cut at /, "the report was cut");
+  assert.match(opening, /rewrote its string reader/, "a line on a step of the turn was kept from the opening");
+  for (const text of prompts)
+    assert.doesNotMatch(text, /two thirds of its parser/, "a line retelling it rode beside it");
+  await turnEnds(supervisor, "Noted.");
+});
+
+test("a plan due behind a quiet report that does not fit its delivery: the pointer opens the Supervisor's turn with the older report that fits, the plan's report waits, the turn's first call holds none of its lines, and after a restart the next opening brings it whole, its lines never shown", async () => {
+  const { supervisor, lead } = await leadOn("behind", null);
+  const other = await seat("lead-behind-b", "claude-lead", supervisor.agent.id, "[Lead] Search");
+  await caughtUp(supervisor);
+  const big = QUIET_CHARS * 52;
+  mock.timers.tick(1000);
+  // the older report, as long as a report is shown, goes up first and is narrated with no line
+  const otherFirst = "The search index is rebuilt on the behind branch.";
+  const otherLast = "Last: the search ranking comes next.";
+  await progressTurn(other, "b0", longWords(otherFirst, big, otherLast));
+  await narratedWith(otherFirst, []);
+  mock.timers.tick(1000);
+  await supervisor.mail({ to: lead.agent.id, body: "Add a CSV import of the orders." });
+  await startTurn(lead, "b1");
+  const first = "I build the CSV import on the streaming reader, then its tests.";
+  const last = "Last: the import's error report comes after its tests.";
+  await endsAsProgress(lead, longWords(first, big, last));
+  const plan = reportOf(lead, supervisor);
+  assert.equal(plan.state, "queued", "the plan's report went up loud");
+  await narratedWith(first, [{ text: "Payments plans a CSV import of its orders.", on: [first] }], home, [
+    { episode: 1, now: "a CSV import on the streaming reader", reason_quote: null },
+  ]);
+  const known = new TimelineStore(join(home, "timeline"), 1000);
+  const waiting = known
+    .lines({ afterId: 0, limit: 1000 })
+    .filter((line) => line.seat === lead.agent.id)
+    .map((line) => line.id);
+  known.close();
+  assert.equal(waiting.length, 2, "the plan's report is not told by one line and the course");
+  const coalesce: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
+    .coalesceMinutes;
+  const seen = supervisor.inbox.length;
+  const opened = await promptsPast(supervisor, seen, coalesce + 2);
+  assert.equal(opened.length, 1, "no single text opened the Supervisor's turn at the plan's timing");
+  const pointer = pointerIn(opened[0]);
+  assert.ok(pointer, `no pointer opened the Supervisor's turn:\n${opened[0]}`);
+  assert.match(pointer, new RegExp(`\\bm${plan.id}\\b`), "the pointer does not name the plan's report");
+  assert.ok(opened[0].includes(otherLast), "the older report that fits did not ride the pointer whole");
+  assert.ok(!opened[0].includes(last), "the plan's report fitted where it should not");
+  assert.equal(reportOf(lead, supervisor).state, "queued", "the plan's report left the queue");
+  // the turn the pointer opened begins, as the app reports it after the text that opens it
+  await startTurn(supervisor, "b-turn");
+  assert.doesNotMatch(
+    await supervisor.hook("Bash", { command: "git status" }, PROJECT),
+    /plans a CSV import|CSV import on the streaming reader/,
+    "a turn a mail opened carried a line its waiting report tells",
+  );
+  await turnEnds(supervisor, "Noted.");
+  await restart();
+  await wakesItselfSoon(supervisor);
+  const later = await promptsPast(supervisor, seen + 1);
+  const brought = later.filter((text) => text.includes(last));
+  assert.equal(brought.length, 1, `the plan's report did not reach one later opening whole:\n${later.join("\n---\n")}`);
+  assert.ok(brought[0].includes(first), "the plan's report reached its reader cut");
+  for (const text of later) assert.doesNotMatch(text, /plans a CSV import/, "a line retelling the plan rode beside it");
+  assert.equal(supervisor.inbox.length - seen, 2, "the plan reached the Supervisor in other than two openings");
+  assert.equal(reportOf(lead, supervisor).state, "delivered", "the plan's report did not reach the Supervisor");
+  await turnEnds(supervisor, "Noted.");
+  await minutes(1);
+  const after = new TimelineStore(join(home, "timeline"), 1000);
+  try {
+    const lines = after.linesById(waiting);
+    assert.ok(
+      lines.every((line) => line.knownTo.includes(supervisor.agent.id)),
+      "the plan's lines are not known once its report reached",
+    );
+    const unshown = after.lines({ afterId: 0, limit: 1000, unshownTo: supervisor.agent.id }).map((line) => line.id);
+    assert.ok(
+      waiting.every((id) => unshown.includes(id)),
+      "a line its report tells was shown to the Supervisor",
+    );
+  } finally {
+    after.close();
+  }
+});
