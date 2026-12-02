@@ -2248,29 +2248,34 @@ test("a wake lists the lines that woke it by their time, whatever order the narr
   assert.ok(r.posted[0].subject.includes("TTL"), "the wake's subject is not its earliest line");
 });
 
-/** A Lead's turn the record did not keep ends, carrying the steps a narration reads, a second after the clock. */
-const unkeptTurn = (r: ReturnType<typeof room>, ref: string, entries: RecordEntry[]) => {
+/** A Lead's turn the record did not keep ends, carrying the steps a narration reads, a second after the clock, and who wrote its opening where it is the Lead's first. */
+const unkeptTurn = (r: ReturnType<typeof room>, ref: string, entries: RecordEntry[], opener?: string) => {
   const startedAt = new Date(r.now).toISOString();
   r.now += 1000;
   const endedAt = new Date(r.now).toISOString();
   r.timeline.leadTurnEnded({
     seat: "lead-1",
-    turns: [{ ref, startedAt, endedAt, entries }],
+    turns: [{ ref, startedAt, endedAt, entries, ...(opener ? { opener } : {}) }],
     startedAt,
     endedAt,
     report: null,
   });
 };
 
-test("a Lead's turn the record did not keep reaches the narrator from its own steps: its brief as a brief, a long step cut with its length and no address, and a line on it neither marked cut nor sourced to the record", async () => {
+test("a Lead's turn the record did not keep reaches the narrator from its own steps: its brief as its writer's to it, a long step cut with its length and no address, and a line on it neither marked cut nor sourced to the record", async () => {
   const r = room({ episodeChars: 1000 });
-  unkeptTurn(r, "lead-1:u1", [
-    { ordinal: 0, kind: "prompt", text: "Split the parser work in two." },
-    { ordinal: 1, kind: "say", text: "x".repeat(5000) },
-  ]);
+  unkeptTurn(
+    r,
+    "lead-1:u1",
+    [
+      { ordinal: 0, kind: "prompt", text: "Split the parser work in two." },
+      { ordinal: 1, kind: "say", text: "x".repeat(5000) },
+    ],
+    "sup-1",
+  );
   await r.fire();
   const prompt = r.lastPrompt();
-  assert.match(prompt, /\[1\] step 0: Payments's brief: Split the parser work in two\./);
+  assert.match(prompt, /\[1\] step 0: Overseer's brief to Payments: Split the parser work in two\./);
   assert.match(prompt, /\[2\] step 1: Payments said: x{100,} \[truncated: 5000 chars\]$/m);
   assert.doesNotMatch(prompt, /see turn:/, "an unkept step has no address to open");
   await r.answer({ lines: [{ text: "Payments split the parser work.", sources: [1, 2] }], courses: [SET] });

@@ -97,10 +97,16 @@ export interface TimelineDeps {
   scribe: ScribeHost;
 }
 
-/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `progress` when the room sent it as the turn's progress, `closes` when it closed the Lead's work; none when no report went. */
+/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended and, on the Lead's first, who wrote the prompt it was opened with, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `progress` when the room sent it as the turn's progress, `closes` when it closed the Lead's work; none when no report went. */
 export interface LeadTurn {
   seat: string;
-  turns: readonly { ref: string; startedAt: string; endedAt: string; entries?: readonly RecordEntry[] }[];
+  turns: readonly {
+    ref: string;
+    startedAt: string;
+    endedAt: string;
+    entries?: readonly RecordEntry[];
+    opener?: string;
+  }[];
   startedAt: string;
   endedAt: string;
   report: number | null;
@@ -427,6 +433,7 @@ export class Timeline {
           known,
           index === turns.length - 1 && reportedTo.length > 0,
           one.entries !== undefined,
+          one.opener === undefined ? null : this.named(one.opener),
         ),
         ...sentAll.filter((mail) => sentIn(mail) === index).map((mail) => sent(mail, one.ref)),
       ]);

@@ -272,6 +272,8 @@ export async function rotate(
   engine.rememberSeat({
     ...was,
     ...(brief ? { brief } : {}),
+    // it starts on the room's handoff, whoever the room took it for as it was made
+    opener: ROOM_SENDER.agentId,
     agentId: id,
     parentAgentId: owner,
     provider,

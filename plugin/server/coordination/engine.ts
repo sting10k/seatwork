@@ -578,6 +578,7 @@ export class MailEngine implements Directory {
             ? { mcp: { saved: rec.mcp.saved, given: rec.mcp.given } }
             : {}),
           ...(typeof rec.archived === "string" ? { archived: rec.archived } : {}),
+          ...(typeof rec.opener === "string" ? { opener: rec.opener } : {}),
           ...(rec.brief && typeof rec.brief.first === "string" && Array.isArray(rec.brief.mails)
             ? {
                 brief: {
@@ -602,6 +603,15 @@ export class MailEngine implements Directory {
     const fresh = brief !== undefined && this.seats.get(seat.agentId)?.brief !== brief;
     this.seats.set(seat.agentId, seat);
     this.logSeats([{ at: this.now().toISOString(), ...rest, ...(fresh ? { brief } : {}) }]);
+  }
+
+  /** Who wrote the prompt a seat was opened with, taken once, as its first turn ends: its record keeps it no more; null where none is kept. */
+  takeOpener(agentId: string): string | null {
+    const seat = this.seats.get(agentId);
+    if (seat?.opener === undefined) return null;
+    const { opener, ...rest } = seat;
+    this.rememberSeat(rest);
+    return opener;
   }
 
   /** Appends these lines to the room's log of seats; a failure is said and passed over. */

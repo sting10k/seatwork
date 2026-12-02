@@ -117,13 +117,9 @@ function rowsIn(file: string, sql: string): Record<string, unknown>[] {
 const heldBy = (knowledge: Knowledge) =>
   knowledge as unknown as { stores: Map<string, KnowledgeStore>; decisionStore: DecisionStore | null };
 
-const turn = (
-  agent: string,
-  events: TurnEvent[],
-  extra: { turnId?: string | null; parentId?: string | null } = {},
-) => ({
+const turn = (agent: string, events: TurnEvent[], extra: { turnId?: string | null; opener?: string | null } = {}) => ({
   agent,
-  parentId: extra.parentId ?? null,
+  opener: extra.opener ?? null,
   role: "peer",
   task: "T-1",
   turnId: extra.turnId === undefined ? `turn-${agent}` : extra.turnId,
@@ -259,8 +255,8 @@ test("a turn is kept once as entries: typed words, the start brief, mail taken o
 
   const { knowledge } = district();
   knowledge.turnStarted("peer-a");
-  assert.equal(knowledge.turnEnded(turn("peer-a", events, { parentId: "lead" })), true);
-  assert.equal(knowledge.turnEnded(turn("peer-a", events, { parentId: "lead" })), false, "kept once");
+  assert.equal(knowledge.turnEnded(turn("peer-a", events, { opener: "lead" })), true);
+  assert.equal(knowledge.turnEnded(turn("peer-a", events, { opener: "lead" })), false, "kept once");
   assert.equal(turnRef("peer-a", null, events, "t1"), turnRef("peer-a", null, [...events], "t1"));
   assert.notEqual(
     turnRef("peer-a", null, events, "t1"),
@@ -1044,7 +1040,7 @@ test("every statement the knowledge and decisions stores run uses an index, and 
     policy: POLICY,
     mail: [letter(1, "REJECT: x", "lead-1", "y", { to: ["peer-f"] }), letter(2, "ACCEPT: T-1", "lead-1", "Done.")],
   });
-  knowledge.turnEnded(turn("peer-f", [{ kind: "say", text: "the login works" }], { parentId: "lead" }));
+  knowledge.turnEnded(turn("peer-f", [{ kind: "say", text: "the login works" }], { opener: "lead" }));
   knowledge.readMail();
   for (const args of [
     { do: "search", q: "login", task: "T-1", agent: "peer-f", kinds: ["say"], since: "2026-01-01" },
@@ -1066,7 +1062,7 @@ test("every statement the knowledge and decisions stores run uses an index, and 
   knowledge.expireDecisions();
   knowledge.reading();
   knowledge.forget("sup-9");
-  knowledge.turnEnded(turn("peer-8", [{ kind: "prompt", text: "Fix the session refresh" }], { parentId: "lead-9" }));
+  knowledge.turnEnded(turn("peer-8", [{ kind: "prompt", text: "Fix the session refresh" }], { opener: "lead-9" }));
   knowledge.turnEnded(turn("peer-8", [eventOf({ type: "compaction", status: "completed" })!], { turnId: "c1" }));
   const held = heldBy(knowledge);
   const room = held.stores.get(join(home, "room"))!;
@@ -1192,7 +1188,7 @@ test("a seat that replaces another is told where the old seat's record is read; 
   const { knowledge } = district({ taskOf: () => "T-1" });
   assert.equal(knowledge.forSuccessor("lead-old"), null, "no turn kept");
   knowledge.turnEnded({
-    ...turn("lead-old", [{ kind: "prompt", text: BRIEF }], { turnId: "o1", parentId: "sup-1" }),
+    ...turn("lead-old", [{ kind: "prompt", text: BRIEF }], { turnId: "o1", opener: "sup-1" }),
     role: "lead",
   });
   const text = knowledge.forSuccessor("lead-old")!.join("\n");
@@ -1222,7 +1218,7 @@ async function compactable() {
     statement: "Use pnpm for every install.",
   });
   assert.match(knowledge.promptFor(project, TOLD)!, /Use pnpm/);
-  knowledge.turnEnded(turn("peer-c", [{ kind: "prompt", text: BRIEF }], { parentId: "lead-c", turnId: "c1" }));
+  knowledge.turnEnded(turn("peer-c", [{ kind: "prompt", text: BRIEF }], { opener: "lead-c", turnId: "c1" }));
   return made;
 }
 
@@ -1514,28 +1510,26 @@ test("the decisions store is made by the first decision recorded, never by a rea
   );
 });
 
-test("with the record off, a turn of a seat that knows the room is handed on unkept with the time its opening words came and whether they were its brief; a seat that knows nothing of the room is handed on with the turn's own time", () => {
+test("with the record off, a turn of a seat that knows the room is handed on unkept with the time its opening words came; a seat that knows nothing of the room is handed on with the turn's own time", () => {
   let now = new Date("2026-11-01T10:00:00.000Z");
   let role = TOLD;
   const { knowledge } = district({ policy: { ...POLICY, mode: "off" }, now: () => now, roleOf: () => role });
-  const handed: [string, string, boolean][] = [];
+  const handed: [string, string][] = [];
   const end = (agent: string) =>
     knowledge.turnEnded(
       { ...turn(agent, [{ kind: "say", text: "Done." }]), startedAt: "2026-11-01T10:05:00.000Z" },
       undefined,
-      (_ref, startedAt, endedAt, briefed) => handed.push([startedAt, endedAt, briefed]),
+      (_ref, startedAt, endedAt) => handed.push([startedAt, endedAt]),
     );
-  knowledge.briefed("lead-b");
   knowledge.turnStarted("lead-b");
   now = new Date("2026-11-01T10:10:00.000Z");
   end("lead-b");
   role = UNAWARE;
-  knowledge.briefed("peer-b");
   knowledge.turnStarted("peer-b");
   end("peer-b");
   assert.deepEqual(handed, [
-    ["2026-11-01T10:00:00.000Z", "2026-11-01T10:10:00.000Z", true],
-    ["2026-11-01T10:05:00.000Z", "2026-11-01T10:10:00.000Z", false],
+    ["2026-11-01T10:00:00.000Z", "2026-11-01T10:10:00.000Z"],
+    ["2026-11-01T10:05:00.000Z", "2026-11-01T10:10:00.000Z"],
   ]);
   knowledge.close();
 });

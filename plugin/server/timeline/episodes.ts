@@ -87,7 +87,7 @@ const hhmmss = (at: string): string => at.slice(11, 19);
 export const toldBy = (reportedTo: readonly string[], quiet: boolean): Pick<RawItem, "known" | "reportTo"> =>
   reportedTo.length === 0 ? {} : quiet ? { reportTo: [...reportedTo] } : { known: [...reportedTo] };
 
-/** The record's turn entries a narration reads: what a person typed, the brief and what the seat said; reasoning is not kept and mail comes from the mail store; `known` the seats that know what the seat said by the report its turns went up with; `reported` when the room sent this turn's last words as that report, which are that mail's and left out here; `unkept` when the record did not keep the turn. */
+/** The record's turn entries a narration reads: what a person typed, the brief and what the seat said; reasoning is not kept and mail comes from the mail store; `known` the seats that know what the seat said by the report its turns went up with; `reported` when the room sent this turn's last words as that report, which are that mail's and left out here; `unkept` when the record did not keep the turn; `opener` who wrote the brief to the Lead, null where the turn does not say. */
 export function turnItems(
   lead: Named,
   ref: string,
@@ -96,6 +96,7 @@ export function turnItems(
   known: Pick<RawItem, "known" | "reportTo"> = {},
   reported = false,
   unkept = false,
+  opener: Named | null = null,
 ): RawItem[] {
   const owner: Named = { seat: "owner", name: "the owner", role: "owner" };
   const last = entries.findLast((entry) => entry.kind === "say");
@@ -105,7 +106,10 @@ export function turnItems(
     if (entry.kind === "say")
       return entry === last && reported ? [] : [{ ...step, kind: "said", from: lead, to: [], ...known }];
     if (entry.kind === "owner") return [{ ...step, kind: "owner", from: owner, to: [lead] }];
-    if (entry.kind === "prompt") return [{ ...step, kind: "brief", from: lead, to: [] }];
+    if (entry.kind === "prompt")
+      return [
+        opener ? { ...step, kind: "brief", from: opener, to: [lead] } : { ...step, kind: "brief", from: lead, to: [] },
+      ];
     return [];
   });
 }
@@ -159,7 +163,7 @@ export function fitItems(raw: readonly RawItem[], budget: number): Item[] {
   );
 }
 
-/** An item's head: a step of a turn by its place in it, a mail by when it was sent; whose, to whom. */
+/** An item's head: a step of a turn by its place in it, a mail by when it was sent; whose, to whom; a brief whose writer is not known names none, and the room's is its handoff. */
 function itemHead(item: Item): string {
   const to = item.to.map((one) => one.name).join(", ");
   const step = `step ${item.address.slice(item.address.lastIndexOf("#") + 1)}`;
@@ -169,7 +173,8 @@ function itemHead(item: Item): string {
     case "owner":
       return `${step}: the owner typed to ${to}`;
     case "brief":
-      return `${step}: ${item.from.name}'s brief`;
+      if (!to) return `${step}: the brief ${item.from.name} was started on`;
+      return `${step}: ${item.from.name}'s ${item.from.role === "room" ? "handoff" : "brief"} to ${to}`;
     case "mail":
       return `${hhmmss(item.at)} mail m${item.address.slice(5, -2)} from ${item.from.name} (${item.from.role}) to ${to || "nobody"}${item.report ? ", the turn's last words, sent as its report" : ""}`;
   }

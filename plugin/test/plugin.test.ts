@@ -2491,7 +2491,7 @@ test("a seat's ended turn is kept in the record: another seat finds it and reads
   assert.equal(JSON.parse(refused).error.code, "BAD_REQUEST");
 });
 
-test("what another seat sent a seat through Paseo is kept as that seat's words, its brief as the brief, and never as the person's", async () => {
+test("what another seat sent a seat through Paseo is kept as that seat's words, the prompt it was created with as its brief, and never as the person's", async () => {
   const hq = await seat("hq-sender", "claude-hq", null, "HQ Supervisor", join(ROOM_HOME, "hq-seatwork"));
   const sup = await seat("sup-sender", "claude-supervisor", hq.agent.id, "[Supervisor] sender");
   const lead = await seat("lead-sender", "claude-lead", sup.agent.id, "[Lead] sender");
@@ -2499,7 +2499,7 @@ test("what another seat sent a seat through Paseo is kept as that seat's words, 
   await startTurn(lead, "sender-1");
   await endTurn(
     lead,
-    [agentMessage({ id: sup.agent.id }, "Add the minutes flag to the duration parser"), said("Planned.")],
+    [{ type: "user_message", text: "Add the minutes flag to the duration parser" }, said("Planned.")],
     "sender-1",
   );
   await startTurn(lead, "sender-2");

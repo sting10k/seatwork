@@ -308,7 +308,6 @@ async function answerRotation(
           mark: (seat) => promptMarks(seat, room.policy, (cwd, role) => room.knowledge.promptFor(cwd, role)),
           ...TABLE_IN_FORCE,
           handOver: (from, to) => {
-            room.knowledge.briefed(to);
             // the successor starts its task's rounds afresh, and its own count at none; the review rounds the old seat opened end, their held mail moved to the successor
             void endRounds(room, from, true, to).catch((error) =>
               room.log(`the review rounds of ${from} were not released: ${String(error)}`),
@@ -698,7 +697,7 @@ async function gather(
   };
 }
 
-/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept; where the record keeps it, or for a seat whose turns the timeline narrates where the record is off, the steps of it a narration reads; null where neither holds it. */
+/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept, the first turn of a seat another opened taking who wrote its opening prompt off the seat's record; where the record keeps it, or for a seat whose turns the timeline narrates where the record is off, the steps of it a narration reads, with that writer; null where neither holds it. */
 function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, startedAt: string): TurnRecord | null {
   try {
     room.operations.skillsLoaded(role, skillsLoaded(end.events));
@@ -706,10 +705,12 @@ function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, s
     room.log(`the skills ${end.seat.id} loaded were not counted: ${errorText(error)}`);
   }
   let kept: TurnRecord | null = null;
+  const opener = room.engine.takeOpener(end.seat.id);
+  const by = opener === null ? {} : { opener };
   room.knowledge.turnEnded(
     {
       agent: end.seat.id,
-      parentId: end.seat.parentId,
+      opener,
       role,
       task,
       turnId: end.turnId,
@@ -717,13 +718,13 @@ function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, s
       events: end.events,
       startedAt,
     },
-    (ref, at, endedAt) => (kept = { ref, startedAt: at, endedAt }),
-    (ref, at, endedAt, briefed) => {
+    (ref, at, endedAt) => (kept = { ref, startedAt: at, endedAt, ...by }),
+    (ref, at, endedAt) => {
       if (!traits(role).briefs || !room.timeline.activeAt(room.engine.projectOf(end.seat.id))) return;
-      const entries = entriesOf(end.events, briefed)
+      const entries = entriesOf(end.events, opener !== null)
         .filter((entry) => NARRATED_KINDS.includes(entry.kind))
         .map(({ ordinal, kind, text }) => ({ ordinal, kind, text }));
-      kept = { ref, startedAt: at, endedAt, entries };
+      kept = { ref, startedAt: at, endedAt, entries, ...by };
     },
   );
   return kept;

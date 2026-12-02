@@ -1,22 +1,35 @@
 import { PROJECT, registerProject } from "./support/room";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { TimelineStore } from "../server/timeline/store";
+import { REGISTRY_LOG } from "../server/paths";
 import { until } from "./support/until";
 
 /** What the narrator is given of a Lead's work, through the room's turn end and its minute's pass, with episodes gathered for batchSeconds: a Lead's turns as it comes to rest, whatever their outcome, and a report from below as it comes. */
 
 const LIMIT = "You've hit your session limit · resets 10:10pm (Asia/Ho_Chi_Minh)";
 
-const { call, context, endTurn, fails, inBackground, interrupted, restart, seat, startsSeats, turnEnds, typed } =
-  pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"], {
-    policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 60 }),
-    timers: "timeouts",
-  });
+const {
+  agents,
+  call,
+  context,
+  endTurn,
+  fails,
+  inBackground,
+  interrupted,
+  restart,
+  seat,
+  startsSeats,
+  turnEnds,
+  typed,
+} = pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"], {
+  policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 60 }),
+  timers: "timeouts",
+});
 
 /** One test's project: the folder its narrators work in, and the room's record of the turns it gave them, read to know what a move of the clock set going there has happened. */
 interface Desk {
@@ -451,27 +464,182 @@ test("a restart between the turns a Lead's long run gave so far and its rest tel
     assert.equal(holding(told, stepOf(n)), 1, `turn ${n}'s step was not given once across the restart${shown(told)}`);
 });
 
-test("with the record off in its project and the timeline on, a Lead's turn reaches the narrator from the turn itself: its first prompt as its brief and what it said, none of it kept in the record", async () => {
-  const name = "unkept";
+/** The name a narration gives a seat: the one it drew, as the room's log of seats keeps it last, else its role and the head of its id. */
+function nameOf(who: TestSeat): string {
+  const named = readFileSync(REGISTRY_LOG, "utf8")
+    .split("\n")
+    .flatMap((line) => (line.trim() ? [JSON.parse(line) as { agentId: string; role: string; name?: string }] : []))
+    .filter((record) => record.agentId === who.agent.id);
+  assert.ok(named.length, `the room holds no seat ${who.agent.id}`);
+  const last = named.at(-1)!;
+  return named.findLast((record) => record.name)?.name ?? `${last.role} ${who.agent.id.slice(0, 8)}`;
+}
+
+/** A project of its own for one test, its record `off` where asked, with a Supervisor in it and the narrator ready. */
+async function supervised(
+  name: string,
+  recordOff = false,
+): Promise<{ supervisor: TestSeat; desk: Desk; root: string }> {
   const root = `${PROJECT}-${name}`;
-  const home = registerProject(root, name, { "project.json": JSON.stringify({ knowledge: { mode: "off" } }) });
+  const files: Record<string, string> = recordOff
+    ? { "project.json": JSON.stringify({ knowledge: { mode: "off" } }) }
+    : {};
+  const home = registerProject(root, name, files);
   const desk: Desk = { folder: join(home, "narrator"), kept: new TimelineStore(join(home, "timeline"), 1000) };
   desks.push(desk);
-  const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
-  const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
-  desk.kept.setCourse(lead.agent.id, "the docs site", new Date().toISOString(), null);
   narratorStarts();
-  await typed(lead, "Write the install page of the docs site.");
-  await endTurn(lead, saying("I read the old install page.", "The install page is written."));
-  const prompts = await promptsAfter(desk, 0);
+  const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, "[Supervisor] demo", root);
+  return { supervisor, desk, root };
+}
+
+/** The Lead `opener` opens with seatwork_open on `brief`, as the app starts it: the seat, and the prompt its start carried. */
+async function opens(opener: TestSeat, brief: string): Promise<{ lead: TestSeat; prompt: string }> {
+  const before = starts!.length;
+  await opener.call("seatwork_open", { role: "lead", title: "Docs", brief });
+  const start = starts!.slice(before).find((one) => one.request.title.endsWith("Docs"));
+  assert.ok(start?.seat, start?.error?.message ?? "the Lead did not start");
+  return { lead: start.seat, prompt: start.request.prompt };
+}
+
+/** The prompt a seat's first turn opens with, as the app shows the prompt a seat was created with: under no id of the room's or a person's. */
+const opening = (prompt: string) => ({ type: "user_message", text: prompt });
+
+let own = 0;
+/** What the first tool call of a turn the Supervisor's Owner opens is told: the digest that rides on it, none where nothing waits for it. */
+async function riderTo(supervisor: TestSeat, root: string): Promise<string> {
+  await startTurn(supervisor, `${supervisor.agent.id}-own-${(own += 1)}`);
+  const told = await supervisor.hook("Bash", { command: "git status" }, root);
+  await turnEnds(supervisor, "Looked.");
+  return told;
+}
+
+test("a Lead a Supervisor opened reaches the narrator with the prompt its create carried as that Supervisor's brief to it, after a restart before its first turn ends too", async () => {
+  const { supervisor, desk } = await supervised("opened");
+  const { lead, prompt } = await opens(supervisor, "Write the install page of the docs site.");
+  await restart();
+  const seen = given(desk).length;
+  await endTurn(lead, [opening(prompt), ...saying("I read the old install page.", "The install page is written.")]);
+  const prompts = await promptsAfter(desk, seen);
+  count(prompts, 1, "the Lead's first turn reached no narrator");
+  holds(
+    prompts[0],
+    [`step 0: ${nameOf(supervisor)}'s brief to ${nameOf(lead)}: Write the install page`],
+    "the brief was not told as its writer's to the Lead",
+  );
+  await answered(desk);
+});
+
+test("with the record off in its project and the timeline on, a Lead's turn reaches the narrator from the turn itself: the prompt its create carried as its opener's brief, after a restart before that turn ends too, and what it said, none of it kept in the record; a later turn's first prompt is no brief", async () => {
+  const { supervisor, desk, root } = await supervised("unkept", true);
+  const { lead, prompt } = await opens(supervisor, "Write the install page of the docs site.");
+  await restart();
+  let seen = given(desk).length;
+  await endTurn(lead, [opening(prompt), ...saying("I read the old install page.", "The install page is written.")]);
+  let prompts = await promptsAfter(desk, seen);
   count(prompts, 1, "the unkept turn reached no narrator");
   holds(
     prompts[0],
-    ["'s brief: Write the install page of the docs site.", " said: I read the old install page."],
+    [`${nameOf(supervisor)}'s brief to ${nameOf(lead)}: Write the install page`, " said: I read the old install page."],
     "the unkept turn's episode lacks",
   );
   assert.doesNotMatch(prompts[0], /the owner typed/, `the brief read as a person's words${shown(prompts)}`);
   assert.doesNotMatch(prompts[0], /see turn:/, `an unkept step has no address${shown(prompts)}`);
-  assert.equal(existsSync(join(home, "knowledge", "knowledge.db")), false, "a record that is off was made a store");
+  assert.equal(
+    existsSync(join(registerProject(root, "unkept"), "knowledge", "knowledge.db")),
+    false,
+    "a record that is off was made a store",
+  );
+  await answered(desk);
+  seen = given(desk).length;
+  await endTurn(lead, [opening("Add the upgrade page too."), ...saying("I added the upgrade page.", "Done.")]);
+  prompts = await promptsAfter(desk, seen);
+  holds(prompts[0], [`the owner typed to ${nameOf(lead)}: Add the upgrade page too.`], "a later prompt was taken for");
+  assert.doesNotMatch(prompts[0], /brief/, `a later turn's prompt was told as a brief${shown(prompts)}`);
+  await answered(desk);
+});
+
+test("a person's words that open the first turn of a seat another opened are the owner's to it, and stay so after a restart where the room could not write that the opening was taken", async () => {
+  const { supervisor, desk, root } = await supervised("typed");
+  const lead = await seat("lead-typed", "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
+  chmodSync(REGISTRY_LOG, 0o444);
+  let seen = given(desk).length;
+  try {
+    await typed(lead, "Write the changelog.");
+    await endTurn(lead, saying("I wrote the changelog.", "Done."));
+  } finally {
+    chmodSync(REGISTRY_LOG, 0o644);
+  }
+  let prompts = await promptsAfter(desk, seen);
+  holds(prompts[0], [`the owner typed to ${nameOf(lead)}: Write the changelog.`], "a person's first words were not");
+  await answered(desk);
+  await restart();
+  seen = given(desk).length;
+  await typed(lead, "Add the dates.");
+  await endTurn(lead, saying("I added the dates.", "Done."));
+  prompts = await promptsAfter(desk, seen);
+  holds(
+    prompts[0],
+    [`the owner typed to ${nameOf(lead)}: Add the dates.`],
+    "a person's words after the restart were not",
+  );
+  assert.doesNotMatch(prompts[0], /brief/, `a person's words were told as a brief${shown(prompts)}`);
+  await answered(desk);
+});
+
+test("a Lead another Supervisor adopts, its opener archived, before its first turn ends still has its brief told as the one that opened it wrote it, and a line on that brief alone is news to the adopter", async () => {
+  const { supervisor, desk, root } = await supervised("adopted");
+  const { lead, prompt } = await opens(supervisor, "Write the install page of the docs site.");
+  // its first turn runs on the prompt its create carried, as the app starts a seat on it
+  await startTurn(lead, "adopted-1");
+  const handle = agents[supervisor.agent.id] as { current(): object };
+  const now = handle.current.bind(handle);
+  Object.assign(handle, { current: () => ({ ...now(), archivedAt: new Date().toISOString() }) });
+  await call("agent.archive.after", { agent: supervisor.agent, archivedAt: new Date().toISOString() }, context);
+  const adopter = await seat("sup-adopter", "claude-supervisor", null, "[Supervisor] demo two", root);
+  await adopter.adopt(lead.agent.id);
+  const seen = given(desk).length;
+  await endTurn(lead, [opening(prompt), ...saying("I read the old install page.", "The install page is written.")]);
+  const prompts = await promptsAfter(desk, seen);
+  holds(
+    prompts[0],
+    [`step 0: ${nameOf(supervisor)}'s brief to ${nameOf(lead)}: Write the install page`],
+    "the brief was not told as the opener's",
+  );
+  await answered(desk, [
+    { text: "The Lead was asked for the install page.", sources: [itemNumber(prompts[0], "Write the install page")] },
+  ]);
+  const digest = await riderTo(adopter, root);
+  assert.match(digest, /was asked for the install page/, "the adopter was taken to know a brief it never had");
+});
+
+test("a Lead's successor reaches the narrator with the prompt its start carried as the room's handoff to it, not as a brief of the seat above", async () => {
+  const { supervisor, desk, root } = await supervised("rotated");
+  const { lead, prompt } = await opens(supervisor, "Write the install page of the docs site.");
+  let seen = given(desk).length;
+  await endTurn(lead, [opening(prompt), ...saying("I read the old install page.", "Started the page.")]);
+  await promptsAfter(desk, seen);
+  await answered(desk);
+  Object.assign(agents[lead.agent.id], {
+    current: () => ({ status: "idle", provider: "claude-lead", model: "claude-opus-5-5", cwd: root }),
+    archive: async () => {},
+  });
+  const before = starts!.length;
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
+  await turnEnds(lead, "HANDOFF\nCURRENT TASK: the install page\nPROGRESS: started\nBLOCKERS: none");
+  const start = starts!.slice(before).find((one) => one.request.title.includes("Docs"));
+  assert.ok(start?.seat, start?.error?.message ?? "no successor started");
+  seen = given(desk).length;
+  await endTurn(start.seat, [opening(start.request.prompt), ...saying("I took the page over.", "Going on.")]);
+  const prompts = await promptsAfter(desk, seen);
+  holds(
+    prompts.join("\n"),
+    [`step 0: the room's handoff to ${nameOf(start.seat)}:`],
+    "the successor's opening was not",
+  );
+  assert.doesNotMatch(
+    prompts.join("\n"),
+    new RegExp(`${nameOf(supervisor)}'s brief`),
+    "the handoff was told as the Supervisor's brief",
+  );
   await answered(desk);
 });
