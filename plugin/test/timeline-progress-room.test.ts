@@ -169,7 +169,7 @@ async function caughtUp(supervisor: TestSeat): Promise<void> {
   await supervisor.call("seatwork_timeline", { do: "read" });
 }
 
-test("a report its Supervisor, archived since, never read goes to the Supervisor that adopts the Lead and tells it its lines once delivered to it: no later opening says them again", async () => {
+test("a report its Supervisor, archived since, never read goes to the Supervisor that adopts the Lead and tells it its lines once delivered to it: no digest says them again", async () => {
   const dir = parserRepo("report-adopted");
   const at = registerProject(dir, "report-adopted");
   const old = await seat("sup-adopted-from", "claude-supervisor", null, "[Supervisor] report-adopted", dir);
@@ -187,9 +187,10 @@ test("a report its Supervisor, archived since, never read goes to the Supervisor
   await next.adopt(lead.agent.id);
   assert.match(await opensItsTurn(next), /We drop the two passes/, "the report rode into the adopter's turn");
   await turnEnds(next, "Noted.");
-  assert.doesNotMatch(
-    await opensItsTurn(next),
-    /streams its parser now/,
+  const seen = next.inbox.length;
+  await minutes(DIGEST_MINUTES + 2);
+  assert.ok(
+    next.inbox.slice(seen).every((text) => !/streams its parser now/.test(text)),
     "the adopter was told again a line its report told",
   );
 });
