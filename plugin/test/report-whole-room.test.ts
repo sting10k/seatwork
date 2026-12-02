@@ -192,3 +192,12 @@ test("a failure whose final words and error pass what a mail shows cuts the erro
   assert.ok(!opening.includes("the error's tail"));
   assert.doesNotMatch(opening, /\[cut at /, "the body passed what a mail shows");
 });
+
+test("a failure whose error holds a secret in its first words gives its reader a subject without it", async () => {
+  const { supervisor, lead } = await room();
+  const secret = ["gh", "p_", "Qz".repeat(6), "7".repeat(14)].join("");
+  await fails(lead[0], `Invalid API key ${secret} was refused by the service`);
+  const subject = /subject="([^"]*)"/.exec(supervisor.inbox[0])?.[1] ?? "";
+  assert.match(subject, /^FAILED: Invalid API key /);
+  assert.ok(!subject.includes(secret), "the subject kept the error's secret");
+});

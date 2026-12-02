@@ -220,7 +220,7 @@ function answeredBy(role: string, wake: readonly Mail[], reader: string | null):
   );
 }
 
-/** The report a turn's end sends up to `to`, with its kind; null when the room tries the turn again, or the seat's own mail already carried it. A seat told nothing of the room says its words to its reader in every turn, so its reply carries them all since its last. A failure's report gives the seat's final words, then its provider's error whole under a head of its own, its secrets hidden, the error cut, marked, where the two would pass what a mail shows. */
+/** The report a turn's end sends up to `to`, with its kind; null when the room tries the turn again, or the seat's own mail already carried it. A seat told nothing of the room says its words to its reader in every turn, so its reply carries them all since its last. A failure's report gives the seat's final words, then its provider's error whole under a head of its own, its secrets hidden there and in the subject, the error cut, marked, where the two would pass what a mail shows. */
 async function reportOf(
   room: RoomContext,
   turn: Gathered,
@@ -243,17 +243,16 @@ async function reportOf(
   const answered = answeredBy(role, turn.wake, to);
   const chars = room.policy.room.params.mailChars;
   const words = unaware(role) ? wordsSince(turn.texts, chars) : text;
+  const error = outcome.kind === "failed" ? redact(outcome.error.trim()) : "";
   let body = words || `(no final message; outcome ${outcome.kind})`;
   if (outcome.kind === "failed") {
     const said = words ? `The seat's final message:\n\n${words}` : "The seat left no final message.";
     const head = `\n\nThe error its provider (${seat.provider}) gave, not the seat's words:\n\n`;
-    const error = redact(outcome.error.trim()) || "(no text)";
-    const cut = `\n[the error is cut here: ${error.length} characters in all]`;
+    const told = error || "(no text)";
+    const cut = `\n[the error is cut here: ${told.length} characters in all]`;
     const left = chars - said.length - head.length;
     body =
-      said +
-      head +
-      (error.length <= left ? error : `${error.slice(0, Math.max(0, left - cut.length)).trimEnd()}${cut}`);
+      said + head + (told.length <= left ? told : `${told.slice(0, Math.max(0, left - cut.length)).trimEnd()}${cut}`);
   }
   const mail: NewMail = {
     from: { agentId: seat.id, role },
@@ -262,7 +261,7 @@ async function reportOf(
     signal: outcome.kind === "failed" ? "FAILED" : kind === "review" ? signal! : unaware(role) ? "REPLY" : "TURN ENDED",
     subject:
       outcome.kind === "failed"
-        ? `FAILED: ${outcome.error.slice(0, 120)}`
+        ? `FAILED: ${error.slice(0, 120)}`
         : kind === "review"
           ? `${signal} from ${name}`
           : unaware(role)
