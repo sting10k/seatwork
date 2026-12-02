@@ -723,10 +723,10 @@ async function seatCreated(
     ...(mcp ? { mcp } : {}),
     // a successor goes on under its predecessor's name
     ...(predecessor?.name ? { name: predecessor.name } : {}),
+    // a seat another opened starts on that seat's brief; a successor's rotation names the room as it records it
+    ...(agent.parentId !== null ? { opener: agent.parentId } : {}),
   };
   room.engine.rememberSeat(record);
-  // a seat another opened starts on that seat's brief, which the timeline reads whether the record keeps it or not
-  if (agent.parentId !== null) room.knowledge.briefed(agent.id);
   // a worktree the room made belongs to the seat that starts in it
   try {
     const works = room.works.existing(record.project);

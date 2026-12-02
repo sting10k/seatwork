@@ -58,10 +58,10 @@ interface KnowledgeDeps {
   log(line: string): void;
 }
 
-/** A seat's turn as it ends: whose, how it ended, what it did, and when the app says it began (ISO). */
+/** A seat's turn as it ends: whose, how it ended, what it did, when the app says it began (ISO), and who wrote the prompt the seat was opened with where this is its first turn to end (null otherwise). */
 interface EndedTurn {
   agent: string;
-  parentId: string | null;
+  opener: string | null;
   role: string;
   task: string;
   turnId: string | null;
@@ -261,7 +261,6 @@ export class Knowledge {
   private decisionStore: DecisionStore | null = null;
   private closed = false;
   private readonly started = new Map<string, string>();
-  private readonly briefedSeats = new Set<string>();
   private refused: string | null = null;
   private refusedDecisions: string | null = null;
   private readonly notes = new Map<string, { key: string; line: string }[]>();
@@ -449,25 +448,19 @@ export class Knowledge {
     if (!unaware(this.deps.roleOf(agent))) this.started.set(agent, this.now().toISOString());
   }
 
-  /** A seat that knows the room starts with a brief of another's: its first prompt is not a person's words. */
-  briefed(agent: string): void {
-    if (!unaware(this.deps.roleOf(agent))) this.briefedSeats.add(agent);
-  }
-
-  /** Keeps an ended turn once; a turn that cannot be kept is logged and passed over; `kept` is told where a kept turn is and when it began and ended, and where the record is off, `unkept` is told the same of the turn and whether its first prompt is its brief; a compaction in it is followed either way. */
+  /** Keeps an ended turn once, its opening prompt a brief where another wrote it; a turn that cannot be kept is logged and passed over; `kept` is told where a kept turn is and when it began and ended, and where the record is off, `unkept` is told the same of the turn; a compaction in it is followed either way. */
   turnEnded(
     turn: EndedTurn,
     kept?: (ref: string, startedAt: string, endedAt: string) => void,
-    unkept?: (ref: string, startedAt: string, endedAt: string, briefed: boolean) => void,
+    unkept?: (ref: string, startedAt: string, endedAt: string) => void,
   ): boolean {
     const startedAt = this.started.get(turn.agent) ?? turn.startedAt;
     this.started.delete(turn.agent);
-    const roomBriefed = this.briefedSeats.delete(turn.agent);
     const ref = turnRef(turn.agent, turn.turnId, turn.events, startedAt);
     const compacted = turn.events.some((event) => event.kind === "compaction");
     if (!this.onFor(turn.agent)) {
       try {
-        unkept?.(ref, startedAt, this.now().toISOString(), roomBriefed);
+        unkept?.(ref, startedAt, this.now().toISOString());
       } finally {
         if (compacted) this.compacted(turn.agent);
       }
@@ -475,9 +468,7 @@ export class Knowledge {
     }
     try {
       const store = this.storeOf(this.deps.projectOf(turn.agent));
-      // a seat opened by another seat starts with that seat's brief, whatever the room remembers after a restart
-      const briefed = roomBriefed || (turn.parentId !== null && !store.hasTurnOf(turn.agent));
-      const entries = entriesOf(turn.events, briefed, unaware(turn.role));
+      const entries = entriesOf(turn.events, turn.opener !== null, unaware(turn.role));
       const endedAt = this.now().toISOString();
       const source: Source = {
         kind: "turn",
@@ -950,7 +941,6 @@ export class Knowledge {
   /** An archived seat leaves nothing in the district's memory. */
   forget(agent: string): void {
     this.started.delete(agent);
-    this.briefedSeats.delete(agent);
     this.notes.delete(agent);
     this.telling.delete(agent);
     this.searched.delete(agent);

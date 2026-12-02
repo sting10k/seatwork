@@ -18,7 +18,7 @@ import { promptMarks, TABLE_IN_FORCE } from "./launch";
 import { ROOM_SENDER } from "../coordination/address";
 import { worktreesLine } from "./worktrees";
 import { notifyDone, notifyFailed, notifyQuota, rowWaits } from "./notify";
-import { cleanError } from "../redact";
+import { cleanError, redact } from "../redact";
 import type { Run, TurnRecord } from "./finishes";
 import { entriesOf } from "../knowledge/record";
 import { NARRATED_KINDS } from "../timeline/episodes";
@@ -65,11 +65,10 @@ interface Gathered {
 
 type Failure = ReturnType<RoomContext["recovery"]["failed"]>;
 
-/** What a turn's end sends: the report the seat kept and the one the room wrote; `progress`: the room wrote that one as the turn's progress; `handedIn`: the report going up hands work in; `member`: for a seat its round waits for, whether its turn failed and its model family. */
+/** What a turn's end sends: the report the seat kept and the one the room wrote; `handedIn`: the report going up hands work in; `member`: for a seat its round waits for, whether its turn failed and its model family. */
 interface Outgoing {
   kept: NewMail | null;
   report: NewMail | null;
-  progress: boolean;
   handedIn: boolean;
   closes: boolean;
   member: { failed: boolean; family: string } | null;
@@ -220,7 +219,7 @@ function answeredBy(role: string, wake: readonly Mail[], reader: string | null):
   );
 }
 
-/** The report a turn's end sends up to `to`, with its kind; null when the room tries the turn again, or the seat's own mail already carried it. A seat told nothing of the room says its words to its reader in every turn, so its reply carries them all since its last. */
+/** The report a turn's end sends up to `to`, with its kind; null when the room tries the turn again, or the seat's own mail already carried it. A seat told nothing of the room says its words to its reader in every turn, so its reply carries them all since its last. A failure's report gives the seat's final words, then its provider's error whole under a head of its own, its secrets hidden there and in the subject, the error cut, marked, where the two would pass what a mail shows. */
 async function reportOf(
   room: RoomContext,
   turn: Gathered,
@@ -241,6 +240,19 @@ async function reportOf(
   const shape = REPORTS[kind];
   const name = `${role} ${seat.title ?? seat.id}`;
   const answered = answeredBy(role, turn.wake, to);
+  const chars = room.policy.room.params.mailChars;
+  const words = unaware(role) ? wordsSince(turn.texts, chars) : text;
+  const error = outcome.kind === "failed" ? redact(outcome.error.trim()) : "";
+  let body = words || `(no final message; outcome ${outcome.kind})`;
+  if (outcome.kind === "failed") {
+    const said = words ? `The seat's final message:\n\n${words}` : "The seat left no final message.";
+    const head = `\n\nThe error its provider (${seat.provider}) gave, not the seat's words:\n\n`;
+    const told = error || "(no text)";
+    const cut = `\n[the error is cut here: ${told.length} characters in all]`;
+    const left = chars - said.length - head.length;
+    body =
+      said + head + (told.length <= left ? told : `${told.slice(0, Math.max(0, left - cut.length)).trimEnd()}${cut}`);
+  }
   const mail: NewMail = {
     from: { agentId: seat.id, role },
     to,
@@ -248,15 +260,13 @@ async function reportOf(
     signal: outcome.kind === "failed" ? "FAILED" : kind === "review" ? signal! : unaware(role) ? "REPLY" : "TURN ENDED",
     subject:
       outcome.kind === "failed"
-        ? `FAILED: ${outcome.error.slice(0, 120)}`
+        ? `FAILED: ${error.slice(0, 120)}`
         : kind === "review"
           ? `${signal} from ${name}`
           : unaware(role)
             ? `reply: ${name}`
             : `turn ended: ${name}`,
-    body:
-      (unaware(role) ? wordsSince(turn.texts, room.policy.room.params.mailChars) : text) ||
-      `(no final message; outcome ${outcome.kind})`,
+    body,
     needs: shape.needs,
     why: shape.why(failure && "gaveUpAfter" in failure ? failure.gaveUpAfter : 0, signal),
     ...(shape.quiet ? { quiet: true as const } : {}),
@@ -308,7 +318,6 @@ async function answerRotation(
           mark: (seat) => promptMarks(seat, room.policy, (cwd, role) => room.knowledge.promptFor(cwd, role)),
           ...TABLE_IN_FORCE,
           handOver: (from, to) => {
-            room.knowledge.briefed(to);
             // the successor starts its task's rounds afresh, and its own count at none; the review rounds the old seat opened end, their held mail moved to the successor
             void endRounds(room, from, true, to).catch((error) =>
               room.log(`the review rounds of ${from} were not released: ${String(error)}`),
@@ -603,7 +612,6 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
             ? {
                 to: [turn.reportsTo],
                 quiet: !out.kept && out.report?.quiet === true,
-                progress: !out.kept && out.progress,
                 closes: out.closes,
               }
             : null,
@@ -698,7 +706,7 @@ async function gather(
   };
 }
 
-/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept; where the record keeps it, or for a seat whose turns the timeline narrates where the record is off, the steps of it a narration reads; null where neither holds it. */
+/** Hands a turn to the districts that keep turns: the skills it loaded are counted and its record kept, the first turn of a seat another opened taking who wrote its opening prompt off the seat's record; where the record keeps it, or for a seat whose turns the timeline narrates where the record is off, the steps of it a narration reads, with that writer; null where neither holds it. */
 function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, startedAt: string): TurnRecord | null {
   try {
     room.operations.skillsLoaded(role, skillsLoaded(end.events));
@@ -706,10 +714,12 @@ function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, s
     room.log(`the skills ${end.seat.id} loaded were not counted: ${errorText(error)}`);
   }
   let kept: TurnRecord | null = null;
+  const opener = room.engine.takeOpener(end.seat.id);
+  const by = opener === null ? {} : { opener };
   room.knowledge.turnEnded(
     {
       agent: end.seat.id,
-      parentId: end.seat.parentId,
+      opener,
       role,
       task,
       turnId: end.turnId,
@@ -717,13 +727,13 @@ function noteTurn(room: RoomContext, end: TurnEnd, role: string, task: string, s
       events: end.events,
       startedAt,
     },
-    (ref, at, endedAt) => (kept = { ref, startedAt: at, endedAt }),
-    (ref, at, endedAt, briefed) => {
+    (ref, at, endedAt) => (kept = { ref, startedAt: at, endedAt, ...by }),
+    (ref, at, endedAt) => {
       if (!traits(role).briefs || !room.timeline.activeAt(room.engine.projectOf(end.seat.id))) return;
-      const entries = entriesOf(end.events, briefed)
+      const entries = entriesOf(end.events, opener !== null)
         .filter((entry) => NARRATED_KINDS.includes(entry.kind))
         .map(({ ordinal, kind, text }) => ({ ordinal, kind, text }));
-      kept = { ref, startedAt: at, endedAt, entries };
+      kept = { ref, startedAt: at, endedAt, entries, ...by };
     },
   );
   return kept;
@@ -857,7 +867,7 @@ async function outgoing(room: RoomContext, turn: Gathered): Promise<Outgoing> {
   const member =
     up && room.gate.awaits(id) ? { failed: end.outcome.kind === "failed", family: await familyOfSeat(room, id) } : null;
   if (!up && canceled) await leaveRound(room, id);
-  return { kept, report, progress: made?.kind === "progress", handedIn: handed, closes, member };
+  return { kept, report, handedIn: handed, closes, member };
 }
 
 /** Whether a kept DONE says again what the seat above has: the seat's last turn ended with it too, and only mail that asked nothing started this one. */

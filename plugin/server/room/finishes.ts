@@ -9,12 +9,13 @@ import type { RecordEntry } from "../timeline/episodes";
 const STEPS_MOST = 4000;
 const RECORDS_KEPT = 20;
 
-/** Where the room's record keeps one ended turn, and when it began and ended (ISO); `entries`: where the record is off, the steps of it a narration reads, carried here in its place. */
+/** Where the room's record keeps one ended turn, and when it began and ended (ISO); `entries`: where the record is off, the steps of it a narration reads, carried here in its place; `opener` who wrote the prompt the seat was opened with, on its first turn to end. */
 export interface TurnRecord {
   ref: string;
   startedAt: string;
   endedAt: string;
   entries?: readonly RecordEntry[];
+  opener?: string;
 }
 
 /** A seat's turns since its last finish: when the first began (ISO, null where the room saw no start of it), the last one's id, words, outcome and the task its seat held then, the final words of each, oldest first and no more than one delivery holds, where the record keeps each, oldest first, since they were last handed to the timeline, the mail that started them, how many ended, whether one of them no mail started (`bare`: its brief, a person's words, its own background work), and whether mail its sender marked for now came inside one (`cutIn`). */

@@ -18,7 +18,7 @@ import {
 import { toollessRefusal } from "../orchestration/runtimes";
 import { parseSeat } from "../orchestration/seats";
 import { PROJECT_FILES } from "../paths";
-import { knowledgeOn, type RuntimePolicy } from "../policy";
+import type { RuntimePolicy } from "../policy";
 import { Timeline, type SeatInfo, type TimelineMail } from "../timeline/index";
 import type { ScribeHost } from "../timeline/scribe";
 import type { MailItem } from "../timeline/episodes";
@@ -89,6 +89,7 @@ function timelineMail(engine: MailEngine): TimelineMail {
       );
     },
     replaced: (seat) => own(seat)?.replaced(seat) ?? [],
+    opened: (seat) => engine.handedTo(seat),
     post: async (to, subject, body) =>
       (
         await engine.post({
@@ -201,7 +202,6 @@ export function startTimeline(room: TimelineRoom): Timeline {
     record: (root, ref) => knowledge.entriesOfTurn(root, ref, RECORD_MOST),
     mail: timelineMail(engine),
     held: (root) => operations.holdsProject(root),
-    knowledge: (root) => knowledgeOn(policy, projectSwitches(root).knowledge),
     scribe: scribeHost(room),
   });
   return timeline;

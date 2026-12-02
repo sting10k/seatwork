@@ -8,7 +8,7 @@ import { HandRefused, MaybeTaken, type Handed, type Landing, type RoomPrompt } f
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
-import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
+import { NOT_BY_MAIL, QUIET, READ_WHOLE, verdictOf } from "../signals";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
 import { blockBody, seatLabel, writing, written, type Shown, type Writing } from "./envelope";
@@ -78,7 +78,7 @@ export interface NewMail {
 /** A mail as its first recipient holds it. */
 export type Mail = Held;
 
-/** How much of a mail that starts a turn is shown; how long a key counts; how long a write waits. */
+/** How much of a mail that starts a turn, or of a seat's report to the seat it is addressed to, is shown; how long a key counts; how long a write waits. */
 interface MailLimits {
   mailChars: number;
   keyHours: number;
@@ -578,6 +578,7 @@ export class MailEngine implements Directory {
             ? { mcp: { saved: rec.mcp.saved, given: rec.mcp.given } }
             : {}),
           ...(typeof rec.archived === "string" ? { archived: rec.archived } : {}),
+          ...(typeof rec.opener === "string" ? { opener: rec.opener } : {}),
           ...(rec.brief && typeof rec.brief.first === "string" && Array.isArray(rec.brief.mails)
             ? {
                 brief: {
@@ -602,6 +603,15 @@ export class MailEngine implements Directory {
     const fresh = brief !== undefined && this.seats.get(seat.agentId)?.brief !== brief;
     this.seats.set(seat.agentId, seat);
     this.logSeats([{ at: this.now().toISOString(), ...rest, ...(fresh ? { brief } : {}) }]);
+  }
+
+  /** Who wrote the prompt a seat was opened with, taken once, as its first turn ends: its record keeps it no more; null where none is kept. */
+  takeOpener(agentId: string): string | null {
+    const seat = this.seats.get(agentId);
+    if (seat?.opener === undefined) return null;
+    const { opener, ...rest } = seat;
+    this.rememberSeat(rest);
+    return opener;
   }
 
   /** Appends these lines to the room's log of seats; a failure is said and passed over. */
@@ -1420,7 +1430,12 @@ export class MailEngine implements Directory {
 
   /** Whether mail is on its way to start a turn of a seat: handed and not yet carried by any turn the app reported, one being handed or with no answer known among them, as a text is on the record before the app is called and leaves it only where the app refuses it; or waiting to start its next turn, one the app refused among them. */
   hasPendingTurn(agentId: string): boolean {
-    return (this.handing.get(agentId) ?? []).some((one) => !one.maybeRead) || this.startsTurn(agentId);
+    return this.handedTo(agentId) || this.startsTurn(agentId);
+  }
+
+  /** Whether a text of the room's was handed to a seat and no turn the app reported carried it yet: the turn under way opened with it, or the next will. */
+  handedTo(agentId: string): boolean {
+    return (this.handing.get(agentId) ?? []).some((one) => !one.maybeRead);
   }
 
   /** The asks that reached a seat and still wait for its answer; undefined when it owes none. Reads no body. */
@@ -1516,16 +1531,17 @@ export class MailEngine implements Directory {
     return writing(plain, (message) => message.sender === ROOM_SENDER.agentId);
   }
 
-  /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over. */
+  /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over: quiet mail short, but a seat's report to the seat it is addressed to as far as mail that starts a turn. */
   shown(mail: Mail, reader: string, whole = false): Shown & { rank: number } {
     whole ||= unaware(this.seats.get(reader)?.role);
+    const short = mail.quiet && !READ_WHOLE.has(mail.signal);
     return {
       message: mail,
       delivery: mail,
       from: this.label(mail.sender, reader),
       rank: PRIORITY_RANK[mail.priority],
       now: this.now().getTime(),
-      ...(whole ? {} : { chars: mail.quiet ? this.policy.quietChars : this.limits.mailChars }),
+      ...(whole ? {} : { chars: short ? this.policy.quietChars : this.limits.mailChars }),
     };
   }
 
@@ -1767,10 +1783,13 @@ export class MailEngine implements Directory {
     store.mark(agentId, ids, "queued", STEERED_CUT);
   }
 
-  /** Of the mail a seat takes, what fits one delivery of `most` characters beside the `beside` characters the room adds to it, most urgent first: always one, then each while the text its reader is written of them, each mail written once, stays within `most`. */
+  /** Of the mail a seat takes, what fits one delivery of `most` characters beside the `beside` characters the room adds to it, most urgent first, within one urgency a stop order and mail that starts a turn before quiet mail, so a long quiet mail never keeps one out: always one, then each while the text its reader is written of them, each mail written once, stays within `most`. */
   private fitted(agentId: string, taken: Mail[], beside: number, most: number = config.deliveryChars): Mail[] {
     const way = this.writingOf(unaware(this.seats.get(agentId)?.role));
-    const sorted = [...taken].sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.id - b.id);
+    const later = (mail: Mail) => (mail.urgent || this.opensTurn(agentId, mail) ? 0 : 1);
+    const sorted = [...taken].sort(
+      (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || later(a) - later(b) || a.id - b.id,
+    );
     const out: Mail[] = [];
     let used = beside;
     for (const mail of sorted) {

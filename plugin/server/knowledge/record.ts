@@ -52,7 +52,7 @@ function textOf(event: TurnEvent): string {
   }
 }
 
-/** A turn's entries, numbered by place so a turn always numbers alike; `briefed`: its first prompt is a start brief; a later prompt is a person's words when the app marks it typed, mail when the room or another agent sent it, and with no mark a person's words unless `plain`: its seat is told nothing of the room, so its Owner's mail comes in plain words. */
+/** A turn's entries, numbered by place so a turn always numbers alike; `briefed`: its first prompt, where it has no `from`, as the prompt a seat was created with has none, is a start brief; any other prompt is a person's words when the app marks it typed, mail when the room or another agent sent it, and with no mark a person's words unless `plain`: its seat is told nothing of the room, so its Owner's mail comes in plain words. */
 export function entriesOf(events: readonly TurnEvent[], briefed: boolean, plain = false): Entry[] {
   const entries: Entry[] = [];
   let firstPrompt = true;
@@ -62,7 +62,7 @@ export function entriesOf(events: readonly TurnEvent[], briefed: boolean, plain 
     const kind: EntryKind =
       event.kind !== "prompt"
         ? event.kind
-        : firstPrompt && briefed
+        : firstPrompt && briefed && event.from === undefined
           ? "prompt"
           : event.from === "person"
             ? "owner"

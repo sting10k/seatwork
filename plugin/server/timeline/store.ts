@@ -274,31 +274,52 @@ export class TimelineStore extends Sqlite {
     return [...reports].map(([mail, seats]) => ({ mail, seats }));
   }
 
-  /** The report `mail` went on from `from` to `to`, the seat that took its place: the lines that waited for it to reach `from` wait for it to reach `to`. */
-  passReport(mail: number, from: string, to: string): void {
+  /** The lines among `lines` that wait for a quiet report to reach `seat`, each with the reports it waits for; read across the waits still open, which end as their reports are read, bounce or expire. */
+  waits(seat: string, lines: readonly number[]): Map<number, number[]> {
+    const waiting = new Map<number, number[]>();
+    if (lines.length === 0) return waiting;
+    for (const row of this.rows<{ line_id: number; mail: number }>(
+      `SELECT line_id, mail FROM timeline_unread INDEXED BY timeline_unread_by_at
+         WHERE seat = ? AND line_id IN (SELECT value FROM json_each(?)) ORDER BY mail`,
+      seat,
+      JSON.stringify(lines),
+    ))
+      waiting.set(Number(row.line_id), [...(waiting.get(Number(row.line_id)) ?? []), Number(row.mail)]);
+    return waiting;
+  }
+
+  /** The lines that wait for the report `mail` to reach `seat`. */
+  waitingOn(mail: number, seat: string): number[] {
+    return this.rows<{ line_id: number }>(
+      "SELECT line_id FROM timeline_unread WHERE mail = ? AND seat = ? ORDER BY line_id",
+      mail,
+      seat,
+    ).map((row) => Number(row.line_id));
+  }
+
+  /** The report `mail` went on from `from` to `to`, the seat that took its place: of the lines that waited for it to reach `from`, `lines` wait for it to reach `to`, and the rest wait no more. */
+  passReport(mail: number, from: string, to: string, lines: readonly number[]): void {
     this.transaction("write", () => {
       this.run(
         `INSERT OR IGNORE INTO timeline_unread (mail, seat, line_id, at)
-           SELECT mail, ?, line_id, at FROM timeline_unread WHERE mail = ? AND seat = ?`,
+           SELECT mail, ?, line_id, at FROM timeline_unread
+             WHERE mail = ? AND seat = ? AND line_id IN (SELECT value FROM json_each(?))`,
         to,
         mail,
         from,
+        JSON.stringify(lines),
       );
       this.run("DELETE FROM timeline_unread WHERE mail = ? AND seat = ?", mail, from);
     });
   }
 
-  /** The report `mail` reached `seat`, or never will: the lines that waited for it are known to the seat when it did; whether any were. */
-  reportReached(mail: number, seat: string, reached: boolean): boolean {
+  /** The report `mail` reached `seat`, or never will: the lines that waited for it are known to the seat when it did; those lines. */
+  reportReached(mail: number, seat: string, reached: boolean): number[] {
     return this.transaction("write", () => {
-      const lines = this.rows<{ line_id: number }>(
-        "SELECT line_id FROM timeline_unread WHERE mail = ? AND seat = ?",
-        mail,
-        seat,
-      ).map((row) => Number(row.line_id));
+      const lines = this.waitingOn(mail, seat);
       this.run("DELETE FROM timeline_unread WHERE mail = ? AND seat = ?", mail, seat);
       if (reached) this.know(lines, seat);
-      return reached && lines.length > 0;
+      return lines;
     });
   }
 

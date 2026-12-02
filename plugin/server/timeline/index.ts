@@ -14,7 +14,7 @@ import {
   knownTo,
   mailItem,
   promptOf,
-  toldBy,
+  ROOM_LABEL,
   toldOf,
   turnItems,
   unreadOf,
@@ -30,7 +30,15 @@ import { factLines, isAsk, overdueLine } from "./facts";
 import { ScribeSeat, type Job, type ScribeHost, type ScribeKept } from "./scribe";
 import { byTime, TimelineStore, type Line, type NewLine, type Pace, type WaitingRow } from "./store";
 import { timelineTool, TimelineRefused } from "./tool";
-import { digestMail, ridingDigest, wakeMail, type Digest, type DigestLead } from "./wakes";
+import {
+  digestMail,
+  pointerMail,
+  ridingDigest,
+  wakeMail,
+  type Digest,
+  type DigestLead,
+  type DigestReports,
+} from "./wakes";
 
 /** The Timeline district: a narrator seat tells what each Lead and the seats under it did and answers fixed questions of each episode through its tool, the room adds the facts it holds, the watching seat is mailed the new lines it has not seen as a digest, and is woken at once only by a line that shows the work going other than its Lead said and that no mail of it already told it, as soon as the pace it set for that Lead says. */
 
@@ -59,7 +67,7 @@ export interface SeatInfo extends Named {
   open: boolean;
 }
 
-/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a project's mail after an id or up to a time, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, the wake mail, a wake withdrawn while it still waits for its seat (false once it went), and whether a body it posts reaches the seat whole. */
+/** What the timeline reads of mail and sends: a seat's mail by when it was delivered, waiting or sent, a project's mail after an id or up to a time, the seats a project's mail reached and those it may still reach, the seat a delivery of it went on to when a successor took a seat's place or an adopter took the seat that sent it, the seats a seat replaced, its predecessor first, whether a text of the room's opened the seat's turn under way, the wake mail, a wake withdrawn while it still waits for its seat (false once it went), and whether a body it posts reaches the seat whole. */
 export interface TimelineMail {
   received(seat: string, afterMs: number, untilMs: number, limit: number): MailItem[];
   waiting(seat: string, limit: number): MailItem[];
@@ -69,12 +77,13 @@ export interface TimelineMail {
   reached(root: string, id: number): { reached: string[]; waiting: string[] };
   heir(root: string, id: number, seat: string): string | null;
   replaced(seat: string): string[];
+  opened(seat: string): boolean;
   post(to: string, subject: string, body: string): Promise<number>;
   withdraw(seat: string, id: number, why: string): boolean;
   whole(body: string): boolean;
 }
 
-/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `ownMode` the mode a project's own settings give its timeline (null for none), `projectsNamed` those a word names; `running` whether a seat is in a turn; `knowledge` whether a project's knowledge record is on, by which a line's sources open. */
+/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `ownMode` the mode a project's own settings give its timeline (null for none), `projectsNamed` those a word names; `running` whether a seat is in a turn. */
 export interface TimelineDeps {
   policy(): TimelinePolicy | undefined;
   log(line: string): void;
@@ -93,18 +102,23 @@ export interface TimelineDeps {
   record(root: string, ref: string): RecordEntry[];
   mail: TimelineMail;
   held(root: string): string | null;
-  knowledge(root: string): boolean;
   scribe: ScribeHost;
 }
 
-/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `progress` when the room sent it as the turn's progress, `closes` when it closed the Lead's work; none when no report went. */
+/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended and, on the Lead's first, who wrote the prompt it was opened with, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `closes` when it closed the Lead's work; none when no report went. */
 export interface LeadTurn {
   seat: string;
-  turns: readonly { ref: string; startedAt: string; endedAt: string; entries?: readonly RecordEntry[] }[];
+  turns: readonly {
+    ref: string;
+    startedAt: string;
+    endedAt: string;
+    entries?: readonly RecordEntry[];
+    opener?: string;
+  }[];
   startedAt: string;
   endedAt: string;
   report: number | null;
-  up?: { to: string[]; quiet?: boolean; progress?: boolean; closes?: boolean } | null;
+  up?: { to: string[]; quiet?: boolean; closes?: boolean } | null;
   goesOn?: boolean;
 }
 
@@ -162,8 +176,6 @@ const hhmm = (at: string): string => at.slice(11, 16);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const RIDES = "it came with a turn that opened";
-
-const TOLD = "its turn is told in the timeline";
 
 const CURSOR = {
   facts: "timeline:facts",
@@ -242,7 +254,7 @@ export class Timeline {
   /** A seat by id as a narration names it: the owner and the room by those words, a seat the room does not know by its id. */
   named(seat: string): Named {
     if (seat === "owner" || seat === "human") return { seat, name: "the owner", role: "owner" };
-    if (seat === "room") return { seat, name: "the room", role: "room" };
+    if (seat === "room") return { seat, name: "the room", role: ROOM_LABEL };
     const info = this.deps.seat(seat);
     return info ? { seat, name: info.name, role: info.role } : { seat, name: seat.slice(0, 8), role: "seat" };
   }
@@ -378,7 +390,7 @@ export class Timeline {
     });
   }
 
-  /** A Lead came to rest, whatever its turns' outcomes, or goes on past the turns the room holds toward its finish: what its report up told is known to whom it went, once it reached them when it went quiet, its course is closed when that report closed its work, and its episode, each turn's steps under that turn with the mail it sent in it, and the mail it got since its last episode, but reports from below given before, by when it came against when each turn began, goes to the narrator; turns whose records hold no item and that sent no mail go nowhere, and the mail they got waits for the next. */
+  /** A Lead came to rest, whatever its turns' outcomes, or goes on past the turns the room holds toward its finish: its report up, and only that, is known to whom it went, once it reached them where it went quiet, its course is closed when that report closed its work, and its episode, each turn's steps under that turn with the mail it sent in it, and the mail it got since its last episode, but reports from below given before, by when it came against when each turn began, goes to the narrator; turns whose records hold no item and that sent no mail go nowhere, and the mail they got waits for the next. */
   leadTurnEnded(turn: LeadTurn): void {
     const info = this.deps.seat(turn.seat);
     const root = info?.project;
@@ -402,7 +414,6 @@ export class Timeline {
       const reports = new Set(sentAll.filter((mail) => mail.id === turn.report));
       const reportedTo = [...new Set([...reports].flatMap((mail) => mail.to))];
       const quiet = turn.up?.quiet === true;
-      const known = toldBy(reportedTo, quiet);
       const turns = turn.turns;
       // a mail the Lead sent is of the last turn begun by its time; one sent before any is of the first
       const sentIn = (mail: MailItem) =>
@@ -412,10 +423,7 @@ export class Timeline {
         );
       const sent = (mail: MailItem, ref?: string): RawItem => ({
         ...this.item(mail, ref, reports.has(mail)),
-        ...known,
-        ...(quiet && reports.has(mail)
-          ? { unread: true, ...(turn.up?.progress ? { progress: true as const } : {}) }
-          : {}),
+        ...(quiet && reports.has(mail) ? { unread: true } : {}),
       });
       const parts = turns.map((one, index) => [
         // a turn the record did not keep carries the steps a narration reads itself
@@ -424,9 +432,9 @@ export class Timeline {
           one.ref,
           one.entries ?? this.deps.record(root, one.ref),
           one.startedAt,
-          known,
           index === turns.length - 1 && reportedTo.length > 0,
           one.entries !== undefined,
+          one.opener === undefined ? null : this.named(one.opener),
         ),
         ...sentAll.filter((mail) => sentIn(mail) === index).map((mail) => sent(mail, one.ref)),
       ]);
@@ -574,34 +582,10 @@ export class Timeline {
 
   /** Keeps a narration whole, with its turns told: its lines, each course stated, each objection as a line of its own; new work set after a Lead's work closed with no mail from above, and an objection set aside, are what may wake the watching seat, while a change of course the narrator read waits for a digest, as a retelling does, and a Lead's first course after new work from above, its plan, is marked for a digest at once. A course is a change of the one its episode showed, or of one this answer stated before it since a report last closed its Lead's work, in a turn that sent the report closing its Lead's work too; a Lead the timeline forgot gets none. */
   private keepNarration(project: Project, job: Job, checked: Checked): void {
-    const told = project.store.atomically(() => {
-      const told = this.keepLines(project, job, checked);
+    project.store.atomically(() => {
+      this.keepLines(project, job, checked);
       project.store.dropWaiting(job.ids);
-      return told;
     });
-    this.withdrawTold(project, told);
-  }
-
-  /** Withdraws unread each quiet progress report of a narrated episode from the watching seat it went to, or went on to, where a line kept from that episode is one the seat does not know, so the lines tell it the turn in its place; only while the timeline mails, the knowledge record opens the lines' sources, and the episode's Lead is open. `told` the seats that know each line kept, by episode. */
-  private withdrawTold(project: Project, told: ReadonlyMap<Episode, readonly (readonly string[])[]>): void {
-    const { root } = project;
-    if (told.size === 0 || this.modeAt(root) !== "on" || !this.deps.knowledge(root)) return;
-    const watcher = this.watcherOf(root);
-    if (!watcher) return;
-    for (const [episode, known] of told) {
-      const unread = unreadOf(episode);
-      const lead = this.deps.seat(episode.lead.seat);
-      if (!unread?.progress || !lead?.open) continue;
-      if (known.every((seats) => seats.includes(watcher))) continue;
-      for (const seat of unread.to)
-        this.attempt(`the report m${unread.mail} was not withdrawn`, () => {
-          const reader = this.deps.mail.heir(root, unread.mail, seat) ?? seat;
-          if (reader === watcher && this.deps.mail.withdraw(reader, unread.mail, TOLD))
-            this.deps.log(
-              `timeline: the report m${unread.mail} of ${episode.lead.seat} was withdrawn from ${reader}: ${TOLD}`,
-            );
-        });
-    }
   }
 
   /** Whether no mail from a seat above a Lead, or a seat one of them replaced, beyond a word that starts no turn, was delivered to it from `closed`, mail waiting for the turn that closed it to end, and by `until`; false for a Lead with no seat above, or whose mail cannot be read. */
@@ -622,10 +606,9 @@ export class Timeline {
     return asked === false;
   }
 
-  /** The lines, courses and objections of a narration; a line its episode's quiet report tells waits for that report to reach the seats it went to; the seats that know each line kept, by episode. */
-  private keepLines(project: Project, job: Job, checked: Checked): Map<Episode, string[][]> {
+  /** The lines, courses and objections of a narration; a line its episode's quiet report tells waits for that report to reach the seats it went to, a course among them for those seats whatever other mail of the episode they had. */
+  private keepLines(project: Project, job: Job, checked: Checked): void {
     const { store } = project;
-    const told = new Map<Episode, string[][]>();
     const model = this.modelOf(project.root);
     const at = this.now().toISOString();
     const keep = (
@@ -634,7 +617,6 @@ export class Timeline {
       known: (reached: readonly string[]) => string[],
     ) => {
       const knownTo = known([]);
-      told.set(episode, [...(told.get(episode) ?? []), knownTo]);
       const id = store.addLine({
         seat: episode.lead.seat,
         name: episode.lead.name,
@@ -706,7 +688,12 @@ export class Timeline {
           kind: "course",
           tier: unasked ? "now" : "store",
         },
-        (reached) => (before || unasked ? toldOf : heardOf)(episode.items, reached),
+        (reached) => {
+          const seats = (before || unasked ? toldOf : heardOf)(episode.items, reached);
+          // a seat the turn's quiet report goes to learns the course from that report, once it reached it
+          const report = unreadOf(episode);
+          return report ? seats.filter((seat) => !report.to.includes(seat) || reached.includes(seat)) : seats;
+        },
       );
       store.setCourse(lead.seat, course.now, since, id);
       // the first course after new work came from above is the Lead's plan, which a digest brings at once
@@ -728,7 +715,6 @@ export class Timeline {
         (reached) => knownTo([item], reached),
       );
     }
-    return told;
   }
 
   /** The narrator's model in force at a project, as `provider/model`. */
@@ -975,7 +961,7 @@ export class Timeline {
     return traits(this.deps.seat(seat)?.role).briefs === true && this.deps.running(seat);
   }
 
-  /** The quiet reports lines wait for, as the mail store has them now: a seat a report reached knows the lines it told, and one it never will reach (it bounced or was withdrawn) knows none of them; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one; the seats that learnt a line. */
+  /** The quiet reports lines wait for, as the mail store has them now: a seat a report reached knows the lines it told, and one it never will reach (it bounced or expired) is owed them again; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one with the lines that rest on it alone, the others its news; the seats that learnt a line. */
   private reportsRead(project: Project): Set<string> {
     const learnt = new Set<string>();
     const { store } = project;
@@ -984,12 +970,32 @@ export class Timeline {
       for (const asked of seats) {
         const held = now.reached.includes(asked) || now.waiting.includes(asked);
         const seat = held ? asked : (this.deps.mail.heir(project.root, mail, asked) ?? asked);
-        if (seat !== asked) store.passReport(mail, asked, seat);
-        if (!now.waiting.includes(seat) && store.reportReached(mail, seat, now.reached.includes(seat)))
-          learnt.add(seat);
+        if (seat !== asked) this.passOn(store, mail, asked, seat);
+        if (now.waiting.includes(seat)) continue;
+        const reached = now.reached.includes(seat);
+        const ended = store.reportReached(mail, seat, reached);
+        if (reached && ended.length) learnt.add(seat);
+        else if (!reached) this.owe(store, seat, ended);
       }
     }
     return learnt;
+  }
+
+  /** The report `mail` went on from `from` to `to`: the lines that rest on it alone wait for it to reach `to`; a line that rests on more waits no more, as `to` holds no more than the report, and is its news as any line it does not know. */
+  private passOn(store: TimelineStore, mail: number, from: string, to: string): void {
+    const report = `mail:${mail}#0`;
+    const alone = store
+      .linesById(store.waitingOn(mail, from))
+      .filter((line) => line.sources.every((source) => source === report))
+      .map((line) => line.id);
+    store.passReport(mail, from, to, alone);
+  }
+
+  /** Lines no longer wait for a report to reach `seat`: its digest's place goes back before the first of them, so a digest shows them, and the lines shown since, which it knows, it shows not again. */
+  private owe(store: TimelineStore, seat: string, lines: readonly number[]): void {
+    if (lines.length === 0) return;
+    const first = Math.min(...lines);
+    if (store.cursor(CURSOR.digest(seat)) >= first) store.moveBack(CURSOR.digest(seat), first - 1);
   }
 
   /** One pass of `mailWatcher` at a time for a project: a call while one runs asks for one more right after it, so no two passes move its places at once. */
@@ -1009,7 +1015,7 @@ export class Timeline {
     }
   }
 
-  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
+  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due, and where every line due waits for a quiet report to reach it, a pointer to those reports; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
   private async mailWatcher(root: string): Promise<void> {
     if (this.closed) return;
     const project = this.project(root);
@@ -1051,7 +1057,9 @@ export class Timeline {
           fitted(due.lines.length, (count) => whole(wakeMail(due.lines, reasons, null, count))),
         )
       : 0;
-    const carried = digest
+    // a digest whose lines all wait for reports carries nothing with a wake, and goes alone as a pointer to those reports
+    const pointer = !due && digest && digest.lines.length === 0 ? digest : null;
+    const carried = digest?.lines.length
       ? due
         ? fitted(digest.lines.length, (count) => whole(wakeMail(due.lines, reasons, digest.first(count), woke)))
         : Math.max(
@@ -1064,9 +1072,14 @@ export class Timeline {
     const from = { woke: store.cursor(CURSOR.wokeLines), digest: store.cursor(CURSOR.digest(watcher)) };
     if (due) store.moveCursor(CURSOR.wokeLines, due.last);
     if (shown) store.moveCursor(CURSOR.digest(watcher), shown.last);
+    if (pointer) store.moveCursor(CURSOR.digest(watcher), pointer.last);
     let mailId: number | null = null;
     if (this.modeAt(root) === "on") {
-      const mail = due ? wakeMail(due.lines, reasons, shown, woke) : digestMail(shown!);
+      const mail = due
+        ? wakeMail(due.lines, reasons, shown, woke)
+        : shown
+          ? digestMail(shown)
+          : pointerMail(pointer!.reports, pointer!.why);
       mailId = await this.deps.mail.post(watcher, mail.subject, mail.body).catch((error) => {
         this.deps.log(`timeline: the ${due ? "wake" : "digest"} of ${watcher} was not sent: ${error}`);
         return null;
@@ -1075,7 +1088,7 @@ export class Timeline {
       if (mailId === null)
         this.attempt(`the places of ${watcher} were not given back`, () => {
           if (due) store.moveBack(CURSOR.wokeLines, from.woke);
-          if (shown) store.moveBack(CURSOR.digest(watcher), from.digest);
+          if (shown || pointer) store.moveBack(CURSOR.digest(watcher), from.digest);
         });
       // what a digest showed is seen: it wakes no more and no read or digest shows it again
       if (mailId !== null && shown)
@@ -1097,16 +1110,25 @@ export class Timeline {
           reason: shown.why ?? "carried by a wake",
           lineIds: shown.lines.map((line) => line.id),
         });
+      // a pointer is kept as the digest that went, with no line, as it showed none
+      if (pointer)
+        store.addWake({
+          ...kept,
+          tier: "digest",
+          reason: pointer.why ?? "",
+          lineIds: [],
+        });
     });
   }
 
-  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the first digestMost written, shown by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. */
+  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and those that wait, and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the first digestMost written, shown by their time, the rest first in the next, and goes when a Lead's plan, or digestLines lines, have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. A line that waits for a quiet report to reach the watcher counts toward when a digest goes but is not in it, as the report tells it, unless `waiting` (a turn no report came with); `reports` the reports such lines wait for, by Lead, which a digest of no line of its own points to. */
   private digestOf(
     project: Project,
     watcher: string,
     woke: readonly Line[] | null,
     riding = false,
-  ): (Digest & { last: number; first(count: number): Digest & { last: number } }) | null {
+    waiting = false,
+  ): (Digest & { last: number; reports: DigestReports; first(count: number): Digest & { last: number } }) | null {
     const { store } = project;
     const from = store.cursor(CURSOR.digest(watcher));
     if (store.lastId() <= from) return null;
@@ -1147,13 +1169,27 @@ export class Timeline {
       store.moveCursor(CURSOR.digest(watcher), lines[0].id - 1);
       return null;
     }
+    // a line its report will tell waits for it, by the wait the store holds; the place passes it, and goes back for it if the report never reaches the watcher
+    const waits = store.waits(
+      watcher,
+      lines.map((line) => line.id),
+    );
+    const told = waiting ? lines : lines.filter((line) => !waits.has(line.id));
+    const reports = new Map<string, Set<number>>();
+    for (const line of lines)
+      for (const mail of waits.get(line.id) ?? [])
+        reports.set(line.name, (reports.get(line.name) ?? new Set()).add(mail));
     // the first lines written go, by their time; the place stops before the first left, so it is first in the next
     const first = (count: number) => {
-      const shown = byTime(lines.slice(0, count));
-      const place = count < lines.length ? lines[count].id - 1 : last;
-      return { lines: shown, left: lines.length - count, leads: this.leadsOf(project, shown), why, last: place };
+      const shown = byTime(told.slice(0, count));
+      const place = count < told.length ? told[count].id - 1 : last;
+      return { lines: shown, left: told.length - count, leads: this.leadsOf(project, shown), why, last: place };
     };
-    return { ...first(Math.min(lines.length, table.digestMost)), first };
+    return {
+      ...first(Math.min(told.length, table.digestMost)),
+      first,
+      reports: [...reports].map(([lead, mails]) => ({ lead, mails: [...mails].sort((a, b) => a - b) })),
+    };
   }
 
   /** The Leads of a digest's lines, in the order they first appear: whether each is in a turn and how many seats under it are open, as the room holds them, and its course as the narrator read it, none while its work stands closed. */
@@ -1180,16 +1216,19 @@ export class Timeline {
     this.opening.add(seat);
   }
 
-  /** The digest a watching seat is owed where a turn of it opens for another reason (`opening`: in the text that opens it, its mail; else at its first call in a turn that began since), while the timeline is on: the lines a digest would hold, whatever their count, the newest left for the next past RIDING_CHARS so a hook's answer carries it whole; with the call that marks them shown, as a mailed digest's are, and moves the place past them. A mailed digest moved the place before it went, so its lines ride on nothing. */
+  /** The digest a watching seat is owed where a turn of it opens for another reason (`opening`: in the text that opens it, its mail; else at its first call in a turn that began since), while the timeline is on: the lines a digest would hold, whatever their count, the newest left for the next past RIDING_CHARS so a hook's answer carries it whole; with the call that marks them shown, as a mailed digest's are, and moves the place past them. A mailed digest moved the place before it went, so its lines ride on nothing. A line that waits for a quiet report rides only at the first call of a turn no text of the room's opened, as no report came with it. */
   ridingAt(seat: string, opening: boolean): { line: string; told(): void } | null {
     if (this.closed) return null;
     if (!opening && !this.opening.has(seat)) return null;
     const root = this.deps.seat(seat)?.project;
     const project = root && this.watcherOf(root) === seat && this.modeAt(root) === "on" ? this.project(root) : null;
     const digest = project
-      ? this.attempt(`the digest of ${seat} was not read`, () => this.digestOf(project, seat, null, true))
+      ? this.attempt(`the digest of ${seat} was not read`, () =>
+          this.digestOf(project, seat, null, true, !opening && !this.deps.mail.opened(seat)),
+        )
       : null;
-    if (!project || !digest) {
+    // lines that only wait for reports are told by those reports, which a turn's opening brings
+    if (!project || !digest || digest.lines.length === 0) {
       this.opening.delete(seat);
       return null;
     }

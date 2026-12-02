@@ -46,7 +46,7 @@ function recorded(texts: string[]) {
     more.forEach((text, i) =>
       knowledge.turnEnded({
         agent: "peer-a",
-        parentId: null,
+        opener: null,
         role: "peer",
         task: "T-1",
         turnId: `turn-${(homes += 1)}-${i}`,

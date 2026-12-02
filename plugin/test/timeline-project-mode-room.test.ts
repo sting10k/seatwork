@@ -14,7 +14,7 @@ import { readCards } from "./support/cards";
 let home = "";
 const OWN = join(PROJECT, "..", "own");
 const OWN_HOME = join(ROOM_HOME, "projects", "own");
-const { agents, call, client, context, restart, seat, startsSeats, turnEnds } = pluginRoom(
+const { agents, call, client, context, endTurn, restart, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "shadow", batchSeconds: 0, digestMinutes: 3 }),
@@ -67,13 +67,19 @@ const given = (at: string, before: ReturnType<typeof standing>): TestSeat | unde
   return narrator && (narrator !== before.narrator || narrator.inbox.length > before.seen) ? narrator : undefined;
 };
 
-/** The narrator of the project whose home is `at` is given the Lead's turn, a new one in the prompt it starts with, and reads its course, or tells `line` of it. */
-async function narrated(at: string, before: ReturnType<typeof standing>, line?: string): Promise<void> {
+/** The narrator of the project whose home is `at` is given the Lead's turn, a new one in the prompt it starts with, and reads its course, or tells `line` of it, resting on its first item or on the item `on` matches. */
+async function narrated(at: string, before: ReturnType<typeof standing>, line?: string, on?: RegExp): Promise<void> {
   await settle(() => given(at, before) !== undefined);
   const narrator = given(at, before);
   assert.ok(narrator, `no narrator was given the turn in ${at}`);
+  const prompt =
+    narrator === before.narrator
+      ? narrator.inbox.at(-1)!
+      : starts!.find((one) => one.seat === narrator)!.request.prompt;
+  const item = on ? Number(prompt.match(new RegExp(`^\\[(\\d+)\\] ${on.source}`, "m"))?.[1]) : 1;
+  assert.ok(item, `no item matches ${on}:\n${prompt}`);
   await narrator.call("seatwork_narrate", {
-    lines: line ? [{ text: line, sources: [1] }] : [],
+    lines: line ? [{ text: line, sources: [item] }] : [],
     courses: line ? [] : [{ episode: 1, now: "a streaming parser", reason_quote: null }],
   });
   await turnEnds(narrator, "Narrated.");
@@ -135,12 +141,15 @@ function keepsOld(at: string): boolean {
   }
 }
 
-/** A Peer's report starts its Lead's turn, whose report goes up quiet, and the narrator of the project whose home is `at` tells `line` of it: a line its Supervisor has not seen. */
+/** A Peer's report starts its Lead's turn, whose report goes up quiet, and the narrator of the project whose home is `at` tells `line` of it, resting on a step the Lead said before its last words: a line its Supervisor was not told. */
 async function toldQuietly(peer: TestSeat, lead: TestSeat, at: string, line: string): Promise<void> {
   const before = standing(at);
   await turnEnds(peer, "The parser streams.");
-  await turnEnds(lead, "The Peer streams the parser; I review it next.");
-  await narrated(at, before, line);
+  await endTurn(lead, [
+    { type: "assistant_message", text: "I read the Peer's streaming parser." },
+    { type: "assistant_message", text: "The Peer streams the parser; I review it next." },
+  ]);
+  await narrated(at, before, line, /[^\n]*I read the Peer's streaming parser/);
 }
 
 /** A turn of the Supervisor its Owner opens: what its first shell call is told. */

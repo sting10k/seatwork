@@ -141,6 +141,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       heir: () => null,
       whole: () => true,
       replaced: () => [],
+      opened: () => false,
       reached: (_root, id) => {
         const mail = posted.get(id);
         const at = (seat: string) => (mail ? reachedAt(mail, seat) : null);
@@ -179,7 +180,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       withdraw: () => false,
     },
     held: () => null,
-    knowledge: () => true,
     scribe: {
       model: () => ({ provider: "claude-scribe", model: "claude-haiku-5-5" }),
       refused: () => null,
