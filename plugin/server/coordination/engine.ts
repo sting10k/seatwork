@@ -8,7 +8,7 @@ import { HandRefused, MaybeTaken, type Handed, type Landing, type RoomPrompt } f
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
-import { NOT_BY_MAIL, QUIET, verdictOf } from "../signals";
+import { NOT_BY_MAIL, QUIET, READ_WHOLE, verdictOf } from "../signals";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
 import { blockBody, seatLabel, writing, written, type Shown, type Writing } from "./envelope";
@@ -78,7 +78,7 @@ export interface NewMail {
 /** A mail as its first recipient holds it. */
 export type Mail = Held;
 
-/** How much of a mail that starts a turn is shown; how long a key counts; how long a write waits. */
+/** How much of a mail that starts a turn, or of a seat's report to the seat it is addressed to, is shown; how long a key counts; how long a write waits. */
 interface MailLimits {
   mailChars: number;
   keyHours: number;
@@ -1516,16 +1516,17 @@ export class MailEngine implements Directory {
     return writing(plain, (message) => message.sender === ROOM_SENDER.agentId);
   }
 
-  /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over. */
+  /** A mail as a seat reads it: whole when asked for by id or read by a seat told nothing of the room, which has no inbox, else cut where its inbox takes over: quiet mail short, but a seat's report to the seat it is addressed to as far as mail that starts a turn. */
   shown(mail: Mail, reader: string, whole = false): Shown & { rank: number } {
     whole ||= unaware(this.seats.get(reader)?.role);
+    const short = mail.quiet && !(mail.kind === "to" && READ_WHOLE.has(mail.signal));
     return {
       message: mail,
       delivery: mail,
       from: this.label(mail.sender, reader),
       rank: PRIORITY_RANK[mail.priority],
       now: this.now().getTime(),
-      ...(whole ? {} : { chars: mail.quiet ? this.policy.quietChars : this.limits.mailChars }),
+      ...(whole ? {} : { chars: short ? this.policy.quietChars : this.limits.mailChars }),
     };
   }
 
