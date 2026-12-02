@@ -368,7 +368,6 @@ test("a Lead's turn a STOP cut, and the turn the STOP opened a minute later, are
     {
       text: "The index was left as it was.",
       sources: [itemNumber(told[0], "I left the index as it was.")],
-      reason_quote: null,
     },
   ]);
   const read = JSON.parse((await supervisor.call("seatwork_timeline", { do: "read" })) as string) as {
