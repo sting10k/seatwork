@@ -14,7 +14,7 @@ const DIGEST_LINES: number = JSON.parse(readFileSync(join(__dirname, "..", "pase
 
 /** The seat a project's timeline wakes, through the room's own clock, when the app has archived a seat that watches it. */
 
-const { agents, call, context, seat, startsSeats, turnEnds } = pluginRoom(
+const { agents, call, context, endTurn, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "codex-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 0 }),
@@ -50,7 +50,7 @@ function narratorStarts(): void {
 const scribe = (): TestSeat | null =>
   starts?.findLast((one) => one.request.config.provider.startsWith("codex-scribe/") && one.seat)?.seat ?? null;
 
-/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or none with the lines `told`. */
+/** The narrator's answer to the Lead's turn that ended last: its course set to `now`, or none with the lines `told`, resting on its first item. */
 async function narrated(
   course: { now: string } | null,
   told: string | readonly string[] = "The Lead went on with its work.",
@@ -68,7 +68,7 @@ async function narrated(
 }
 
 let turns = 0;
-/** A turn of the Lead whose report goes up, narrated with its course set to `now`, or none with the lines `told`. */
+/** A turn of the Lead that says a step of its own and ends with `words`, its report going up, narrated with its course set to `now`, or none with the lines `told`, which rest on that step. */
 async function progresses(
   lead: TestSeat,
   words: string,
@@ -79,7 +79,10 @@ async function progresses(
   const turnId = `${lead.agent.id}-${(turns += 1)}`;
   await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
   await lead.mail({ action: "wake", in_minutes: 600, note: "look at the work" });
-  await turnEnds(lead, words);
+  await endTurn(lead, [
+    { type: "assistant_message", text: "I looked at the work first." },
+    { type: "assistant_message", text: words },
+  ]);
   await narrated(course, told);
 }
 

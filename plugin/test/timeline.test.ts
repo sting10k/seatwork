@@ -2028,6 +2028,86 @@ test("the second live run's shape, 21 waiting lines with a reviewer's objection 
   assert.ok(body.includes(what) && texts.every((text) => body.includes(text)), "a waiting line was left out");
 });
 
+/** A turn of the Lead whose quiet report up still waits in the Supervisor's queue, narrated with `lines`, each resting on that report alone; the report. */
+async function waitingReport(r: ReturnType<typeof room>, lines: readonly string[]): Promise<MailItem> {
+  const words = `Payments reports its progress, part ${(stepsDone += 1)}.`;
+  const report = r.mail("lead-1", ["sup-1"], "TURN ENDED: Payments", words);
+  r.hold(report);
+  r.leadTurn([words], undefined, report, { to: ["sup-1"], quiet: true });
+  await r.fire();
+  const item = Number(r.lastPrompt().match(/^\[(\d+)\] [^\n]*sent as its report/m)?.[1]);
+  assert.ok(item, `the narrator was shown no report:\n${r.lastPrompt()}`);
+  await r.answer({ lines: lines.map((text) => ({ text, sources: [item] })), courses: [] });
+  return report;
+}
+
+test("a line its quiet report still waits to tell the Supervisor is in no digest: the digest beside it passes it and none points to it after; once the report expires unread, the line is the Supervisor's news, in one digest", async () => {
+  const r = room({ mode: "on" });
+  r.course("the parser in two passes");
+  const told = await worked(r, POLICY.digestLines);
+  const waiting = "Payments has a third of its parser cases passing.";
+  const report = await waitingReport(r, [waiting]);
+  r.now += POLICY.coalesceMinutes * 60_000;
+  await r.timeline.tick();
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1, "no digest went");
+  assert.ok(
+    told.every((text) => r.posted[0].body.includes(text)),
+    "a line the report does not tell was left out",
+  );
+  assert.ok(!r.posted[0].body.includes(waiting), "a line its waiting report tells was mailed");
+  r.now += POLICY.digestMinutes * 60_000;
+  await r.timeline.tick();
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 1, "a line left waiting was mailed or pointed to again");
+  // the report leaves the queue unread, as one expired: it will never tell the line
+  r.queued.splice(
+    r.queued.findIndex((one) => one.mail === report),
+    1,
+  );
+  await r.timeline.tick();
+  await r.timeline.tick();
+  assert.equal(r.posted.length, 2, "the line its expired report would have told was not mailed");
+  assert.ok(r.posted[1].body.includes(waiting), "the digest after the expiry lacks the line");
+  assert.ok(!told.some((text) => r.posted[1].body.includes(text)), "a line the first digest showed was mailed again");
+});
+
+test("lines that wait for quiet reports hold back no line written after them: where a whole read of lines waits, the digest due goes as a pointer naming the reports by id with no line, and the lines past them reach the Supervisor in the next", async () => {
+  const r = room({ mode: "on" });
+  r.course("the parser in two passes");
+  const waiting: string[] = [];
+  const reports: MailItem[] = [];
+  for (let n = 0; n < 34; n += 1) {
+    const lines = Array.from({ length: bounds.linesMost }, (_, i) => `Payments waits on its report, ${n}.${i}.`);
+    reports.push(await waitingReport(r, lines));
+    waiting.push(...lines);
+  }
+  const told = await worked(r, POLICY.digestLines);
+  r.now += POLICY.coalesceMinutes * 60_000;
+  for (let pass = 0; pass < 4; pass += 1) await r.timeline.tick();
+  const pointer = r.posted.find((one) => /rest on reports waiting in your mail/.test(one.subject));
+  assert.ok(pointer, "no pointer went for the lines that all wait");
+  assert.match(pointer.body, new RegExp(`Payments: m${reports[0].id}, m${reports[1].id}\\b`));
+  const bodies = r.posted.map((one) => one.body).join("\n");
+  assert.ok(
+    told.every((text) => bodies.includes(text)),
+    "a line written after the waiting ones never reached the Supervisor",
+  );
+  assert.ok(!waiting.some((text) => bodies.includes(text)), "a line its waiting report tells was mailed");
+});
+
+test("a turn of the Supervisor that opens while every line it has not seen waits for a quiet report carries no digest; one that opens with a line beside them carries that line alone", async () => {
+  const r = room({ mode: "on" });
+  r.course("the parser in two passes");
+  const waiting = "Payments has a third of its parser cases passing.";
+  await waitingReport(r, [waiting]);
+  assert.equal(r.timeline.ridingAt("sup-1", true), null, "a digest of no line rode the opening");
+  const [step] = await worked(r, 1);
+  const rides = r.timeline.ridingAt("sup-1", true);
+  assert.ok(rides?.line.includes(step), "the line the report does not tell did not ride the opening");
+  assert.ok(!rides?.line.includes(waiting), "a line its waiting report tells rode the opening");
+});
+
 test("lines the Supervisor read with do=read wake it for nothing, and a wake still waiting for it when it reads all its lines is withdrawn", async () => {
   const r = room({ mode: "on" });
   r.seats.set("hq-1", HQ);

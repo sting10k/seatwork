@@ -1,7 +1,7 @@
 import table from "../../shared/timeline.json";
 import { byTime, type Line } from "./store";
 
-/** The timeline's mail to the watching seat: a wake, the lines that woke it with each reason the narrator's reading said as one; a digest, the new lines it has not seen, with its Leads as the room holds them and as the narrator read their courses. */
+/** The timeline's mail to the watching seat: a wake, the lines that woke it with each reason the narrator's reading said as one; a digest, the new lines it has not seen, with its Leads as the room holds them and as the narrator read their courses, or, where those lines all wait for reports in its mail, a pointer to the reports. */
 
 const ITEMS_SHOWN = 20;
 const SUBJECT_CHARS = 120;
@@ -78,6 +78,23 @@ export function ridingDigest(digest: Digest): string {
     `TIMELINE: ${newLines(digest)} came with this turn, as they waited when it opened:`,
     ...digestBody(digest),
   ].join("\n");
+}
+
+/** The quiet reports a digest's lines wait for, by the Lead each came from, as their mail ids, oldest first. */
+export type DigestReports = readonly { lead: string; mails: readonly number[] }[];
+
+/** A digest whose lines all wait for quiet reports to reach its reader, as its own mail: it holds no line, names each report by its id, and claims none of them read. */
+export function pointerMail(reports: DigestReports, why: string | null): { subject: string; body: string } {
+  const leads = reports.map((one) => one.lead).join(", ");
+  return {
+    subject: `TIMELINE: new lines about ${leads} rest on reports waiting in your mail`.slice(0, SUBJECT_CHARS + 10),
+    body: [
+      "The new lines rest only on these reports and mail you have; the reports wait in your mail, and seatwork_inbox reads one by its id:",
+      ...reports.map((one) => `- ${one.lead}: ${one.mails.map((mail) => `m${mail}`).join(", ")}`),
+      "",
+      `Sent because ${why ?? "lines wait"}.`,
+    ].join("\n"),
+  };
 }
 
 /** A digest's lines, each with its time, Lead, who tells it and its sources, then what is left and each Lead: the room's fact of it, then its course as read. */
