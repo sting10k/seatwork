@@ -145,3 +145,50 @@ test("a quiet report that holds the room's mail tag is shown whole as one mail",
   assert.ok(opening.includes(last), "the report's last sentence was not in its reader's opening");
   assert.equal(opening.match(/<mail /g)?.length, 2, "the report's words opened a mail of their own");
 });
+
+test("a Lead's turn that fails with no final message gives its Supervisor the provider's error whole", async () => {
+  const { supervisor, lead } = await room();
+  const tail = "the end of the provider's words";
+  const error = `Invalid API key. ${"The request was refused by the service. ".repeat(20)}${tail}`;
+  await fails(lead[0], error);
+  assert.equal(supervisor.inbox.length, 1);
+  const opening = supervisor.inbox[0];
+  assert.match(opening, /subject="FAILED: /);
+  assert.ok(opening.includes(tail), "the error's last characters were not in the mail");
+  const head = opening.indexOf(lead[0].agent.provider);
+  assert.ok(head >= 0 && head < opening.indexOf(tail), "the error has no head naming its provider");
+});
+
+test("a Lead's turn that fails after its final words gives both, each under its own head, the error's secrets hidden", async () => {
+  const { supervisor, lead } = await room();
+  const said = "I rebased onto main and the build broke at the linker.";
+  const secret = ["gh", "p_", "Zq".repeat(6), "9".repeat(14)].join("");
+  const error = `Invalid API key. ${"The request was refused by the service. ".repeat(5)}Authorization was ${secret} at the end`;
+  await fails(lead[0], error, said);
+  const opening = supervisor.inbox[0];
+  const at = {
+    said: opening.indexOf(said),
+    head: opening.indexOf(lead[0].agent.provider),
+    end: opening.indexOf("at the end"),
+  };
+  assert.ok(at.said >= 0, "the seat's final words were dropped");
+  assert.ok(
+    at.said < at.head && at.head < at.end && at.head >= 0,
+    "the error is not after the words under a head of its own",
+  );
+  assert.match(opening.slice(0, at.said), /:\n\n$/, "the words have no head of their own");
+  assert.ok(!opening.includes(secret), "the provider's error kept a secret");
+});
+
+test("a failure whose final words and error pass what a mail shows cuts the error, marked, and keeps the words", async () => {
+  const { supervisor, lead } = await room();
+  const last = "Last sentence of the final words.";
+  const said = words(MAIL_CHARS - 1000, last);
+  const error = `Invalid API key. ${"x".repeat(500)} the middle of the error ${"y".repeat(5000)} the error's tail`;
+  await fails(lead[0], error, said);
+  const opening = supervisor.inbox[0];
+  assert.ok(opening.includes(last), "the seat's final words were cut");
+  assert.ok(opening.includes("the middle of the error"), "the error was dropped whole");
+  assert.ok(!opening.includes("the error's tail"));
+  assert.doesNotMatch(opening, /\[cut at /, "the body passed what a mail shows");
+});
