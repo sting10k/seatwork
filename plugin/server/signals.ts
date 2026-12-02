@@ -22,6 +22,7 @@ interface SignalRow {
   review?: boolean;
   answeredWith?: string;
   timed?: boolean;
+  readWhole?: boolean;
 }
 
 /** Where a mail goes from its sender: down to a seat under it, up to its Owner, or across. */
@@ -55,6 +56,8 @@ export const ACCEPTING: readonly string[] = named((row) => row.verdict === "acce
 export const RETURNING: readonly string[] = named((row) => row.verdict === "returned");
 /** The signals that, asking nothing, change nothing their reader does next. */
 export const QUIET: ReadonlySet<string> = new Set(named((row) => row.quiet));
+/** The signals of a seat's report up, shown to the seat it is addressed to as far as mail that starts a turn even when sent quiet. */
+export const READ_WHOLE: ReadonlySet<string> = new Set(named((row) => row.readWhole));
 /** The verdict that takes a seat's work. */
 export const ACCEPT: string = only((row) => row.verdict === "accepted", OFFERED);
 /** The stop order, a seat's and the room's. */
