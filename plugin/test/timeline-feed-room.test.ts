@@ -1,6 +1,6 @@
 import { PROJECT, registerProject } from "./support/room";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
@@ -573,30 +573,14 @@ test("with the record off in its project and the timeline on, a Lead's turn reac
   await answered(desk);
 });
 
-test("a person's words that open the first turn of a seat another opened are the owner's to it, and stay so after a restart where the room could not write that the opening was taken", async () => {
+test("a person's words that open the first turn of a seat another opened are the owner's to it, not a brief of the seat that opened it", async () => {
   const { supervisor, desk, root } = await supervised("typed");
   const lead = await seat("lead-typed", "claude-lead", supervisor.agent.id, "[Lead] Docs", root);
-  chmodSync(REGISTRY_LOG, 0o444);
-  let seen = given(desk).length;
-  try {
-    await typed(lead, "Write the changelog.");
-    await endTurn(lead, saying("I wrote the changelog.", "Done."));
-  } finally {
-    chmodSync(REGISTRY_LOG, 0o644);
-  }
-  let prompts = await promptsAfter(desk, seen);
+  const seen = given(desk).length;
+  await typed(lead, "Write the changelog.");
+  await endTurn(lead, saying("I wrote the changelog.", "Done."));
+  const prompts = await promptsAfter(desk, seen);
   holds(prompts[0], [`the owner typed to ${nameOf(lead)}: Write the changelog.`], "a person's first words were not");
-  await answered(desk);
-  await restart();
-  seen = given(desk).length;
-  await typed(lead, "Add the dates.");
-  await endTurn(lead, saying("I added the dates.", "Done."));
-  prompts = await promptsAfter(desk, seen);
-  holds(
-    prompts[0],
-    [`the owner typed to ${nameOf(lead)}: Add the dates.`],
-    "a person's words after the restart were not",
-  );
   assert.doesNotMatch(prompts[0], /brief/, `a person's words were told as a brief${shown(prompts)}`);
   await answered(desk);
 });

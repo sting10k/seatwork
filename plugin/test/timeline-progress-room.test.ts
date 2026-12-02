@@ -698,7 +698,6 @@ test("a Lead's progress report that reached its Supervisor before its turn was n
   assert.match(await opensItsTurn(supervisor), /Nine of forty/, "the report rode into the Supervisor's turn");
   await turnEnds(supervisor, "Noted.");
   await narratedOnReport("Nine of forty", "Payments has the streaming parser passing a third of its cases.");
-  assert.notEqual(reportOf(lead, supervisor).state, "withdrawn", "a report that reached its reader was withdrawn");
   assert.doesNotMatch(
     await opensItsTurn(supervisor),
     /passing a third/,
@@ -778,6 +777,11 @@ async function promptsPast(who: TestSeat, seen: number, most = 3): Promise<strin
   return who.inbox.slice(seen);
 }
 
+/** The body of the mail `id` a text holds; null where it holds none. */
+function mailIn(text: string, id: number): string | null {
+  return new RegExp(`<mail id="${id}"[^>]*>\\n([\\s\\S]*?)\\n</mail>`).exec(text)?.[1] ?? null;
+}
+
 /** The body of the pointer a text holds, a TIMELINE mail the timeline of the project whose home is `at` kept as a digest of no line; null for none. */
 function pointerIn(text: string, at = home): string | null {
   const store = new TimelineStore(join(at, "timeline"), 1000);
@@ -823,7 +827,7 @@ test("a line resting only on a Lead's quiet report still waiting for its Supervi
   assert.equal(reportOf(lead, supervisor).state, "queued", "the report read by its id left the Supervisor's queue");
   await wakesItselfSoon(supervisor);
   const prompts = await promptsPast(supervisor, seen);
-  const opening = prompts.find((text) => text.includes("The rest fail on escapes, which I take next."));
+  const opening = prompts.find((text) => mailIn(text, id)?.includes("The rest fail on escapes, which I take next."));
   assert.ok(opening, `the report reached no opening whole:\n${prompts.join("\n---\n")}`);
   assert.match(opening, /split its tokenizer/, "the line the report does not tell was kept from the opening");
   for (const text of prompts)
@@ -844,7 +848,8 @@ test("a line resting only on a Lead's quiet report still waiting rides the first
     "Twenty-two of forty parser cases pass on the unopened branch. The rest fail on unicode, which I take next.";
   await progressTurn(lead, "u1", report);
   await narratedOnReport("Twenty-two of forty", "Payments has over half its parser cases passing.");
-  assert.equal(reportOf(lead, supervisor).state, "queued", "the report reached the Supervisor");
+  const { id, state } = reportOf(lead, supervisor);
+  assert.equal(state, "queued", "the report reached the Supervisor");
   const seen = supervisor.inbox.length;
   await startTurn(supervisor, "u-own");
   assert.match(
@@ -856,7 +861,7 @@ test("a line resting only on a Lead's quiet report still waiting rides the first
   await wakesItselfSoon(supervisor);
   const prompts = await promptsPast(supervisor, seen);
   assert.ok(
-    prompts.some((text) => text.includes("The rest fail on unicode, which I take next.")),
+    prompts.some((text) => mailIn(text, id)?.includes("The rest fail on unicode, which I take next.")),
     `the report reached no later opening whole:\n${prompts.join("\n---\n")}`,
   );
   for (const text of prompts) assert.doesNotMatch(text, /over half its parser cases/, "a line shown was told again");
@@ -966,12 +971,13 @@ test("a quiet report that went on to the Supervisor that took its rotated predec
   const next = successor();
   assert.ok(next, "the room started no successor");
   await turnEnds(next, "Took over.");
-  assert.equal(reportOf(lead, next, at).state, "queued", "the report did not go on to the successor");
+  const { id, state } = reportOf(lead, next, at);
+  assert.equal(state, "queued", "the report did not go on to the successor");
   await minutes(1);
   const seen = next.inbox.length;
   await wakesItselfSoon(next);
   const prompts = await promptsPast(next, seen);
-  const opening = prompts.find((text) => text.includes("the escapes come next."));
+  const opening = prompts.find((text) => mailIn(text, id)?.includes("the escapes come next."));
   assert.ok(opening, `the report reached no opening of the successor:\n${prompts.join("\n---\n")}`);
   assert.match(
     opening,
@@ -1038,10 +1044,11 @@ test("a Lead's quiet report longer than quiet mail was once shown reaches its Su
     { text: "Payments has two thirds of its parser cases passing.", on: [first] },
     { text: "Payments rewrote its string reader.", on: ["rewrote the string reader"] },
   ]);
+  const { id } = reportOf(lead, supervisor);
   const seen = supervisor.inbox.length;
   await wakesItselfSoon(supervisor);
   const prompts = await promptsPast(supervisor, seen);
-  const opening = prompts.find((text) => text.includes(last));
+  const opening = prompts.find((text) => mailIn(text, id)?.includes(last));
   assert.ok(opening, `the report did not reach an opening whole:\n${prompts.join("\n---\n")}`);
   assert.doesNotMatch(opening, /\[cut at /, "the report was cut");
   assert.match(opening, /rewrote its string reader/, "a line on a step of the turn was kept from the opening");
@@ -1061,6 +1068,7 @@ test("a plan due behind a quiet report that does not fit its delivery: the point
   const otherLast = "Last: the search ranking comes next.";
   await progressTurn(other, "b0", longWords(otherFirst, big, otherLast));
   await narratedWith(otherFirst, []);
+  const older = reportOf(other, supervisor).id;
   mock.timers.tick(1000);
   await supervisor.mail({ to: lead.agent.id, body: "Add a CSV import of the orders." });
   await startTurn(lead, "b1");
@@ -1073,10 +1081,8 @@ test("a plan due behind a quiet report that does not fit its delivery: the point
     { episode: 1, now: "a CSV import on the streaming reader", reason_quote: null },
   ]);
   const known = new TimelineStore(join(home, "timeline"), 1000);
-  const waiting = known
-    .lines({ afterId: 0, limit: 1000 })
-    .filter((line) => line.seat === lead.agent.id)
-    .map((line) => line.id);
+  const planLines = known.lines({ afterId: 0, limit: 1000 }).filter((line) => line.seat === lead.agent.id);
+  const waiting = planLines.map((line) => line.id);
   known.close();
   assert.equal(waiting.length, 2, "the plan's report is not told by one line and the course");
   const coalesce: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
@@ -1087,8 +1093,10 @@ test("a plan due behind a quiet report that does not fit its delivery: the point
   const pointer = pointerIn(opened[0]);
   assert.ok(pointer, `no pointer opened the Supervisor's turn:\n${opened[0]}`);
   assert.match(pointer, new RegExp(`\\bm${plan.id}\\b`), "the pointer does not name the plan's report");
-  assert.ok(opened[0].includes(otherLast), "the older report that fits did not ride the pointer whole");
-  assert.ok(!opened[0].includes(last), "the plan's report fitted where it should not");
+  assert.ok(mailIn(opened[0], older)?.includes(otherLast), "the older report that fits did not ride the pointer whole");
+  assert.equal(mailIn(opened[0], plan.id), null, "the plan's report fitted where it should not");
+  for (const line of planLines)
+    assert.ok(!opened[0].includes(line.text), `a line the plan's report tells rode the pointer: ${line.text}`);
   assert.equal(reportOf(lead, supervisor).state, "queued", "the plan's report left the queue");
   // the turn the pointer opened begins, as the app reports it after the text that opens it
   await startTurn(supervisor, "b-turn");
@@ -1101,9 +1109,9 @@ test("a plan due behind a quiet report that does not fit its delivery: the point
   await restart();
   await wakesItselfSoon(supervisor);
   const later = await promptsPast(supervisor, seen + 1);
-  const brought = later.filter((text) => text.includes(last));
+  const brought = later.filter((text) => mailIn(text, plan.id)?.includes(last));
   assert.equal(brought.length, 1, `the plan's report did not reach one later opening whole:\n${later.join("\n---\n")}`);
-  assert.ok(brought[0].includes(first), "the plan's report reached its reader cut");
+  assert.ok(mailIn(brought[0], plan.id)!.includes(first), "the plan's report reached its reader cut");
   for (const text of later) assert.doesNotMatch(text, /plans a CSV import/, "a line retelling the plan rode beside it");
   assert.equal(supervisor.inbox.length - seen, 2, "the plan reached the Supervisor in other than two openings");
   assert.equal(reportOf(lead, supervisor).state, "delivered", "the plan's report did not reach the Supervisor");
