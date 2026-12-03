@@ -1881,21 +1881,40 @@ test("a line resting on a Lead's quiet report still waiting and on its loud mail
   );
 });
 
-test("a mail a Lead sends down to a Peer holds no wait in the timeline's store: no reader of the timeline is counted by it", async () => {
+test("mails a Lead sends down that wait in its Peers' queues hold back no line its Supervisor is owed: a later mail up that never reaches the Supervisor still brings the line resting on it, once, by a digest", async () => {
   const r = room({ mode: "on" });
-  const brief = r.mail("lead-1", ["peer-1"], "the parser", "Write the lexer for the streaming parser.");
-  // still in the Peer's queue: a mail up there would wait to reach it
-  r.hold(brief);
-  r.leadTurn(["I briefed Turing on the lexer."]);
-  await r.fire();
-  const item = Number(r.lastPrompt().match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${brief.id} `, "m"))?.[1]);
-  await r.answer({ lines: [{ text: "Payments has Turing writing the lexer.", sources: [item] }] });
-  const store = r.store();
-  try {
-    assert.deepEqual(store.awaitedReports(50), [], "a mail down waits to reach its reader");
-  } finally {
-    store.close();
+  const down: MailItem[] = [];
+  // more mails down than one minute's pass reads waits for, so that, did they wait, they would hold back the wait of the mail up
+  for (let n = 0; n < 60; n += 1) {
+    const one = r.mail("lead-1", ["peer-1"], `part ${n}`, `Write part ${n} of the lexer.`);
+    r.hold(one);
+    down.push(one);
   }
+  r.leadTurn(["I briefed Turing and Hopper on the lexer."]);
+  await r.fire();
+  const first = r.lastPrompt();
+  const item = (prompt: string, id: number) =>
+    Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
+  await r.answer({
+    lines: [{ text: "Payments has its Peers writing the lexer.", sources: down.map((one) => item(first, one.id)) }],
+  });
+  const up = r.mail("lead-1", ["sup-1"], "the index", "The orders table gets a date index.");
+  r.hold(up);
+  r.leadTurn(["I wrote up the index."]);
+  await r.fire();
+  await r.answer({ lines: [{ text: "Payments adds a date index.", sources: [item(r.lastPrompt(), up.id)] }] });
+  // the mail up never reaches the Supervisor: it leaves its queue unread
+  for (let at = r.queued.length - 1; at >= 0; at -= 1) if (r.queued[at].mail === up) r.queued.splice(at, 1);
+  for (let n = 0; n < 3; n += 1) {
+    r.now += POLICY.digestMinutes * 60_000;
+    await r.timeline.tick();
+    await r.timeline.tick();
+  }
+  assert.equal(
+    r.posted.filter((one) => one.body.includes("adds a date index")).length,
+    1,
+    "the line its lost mail never told was not mailed once",
+  );
 });
 
 test("lines that wait for quiet reports hold back no line written after them: where a whole read of lines waits, the digest due goes as a pointer naming the reports by id with no line, and the lines past them reach the Supervisor in the next", async () => {

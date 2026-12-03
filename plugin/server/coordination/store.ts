@@ -125,11 +125,14 @@ const RECLAIM_PAGES = 4000;
 const LINEAGE_MOST = 16;
 const MAX_ID = Number.MAX_SAFE_INTEGER;
 const LIVE = `EXISTS (SELECT 1 FROM deliveries l WHERE l.message_id = m.id AND l.state NOT IN ('replaced', 'withdrawn', 'bounced'))`;
-const HELD = `(h.state = 'kept' OR (h.state = 'withdrawn' AND h.how = '${TAKEN}'))`;
 const OWED = `m.needs <> 'nothing' AND m.answered_at IS NULL AND m.sender_role <> 'system'
   AND d.kind = 'to' AND d.state IN ('delivered', 'read')`;
 const SEEN_BY = `(m.sender IN (SELECT value FROM json_each(?1))
   OR EXISTS (SELECT 1 FROM deliveries s WHERE s.message_id = m.id AND s.seat IN (SELECT value FROM json_each(?1))))`;
+
+/** The clause that the delivery at `alias` is a report held back from going out: kept, or taken to go out. */
+const heldAt = (alias: string) =>
+  `(${alias}.state = 'kept' OR (${alias}.state = 'withdrawn' AND ${alias}.how = '${TAKEN}'))`;
 
 /** The clause that leaves out a mail whose delivery to the seat at `?<seat>` is a report held for its round until after `?<now>`. */
 const notHeldFor = (seat: number, now: number) =>
@@ -372,7 +375,7 @@ export class MailStore extends Sqlite {
       `SELECT ${MESSAGE} FROM messages m
        WHERE m.id > ?1
          AND m.id < coalesce((SELECT min(h.message_id) FROM deliveries h INDEXED BY deliveries_held
-                              WHERE h.message_id > ?1 AND ${HELD}), ${MAX_ID})
+                              WHERE h.message_id > ?1 AND ${heldAt("h")}), ${MAX_ID})
          AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND NOT (d.state = 'replaced' AND d.how = '${DRAFT}'))
        ORDER BY m.id LIMIT ?2`,
       id,
@@ -473,9 +476,12 @@ export class MailStore extends Sqlite {
     );
   }
 
-  /** The deliveries of one message, a line per recipient. */
-  deliveries(id: number): Delivery[] {
-    return this.rows(`SELECT ${DELIVERY} FROM deliveries d WHERE d.message_id = ? ORDER BY d.seat`, id).map(toDelivery);
+  /** The deliveries of one message, a line per recipient, `held` where it is a report held back from going out, as `after` reads it. */
+  deliveries(id: number): (Delivery & { held: boolean })[] {
+    return this.rows(
+      `SELECT ${DELIVERY}, ${heldAt("d")} AS held FROM deliveries d WHERE d.message_id = ? ORDER BY d.seat`,
+      id,
+    ).map((row) => ({ ...toDelivery(row), held: row.held === 1 }));
   }
 
   /** The same text from the same sender since `since`: a retry, not a second mail. */

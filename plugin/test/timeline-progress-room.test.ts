@@ -16,7 +16,7 @@ import { PROJECT_FILES } from "../server/paths";
 /** A Lead's turn that ends as progress, through the room's own turn end, its narrator and its minute's pass. */
 
 let home = "";
-const { agents, call, client, context, endTurn, restart, seat, startsSeats, turnEnds } = pluginRoom(
+const { agents, call, client, context, endTurn, inBackground, restart, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 0 }),
@@ -922,6 +922,71 @@ test("a DONE a Lead kept in its turn, refused as too long when it goes up: the l
   );
   await minutes(DIGEST_MINUTES + 2);
   assert.equal(told(sup, seen, /merged its streaming parser/), 1, "the line was told again");
+});
+
+test("a DONE a Lead kept, its turns handed to the narrator while its background work held them, reaches its Supervisor once its finish posts it, a minute's pass falling while the finish holds it taken: no line that only retells that DONE comes beside it", async () => {
+  const dir = parserRepo("kept-taken");
+  const at = registerProject(dir, "kept-taken");
+  const sup = await seat("sup-kept-taken", "claude-supervisor", null, "[Supervisor] kept-taken", dir);
+  const lead = await seat("lead-kept-taken", "claude-lead", sup.agent.id, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(sup);
+  mock.timers.tick(1000);
+  const seen = sup.inbox.length;
+  inBackground(lead);
+  await startTurn(lead, "kt0");
+  await lead.mail({
+    to: "owner",
+    signal: "DONE",
+    subject: "the parser",
+    body: "Merged the streaming parser; 41 of 41 tests pass.",
+  });
+  await turnEnds(lead, "Watching the bench.");
+  // the room keeps 20 turns toward a finish and hands them to the narrator at the next turn's start
+  for (let n = 1; n < 20; n += 1) {
+    await startTurn(lead, `kt${n}`);
+    await turnEnds(lead, `bench step ${n}`);
+  }
+  await startTurn(lead, "kt20");
+  await narratedWith(
+    "bench step 19",
+    [{ text: "Payments merged its streaming parser.", on: ["41 of 41 tests pass"] }],
+    at,
+  );
+  await minutes(1);
+  // mail waiting for the Lead's turn to end is handed to it by its finish after the finish took the DONE, before it posts it
+  await sup.mail({ to: lead.agent.id, subject: "the bench", body: "Keep the bench numbers." });
+  const handle = agents[lead.agent.id] as { deliver: (text: string, options: object) => Promise<unknown> };
+  const deliver = handle.deliver;
+  let release = () => {};
+  let held = false;
+  handle.deliver = async (text, options) => {
+    if (!held) {
+      held = true;
+      await new Promise<void>((done) => (release = done));
+    }
+    return deliver(text, options);
+  };
+  inBackground(lead, false);
+  const ending = turnEnds(lead, "The bench is done.");
+  await settle(() => held);
+  assert.ok(held, "the finish handed the Lead no mail");
+  await minutes(1);
+  release();
+  await ending;
+  handle.deliver = deliver;
+  await settle(() => told(sup, seen, /41 of 41 tests pass/) > 0);
+  assert.ok(told(sup, seen, /41 of 41 tests pass/) > 0, "the DONE did not reach the Supervisor");
+  const asked = await sup.hook("Bash", { command: "git status" }, dir);
+  await turnEnds(sup, "Read the DONE.");
+  await minutes(DIGEST_MINUTES + 2);
+  await turnEnds(sup, "Noted.");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(sup, seen, /merged its streaming parser/, [asked]),
+    0,
+    "a line that only retells the DONE came beside it",
+  );
 });
 
 test("a Lead's loud report at rest its Supervisor, in a turn and archived since, never got opens the turn of the Supervisor that adopts the Lead with no line beside it that only retells the report; no call of that turn or later digest says that line", async () => {

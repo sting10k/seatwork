@@ -29,7 +29,7 @@ import { seatModelAt } from "./launch";
 const RECORD_MOST = 5000;
 const NARRATOR: string | undefined = rolesWhere((role) => role.narrates === true)[0];
 const REACHED = ["delivered", "read"];
-const WAITING = ["kept", "queued", "sending"];
+const WAITING = ["queued", "sending"];
 
 /** What the timeline is built on. */
 interface TimelineRoom {
@@ -77,9 +77,11 @@ function timelineMail(engine: MailEngine): TimelineMail {
         .map((mail) => ({ ...item(mail), answered: mail.answeredAt !== null })) ?? [],
     reached(root, id) {
       const deliveries = engine.mailStoreOf(root)?.deliveries(id) ?? [];
-      const seatsIn = (states: readonly string[]) =>
-        deliveries.filter((one) => states.includes(one.state)).map((one) => one.seat);
-      return { reached: seatsIn(REACHED), waiting: seatsIn(WAITING) };
+      const seats = (be: (one: (typeof deliveries)[number]) => boolean) => deliveries.filter(be).map((one) => one.seat);
+      return {
+        reached: seats((one) => REACHED.includes(one.state)),
+        waiting: seats((one) => one.held || WAITING.includes(one.state)),
+      };
     },
     heir(root, id, seat) {
       const store = engine.mailStoreOf(root);

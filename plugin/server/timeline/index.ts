@@ -376,7 +376,7 @@ export class Timeline {
     });
   }
 
-  /** A Lead came to rest, whatever its turns' outcomes, or goes on past the turns the room holds toward its finish: its report up, and only that, is known to whom it went, once it reached them where it went quiet, and its episode, each turn's steps under that turn with the mail it sent in it, and the mail it got since its last episode, but reports from below given before, by when it came against when each turn began, goes to the narrator; turns whose records hold no item and that sent no mail go nowhere, and the mail they got waits for the next. */
+  /** A Lead came to rest, whatever its turns' outcomes, or goes on past the turns the room holds toward its finish: each mail it sent up is known to whom it went while on its way, but its report where that went quiet only once it reached them, and is owed to a reader it never reaches; and its episode, each turn's steps under that turn with the mail it sent in it, and the mail it got since its last episode, but reports from below given before, by when it came against when each turn began, goes to the narrator; turns whose records hold no item and that sent no mail go nowhere, and the mail they got waits for the next. */
   leadTurnEnded(turn: LeadTurn): void {
     const info = this.deps.seat(turn.seat);
     const root = info?.project;
