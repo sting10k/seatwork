@@ -205,7 +205,9 @@ export class ScribeSeat {
     for (const one of this.seat && !known.includes(this.seat) ? [...known, this.seat] : known) {
       const placed = await this.deps.host.placed(this.root, one).catch(() => null);
       if (placed === false) {
-        this.deps.log(`timeline: the narrator ${one} of ${this.root} stands outside the room's workspace for it and is let go`);
+        this.deps.log(
+          `timeline: the narrator ${one} of ${this.root} stands outside the room's workspace for it and is let go`,
+        );
         await this.deps.host
           .archive(one)
           .catch((error) => this.deps.log(`timeline: ${one} was not archived: ${error}`));
