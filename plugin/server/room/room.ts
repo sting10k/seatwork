@@ -1306,6 +1306,7 @@ export function startRoom(input: {
     opened(agentId, provider, cwd) {
       const seat = parseSeat(provider);
       if (!seat) return null;
+      gc.seatOpens(agentId, provider);
       if (inRoom(seat.role)) operators.add(agentId);
       ensureRuntime(seat, policy);
       trustSeatFolder(seat, cwd, policy.codex.projectTrust);
@@ -1459,10 +1460,12 @@ export function startRoom(input: {
     async stop() {
       stopping = true;
       timers.stop();
-      // the stores close last: no tool call or hook question starts more work, a tool call or a seat's start under way ends, and a server still binding is closed too
+      const swept = gc.stop();
+      // the stores close last: no tool call or hook question starts more work, a tool call, a seat's start or a garbage collection pass under way ends, and a server still binding is closed too
       await served.started;
       await served.routes.close();
       await Promise.allSettled(pending);
+      await swept;
       room.works.close();
       engine.close();
       acceptance.close();
