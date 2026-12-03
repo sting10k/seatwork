@@ -1,12 +1,12 @@
-import { PROJECT } from "./support/room";
+import { PROJECT, ROOM_HOME } from "./support/room";
 import { until } from "./support/until";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { pluginRoom } from "./support/plugin";
-import { KEEP_LOG_DAYS } from "../server/gc";
+import { KEEP_LOG_DAYS, stamp } from "../server/gc";
 import { SEAT_TMP_DIR } from "../server/paths";
 
 /** The room's sweep of closed seats' folders, as the plugin runs it: a seat that opens meanwhile, and a restart in the middle of a delete. */
@@ -25,13 +25,20 @@ function leftFolder(name: string, files: number): string {
   return dir;
 }
 
-/** How many files lie under `dir`, none when it is gone. */
-const filesUnder = (dir: string): number =>
-  existsSync(dir)
-    ? (readdirSync(dir, { recursive: true }) as string[]).filter((path) => statSync(join(dir, path)).isFile()).length
-    : 0;
+/** How many files lie under `dir`, none when it is gone; counted again where a folder went while they were counted. */
+function filesUnder(dir: string): number {
+  for (;;)
+    try {
+      if (!existsSync(dir)) return 0;
+      return (readdirSync(dir, { recursive: true }) as string[]).filter((path) =>
+        statSync(join(dir, path), { throwIfNoEntry: false })?.isFile(),
+      ).length;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+}
 
-const { call, context, restart } = pluginRoom(["claude-lead", "claude-peer"]);
+const { call, context, restart, stop } = pluginRoom(["claude-lead", "claude-peer"]);
 
 const clean = async () => ((await call("rpc room.clean", {}, context)) as { lines: string[] }).lines;
 
@@ -78,4 +85,26 @@ test("a restart of the plugin in the middle of a delete ends it, and the restart
   utimesSync(join(SEAT_TMP_DIR, aside[0]), new Date(), new Date());
   await clean();
   assert.ok(!readdirSync(SEAT_TMP_DIR).includes(aside[0]), "what the cut delete left stayed");
+});
+
+test("the plugin's stop ends the file sweep's delete under way, and leaves the rest of the tree for a later sweep", async () => {
+  const removed = join(
+    ROOM_HOME,
+    "..",
+    `${basename(ROOM_HOME)}.removed-${stamp(new Date(Date.now() - 400 * 86_400_000))}`,
+  );
+  for (let index = 0; index < 5_000; index += 1) {
+    const folder = join(removed, `part${Math.floor(index / 50)}`);
+    if (index % 50 === 0) mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `file${index}`), "x");
+  }
+  const cleaning = clean().catch(() => []);
+  await until("the deletion of the removed room home", () => filesUnder(removed) < 5_000);
+  await stop();
+  const kept = filesUnder(removed);
+  assert.ok(kept > 0, "the delete ran to its end before the stop");
+  // no call of the stopped plugin is under way: its walk would take files on
+  await readdir(removed, { recursive: true });
+  assert.equal(filesUnder(removed), kept, "a delete went on after the stop");
+  await cleaning;
 });

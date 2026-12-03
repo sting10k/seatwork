@@ -511,7 +511,7 @@ function dropUnwrittenAtTop(dir: string, before: number): number {
   return gone.length;
 }
 
-/** Drops the files under `dir` unwritten since `before`, and emptied folders, one call at a time off the event loop while `free` holds, judged in the run that issues each delete; each folder read once; follows no link. */
+/** Drops the files under `dir` unwritten since `before`, and emptied folders, one call at a time off the event loop while `free` holds, judged in the run that issues each delete, and ends at the first no; each folder read once; follows no link. */
 async function dropUnwritten(
   dir: string,
   before: number,
@@ -521,13 +521,14 @@ async function dropUnwritten(
   let gone = 0;
   let kept = 0;
   for (const entry of await entriesOf(dir, signal)) {
-    if (!free()) return { gone, empty: false };
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       const inner = await dropUnwritten(path, before, free, signal);
       gone += inner.gone;
-      if (!inner.empty || !free() || !(await removedFolder(path, signal))) kept += 1;
-    } else if (entry.isFile() && ((await lstat(path).catch(() => null))?.mtimeMs ?? before) < before && free()) {
+      if (!free()) return { gone, empty: false };
+      if (!inner.empty || !(await removedFolder(path, signal))) kept += 1;
+    } else if (entry.isFile() && ((await lstat(path).catch(() => null))?.mtimeMs ?? before) < before) {
+      if (!free()) return { gone, empty: false };
       await removeFile(path, signal);
       gone += 1;
     } else kept += 1;

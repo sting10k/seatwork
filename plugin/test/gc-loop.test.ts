@@ -38,11 +38,18 @@ function bigTree(dir: string, files: number, aged = false): void {
   utimesSync(dir, OLD, OLD);
 }
 
-/** How many files lie under `dir`, none when it is gone. */
-const filesUnder = (dir: string): number =>
-  existsSync(dir)
-    ? (readdirSync(dir, { recursive: true }) as string[]).filter((path) => statSync(join(dir, path)).isFile()).length
-    : 0;
+/** How many files lie under `dir`, none when it is gone; counted again where a folder went while they were counted. */
+function filesUnder(dir: string): number {
+  for (;;)
+    try {
+      if (!existsSync(dir)) return 0;
+      return (readdirSync(dir, { recursive: true }) as string[]).filter((path) =>
+        statSync(join(dir, path), { throwIfNoEntry: false })?.isFile(),
+      ).length;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+}
 
 /** A room with no seat open, its GC's log kept, its CLI homes cleared by `runtimes`, and `districts` expired after the leftovers. */
 function room(runtimes: object = {}, districts: readonly DistrictRecords[] = []) {
