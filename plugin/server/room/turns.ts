@@ -677,9 +677,8 @@ async function narratorEnded(room: RoomContext, end: TurnEnd): Promise<void> {
   await room.engine.deliver(id);
 }
 
-/** The finish of an agent the room did not set up, or of a seat whose turns the room kept none of: what it left with the room is dropped, and mail held for it goes on. */
+/** The finish of an agent the room did not set up, or of a seat whose turns the room kept none of, as when the app cut its turn: mail held for it goes on, and a report it kept stays kept, for the finish of the turn the room resumes or for the sweep once nothing holds the seat. */
 async function passOn(room: RoomContext, id: string): Promise<void> {
-  room.engine.takeReport(id);
   room.mailedUp.delete(id);
   await room.engine.deliver(id);
 }

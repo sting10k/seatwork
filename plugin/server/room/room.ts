@@ -411,7 +411,7 @@ function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   return { routes, started, port: () => port, unbound: () => unbound };
 }
 
-/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and once the tries are used it leaves its round and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
+/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, but the report it kept, which the resumed turn's finish sends, and once the tries are used it leaves its round and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
 async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) {
@@ -1054,7 +1054,7 @@ export function startRoom(input: {
     const parsed = parseSeat(engine.seat(seat)?.provider);
     return parsed !== null && steersIn(capabilitiesOf(cliOf(parsed)));
   };
-  // a seat waiting on the model service takes only the room's resume until a turn of it works: a turn that fails would spend its mail
+  // a seat waiting on the model service or cut off takes only the room's resume until a turn of it works: a turn that fails would spend its mail, and its kept report waits for that turn's end
   engine.waits = (seat) => room.recovery.holding(seat);
   const timeline = startTimeline({
     host,
