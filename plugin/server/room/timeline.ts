@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { narrates, rolesWhere, traits } from "../../shared/workflow";
 import { ROOM_SENDER } from "../coordination/address";
+import { WAKE } from "../signals";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import type { Message } from "../coordination/store";
 import { isInside, realOrSelf } from "../files";
@@ -64,9 +65,17 @@ export function seatName(seat: Pick<SeatRecord, "agentId" | "role" | "name">): s
 function timelineMail(engine: MailEngine): TimelineMail {
   const own = (seat: string) => engine.storeOf(seat, false);
   return {
-    received: (seat, afterMs, untilMs, limit) =>
-      own(seat)?.deliveredTo(seat, new Date(afterMs).toISOString(), new Date(untilMs).toISOString(), limit).map(item) ??
-      [],
+    received(seat, afterMs, untilMs, limit) {
+      const store = own(seat);
+      if (!store) return [];
+      return store
+        .deliveredTo(seat, new Date(afterMs).toISOString(), new Date(untilMs).toISOString(), limit)
+        .map((mail) => {
+          const wake =
+            mail.signal === WAKE && mail.sender === ROOM_SENDER.agentId ? store.firedWake(mail.id, mail.at) : null;
+          return { ...item(mail), ...(wake && wake.by === wake.seat && !wake.repeats ? { ownWake: true } : {}) };
+        });
+    },
     waiting: (seat, limit) => own(seat)?.queuedFirst(seat, limit).map(item) ?? [],
     sent: (seat, afterId, limit) => own(seat)?.sentAfter(seat, afterId, limit).map(item) ?? [],
     after: (root, afterId, limit) => engine.mailAfter(root, afterId, limit).map(item),

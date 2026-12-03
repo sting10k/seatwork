@@ -2,7 +2,7 @@ import { redact } from "../redact";
 
 /** A Lead's episode: its turns since they were last given, up to its rest or while it goes on, and the mail it got and sent since the one before, or reports from below as they came, cut to size and numbered for the narrator. */
 
-/** A mail as the timeline reads it; `to` the seats it went to. */
+/** A mail as the timeline reads it; `to` the seats it went to; `ownWake` on the room's WAKE of a wake-up its reader set for itself, once, which holds only that reader's own note. */
 export interface MailItem {
   id: number;
   at: string;
@@ -13,6 +13,7 @@ export interface MailItem {
   body: string;
   needs: string;
   to: string[];
+  ownWake?: boolean;
 }
 
 /** The kinds of a turn's entries a narration reads: what the seat said, what a person typed, and its brief. */
@@ -34,7 +35,7 @@ export interface Named {
 
 export const ROOM_LABEL = "room";
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on a mail the Lead sent up, its report among them, which tells its recipients nothing until the room delivers it to them, and `loud` on such a mail but a report that went quiet, which they count as told while it is on its way; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on a mail the Lead sent up, its report among them, which tells its recipients nothing until the room delivers it to them, and `loud` on such a mail but a report that went quiet, which they count as told while it is on its way; `unkept` on a step of a turn the record did not keep, whose address opens nothing; `ownWake` on the room's WAKE of a wake-up the Lead set for itself, once, which tells no seat anything. */
 export interface RawItem {
   address: string;
   at: string;
@@ -46,6 +47,7 @@ export interface RawItem {
   report?: boolean;
   unread?: boolean;
   loud?: boolean;
+  ownWake?: true;
   unkept?: true;
 }
 
@@ -116,6 +118,7 @@ export function mailItem(mail: MailItem, named: (seat: string) => Named, turn?: 
     text: redact(`${mail.subject}\n\n${mail.body}`.normalize("NFC").trim()),
     ...(turn ? { turn } : {}),
     ...(report ? { report: true } : {}),
+    ...(mail.ownWake ? { ownWake: true } : {}),
   };
 }
 
@@ -254,10 +257,10 @@ export function upsOf(
     }));
 }
 
-/** The seats that know every one of `items`: its sender, and its recipients unless it is a mail up they may not have read; `reached` the seats each of the episode's mails up reached or, sent loud, is on its way to. */
+/** The seats that know every one of `items`: its sender, and its recipients unless it is a mail up they may not have read; `reached` the seats each of the episode's mails up reached or, sent loud, is on its way to. A seat's own WAKE tells no seat anything, so it narrows none, and a line on it alone tells the seats above a note none of them has. */
 export function knownTo(items: readonly Item[], reached: Reached): string[] {
   let known: string[] | null = null;
-  for (const item of items) {
+  for (const item of items.filter((one) => !one.ownWake)) {
     const seats = seatsOf(item, reached);
     known = known ? known.filter((seat) => seats.includes(seat)) : [...new Set(seats)];
     if (known.length === 0) return [];

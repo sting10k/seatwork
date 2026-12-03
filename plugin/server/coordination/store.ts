@@ -934,7 +934,13 @@ export class MailStore extends Sqlite {
       const wake = this.wakeUp(id);
       if (!wake) return false;
       this.run("DELETE FROM wakeups WHERE id = ?", id);
-      this.event(`wakeup-${outcome}`, mail, wake.seat, { id, by: wake.by, at: wake.at, due: wake.due });
+      this.event(`wakeup-${outcome}`, mail, wake.seat, {
+        id,
+        by: wake.by,
+        at: wake.at,
+        due: wake.due,
+        ...(wake.repeat ? { every: wake.repeat.every } : {}),
+      });
       return true;
     });
     if (closed) this.soonest = this.soonestDue();
@@ -948,11 +954,32 @@ export class MailStore extends Sqlite {
       const wake = this.wakeUp(id);
       if (!wake?.repeat) return false;
       this.run("UPDATE wakeups SET fired = fired + ?, due = ? WHERE id = ?", mail === null ? 0 : 1, due, id);
-      if (mail !== null) this.event("wakeup-fired", mail, wake.seat, { id, by: wake.by, at: wake.at, due: wake.due });
+      if (mail !== null)
+        this.event("wakeup-fired", mail, wake.seat, {
+          id,
+          by: wake.by,
+          at: wake.at,
+          due: wake.due,
+          every: wake.repeat.every,
+        });
       return true;
     });
     if (moved) this.soonest = this.soonestDue();
     return moved;
+  }
+
+  /** The wake-up whose WAKE is the mail `mail`, posted at `at`: the seat that set it, the seat it woke, and whether it repeats; null for a mail no wake-up fired. */
+  firedWake(mail: number, at: string): { by: string; seat: string; repeats: boolean } | null {
+    const row = this.row<{ seat: string; detail: string }>(
+      "SELECT seat, detail FROM events INDEXED BY events_by_kind WHERE kind = 'wakeup-fired' AND at >= ? AND message_id = ? LIMIT 1",
+      at,
+      mail,
+    );
+    if (!row) return null;
+    const detail = JSON.parse(row.detail) as { by?: unknown; every?: unknown };
+    return typeof detail.by === "string"
+      ? { by: detail.by, seat: row.seat, repeats: detail.every !== undefined }
+      : null;
   }
 
   /** The wake-ups `sender` fired whose WAKE still waits unread: the one of id `id`, or each waiting for `seat`, oldest first. */

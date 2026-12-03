@@ -989,6 +989,85 @@ test("a DONE a Lead kept, its turns handed to the narrator while its background 
   );
 });
 
+/** A Lead's turn a WAKE opened, its wake-up set by the Lead for itself once (`own`), by its Supervisor (`above`) or by the Lead as one that repeats (`repeats`): where `step`, the turn mails a Peer first, then it ends with a report that goes up quiet, as a wake-up of the Lead's own still waits; the narrator rests `line` on the WAKE, the report and that mail; how many times the Supervisor is handed `line` by the opening the report comes in, a call of that turn and the digests after, and whether the report came in that opening. */
+async function wokeTurn(
+  name: string,
+  setter: "own" | "above" | "repeats",
+  line: string,
+  step = false,
+): Promise<{ told: number; reported: boolean }> {
+  const { supervisor, lead } = await leadOn(name);
+  const peer = step ? await seat(`peer-${name}`, "claude-peer", lead.agent.id, "[Peer] quotes") : null;
+  await caughtUp(supervisor);
+  mock.timers.tick(1000);
+  const note = "Look again at the lexer's nested quotes.";
+  await startTurn(lead, `${name}-0`);
+  if (setter === "repeats") await lead.mail({ action: "wake", every_minutes: 5, times: 3, note });
+  else {
+    await lead.mail({ action: "wake", in_minutes: 60, note: "Check the parser's benchmarks." });
+    if (setter === "own") await lead.mail({ action: "wake", in_minutes: 5, note });
+    else await supervisor.mail({ action: "wake", to: lead.agent.id, in_minutes: 5, note });
+  }
+  const waits = `I wait on the ${name} lexer.`;
+  await turnEnds(lead, waits);
+  await narratedWith(waits, []);
+  const woken = lead.inbox.length;
+  await minutes(6);
+  assert.ok(
+    lead.inbox.slice(woken).some((text) => /WAKE: Look again/.test(text)),
+    "the WAKE did not reach the Lead",
+  );
+  if (peer) await lead.mail({ to: peer.agent.id, subject: "quotes", body: "Fix the nested quotes in the lexer." });
+  const report = `Fourteen of forty lexer cases pass on the ${name} branch.`;
+  await turnEnds(lead, report);
+  assert.equal(reportOf(lead, supervisor).state, "queued", "the report did not go up quiet");
+  await narratedWith(report, [
+    { text: line, on: ["Look again at the lexer", report, ...(peer ? ["Fix the nested quotes"] : [])] },
+  ]);
+  const seen = supervisor.inbox.length;
+  const opened = await opensItsTurn(supervisor);
+  const asked = await supervisor.hook("Bash", { command: "git status" }, PROJECT);
+  await turnEnds(supervisor, "Noted.");
+  await minutes(DIGEST_MINUTES + 2);
+  return {
+    told: told(supervisor, seen, new RegExp(line.slice(0, 30)), [asked]),
+    reported: opened.includes(report),
+  };
+}
+
+test("a line resting on the WAKE of a wake-up the Lead set for itself and on its quiet report retells that report: the turn is told once, by the report, and the line never comes beside it", async () => {
+  const got = await wokeTurn("own-wake", "own", "Payments looked again at its lexer: fourteen of forty cases pass.");
+  assert.deepEqual(got, { told: 0, reported: true });
+});
+
+test("a line resting on the WAKE of a wake-up the Lead set for itself, on its quiet report and on its mail to a Peer, which the report does not tell, is news to the Supervisor: it comes once", async () => {
+  const got = await wokeTurn(
+    "own-wake-step",
+    "own",
+    "Payments looked again at its lexer and set a Peer on its nested quotes.",
+    true,
+  );
+  assert.deepEqual(got, { told: 1, reported: true });
+});
+
+test("a line resting on the WAKE of a wake-up the Supervisor set for its Lead and on the Lead's quiet report is news to the Supervisor: the setter's word narrows who knows the line, and it comes once", async () => {
+  const got = await wokeTurn(
+    "above-wake",
+    "above",
+    "Payments looked again at its lexer, as asked: fourteen of forty pass.",
+  );
+  assert.deepEqual(got, { told: 1, reported: true });
+});
+
+test("a line resting on the WAKE of a wake-up the Lead set to repeat and on its quiet report is news to the Supervisor: the room's count in that WAKE narrows who knows the line, and it comes once", async () => {
+  const got = await wokeTurn(
+    "repeat-wake",
+    "repeats",
+    "Payments looks again at its lexer on a schedule: fourteen of forty pass.",
+  );
+  assert.deepEqual(got, { told: 1, reported: true });
+});
+
 test("a Lead's loud report at rest its Supervisor, in a turn and archived since, never got opens the turn of the Supervisor that adopts the Lead with no line beside it that only retells the report; no call of that turn or later digest says that line", async () => {
   const dir = parserRepo("loud-adopted");
   const at = registerProject(dir, "loud-adopted");
