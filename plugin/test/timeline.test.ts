@@ -753,42 +753,6 @@ for (const total of [EPISODE_CHARS, EPISODE_CHARS + 1])
     else assert.ok(prompt.includes("d".repeat(last)) && !prompt.includes("[truncated:"), "the last item was cut");
   });
 
-test("an episode fitted to one delivery goes within it beside the flags shown at their longest: the oldest flags give way, the newest stays", async () => {
-  const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars - 2000 });
-  for (let n = 1; n <= POLICY.flagsShown; n += 1)
-    r.timeline.act("sup-1", {
-      do: "flag",
-      kind: "missing",
-      source: `turn:x#${n}`,
-      why: `flag ${n} ${"w".repeat(bounds.flagChars - 10)}`,
-    });
-  r.leadTurn(["e".repeat(3 * mailConfig.deliveryChars)]);
-  await r.fire();
-  const prompt = r.lastPrompt();
-  assert.ok(prompt.length <= mailConfig.deliveryChars, `a prompt of ${prompt.length} characters`);
-  assert.ok(prompt.includes(`flag ${POLICY.flagsShown} w`), "the newest flag gave way");
-  assert.ok(!prompt.includes("flag 1 w"), "no flag gave way");
-});
-
-test("two episodes that fit one delivery together only without the flags go as two prompts, each with the flags", async () => {
-  const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars });
-  for (let n = 1; n <= POLICY.flagsShown; n += 1)
-    r.timeline.act("sup-1", {
-      do: "flag",
-      kind: "missing",
-      source: `turn:x#${n}`,
-      why: `flag ${n} ${"w".repeat(bounds.flagChars - 10)}`,
-    });
-  for (let n = 1; n <= 2; n += 1) r.leadTurn([`episode ${n} ${"e".repeat(mailConfig.deliveryChars / 2 - 1000)}`]);
-  await r.fire();
-  const first = r.lastPrompt();
-  assert.deepEqual(episodesIn(first), [1]);
-  assert.ok(first.includes("flag 1 w"), "the first prompt left out a flag");
-  await r.answer({ lines: [{ text: "The Lead did part 1.", sources: [1] }] });
-  assert.deepEqual(episodesIn(r.lastPrompt()), [2]);
-  assert.ok(r.lastPrompt().includes("flag 1 w"), "the second prompt left out a flag");
-});
-
 /** The prompt two waiting episodes make, each read whole, the first's items `first` characters long, the second's half a delivery. */
 async function twoEpisodes(first: number) {
   const r = room({ mode: "on", episodeChars: mailConfig.deliveryChars });
@@ -822,42 +786,29 @@ test("a long episode is cut to episodeChars, each cut item saying how long it wa
   assert.ok(r.lastPrompt().length < 4000);
 });
 
-test("the timeline is the Supervisor's to flag and pace, the room's own seat only reads it, and a read moves the reader's place", async () => {
+test("the timeline is read by the Supervisor and the room's own seat, by the one verb its tool names, and a read moves the reader's place", async () => {
   const r = room();
   r.seats.set("hq-1", { seat: "hq-1", name: "HQ", role: "hq", parent: null, project: null, open: true });
   const act = (me: string, args: Record<string, unknown>) => r.timeline.act(me, args) as Record<string, any>;
   const verbs: readonly string[] = tools.tools.seatwork_timeline.inputSchema.properties.do.enum;
   assert.throws(
-    () => act("sup-1", { do: verbs.join("-") }),
+    () => act("sup-1", { do: `${verbs.join("-")}-x` }),
     (error: Error) => {
       assert.ok(error instanceof TimelineRefused);
       assert.deepEqual(/`do` is one of ([^;]+);/.exec(error.message)?.[1].split(", ").sort(), [...verbs].sort());
       return true;
     },
   );
-  assert.throws(
-    () => act("hq-1", { do: "flag", kind: "missing", source: "x", why: "y", project: "shop" }),
-    /you read it only/,
-  );
   assert.throws(() => act("lead-1", { do: "read" }), /a lead seat is none/);
   r.leadTurn(["one"]);
   await r.fire();
   await r.answer({ lines: [{ text: "Payments did one.", sources: [1] }] });
-  assert.equal(act("sup-1", { do: "read" }).lines.length, 1);
-  assert.equal(act("sup-1", { do: "read" }).lines.length, 0, "a plain read goes on from the last");
-  assert.equal(act("hq-1", { do: "read", project: "shop" }).lines.length, 1, "each reader has its own place");
-  const line = act("sup-1", { do: "read", since: "2000-01-01T00:00:00Z" }).lines[0];
-  assert.deepEqual(Object.keys(act("sup-1", { do: "flag", kind: "wrong", line: line.id, why: "it did two" })), [
-    "flag",
-    "shown",
-  ]);
-  r.leadTurn(["two"]);
-  await r.fire();
-  assert.match(r.lastPrompt(), /do not narrate like this\n- wrong: "Payments did one."; why: it did two/);
-  assert.ok(Array.isArray(act("hq-1", { do: "stats", project: "shop" }).wakes));
+  for (const verb of verbs) assert.equal(act("sup-1", { do: verb }).lines.length, 1);
+  assert.equal(act("sup-1", {}).lines.length, 0, "a plain read goes on from the last");
+  assert.equal(act("hq-1", { project: "shop" }).lines.length, 1, "each reader has its own place");
 });
 
-test("a timeline store of the first layout, a row in each of its tables, is opened by this code with every line, wait, unread report, flag, wake, pace, flushed report and reader's place as it was, and what the next layouts drop gone, its layout that of a store made new", () => {
+test("a timeline store of the first layout, a row in each of its tables, is opened by this code with every line, wait, unread report, wake, flushed report and reader's place as it was, and what the next layouts drop gone, its layout that of a store made new", () => {
   const dir = join(ROOM_HOME, "timeline-first-layout");
   const layout = join(ROOM_HOME, "timeline-layout-1");
   const fresh = join(ROOM_HOME, "timeline-made-new");
@@ -912,15 +863,7 @@ test("a timeline store of the first layout, a row in each of its tables, is open
       }));
   const kept = (db: DatabaseSync) =>
     Object.fromEntries(
-      [
-        "timeline_lines",
-        "timeline_waiting",
-        "timeline_unread",
-        "timeline_flags",
-        "timeline_wakes",
-        "timeline_paces",
-        "timeline_flushed",
-      ].map((table) => [
+      ["timeline_lines", "timeline_waiting", "timeline_unread", "timeline_wakes", "timeline_flushed"].map((table) => [
         table,
         db
           .prepare(`SELECT ${columns(dbOf(made), table).join(", ")} FROM ${table} ORDER BY 1, 2`)
@@ -962,9 +905,12 @@ test("a timeline store of the first layout, a row in each of its tables, is open
   });
   assert.deepEqual(dropped.sort(), [
     "column timeline_waiting.gone",
+    "index timeline_flags_by_at",
     "index timeline_waiting_by_lead",
     "table timeline_closes",
     "table timeline_courses",
+    "table timeline_flags",
+    "table timeline_paces",
   ]);
   assert.deepEqual(now, layoutOf(dbOf(made)), "the layout is not that of a store made new");
   assert.equal(store.lines({ limit: 20 }).length, 8);
@@ -989,11 +935,8 @@ test("the timeline's every statement uses an index, and what is past keepDays go
   r.timeline.forget("peer-2");
   r.now += 10 * 60_000;
   await r.timeline.tick();
-  r.timeline.act("sup-1", { do: "pace", seat: "Payments", pace: "close", hours: 1 });
   r.timeline.act("sup-1", { do: "read", seat: "lead-1", q: "push" });
   r.timeline.act("sup-1", { do: "read" });
-  r.timeline.act("sup-1", { do: "flag", kind: "missing", source: "turn:x#0", why: "missed" });
-  r.timeline.act("sup-1", { do: "stats" });
   r.timeline.watcherEnded("sup-1", [{ id: r.posted[0].id, signal: "TIMELINE", subject: r.posted[0].subject }], false);
   r.now += (POLICY.keepDays + 1) * 86_400_000;
   assert.ok(r.timeline.expire() > 0);
@@ -1001,10 +944,8 @@ test("the timeline's every statement uses an index, and what is past keepDays go
     ROOT,
   )!.store;
   assert.equal(store.lines({ limit: 10 }).length, 0);
-  assert.deepEqual(store.paces("2000-01-01T00:00:00.000Z"), [], "a lapsed pace goes");
   const plans = plansOf(store);
-  // the paces are bounded by the Leads
-  const scans = plans.filter(({ plan }) => /\bSCAN (timeline_(?!paces)\w+|cursors)\b(?! USING)/.test(plan));
+  const scans = plans.filter(({ plan }) => /\bSCAN (timeline_\w+|cursors)\b(?! USING)/.test(plan));
   assert.deepEqual(scans, []);
   const planned = plans.map(({ plan }) => plan).join(" | ");
   const db = (store as unknown as { db: import("node:sqlite").DatabaseSync }).db;
@@ -1297,70 +1238,6 @@ test("a field the narrator's tool does not name is ignored, at any level of its 
   );
 });
 
-test("the Supervisor paces a Lead: close wakes it at once for a line that wakes, quiet lets such lines gather for quietMinutes, a narrated line wakes it at no pace, and a pace lapses, goes with its seat and is the watching seat's alone", async () => {
-  const r = room({ mode: "on" });
-  r.seats.set("hq-1", { seat: "hq-1", name: "HQ", role: "hq", parent: null, project: null, open: true });
-  const act = (me: string, args: Record<string, unknown>) => r.timeline.act(me, args) as Record<string, any>;
-  const wakes = () => r.posted.filter((one) => one.subject.startsWith("TIMELINE"));
-  r.seats.set("hq-1", HQ);
-  const ask = async (count: number) => {
-    overdue(r, count);
-    await r.timeline.tick();
-  };
-  assert.throws(() => act("sup-1", { do: "pace", seat: "Payments", pace: "close" }), /`hours`/);
-  assert.throws(
-    () => act("sup-1", { do: "pace", seat: "Payments", pace: "close", hours: POLICY.paceHoursMost + 1 }),
-    new RegExp(`at most ${POLICY.paceHoursMost}`),
-  );
-  assert.throws(() => act("sup-1", { do: "pace", seat: "Turing", pace: "close", hours: 1 }), /Turing is no Lead/);
-  assert.throws(
-    () => act("hq-1", { do: "pace", project: "shop", seat: "Payments", pace: "close", hours: 1 }),
-    /you read it only/,
-  );
-  const until = new Date(r.now + 2 * 3_600_000).toISOString();
-  assert.deepEqual(act("sup-1", { do: "pace", seat: "Payments", pace: "close", hours: 2 }), {
-    lead: "Payments",
-    seat: "lead-1",
-    pace: "close",
-    until,
-  });
-  assert.deepEqual(act("sup-1", { do: "read" }).paces, [{ lead: "Payments", seat: "lead-1", pace: "close", until }]);
-
-  r.leadTurn(["The first pass is done."]);
-  await r.fire();
-  await r.answer({
-    lines: [{ text: "Payments finished the first pass.", sources: [1] }],
-  });
-  await r.timeline.tick();
-  assert.equal(wakes().length, 0, "close: a narrated line wakes no one");
-  await ask(1);
-  assert.equal(wakes().length, 1, "close: a line that wakes does so at once");
-
-  act("sup-1", { do: "pace", seat: "lead-1", pace: "quiet", hours: 2 });
-  await ask(2);
-  r.now += POLICY.coalesceMinutes * 60_000;
-  await r.timeline.tick();
-  assert.equal(wakes().length, 1, "quiet: not after coalesceMinutes");
-  r.now += (POLICY.quietMinutes - POLICY.coalesceMinutes) * 60_000;
-  await r.timeline.tick();
-  assert.equal(wakes().length, 2, "quiet: after quietMinutes");
-
-  r.now += 2 * 3_600_000;
-  assert.equal(act("sup-1", { do: "read" }).paces, undefined, "the pace lapsed");
-  await ask(3);
-  assert.equal(wakes().length, 2, "no pace: not at once");
-  r.now += POLICY.coalesceMinutes * 60_000;
-  await r.timeline.tick();
-  assert.equal(wakes().length, 3, "no pace: after coalesceMinutes");
-
-  act("sup-1", { do: "pace", seat: "Payments", pace: "close", hours: 1 });
-  act("sup-1", { do: "pace", seat: "Payments", pace: "normal" });
-  assert.equal(act("sup-1", { do: "stats" }).paces.length, 0, "normal clears it");
-  act("sup-1", { do: "pace", seat: "Payments", pace: "quiet", hours: 1 });
-  r.timeline.forget("lead-1");
-  assert.deepEqual(act("sup-1", { do: "stats" }).paces, [], "an archived Lead's pace goes with it");
-});
-
 test("a line that wakes waits while its Lead is in a turn, at most heldMinutes", async () => {
   const r = room({ mode: "on" });
   const wakes = () => r.posted.filter((one) => one.subject.startsWith("TIMELINE"));
@@ -1424,14 +1301,16 @@ async function worked(r: ReturnType<typeof room>, n: number, seat = "lead-1", na
   return texts;
 }
 
-/** The wakes (tier now) or digests the timeline recorded, as its stats count them: sent, and only recorded. */
+/** The wakes (tier now) or digests the timeline recorded, as its store keeps them: mailed, and only recorded. */
 function kept(r: ReturnType<typeof room>, tier: "now" | "digest"): { sent: number; shadow: number } {
-  const store = r.store();
+  const db = new DatabaseSync(join(r.home, "timeline", "timeline.db"), { readOnly: true });
   try {
-    const row = store.stats("2000-01-01").wakes.find((wake) => wake.tier === tier);
-    return { sent: row?.sent ?? 0, shadow: row?.shadow ?? 0 };
+    const row = db
+      .prepare("SELECT count(mail_id) AS sent, coalesce(sum(1 - sent), 0) AS shadow FROM timeline_wakes WHERE tier = ?")
+      .get(tier) as { sent: number; shadow: number };
+    return { sent: row.sent, shadow: row.shadow };
   } finally {
-    store.close();
+    db.close();
   }
 }
 
@@ -2131,18 +2010,26 @@ test("two passes asked at once mail each digest line once: where the first one's
 test("a pass asked while a wake waits on its post runs after it: where that wake could not be posted, its line and the next wake the Supervisor once, by a later pass", async () => {
   const r = room({ mode: "on" });
   r.seats.set("hq-1", HQ);
-  r.timeline.act("sup-1", { do: "pace", seat: "Payments", pace: "close", hours: 2 });
+  const turns = async () => {
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setImmediate(done));
+  };
+  overdue(r, 1);
+  await r.timeline.tick();
+  r.now += POLICY.coalesceMinutes * 60_000;
   let posted!: () => void;
   r.posts.held = new Promise((done) => (posted = done));
   r.posts.failing = 1;
-  overdue(r, 1);
   const first = r.timeline.tick();
   while (r.posts.tried === 0) await new Promise((done) => setImmediate(done));
+  // the second ask's line is written and ripens while the first wake still waits on its post
   overdue(r, 2);
   const second = r.timeline.tick();
-  for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setImmediate(done));
+  await turns();
+  r.now += POLICY.coalesceMinutes * 60_000;
+  const third = r.timeline.tick();
+  await turns();
   posted();
-  await Promise.all([first, second]);
+  await Promise.all([first, second, third]);
   r.posts.held = null;
   await laterPasses(r);
   for (const n of [1, 2]) assert.equal(postedWith(r, `which host ${n}`), 1, `the line of ask ${n} did not wake once`);

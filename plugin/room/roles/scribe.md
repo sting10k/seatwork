@@ -24,10 +24,6 @@ Leave out greetings, acknowledgements and steps that changed nothing.
 - An episode with nothing worth a line gets none.
 - Write in English, whatever language the items are in; only a quoted reason keeps the source's words.
 
-## Flags
-
-A message may list lines a reader found wrong or missing. Do not write that way again.
-
 ## The answer
 
 Answer each message with one call of seatwork_narrate that holds all of it: the lines, empty where there are none. The room holds the call to the episodes; when it refuses one, it says what to fix and keeps nothing, so fix that and call again with the whole answer. Once a call is taken, end your turn: nobody reads the words of your turn.

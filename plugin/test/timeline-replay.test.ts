@@ -56,7 +56,7 @@ interface Run {
   watcher: string;
   lead: string;
   seats: { seat: string; name: string; role: string; parent: string | null }[];
-  pace: { at: string; seat: string; pace: string; hours: number };
+  startedAt: string;
   mails: RunMail[];
   turns: RunTurn[];
   narration: RunLine[];
@@ -93,7 +93,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     reportOf.set(`turn:${turn.ref}#${last.ordinal}`, `mail:${report.id}#0`);
     reportIds.set(turn.ref, report.id);
   }
-  let now = ms(run.pace.at);
+  let now = ms(run.startedAt);
   const timers: { due: number; run: () => void }[] = [];
   const wakeMails: { to: string; subject: string; id: number }[] = [];
   const prompts: string[] = [];
@@ -221,12 +221,6 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     return JSON.stringify({ lines });
   };
   const events: { at: number; order: number; act: () => unknown }[] = [
-    {
-      at: ms(run.pace.at),
-      order: 0,
-      act: () =>
-        timeline.act(run.watcher, { do: "pace", seat: run.pace.seat, pace: run.pace.pace, hours: run.pace.hours }),
-    },
     ...run.mails.map((mail) => ({ at: ms(mail.at), order: 1, act: () => posted.get(mail.id) })),
     ...run.turns.map((turn) => ({
       at: ms(turn.endedAt),
@@ -242,7 +236,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     })),
   ].sort((a, b) => a.at - b.at || a.order - b.order);
   const end = events[events.length - 1].at + TAIL_MS;
-  let tickAt = ms(run.pace.at) + 60_000;
+  let tickAt = ms(run.startedAt) + 60_000;
   let next = 0;
   while (now <= end) {
     const due = timers.reduce((soonest, timer) => Math.min(soonest, timer.due), Infinity);

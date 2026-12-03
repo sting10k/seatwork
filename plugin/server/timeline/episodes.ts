@@ -69,13 +69,6 @@ export interface Episode {
   flushed: boolean;
 }
 
-/** A line a reader flagged, shown as what not to write. */
-export interface ShownFlag {
-  kind: "wrong" | "missing";
-  text: string;
-  why: string;
-}
-
 const MIN_SHARE = 40;
 
 const hhmmss = (at: string): string => at.slice(11, 19);
@@ -193,10 +186,10 @@ function partHead(episode: Episode, part: string, ref: string | undefined, same:
 
 export const MORE_LINES = "much to tell takes more lines, each resting on its own items, not a longer one";
 
-/** One prompt to the narrator: the episodes, then the flags to learn from. */
+/** One prompt to the narrator: the episodes. */
 export function promptOf(
   episodes: readonly Episode[],
-  options: { flags: readonly ShownFlag[]; bounds?: { linesMost: number; lineChars: number } },
+  options: { bounds?: { linesMost: number; lineChars: number } },
 ): string {
   const out: string[] = ["Narrate the episodes below with one call of seatwork_narrate."];
   const bounds = options.bounds;
@@ -224,10 +217,6 @@ export function promptOf(
       out.push(`[${n}] ${itemHead(item)}: ${item.text}`);
     }
   });
-  if (options.flags.length) {
-    out.push("", "## Lines a reader found wrong or missing: do not narrate like this");
-    for (const flag of options.flags) out.push(`- ${flag.kind}: ${flag.text}; why: ${flag.why}`);
-  }
   return out.join("\n");
 }
 

@@ -2,9 +2,9 @@ import { join } from "node:path";
 import { SQL_DIR } from "../paths";
 import { keptOutOfGit, Sqlite } from "../sqlite";
 
-/** A project's timeline in its own store: lines, paces, wakes, flags and the turns waiting for the narrator. */
+/** A project's timeline in its own store: lines, wakes and the turns waiting for the narrator. */
 
-/** What a line does: now, it shows the work going other than its Lead said and wakes the watching seat that does not know it, at the pace that seat set; store, it is kept to be read. */
+/** What a line does: now, it wakes the watching seat that does not know it, once it has waited the room's time; store, it is kept to be read. */
 export type Tier = "store" | "now";
 export type LineKind = "narrated" | "fact" | "course" | "ask" | "objection" | "missed" | "degraded" | "back";
 
@@ -32,15 +32,6 @@ export type NewLine = Omit<Line, "id" | "mergedCount" | "knownTo"> & { knownTo?:
 export const byTime = (lines: readonly Line[]): Line[] =>
   [...lines].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id - b.id));
 
-/** How soon a line about a Lead that wakes the watching seat does so until `until`: close at once, quiet after the policy's quietMinutes. */
-export interface Pace {
-  seat: string;
-  pace: "close" | "quiet";
-  until: string;
-  by: string;
-  at: string;
-}
-
 /** A mail the timeline sent the watching seat or, in shadow, would have: tier now, a wake; digest, the new lines it had not seen, alone or carried by a wake. */
 export interface Wake {
   id: number;
@@ -52,19 +43,6 @@ export interface Wake {
   acted: boolean | null;
   seat: string | null;
   mailId: number | null;
-}
-
-/** A flag on a line, or on a source whose story is missing. */
-export interface Flag {
-  id: number;
-  lineId: number | null;
-  source: string | null;
-  kind: "wrong" | "missing";
-  why: string;
-  by: string;
-  at: string;
-  scribeModel: string | null;
-  lineText: string | null;
 }
 
 /** A turn given to the narrator and not told, as kept: its row, its Lead, its episode as JSON; `sent` the prompt it went in, its `job` that prompt's first row, `narrator` the seat it went to and `key` the start of that seat, null for one that stood; null while it is queued. */
@@ -350,38 +328,6 @@ export class TimelineStore extends Sqlite {
     ).map(toLine);
   }
 
-  /** Sets a Lead's pace, in place of the one it had. */
-  setPace(pace: Pace): void {
-    this.run(
-      `INSERT INTO timeline_paces (seat, pace, until, by, at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (seat) DO UPDATE SET pace = excluded.pace, until = excluded.until, by = excluded.by, at = excluded.at`,
-      pace.seat,
-      pace.pace,
-      pace.until,
-      pace.by,
-      pace.at,
-    );
-  }
-
-  /** The paces not lapsed at `at`. */
-  paces(at: string): Pace[] {
-    return this.rows<Record<string, unknown>>(
-      "SELECT seat, pace, until, by, at FROM timeline_paces WHERE until > ? ORDER BY seat",
-      at,
-    ).map((row) => ({
-      seat: String(row.seat),
-      pace: row.pace as Pace["pace"],
-      until: String(row.until),
-      by: String(row.by),
-      at: String(row.at),
-    }));
-  }
-
-  /** Drops a Lead's pace. */
-  dropPace(seat: string): void {
-    this.run("DELETE FROM timeline_paces WHERE seat = ?", seat);
-  }
-
   /** Which of these mails to a Lead were given to the narrator as reports from below, before a turn of the Lead took them. */
   flushed(seat: string, mails: readonly number[]): Set<number> {
     return new Set(
@@ -475,79 +421,6 @@ export class TimelineStore extends Sqlite {
 
   setActed(id: number, acted: boolean): void {
     this.run("UPDATE timeline_wakes SET acted = ? WHERE id = ? AND acted IS NULL", acted ? 1 : 0, id);
-  }
-
-  addFlag(flag: Omit<Flag, "id" | "lineText">): number {
-    return this.run(
-      "INSERT INTO timeline_flags (line_id, source, kind, why, by, at, scribe_model) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      flag.lineId,
-      flag.source,
-      flag.kind,
-      flag.why,
-      flag.by,
-      flag.at,
-      flag.scribeModel,
-    ).lastInsertRowid;
-  }
-
-  /** The newest flags, with the text of the line each names. */
-  flags(limit: number): Flag[] {
-    return this.rows<Record<string, unknown>>(
-      `SELECT f.id, f.line_id, f.source, f.kind, f.why, f.by, f.at, f.scribe_model, l.text AS line_text
-         FROM timeline_flags f LEFT JOIN timeline_lines l ON l.id = f.line_id ORDER BY f.id DESC LIMIT ?`,
-      limit,
-    ).map((row) => ({
-      id: Number(row.id),
-      lineId: row.line_id === null ? null : Number(row.line_id),
-      source: (row.source as string | null) ?? null,
-      kind: row.kind as Flag["kind"],
-      why: String(row.why),
-      by: String(row.by),
-      at: String(row.at),
-      scribeModel: (row.scribe_model as string | null) ?? null,
-      lineText: (row.line_text as string | null) ?? null,
-    }));
-  }
-
-  /** What the timeline did since `since`: wakes by tier, delivered as mail, set for later by an older room or only recorded, how many were followed by action, flags and lines by the narrator's model. */
-  stats(since: string): {
-    wakes: {
-      tier: string;
-      sent: number;
-      rode: number;
-      scheduled: number;
-      shadow: number;
-      acted: number;
-      read: number;
-    }[];
-    flags: { model: string | null; kind: string; n: number }[];
-    lines: { model: string | null; n: number }[];
-  } {
-    return {
-      wakes: this.rows<{
-        tier: string;
-        sent: number;
-        rode: number;
-        scheduled: number;
-        shadow: number;
-        acted: number;
-        read: number;
-      }>(
-        `SELECT tier, sum(mail_id IS NOT NULL) AS sent, sum(sent = 1 AND mail_id IS NULL AND tier = 'digest') AS rode,
-           sum(sent = 1 AND mail_id IS NULL AND tier <> 'digest') AS scheduled,
-           sum(1 - sent) AS shadow, sum(coalesce(acted, 0)) AS acted,
-           sum(acted IS NOT NULL) AS read FROM timeline_wakes WHERE at >= ? GROUP BY tier ORDER BY tier`,
-        since,
-      ),
-      flags: this.rows<{ model: string | null; kind: string; n: number }>(
-        "SELECT scribe_model AS model, kind, count(*) AS n FROM timeline_flags WHERE at >= ? GROUP BY scribe_model, kind",
-        since,
-      ),
-      lines: this.rows<{ model: string | null; n: number }>(
-        "SELECT model, count(*) AS n FROM timeline_lines WHERE at >= ? AND kind = 'narrated' GROUP BY model",
-        since,
-      ),
-    };
   }
 
   /** One unit of work: what it writes is kept whole or not at all. */
@@ -655,7 +528,7 @@ export class TimelineStore extends Sqlite {
       .changes;
   }
 
-  /** Drops what is older than `before` and the paces lapsed by now, a bounded part a pass. */
+  /** Drops what is older than `before`, a bounded part a pass. */
   expire(before: Date): number {
     const cut = before.toISOString();
     const by = (table: string) =>
@@ -668,7 +541,6 @@ export class TimelineStore extends Sqlite {
     const gone =
       by("timeline_lines") +
       by("timeline_wakes") +
-      by("timeline_flags") +
       by("timeline_waiting") +
       this.deleteInSlices(
         `DELETE FROM timeline_unread WHERE (mail, seat, line_id) IN
@@ -676,8 +548,7 @@ export class TimelineStore extends Sqlite {
         [cut],
         SLICE,
         PASS_SLICES,
-      ) +
-      this.run("DELETE FROM timeline_paces WHERE until <= ?", this.now().toISOString()).changes;
+      );
     if (gone > 0) this.reclaim(SLICE);
     return gone;
   }

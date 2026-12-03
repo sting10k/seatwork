@@ -1236,7 +1236,7 @@ export function startRoom(input: {
         expire: () => operations.cards.expire(),
       },
       {
-        what: "timeline (lines, wakes, flags, turns waiting, paces, lines waiting for unread reports)",
+        what: "timeline (lines, wakes, turns waiting, lines waiting for unread reports)",
         expire: () => timeline.expire(),
       },
       { what: "worktree folders the app had left on disk", went: "are removed", expire: () => finishWorktrees(room) },

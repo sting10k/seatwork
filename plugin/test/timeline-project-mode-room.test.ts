@@ -2,6 +2,7 @@ import { PLUGIN_DIR, PROJECT, registerProject, ROOM_HOME } from "./support/room"
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
@@ -106,9 +107,11 @@ async function minutes(count: number): Promise<void> {
 /** The wakes and digests the timeline of the project whose home is `at` recorded and did not send. */
 function recorded(at: string): number {
   const store = new TimelineStore(join(at, "timeline"), 1000);
+  const db = new DatabaseSync(join(at, "timeline", "timeline.db"), { readOnly: true });
   try {
-    return store.stats("2000-01-01").wakes.reduce((sum, wake) => sum + wake.shadow, 0);
+    return Number(db.prepare("SELECT count(*) AS n FROM timeline_wakes WHERE sent = 0").get()!.n);
   } finally {
+    db.close();
     store.close();
   }
 }
