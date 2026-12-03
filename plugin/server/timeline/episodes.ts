@@ -34,7 +34,7 @@ export interface Named {
 
 export const ROOM_LABEL = "room";
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on a mail that went up as the turn's report, the room's or the one the seat kept, which tells its recipients nothing until the room delivers it to them, and `loud` on such a mail sent loud, which they count as told while it is on its way; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
 export interface RawItem {
   address: string;
   at: string;
@@ -45,6 +45,7 @@ export interface RawItem {
   turn?: string;
   report?: boolean;
   unread?: boolean;
+  loud?: boolean;
   unkept?: true;
 }
 
@@ -230,19 +231,27 @@ export function promptOf(
   return out.join("\n");
 }
 
-/** The seats an item reached: its sender, and its recipients unless it is a report sent quiet that has not reached them; `reached` the seats such a report reached. */
+/** The seats an item reached: its sender, and its recipients unless it is a report up that has not reached them; `reached` the seats such a report reached or, sent loud, is on its way to. */
 const seatsOf = (item: RawItem, reached: readonly string[]): string[] => [
   item.from.seat,
   ...item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.includes(seat)),
 ];
 
-/** The quiet report an episode's turn sent up, which tells its recipients nothing until it reaches them: its mail id and recipients; null for none. */
-export function unreadOf(episode: Pick<Episode, "items">): { mail: number; to: string[] } | null {
-  const report = episode.items.find((item) => item.unread && item.kind === "mail");
-  return report ? { mail: Number(report.address.slice(5, -2)), to: report.to.map((one) => one.seat) } : null;
+/** The reports an episode's turn sent up, which tell their recipients nothing until they reach them: each one's mail id, address and recipients, and whether it went loud. */
+export function upsOf(
+  episode: Pick<Episode, "items">,
+): { mail: number; address: string; to: string[]; loud: boolean }[] {
+  return episode.items
+    .filter((item) => item.unread && item.kind === "mail")
+    .map((item) => ({
+      mail: Number(item.address.slice(5, -2)),
+      address: item.address,
+      to: item.to.map((one) => one.seat),
+      loud: item.loud === true,
+    }));
 }
 
-/** The seats that know every one of `items`: its sender, and its recipients unless it is a report they may not have read; `reached` the seats the turn's quiet report reached. */
+/** The seats that know every one of `items`: its sender, and its recipients unless it is a report up they may not have read; `reached` the seats the turn's reports up reached or, sent loud, are on their way to. */
 export function knownTo(items: readonly Item[], reached: readonly string[]): string[] {
   let known: string[] | null = null;
   for (const item of items) {

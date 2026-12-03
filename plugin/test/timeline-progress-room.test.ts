@@ -779,6 +779,160 @@ test("a line resting on a Lead's loud first report, which its Supervisor got, is
   );
 });
 
+/** The app refuses each text for `who` that `holds` as too long to hand over, as it refuses one past its limit, until the undo it returns. */
+function refusesLong(who: TestSeat, holds: (text: string) => boolean = () => true): () => void {
+  const handle = agents[who.agent.id] as { deliver: (text: string, options: object) => Promise<unknown> };
+  const deliver = handle.deliver;
+  handle.deliver = async (text, options) => {
+    if (holds(text))
+      throw Object.assign(new Error("Plugin delivery refused: text_too_long"), { code: "text_too_long" });
+    return deliver(text, options);
+  };
+  return () => {
+    handle.deliver = deliver;
+  };
+}
+
+/** How many of the texts `who` got past `seen`, and of the answers to its calls given, say `words`. */
+const told = (who: TestSeat, seen: number, words: RegExp, calls: readonly string[] = []) =>
+  [...who.inbox.slice(seen), ...calls].filter((text) => words.test(text)).length;
+
+test("a Lead's loud report the app refuses as too long while its Supervisor stays the project's watcher: the line resting on that report alone, narrated after the bounce, reaches the Supervisor once, by a digest, and no call or later digest tells it again", async () => {
+  const dir = parserRepo("loud-long");
+  const at = registerProject(dir, "loud-long");
+  const sup = await seat("sup-loud-long", "claude-supervisor", null, "[Supervisor] loud-long", dir);
+  const lead = await seat("lead-loud-long", "claude-lead", sup.agent.id, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(sup);
+  mock.timers.tick(1000);
+  const seen = sup.inbox.length;
+  const undo = refusesLong(sup);
+  await progressTurn(
+    lead,
+    "ll1",
+    "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.",
+  );
+  undo();
+  assert.equal(reportOf(lead, sup, at).state, "bounced", "the app took the report");
+  await narratedOnReport("The lexer comes first", "Payments starts its parser with the lexer.", at);
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(sup, seen, /starts its parser with the lexer/),
+    1,
+    "no digest brought the line its bounced report never told",
+  );
+  await startTurn(sup, "ll-own");
+  const asked = await sup.hook("Bash", { command: "git status" }, dir);
+  await turnEnds(sup, "Looked.");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(told(sup, seen, /starts its parser with the lexer/, [asked]), 1, "the line was told again");
+});
+
+test("a Lead's loud report waiting for its Supervisor in a turn when its line is narrated, the room restarted, then refused as too long at that turn's end: the line, counted told while the report was on its way, reaches the Supervisor once after the bounce, by a digest", async () => {
+  const dir = parserRepo("loud-late");
+  const at = registerProject(dir, "loud-late");
+  const sup = await seat("sup-loud-late", "claude-supervisor", null, "[Supervisor] loud-late", dir);
+  const lead = await seat("lead-loud-late", "claude-lead", sup.agent.id, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(sup);
+  await startTurn(sup, "late-busy");
+  mock.timers.tick(1000);
+  const seen = sup.inbox.length;
+  await progressTurn(
+    lead,
+    "lt1",
+    "I build the parser as a lexer and a streaming reader. The lexer comes first, then its tests.",
+  );
+  await narratedOnReport("The lexer comes first", "Payments starts its parser with the lexer.", at);
+  assert.equal(reportOf(lead, sup, at).state, "queued", "the report did not wait for the Supervisor's turn to end");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(told(sup, seen, /starts its parser with the lexer/), 0, "the line went before its report could");
+  await restart();
+  const undo = refusesLong(sup, (text) => text.includes("then its tests."));
+  await turnEnds(sup, "Looked at the store.");
+  undo();
+  assert.equal(reportOf(lead, sup, at).state, "bounced", "the app took the report");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(sup, seen, /starts its parser with the lexer/),
+    1,
+    "no digest brought the line its bounced report never told",
+  );
+  await turnEnds(sup, "Noted.");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(told(sup, seen, /starts its parser with the lexer/), 1, "the line was told again");
+});
+
+test("a DONE a Lead kept in its turn, refused as too long when it goes up: the line resting on that DONE alone reaches the Supervisor once, by a digest", async () => {
+  const dir = parserRepo("kept-long");
+  const at = registerProject(dir, "kept-long");
+  const sup = await seat("sup-kept-long", "claude-supervisor", null, "[Supervisor] kept-long", dir);
+  const lead = await seat("lead-kept-long", "claude-lead", sup.agent.id, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(sup);
+  mock.timers.tick(1000);
+  const seen = sup.inbox.length;
+  await startTurn(lead, "kl1");
+  await lead.mail({
+    to: "owner",
+    signal: "DONE",
+    subject: "the parser",
+    body: "Merged the streaming parser; 41 of 41 tests pass.",
+  });
+  const undo = refusesLong(sup, (text) => text.includes("41 of 41 tests pass"));
+  await turnEnds(lead, "The parser is in.");
+  undo();
+  await narratedWith(
+    "The parser is in.",
+    [{ text: "Payments merged its streaming parser.", on: ["41 of 41 tests pass"] }],
+    at,
+  );
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(sup, seen, /merged its streaming parser/),
+    1,
+    "no digest brought the line its bounced DONE never told",
+  );
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(told(sup, seen, /merged its streaming parser/), 1, "the line was told again");
+});
+
+test("a Lead's loud report at rest its Supervisor, in a turn and archived since, never got opens the turn of the Supervisor that adopts the Lead with no line beside it that only retells the report; no call of that turn or later digest says that line", async () => {
+  const dir = parserRepo("loud-adopted");
+  const at = registerProject(dir, "loud-adopted");
+  const old = await seat("sup-loud-from", "claude-supervisor", null, "[Supervisor] loud-adopted", dir);
+  const lead = await adopted("lead-loud-adopted", old, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(old);
+  await startTurn(old, "from-busy");
+  mock.timers.tick(1000);
+  // a Lead with no seat under it, no wake-up and no mail to start it comes to rest: its report goes loud
+  await startTurn(lead, "la1");
+  await turnEnds(lead, "We drop the two passes and stream the parser instead.");
+  assert.equal(reportOf(lead, old, at).state, "queued", "the report did not wait for the Supervisor's turn to end");
+  await narratedOnReport("We drop the two passes", "Payments streams its parser now.", at);
+  const handle = agents[old.agent.id] as { current(): object };
+  const now = handle.current.bind(handle);
+  Object.assign(handle, { current: () => ({ ...now(), archivedAt: new Date().toISOString() }) });
+  await call("agent.archive.after", { agent: old.agent, archivedAt: new Date().toISOString() }, context);
+  const next = await seat("sup-loud-to", "claude-supervisor", null, "[Supervisor] loud-adopted again", dir);
+  const seen = next.inbox.length;
+  await next.adopt(lead.agent.id);
+  await settle(() => next.inbox.length > seen, 1000);
+  const opening = next.inbox.slice(seen).join("\n");
+  assert.match(opening, /We drop the two passes/, "the report did not open the adopter's turn");
+  assert.doesNotMatch(opening, /streams its parser now/, "a line that only retells the report rode beside it");
+  const asked = await next.hook("Bash", { command: "git status" }, dir);
+  await turnEnds(next, "Noted.");
+  const after = next.inbox.length;
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(next, after, /streams its parser now/, [asked]),
+    0,
+    "the adopter was told again a line its report told",
+  );
+});
+
 test("a line told only by a Lead's quiet report still waiting, though a note of the same turn reached the Supervisor, makes the Supervisor's digest due once it waited digestMinutes; as every line due waits on that report, it goes as a pointer naming the report by its id, with no line, opens the Supervisor's turn with the report, and goes once", async () => {
   const { supervisor, lead } = await leadOn("pointer");
   await caughtUp(supervisor);

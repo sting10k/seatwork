@@ -249,7 +249,7 @@ export class TimelineStore extends Sqlite {
     );
   }
 
-  /** These lines wait for the quiet report `mail` to reach `seats`: each seat knows them once it did. */
+  /** These lines wait for the report `mail` to reach `seats`: each seat knows them once it did, and is owed them if it never does. */
   awaitReport(mail: number, seats: readonly string[], lines: readonly number[], at: string): void {
     if (seats.length === 0 || lines.length === 0) return;
     this.run(
@@ -262,7 +262,7 @@ export class TimelineStore extends Sqlite {
     );
   }
 
-  /** The quiet reports lines wait for, each with the seats it has yet to reach, oldest first, at most `most` seats in all. */
+  /** The reports lines wait for, each with the seats it has yet to reach, oldest first, at most `most` seats in all. */
   awaitedReports(most: number): { mail: number; seats: string[] }[] {
     const reports = new Map<number, string[]>();
     for (const row of this.rows<{ mail: number; seat: string }>(
@@ -273,7 +273,7 @@ export class TimelineStore extends Sqlite {
     return [...reports].map(([mail, seats]) => ({ mail, seats }));
   }
 
-  /** The lines among `lines` that wait for a quiet report to reach `seat`, each with the reports it waits for; read across the waits still open, which end as their reports are read, bounce or expire. */
+  /** The lines among `lines` that wait for a report to reach `seat`, each with the reports it waits for; read across the waits still open, which end as their reports are read, bounce or expire. */
   waits(seat: string, lines: readonly number[]): Map<number, number[]> {
     const waiting = new Map<number, number[]>();
     if (lines.length === 0) return waiting;
@@ -312,12 +312,26 @@ export class TimelineStore extends Sqlite {
     });
   }
 
-  /** The report `mail` reached `seat`, or never will: the lines that waited for it are known to the seat when it did; those lines. */
+  /** The report `mail` reached `seat`, or never will: the lines that waited for it are known to the seat when it did; where it never will, they are not known to the seat unless they were shown to it, and wait for no other report to reach it; those lines. */
   reportReached(mail: number, seat: string, reached: boolean): number[] {
     return this.transaction("write", () => {
       const lines = this.waitingOn(mail, seat);
       this.run("DELETE FROM timeline_unread WHERE mail = ? AND seat = ?", mail, seat);
       if (reached) this.know(lines, seat);
+      else if (lines.length) {
+        const ids = JSON.stringify(lines);
+        this.run(
+          "DELETE FROM timeline_unread WHERE seat = ? AND line_id IN (SELECT value FROM json_each(?))",
+          seat,
+          ids,
+        );
+        this.run(
+          `UPDATE timeline_lines SET known_to = (SELECT json_group_array(value) FROM json_each(known_to) WHERE value <> ?2)
+             WHERE id IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (SELECT 1 FROM json_each(shown_to) WHERE value = ?2)`,
+          ids,
+          seat,
+        );
+      }
       return lines;
     });
   }

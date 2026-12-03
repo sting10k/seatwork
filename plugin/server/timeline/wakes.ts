@@ -77,10 +77,10 @@ export function ridingDigest(digest: Digest): string {
   ].join("\n");
 }
 
-/** The quiet reports a digest's lines wait for, by the Lead each came from, as their mail ids, oldest first. */
+/** The reports a digest's lines wait for, by the Lead each came from, as their mail ids, oldest first. */
 export type DigestReports = readonly { lead: string; mails: readonly number[] }[];
 
-/** A digest whose lines all wait for quiet reports to reach its reader, as its own mail: it holds no line, names each Lead's reports in its mail by id, and why it went. */
+/** A digest whose lines all wait for reports to reach its reader, as its own mail: it holds no line, names each Lead's reports in its mail by id, and why it went. */
 export function pointerMail(reports: DigestReports, why: string | null): { subject: string; body: string } {
   const leads = reports.map((one) => one.lead).join(", ");
   return {

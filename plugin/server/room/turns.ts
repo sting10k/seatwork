@@ -553,10 +553,10 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
   const out = await outgoing(room, turn);
   if (await rotationAnswered(room, turn, out)) return;
   if (out.closes) closeOwnWakes(room, turn);
-  const report = await sendOut(room, turn, out);
+  const sent = await sendOut(room, turn, out);
   await quotaTold(room, turn);
   if (out.closes) room.operations.cards.done(seat.id);
-  tellTimeline(room, turn, out, endedAt, report);
+  tellTimeline(room, turn, out, endedAt, sent);
   await notifyDone(room, end, role);
 }
 
@@ -615,8 +615,8 @@ function closeOwnWakes(room: RoomContext, turn: Gathered): void {
   }
 }
 
-/** The timeline is told of a turn once its mail is out: a Lead's turn narrated with `report` the mail the room sent up from its final message, a watching seat's marking the wakes it answered. */
-function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt: number, report: number | null): void {
+/** The timeline is told of a turn once its mail is out: a Lead's turn narrated with `sent.report` the mail the room sent up from its final message and `sent.kept` the report the seat kept, a watching seat's marking the wakes it answered. */
+function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt: number, sent: Sent): void {
   const { end, role, wake } = turn;
   try {
     if (traits(role).briefs === true)
@@ -625,12 +625,13 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
         turns: turn.records,
         startedAt: turn.records[0]?.startedAt ?? turn.since ?? new Date(endedAt).toISOString(),
         endedAt: new Date(endedAt).toISOString(),
-        report,
+        report: sent.report,
         up:
           turn.reportsTo && (out.kept ?? out.report)
             ? {
                 to: [turn.reportsTo],
                 quiet: !out.kept && out.report?.quiet === true,
+                ...(sent.kept === null ? {} : { kept: sent.kept }),
               }
             : null,
       });
@@ -966,13 +967,19 @@ async function rotationAnswered(room: RoomContext, turn: Gathered, out: Outgoing
   return answerRotation(room, end, record, out.kept, reportsTo);
 }
 
-/** Sends what a turn's end owes: the mail held for the seat, and the reports up, the one that hands work in told to mail; the id of the one the room wrote, null for none. */
-async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promise<number | null> {
+/** The reports a turn's end sent up: the id of the one the room wrote and of the one the seat kept, null for none. */
+interface Sent {
+  report: number | null;
+  kept: number | null;
+}
+
+/** Sends what a turn's end owes: the mail held for the seat, and the reports up, the one that hands work in told to mail. */
+async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promise<Sent> {
   const eng = room.engine;
   const { end, reportsTo } = turn;
   const id = end.seat.id;
   await eng.deliver(id);
-  if (!reportsTo) return null;
+  if (!reportsTo) return { report: null, kept: null };
   // the report the seat mailed before its turn ended goes out now, however the turn ended
   // whether a round holds the report is decided as it is stored, against the round as it is then
   const kept = out.kept ? await eng.postReport(heldFor(room, { ...out.kept, to: reportsTo }, id, out.member)) : null;
@@ -981,5 +988,5 @@ async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promis
   eng.worked(id, sent?.id ?? null, out.handedIn && !!sent);
   if (out.handedIn && sent)
     room.acceptance.handedIn(id, { task: turn.task, owner: taskOf(room, reportsTo), report: sent.id });
-  return report?.id ?? null;
+  return { report: report?.id ?? null, kept: kept?.id ?? null };
 }

@@ -1804,6 +1804,62 @@ test("a line its quiet report still waits to tell the Supervisor is in no digest
   assert.ok(!told.some((text) => r.posted[1].body.includes(text)), "a line the first digest showed was mailed again");
 });
 
+test("a line its quiet report still waits to tell rides the first call of a Supervisor's turn no mail opened; once the report leaves the queue unread, that line, shown already, is in no digest", async () => {
+  const r = room({ mode: "on" });
+  const waiting = "Payments has a fifth of its parser cases passing.";
+  const report = await waitingReport(r, [waiting]);
+  r.timeline.turnStarted("sup-1");
+  const riding = r.timeline.ridingAt("sup-1", false);
+  assert.ok(riding && riding.line.includes(waiting), "the line did not ride the first call");
+  riding.told();
+  // the report leaves the queue unread, as one expired: it will never tell the line
+  r.queued.splice(
+    r.queued.findIndex((one) => one.mail === report),
+    1,
+  );
+  r.now += POLICY.digestMinutes * 60_000;
+  await r.timeline.tick();
+  await r.timeline.tick();
+  assert.ok(!r.posted.some((one) => one.body.includes(waiting)), "a line shown at a call was mailed again");
+});
+
+test("a report a Lead kept and the room's report of its failed turn both go up loud: a line resting on both is the Supervisor's while they are on their way, and once the kept one never reaches it, the other still on its way, the line is its news, in one digest, and a line on the other alone is not", async () => {
+  const r = room({ mode: "on" });
+  const kept = r.mail("lead-1", ["sup-1"], "DONE: the parser", "Merged the parser; the tests pass.");
+  r.hold(kept);
+  const failed = r.mail("lead-1", ["sup-1"], "TURN FAILED: Payments", "The turn failed after the merge.");
+  r.hold(failed);
+  r.leadTurn(["The turn failed after the merge."], undefined, failed, { to: ["sup-1"], kept: kept.id });
+  await r.fire();
+  const prompt = r.lastPrompt();
+  const item = (id: number) => Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
+  const line = "Payments merged its parser, then its turn failed.";
+  const other = "Payments' turn failed after the merge.";
+  await r.answer({
+    lines: [
+      { text: line, sources: [item(kept.id), item(failed.id)] },
+      { text: other, sources: [item(failed.id)] },
+    ],
+  });
+  r.now += POLICY.digestMinutes * 60_000;
+  await r.timeline.tick();
+  assert.ok(!r.posted.some((one) => one.body.includes(line)), "a line its reports on their way tell was mailed");
+  // the kept report leaves the queue undelivered; the other still waits there
+  r.queued.splice(
+    r.queued.findIndex((one) => one.mail === kept),
+    1,
+  );
+  await r.timeline.tick();
+  await r.timeline.tick();
+  await r.timeline.tick();
+  assert.equal(
+    r.posted.filter((one) => one.body.includes(line)).length,
+    1,
+    "the line its lost report never told was not mailed once",
+  );
+  assert.ok(!r.posted.some((one) => one.body.includes(other)), "a line the lost report does not tell was mailed");
+});
+
 test("lines that wait for quiet reports hold back no line written after them: where a whole read of lines waits, the digest due goes as a pointer naming the reports by id with no line, and the lines past them reach the Supervisor in the next", async () => {
   const r = room({ mode: "on" });
   const waiting: string[] = [];
