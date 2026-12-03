@@ -217,8 +217,11 @@ test("a pass asked for while one deletes does not start, and a seat archived mea
 });
 
 test("the room's stop ends a pass before its next call on the file system and runs no step after it; the next room's pass deletes what it left set aside", async () => {
+  // one folder of many files: the stop comes between two deletes in it, not at the next folder
   const tree = join(SEAT_TMP_DIR, "ffffffff");
-  bigTree(tree, 5_000);
+  mkdirSync(tree, { recursive: true });
+  for (let index = 0; index < 5_000; index += 1) writeFileSync(join(tree, `asset${index}`), "x");
+  utimesSync(tree, OLD, OLD);
   let expired = 0;
   const later: DistrictRecords = { what: "records of a later step", expire: () => ((expired += 1), 0) };
   const { engine, gc, said } = room({}, [later]);
@@ -226,7 +229,10 @@ test("the room's stop ends a pass before its next call on the file system and ru
   try {
     let ended = false;
     const pass = gc.run().finally(() => (ended = true));
-    await until("the deletion of the folder", () => !existsSync(tree));
+    await until("the deletion of the folder set aside", () => {
+      const names = readdirSync(SEAT_TMP_DIR);
+      return names.length === 1 && names[0] !== "ffffffff" && filesUnder(join(SEAT_TMP_DIR, names[0])) < 5_000;
+    });
     await gc.stop();
     assert.equal(ended, true, "the stop came back before the pass ended");
     await pass;
