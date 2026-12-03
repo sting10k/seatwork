@@ -5,7 +5,7 @@ import table from "../../shared/timeline.json";
 import { rolesWhere, traits } from "../../shared/workflow";
 import { PROJECT_FILES } from "../paths";
 import { QUIET } from "../signals";
-import { checkAnswer, type Checked, type Outcome } from "./answer";
+import { checkAnswer, type Checked } from "./answer";
 import {
   addressesOf,
   cutMark,
@@ -39,7 +39,7 @@ import {
   type DigestReports,
 } from "./wakes";
 
-/** The Timeline district: a narrator seat tells what each Lead and the seats under it did and answers fixed questions of each episode through its tool, the room adds the facts it holds, the watching seat is mailed the new lines it has not seen as a digest, and is woken at once only by a line that shows the work going other than its Lead said and that no mail of it already told it, as soon as the pace it set for that Lead says. */
+/** The Timeline district: a narrator seat tells what each Lead and the seats under it did through its tool, the room adds the facts it holds, the watching seat is mailed the new lines it has not seen as a digest, and is woken at once only by a line that shows the work going other than its Lead said and that no mail of it already told it, as soon as the pace it set for that Lead says. */
 
 export { TimelineRefused };
 
@@ -159,12 +159,6 @@ const LIMITS = {
   linesMost: table.linesMost,
   lineChars: table.lineChars,
 };
-const OBJECTION_DONE: Record<Outcome, string> = {
-  taken: "took it",
-  "set aside": "set it aside",
-  open: "has not settled it",
-};
-const READING = table.reading;
 
 const hhmm = (at: string): string => at.slice(11, 16);
 
@@ -548,11 +542,10 @@ export class Timeline {
     this.recovered(project);
     this.attempt(`the narration of ${project.root} was not kept`, () => this.keepNarration(project, job, read.checked));
     await this.evaluate(project.root);
-    const { lines, objections } = read.checked;
-    return `taken: ${plural(lines.length, "line")}, ${plural(objections.length, "objection")}. End your turn.`;
+    return `taken: ${plural(read.checked.lines.length, "line")}. End your turn.`;
   }
 
-  /** Keeps a narration whole, with its turns told: its lines and each objection as a line of its own; an objection set aside is what may wake the watching seat. */
+  /** Keeps a narration whole, with its turns told: its lines. */
   private keepNarration(project: Project, job: Job, checked: Checked): void {
     project.store.atomically(() => {
       this.keepLines(project, job, checked);
@@ -560,7 +553,7 @@ export class Timeline {
     });
   }
 
-  /** The lines and objections of a narration; a line its episode's mails up tell waits for them to reach the seats they went to, which count it as told meanwhile where they went loud. */
+  /** The lines of a narration; a line its episode's mails up tell waits for them to reach the seats they went to, which count it as told meanwhile where they went loud. */
   private keepLines(project: Project, job: Job, checked: Checked): void {
     const { store } = project;
     const model = this.modelOf(project.root);
@@ -611,22 +604,6 @@ export class Timeline {
           truncated: line.truncated,
         },
         (reached) => knownTo(line.items, reached),
-      );
-    }
-    for (const objection of checked.objections) {
-      const { item, what, outcome } = objection;
-      const episode = job.episodes[objection.episode];
-      keep(
-        episode,
-        {
-          at: item.at,
-          text: `${item.from.name} objected in m${item.address.slice(5, -2)} and ${episode.lead.name} ${OBJECTION_DONE[outcome]}, ${READING}: ${sentence(what)}`,
-          sources: [item.address],
-          kind: "objection",
-          tier: outcome === "set aside" ? "now" : "store",
-          truncated: item.truncated,
-        },
-        (reached) => knownTo([item], reached),
       );
     }
   }
@@ -1274,9 +1251,4 @@ export class Timeline {
     }
     this.projects.clear();
   }
-}
-
-/** A text ended as a sentence: a period added unless it ends with a stop or the ellipsis of a cut. */
-function sentence(text: string): string {
-  return /[.!?…]$/.test(text) ? text : `${text}.`;
 }

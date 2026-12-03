@@ -678,7 +678,7 @@
     },
     "seatwork_narrate": {
       "callers": "narrators",
-      "description": "Your answer to the episodes of the room's last message: the lines and the objections, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
+      "description": "Your answer to the episodes of the room's last message: the lines, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -696,24 +696,6 @@
                 }
               },
               "required": ["text", "sources"]
-            }
-          },
-          "objections": {
-            "type": "array",
-            "description": "Each mail in which a seat other than the Lead objects.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "episode": { "type": "integer" },
-                "mail": { "type": "string", "description": "Its id, as m418." },
-                "what": { "type": "string", "description": "What it objects to, in one sentence." },
-                "outcome": {
-                  "type": "string",
-                  "enum": "{{objection_outcomes}}",
-                  "description": "What the Lead did with it in the episode; open when it has not answered it."
-                }
-              },
-              "required": ["episode", "mail", "what", "outcome"]
             }
           }
         },

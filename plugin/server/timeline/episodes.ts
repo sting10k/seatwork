@@ -198,7 +198,7 @@ export function promptOf(
   episodes: readonly Episode[],
   options: { flags: readonly ShownFlag[]; bounds?: { linesMost: number; lineChars: number } },
 ): string {
-  const out: string[] = ["Narrate the episodes below and answer their questions with one call of seatwork_narrate."];
+  const out: string[] = ["Narrate the episodes below with one call of seatwork_narrate."];
   const bounds = options.bounds;
   if (bounds)
     out.push(

@@ -218,7 +218,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
       unsaid.delete(line.line);
       if (line.kind !== "ask") lines.push({ text: line.text, sources: at.map((one) => one!.n) });
     }
-    return JSON.stringify({ lines, objections: [] });
+    return JSON.stringify({ lines });
   };
   const events: { at: number; order: number; act: () => unknown }[] = [
     {

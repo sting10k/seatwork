@@ -229,8 +229,8 @@ function room(
     await end(contextTokens);
   };
   const store = () => new TimelineStore(join(home, "timeline"), 1000, () => new Date(now));
-  /** A course line an earlier release kept for the Lead: the narrator's reading, which no release writes now. */
-  const oldCourse = (text: string): number => {
+  /** A line of `kind` an earlier release kept for the Lead: the narrator's reading, of a kind no release writes now. */
+  const oldLine = (kind: "course" | "objection", text: string): number => {
     const kept = store();
     try {
       return kept.addLine({
@@ -238,10 +238,10 @@ function room(
         seat: "lead-1",
         name: "Payments",
         role: "lead",
-        text: `Payments set its course, ${bounds.reading}: ${text}.`,
+        text: `${text}, ${bounds.reading}.`,
         sources: [],
         byCode: true,
-        kind: "course",
+        kind,
         tier: "store",
         truncated: false,
         model: null,
@@ -279,7 +279,7 @@ function room(
     withdrawn,
     running,
     store,
-    oldCourse,
+    oldLine,
     home,
     get now() {
       return now;
@@ -369,16 +369,14 @@ test("an answer whose shape is not the tool's is refused with each field to fix"
   await assert.rejects(
     r.narrate({
       lines: [{ text: "Payments split the work in two.", sources: "1" }, "Payments split it."],
-      objections: [{ episode: 1, mail: "m1", what: "Hopper objects.", outcome: "ignored" }],
     }),
     (error: Error) => {
       assert.match(error.message, /lines\[0\]: `sources` lists the numbers of the items it rests on/);
       assert.match(error.message, /lines\[1\] is an object/);
-      assert.match(error.message, /objections\[0\] has `episode`, `mail` .*`outcome` \(taken, set aside or open\)/);
       return true;
     },
   );
-  await assert.rejects(r.narrate({ objections: [] }), /`lines` is an array/);
+  await assert.rejects(r.narrate({}), /`lines` is an array/);
 });
 
 test("a line may name a seat of its episode that none of the items it cites names: it is taken as written", async () => {
@@ -492,80 +490,72 @@ test("a line resting only on mail its Lead sent the Supervisor is the Supervisor
   assert.doesNotMatch(r.posted[0].body, /doubled the memory/, "a line on mail the Supervisor got came in a digest");
 });
 
-test("an objection set aside that no mail told the Supervisor gathers for coalesceMinutes into one wake, and a narrated line wakes no one; in shadow the wake is only recorded", async () => {
+test("a line that wakes, which no mail told the Supervisor, gathers for coalesceMinutes into one wake that carries the narrated line waiting beside it, which wakes no one; in shadow the wake is only recorded", async () => {
   for (const mode of ["on", "shadow"] as const) {
     const r = room({ mode });
-    const doubt = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
+    r.seats.set("hq-1", HQ);
     r.leadTurn(["The TTL stays; the parser goes on in two passes."]);
     await r.fire();
     await r.answer({
-      lines: [{ text: "Payments kept the TTL and went on with the parser.", sources: [2] }],
-      objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
+      lines: [{ text: "Payments kept the TTL and went on with the parser.", sources: [1] }],
     });
+    overdue(r, 1);
+    await r.timeline.tick();
     assert.deepEqual(
       linesOf(r).map((line) => [line.kind, line.tier]),
       [
         ["narrated", "store"],
-        ["objection", "now"],
+        ["fact", "now"],
       ],
     );
-    await r.timeline.tick();
     assert.equal(r.posted.length, 0, `${mode}: not before coalesceMinutes`);
     r.now += POLICY.coalesceMinutes * 60_000;
     await r.timeline.tick();
     await r.timeline.tick();
+    const [narrated, ask] = linesOf(r);
     const store = r.store();
-    const wakes = store.stats("2000-01-01").wakes.map((wake) => ({ ...wake }));
+    const wakes = store.wakesAbout(["lead-1"], "2000-01-01", 10).map((wake) => ({ ...wake }));
+    const carried = r.posted[0] && store.wakesByMail(r.posted[0].id).map((wake) => [wake.tier, wake.lineIds]);
     store.close();
     if (mode === "on") {
       assert.equal(r.posted.length, 1);
-      const objection = linesOf(r).find((line) => line.kind === "objection")!;
-      assert.ok(r.posted[0].body.includes(objection.text));
-      const store = r.store();
-      const carried = store.wakesByMail(r.posted[0].id).map((wake) => [wake.tier, wake.lineIds]);
-      store.close();
-      const narrated = linesOf(r).find((line) => line.kind === "narrated")!;
+      assert.ok(r.posted[0].body.includes(ask.text));
       assert.deepEqual(
         carried,
         [
-          ["now", [objection.id]],
+          ["now", [ask.id]],
           ["digest", [narrated.id]],
         ],
         "the narrated line woke the Supervisor rather than going with the wake",
       );
       // the narrator orders a turn's items by the second: the lines that woke the seat give theirs too
-      assert.ok(
-        r.posted[0].body.includes(`- L${objection.id} ${objection.at.slice(11, 19)} `),
-        "a line without its second",
-      );
+      assert.ok(r.posted[0].body.includes(`- L${ask.id} ${ask.at.slice(11, 19)} `), "a line without its second");
       assert.deepEqual(wakes, [
-        { tier: "digest", sent: 1, rode: 0, scheduled: 0, shadow: 0, acted: 0, read: 0 },
-        { tier: "now", sent: 1, rode: 0, scheduled: 0, shadow: 0, acted: 0, read: 0 },
+        { tier: "now", sent: true, acted: null, seat: "sup-1" },
+        { tier: "digest", sent: true, acted: null, seat: "sup-1" },
       ]);
     } else {
       assert.equal(r.posted.length, 0, "shadow sends nothing");
       assert.deepEqual(wakes, [
-        { tier: "digest", sent: 0, rode: 0, scheduled: 0, shadow: 1, acted: 0, read: 0 },
-        { tier: "now", sent: 0, rode: 0, scheduled: 0, shadow: 1, acted: 0, read: 0 },
+        { tier: "now", sent: false, acted: null, seat: "sup-1" },
+        { tier: "digest", sent: false, acted: null, seat: "sup-1" },
       ]);
     }
   }
 });
 
-test("an objection the narrator read, and a course line an earlier release kept, reach the Supervisor as its reading, apart from the room's facts: in the wake's subject, its lines and its reason, and in a read (the real project, L223)", async () => {
+test("the narrator's lines, and a course or an objection line an earlier release kept, reach the Supervisor as the narrator's, apart from the room's facts: in a digest and in a read", async () => {
   const r = room({ mode: "on" });
-  const old = r.oldCourse("the parser in two passes");
-  const doubt = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
-  r.mail("peer-2", ["lead-1"], "DECISION_NEEDED: may I push?", "May I push the branch?");
-  r.leadTurn(["We drop the two passes and stream the parser; the TTL stays."]);
+  const old = [
+    r.oldLine("course", "Payments set its course: the parser in two passes"),
+    r.oldLine("objection", "Turing objected and Payments set it aside"),
+  ];
+  r.leadTurn(["We drop the two passes and stream the parser."]);
   await r.fire();
-  await r.answer({
-    lines: [{ text: "Payments streamed the parser.", sources: [3] }],
-    objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
-  });
+  await r.answer({ lines: [{ text: "Payments streamed the parser.", sources: [1] }] });
   r.mail("lead-1", ["peer-1"], "REJECT: the TTL test drops a case");
-  r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
+  r.now += POLICY.digestMinutes * 60_000;
   await r.timeline.tick();
   const lines = linesOf(r);
   const read = lines.filter((line) => bounds.readings.includes(line.kind));
@@ -575,23 +565,23 @@ test("an objection the narrator read, and a course line an earlier release kept,
     facts.map((line) => line.kind),
     ["fact"],
   );
-  for (const line of read.filter((one) => one.kind !== "narrated"))
-    assert.ok(line.text.includes(bounds.reading), `the ${line.kind} line is told as a fact: ${line.text}`);
-  assert.ok(!facts[0].text.includes(bounds.reading), "a fact the room holds is told as a reading");
-  const [wake] = r.posted;
   assert.equal(r.posted.length, 1);
-  assert.ok(wake.subject.includes(bounds.reading), `the wake's subject asserts: ${wake.subject}`);
+  const [digest] = r.posted;
+  for (const line of read)
+    assert.match(
+      lineOf(digest.body, `L${line.id} `),
+      /, by the narrator: /,
+      `the ${line.kind} line is not the narrator's`,
+    );
   assert.match(
-    lineOf(wake.body, `L${old} `),
-    /, by the narrator: /,
-    "the course line an earlier release kept is not the narrator's",
+    lineOf(digest.body, `L${facts[0].id} `),
+    /, by the room: /,
+    "a fact the room holds is told as a reading",
   );
-  const reason = wake.body.split("\n").at(-1)!;
-  assert.ok(
-    reason.includes(`objection (${bounds.reading})`),
-    `the wake's reason tells the objection as a fact: ${reason}`,
+  assert.deepEqual(
+    read.filter((line) => line.kind !== "narrated").map((line) => line.id),
+    old,
   );
-  assert.ok(!reason.includes(`fact (${bounds.reading})`), `the wake's reason tells a fact as a reading: ${reason}`);
   const shown = (
     r.timeline.act("sup-1", { do: "read", since: new Date(START - 3_600_000).toISOString() }) as {
       lines: { id: number; by: string }[];
@@ -606,21 +596,17 @@ test("an objection the narrator read, and a course line an earlier release kept,
 test("a wake the Supervisor answers by asking its Owner with seatwork_owner is acted on, as one it answers in words only is not", async () => {
   for (const askedOwner of [true, false]) {
     const r = room({ mode: "on" });
-    const doubt = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
-    r.leadTurn(["The TTL stays."]);
-    await r.fire();
-    await r.answer({
-      lines: [],
-      objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
-    });
+    r.seats.set("hq-1", HQ);
+    overdue(r, 1);
+    await r.timeline.tick();
     r.now += POLICY.coalesceMinutes * 60_000;
     await r.timeline.tick();
     const [wake] = r.posted;
     r.timeline.watcherEnded("sup-1", [{ id: wake.id, signal: "TIMELINE", subject: wake.subject }], askedOwner);
     const store = r.store();
-    const acted = store.stats("2000-01-01").wakes.find((one) => one.tier === "now")?.acted;
+    const acted = store.wakesAbout(["lead-1"], "2000-01-01", 10).find((one) => one.tier === "now")?.acted;
     store.close();
-    assert.equal(acted, askedOwner ? 1 : 0, `asked the Owner: ${askedOwner}`);
+    assert.equal(acted, askedOwner, `asked the Owner: ${askedOwner}`);
     r.timeline.close();
   }
 });
@@ -1293,11 +1279,10 @@ test("a prompt in flight to a standing narrator the app archived while no plugin
 
 test("a field the narrator's tool does not name is ignored, at any level of its answer: the answer is taken as it would be without it", async () => {
   const schema = tools.tools.seatwork_narrate.inputSchema;
-  const items = (key: "lines" | "objections") => schema.properties[key].items.properties;
+  const items = (key: "lines") => schema.properties[key].items.properties;
   /** A field name none of these is, made from them. */
   const unnamed = (names: object) => `${Object.keys(names).join("_")}_x`;
-  for (const names of [schema.properties, items("lines"), items("objections")])
-    assert.ok(!Object.hasOwn(names, unnamed(names)));
+  for (const names of [schema.properties, items("lines")]) assert.ok(!Object.hasOwn(names, unnamed(names)));
   const r = room();
   r.leadTurn(["I dropped the cache; it was too slow."]);
   await r.fire();
@@ -1310,56 +1295,6 @@ test("a field the narrator's tool does not name is ignored, at any level of its 
     linesOf(r).map((one) => [one.kind, one.text]),
     [["narrated", line.text]],
   );
-});
-
-test("an objection holds only on a mail of its episode: one elsewhere or the Lead's own is refused, and one the Lead never answered is open", async () => {
-  const r = room();
-  const doubt = r.mail(
-    "peer-1",
-    ["lead-1"],
-    "DECISION_NEEDED: the cache",
-    "I doubt the cache holds under load; measure first?",
-  );
-  const own = r.mail("lead-1", ["peer-1"], "the cache stays", "We keep it.");
-  r.leadTurn(["We keep the cache; the load test can wait."]);
-  await r.fire();
-  const objections = [
-    { episode: 1, mail: `m${doubt.id}`, what: "Turing doubts the cache holds under load.", outcome: "set aside" },
-  ];
-  await assert.rejects(
-    r.narrate({
-      lines: [],
-      objections: [
-        ...objections,
-        { episode: 1, mail: "m1", what: "Hopper objects to the cache.", outcome: "open" },
-        { episode: 1, mail: `m${own.id}`, what: "Payments doubts itself.", outcome: "taken" },
-      ],
-    }),
-    (error: Error) => {
-      assert.match(error.message, /objections\[1\]: m1 is no mail of episode 1/);
-      assert.match(error.message, new RegExp(`objections\\[2\\]: m${own.id} is the Lead's own mail`));
-      assert.doesNotMatch(error.message, /objections\[0\]/);
-      return true;
-    },
-  );
-  await r.answer({ lines: [], objections });
-  assert.deepEqual(
-    linesOf(r).map((line) => [line.kind, line.tier, line.sources]),
-    [["objection", "now", [`mail:${doubt.id}#0`]]],
-  );
-
-  const late = r.mail("peer-2", ["lead-1"], "CANDIDATE: cache", "Done, but I doubt the TTL is right.");
-  r.queued.push({ seat: "lead-1", mail: late });
-  await r.timeline.tick();
-  await r.fire();
-  const lateObjection = { episode: 1, mail: `m${late.id}`, what: "Hopper doubts the TTL.", outcome: "set aside" };
-  await assert.rejects(
-    r.narrate({ lines: [], objections: [lateObjection] }),
-    new RegExp(`objections\\[0\\]: Payments says nothing after m${late.id} in this episode, so its outcome is open`),
-  );
-  await r.answer({ lines: [], objections: [{ ...lateObjection, outcome: "open" }] });
-  const open = linesOf(r).at(-1)!;
-  assert.deepEqual([open.kind, open.tier, open.sources], ["objection", "store", [`mail:${late.id}#0`]]);
 });
 
 test("the Supervisor paces a Lead: close wakes it at once for a line that wakes, quiet lets such lines gather for quietMinutes, a narrated line wakes it at no pace, and a pace lapses, goes with its seat and is the watching seat's alone", async () => {
@@ -1426,32 +1361,6 @@ test("the Supervisor paces a Lead: close wakes it at once for a line that wakes,
   assert.deepEqual(act("sup-1", { do: "stats" }).paces, [], "an archived Lead's pace goes with it");
 });
 
-test("an objection set aside wakes the Supervisor, unless it raised it itself", async () => {
-  const r = room({ mode: "on" });
-  const wakes = () => r.posted.filter((one) => one.subject.startsWith("TIMELINE"));
-  const own = r.mail("sup-1", ["lead-1"], "measure the cache first", "I doubt it holds under load; measure first.");
-  const doubt = r.mail(
-    "peer-1",
-    ["lead-1"],
-    "DECISION_NEEDED: the TTL",
-    "The TTL is wrong and must change before merge.",
-  );
-  r.leadTurn(["We keep the cache and the TTL as they are."]);
-  await r.fire();
-  await r.answer({
-    lines: [],
-    objections: [
-      { episode: 1, mail: `m${own.id}`, what: "Overseer doubts the cache holds.", outcome: "set aside" },
-      { episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" },
-    ],
-  });
-  r.now += POLICY.coalesceMinutes * 60_000;
-  await r.timeline.tick();
-  assert.equal(wakes().length, 1);
-  assert.ok(wakes()[0].body.includes(`m${doubt.id}`), "Turing's objection set aside woke no one");
-  assert.ok(!wakes()[0].body.includes(`m${own.id}`), "the Supervisor's own objection woke it");
-});
-
 test("a line that wakes waits while its Lead is in a turn, at most heldMinutes", async () => {
   const r = room({ mode: "on" });
   const wakes = () => r.posted.filter((one) => one.subject.startsWith("TIMELINE"));
@@ -1465,39 +1374,6 @@ test("a line that wakes waits while its Lead is in a turn, at most heldMinutes",
   r.now += bounds.heldMinutes * 60_000;
   await r.timeline.tick();
   assert.equal(wakes().length, 1, "a turn that runs on holds the line no longer than heldMinutes");
-});
-
-test("a review may be an objection: the narrator's objection on a review mail is kept as an objection line, with its outcome", async () => {
-  const r = room({ mode: "on" });
-  const review = (title: string, body: string) =>
-    r.mail("peer-2", ["lead-1"], `REVIEW from peer [Peer:review] ${title}`, body, { signal: "REVIEW" });
-  const mustChange = review("the -40 fix", "Must change first: valid negatives are still dropped.");
-  const notYet = review("the guard", "NOT YET: the test leans on internals.");
-  r.now += 1000;
-  r.mail("lead-1", ["peer-1"], "REJECT: the -40 fix", "Valid negatives are still dropped.");
-  r.leadTurn(["I sent the -40 fix back and accept the guard."]);
-  await r.fire();
-  await r.answer({
-    lines: [],
-    objections: [
-      {
-        episode: 1,
-        mail: `m${mustChange.id}`,
-        what: "Hopper said valid negatives are still dropped.",
-        outcome: "taken",
-      },
-      { episode: 1, mail: `m${notYet.id}`, what: "Hopper said the test leans on internals.", outcome: "set aside" },
-    ],
-  });
-  assert.deepEqual(
-    linesOf(r)
-      .filter((line) => line.kind === "objection")
-      .map((line) => [line.sources, line.tier]),
-    [
-      [[`mail:${mustChange.id}#0`], "store"],
-      [[`mail:${notYet.id}#0`], "now"],
-    ],
-  );
 });
 
 test("an episode gives each step of the Lead's turn its place and each mail its time", async () => {
@@ -1692,52 +1568,44 @@ test("a digest holds the lines of every open Lead, a step whose DONE reached the
 
 test("lines a digest showed wake no one and are in no later digest, nor shown again by a read; a wake that goes carries the lines waiting with it, so no digest follows it", async () => {
   const r = room({ mode: "on" });
-  r.timeline.act("sup-1", { do: "pace", seat: "lead-1", pace: "quiet", hours: 2 });
-  const doubt = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
+  r.seats.set("hq-1", HQ);
+  // the Lead's turn runs on, which holds the line that wakes for heldMinutes: a digest of the lines due goes before it
+  r.running.add("lead-1");
   r.leadTurn(["The TTL stays; the parser goes on in two passes."]);
   await r.fire();
-  await r.answer({
-    lines: [{ text: "Payments kept the TTL.", sources: [2] }],
-    objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" }],
-  });
+  await r.answer({ lines: [{ text: "Payments kept the TTL.", sources: [1] }] });
+  overdue(r, 1);
+  await r.timeline.tick();
   const first = await worked(r, POLICY.digestLines);
   r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
   assert.equal(r.posted.length, 1);
-  assert.ok(r.posted[0].body.includes("Turing says the TTL is wrong."), "the digest left out the waking line");
-  r.now += POLICY.quietMinutes * 60_000;
+  assert.ok(r.posted[0].body.includes("which host 1"), "the digest left out the waking line");
+  r.now += bounds.heldMinutes * 60_000;
   await r.timeline.tick();
   assert.equal(r.posted.length, 1, "a line the digest showed woke the Supervisor");
   const read = (r.timeline.act("sup-1", { do: "read" }) as { lines: unknown[] }).lines;
   assert.equal(read.length, 0, "a read showed again what the digest showed");
 
+  r.running.delete("lead-1");
   const [next] = await worked(r, 1);
-  r.timeline.act("sup-1", { do: "pace", seat: "lead-1", pace: "normal" });
   r.now += 1000;
-  const again = r.mail("peer-1", ["lead-1"], "the cache", "The cache must go before merge.");
-  r.leadTurn(["The cache stays."]);
-  await r.fire();
-  await r.answer({
-    lines: [],
-    objections: [{ episode: 1, mail: `m${again.id}`, what: "Turing says the cache must go.", outcome: "set aside" }],
-  });
+  overdue(r, 2);
+  await r.timeline.tick();
   r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
   r.now += POLICY.digestMinutes * 60_000;
   await r.timeline.tick();
   assert.equal(r.posted.length, 2, "a digest followed the wake");
   const wake = r.posted[1].body;
-  assert.ok(
-    wake.includes("Turing says the cache must go.") && wake.includes(next),
-    "the wake left the waiting line out",
-  );
+  assert.ok(wake.includes("which host 2") && wake.includes(next), "the wake left the waiting line out");
   for (const text of ["Payments kept the TTL.", ...first])
     assert.ok(!wake.includes(text), `a line a digest showed came again: ${text}`);
 });
 
-test("the second live run's shape, 21 waiting lines with a reviewer's objection among the oldest, goes as one digest of all 21", async () => {
+test("the second live run's shape, 21 waiting lines with a reviewer's finding among the oldest, goes as one digest of all 21", async () => {
   const r = room({ mode: "on" });
-  const review = r.mail(
+  r.mail(
     "peer-2",
     ["lead-1"],
     "REVIEW from peer [Peer:review] the -40 fix",
@@ -1747,10 +1615,7 @@ test("the second live run's shape, 21 waiting lines with a reviewer's objection 
   r.leadTurn(["I take Hopper's point and send the fix back."]);
   await r.fire();
   const what = "Hopper said valid negatives are still dropped.";
-  await r.answer({
-    lines: [],
-    objections: [{ episode: 1, mail: `m${review.id}`, what, outcome: "taken" }],
-  });
+  await r.answer({ lines: [{ text: what, sources: [1] }] });
   const texts = await worked(r, 20);
   r.now += POLICY.coalesceMinutes * 60_000;
   await r.timeline.tick();
@@ -2078,10 +1943,9 @@ test("a plain read passes the lines a narrowed read showed and goes on after the
   assert.deepEqual(read({}), [], "the plain read goes on past all it was shown");
 });
 
-/** Lead turns a minute apart narrated in one prompt: an objection, left open, to a mail of the first, and a line on each sentence of the later ones (`turns`), which the room keeps before the objection, so the objection has a later id and an earlier time. */
-async function objectionAfterLines(r: ReturnType<typeof room>, turns: string[][]) {
-  const doubt = r.mail("peer-1", ["lead-1"], "the parser", "One streaming pass will miss the late rows.");
-  r.leadTurn(["The parser moves to one streaming pass."]);
+/** A Lead's verdict, then its turns a minute apart narrated in one prompt with a line on each sentence of them (`turns`), before the minute's pass writes the verdict's fact line, so the fact has a later id and an earlier time. */
+async function factAfterLines(r: ReturnType<typeof room>, turns: string[][]) {
+  r.mail("lead-1", ["peer-1"], "REJECT: one streaming pass misses the late rows");
   for (const said of turns) {
     r.now += 60_000;
     r.leadTurn(said);
@@ -2089,76 +1953,42 @@ async function objectionAfterLines(r: ReturnType<typeof room>, turns: string[][]
   await r.fire();
   const told = turns.flat();
   await r.answer({
-    lines: told.map((text, n) => ({ text: `Payments: ${text}`, sources: [n + 3] })),
-    objections: [{ episode: 1, mail: `m${doubt.id}`, what: "Turing says one pass misses late rows.", outcome: "open" }],
+    lines: told.map((text, n) => ({ text: `Payments: ${text}`, sources: [n + 1] })),
   });
+  await r.timeline.tick();
   const lines = linesOf(r);
-  const objection = lines.find((line) => line.kind === "objection")!;
+  const fact = lines.find((line) => line.kind === "fact")!;
   assert.ok(
-    lines.every((line) => line === objection || (line.id < objection.id && line.at > objection.at)),
-    "the case: the objection has a later id and an earlier time than each line",
+    lines.every((line) => line === fact || (line.id < fact.id && line.at > fact.at)),
+    "the case: the fact has a later id and an earlier time than each line",
   );
-  return { objection, narrated: lines.filter((line) => line !== objection) };
+  return { fact, narrated: lines.filter((line) => line !== fact) };
 }
 
-test("an objection line the room writes after the narrator's lines stands among them by its time, in the digest and in a read", async () => {
+test("a fact line the room writes after the narrator's lines stands among them by its time, in the digest and in a read", async () => {
   const r = room({ mode: "on" });
-  const { objection, narrated } = await objectionAfterLines(r, [["The streaming pass reads the March file."]]);
-  // a pass before any digest is due leaves every line waiting
-  await r.timeline.tick();
-  assert.equal(r.posted.length, 0);
+  const { fact, narrated } = await factAfterLines(r, [["The streaming pass reads the March file."]]);
+  assert.equal(r.posted.length, 0, "a pass before any digest is due leaves every line waiting");
   r.now += POLICY.digestMinutes * 60_000;
   await r.timeline.tick();
   assert.equal(r.posted.length, 1);
   const body = r.posted[0].body;
-  assert.ok(body.includes(`L${objection.id} `) && body.includes(`L${narrated[0].id} `));
+  assert.ok(body.includes(`L${fact.id} `) && body.includes(`L${narrated[0].id} `));
   assert.ok(
-    body.indexOf(`L${objection.id} `) < body.indexOf(`L${narrated[0].id} `),
-    "the digest lists an objection after a later line",
+    body.indexOf(`L${fact.id} `) < body.indexOf(`L${narrated[0].id} `),
+    "the digest lists a fact after a later line",
   );
   // a read from a time lists by time already; a plain read, which goes on from where its reader stopped, lists its page so too
   const fresh = room({ mode: "on" });
-  await objectionAfterLines(fresh, [["The streaming pass reads the March file."]]);
+  await factAfterLines(fresh, [["The streaming pass reads the March file."]]);
   const reads = [
     (r.timeline.act("sup-1", { do: "read", since: "2000-01-01T00:00:00Z" }) as { lines: { text: string }[] }).lines,
     (fresh.timeline.act("sup-1", { do: "read" }) as { lines: { text: string }[] }).lines,
   ];
   for (const listed of reads) {
     const at = (text: string) => listed.findIndex((line) => line.text === text);
-    assert.ok(
-      at(objection.text) >= 0 && at(objection.text) < at(narrated[0].text),
-      "a read lists an objection after a later line",
-    );
+    assert.ok(at(fact.text) >= 0 && at(fact.text) < at(narrated[0].text), "a read lists a fact after a later line");
   }
-});
-
-test("a wake lists the lines that woke it by their time, whatever order the narrator gave them in", async () => {
-  const r = room({ mode: "on" });
-  const first = r.mail("peer-1", ["lead-1"], "the TTL", "The TTL is wrong and must change before merge.");
-  r.leadTurn(["The TTL stays."]);
-  r.now += 60_000;
-  const second = r.mail("peer-1", ["lead-1"], "the retries", "Three retries hide the outage.");
-  r.leadTurn(["The retries stay."]);
-  await r.fire();
-  await r.answer({
-    lines: [],
-    objections: [
-      { episode: 2, mail: `m${second.id}`, what: "Turing says the retries hide the outage.", outcome: "set aside" },
-      { episode: 1, mail: `m${first.id}`, what: "Turing says the TTL is wrong.", outcome: "set aside" },
-    ],
-  });
-  const [later, earlier] = linesOf(r).filter((line) => line.kind === "objection");
-  assert.ok(later.id < earlier.id && later.at > earlier.at, "the case: the earlier objection has the later id");
-  r.now += POLICY.coalesceMinutes * 60_000;
-  await r.timeline.tick();
-  await r.timeline.tick();
-  assert.equal(r.posted.length, 1);
-  const body = r.posted[0].body;
-  assert.ok(
-    body.indexOf(`L${earlier.id} `) >= 0 && body.indexOf(`L${earlier.id} `) < body.indexOf(`L${later.id} `),
-    "the wake lists an earlier line after a later one",
-  );
-  assert.ok(r.posted[0].subject.includes("TTL"), "the wake's subject is not its earliest line");
 });
 
 /** A Lead's turn the record did not keep ends, carrying the steps a narration reads, a second after the clock, and who wrote its opening where it is the Lead's first. */
