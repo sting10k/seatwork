@@ -13,7 +13,7 @@ export interface FactContext {
   leadOf(seat: string): Named | null;
 }
 
-/** A fact line about a seat: `departs` when it shows the work going other than its Lead said, `knownTo` the seats that were told it. */
+/** A fact line about a seat: `departs` when it wakes a watching seat that was not told it, `knownTo` the seats that were told it. */
 function fact(
   about: Named,
   text: string,

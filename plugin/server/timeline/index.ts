@@ -38,7 +38,7 @@ import {
   type DigestReports,
 } from "./wakes";
 
-/** The Timeline district: a narrator seat tells what each Lead and the seats under it did through its tool, the room adds the facts it holds, the watching seat is mailed the new lines it has not seen as a digest, and is woken at once only by a line that shows the work going other than its Lead said and that no mail of it already told it, once it has waited coalesceMinutes. */
+/** The Timeline district: a narrator seat tells what each Lead and the seats under it did through its tool, the room adds the facts it holds, the watching seat is mailed the new lines it has not seen as a digest, and is woken at once only by a fact the room holds, an ask past its time or the narrator down, that no mail of it already told it, once it has waited coalesceMinutes. */
 
 export { TimelineRefused };
 
@@ -876,7 +876,7 @@ export class Timeline {
     }
   }
 
-  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them has waited coalesceMinutes, carrying the lines that wait with it; else a digest of those lines when one is due, and where every line due waits for a report to reach it, a pointer to those reports; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
+  /** Mails the watching seat: a wake with the lines that wake, that it does not know from mail or a read, once one of them has waited coalesceMinutes, carrying the lines that wait with it; else a digest of those lines when one is due, and where every line due waits for a report to reach it, a pointer to those reports; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
   private async mailWatcher(root: string): Promise<void> {
     if (this.closed) return;
     const project = this.project(root);
