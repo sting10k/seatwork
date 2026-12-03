@@ -95,6 +95,7 @@ export class Collector {
     this.opened?.providers.add(provider);
   }
 
+  /** The pass `run` starts: its steps in order, none once the room stopped; what it did, line by line. */
   private async pass(): Promise<string[]> {
     const heard: string[] = [];
     this.heard = heard;
@@ -601,9 +602,7 @@ export function sweepRemoved(roomHome: string, days: number, now: Date, signal: 
   );
 }
 
-/** The start of the name a tree is set aside under before its delete, which no seat or CLI opens; a pass finds such names again where one was cut short. */
 const SET_ASIDE = ".seatwork-gone-";
-/** The waits, in ms, before a call on the file system Windows refused for a moment is tried again: a file an antivirus or indexer holds, or a folder whose deleted files it has not let go yet. */
 const HELD_WAITS_MS = [100, 400];
 
 let deleting: Promise<unknown> = Promise.resolve();
@@ -647,7 +646,7 @@ async function deleted(path: string, what: string, signal: AbortSignal, shown = 
   }
 }
 
-/** Renames `path` aside, in the same run in which `due` judges that it goes, so nothing of the room runs between the judgment and the rename; null where `due` says no or it is gone. A rename Windows refuses for a moment, as a file in the folder is held, is judged and tried again after a wait. */
+/** Renames `path` aside under a name that starts with SET_ASIDE, which no seat or CLI opens and a later pass finds again, in the same run in which `due` judges that it goes, so nothing of the room runs between the judgment and the rename; null where `due` says no or it is gone. A rename Windows refuses for a moment, as a file in the folder is held, is judged and tried again after a wait. */
 async function setAside(path: string, due: () => boolean, signal: AbortSignal): Promise<string | null> {
   const aside = join(dirname(path), `${SET_ASIDE}${basename(path)}-${Date.now()}`);
   for (let tried = 0; ; tried += 1) {
@@ -664,7 +663,7 @@ async function setAside(path: string, due: () => boolean, signal: AbortSignal): 
   }
 }
 
-/** Runs one call on the file system, tried again after a short wait while Windows holds its path a moment; a path already gone counts as done. */
+/** Runs one call on the file system; where Windows refuses it for a moment, as an antivirus or indexer holds the file or has not let go of a folder's deleted files, it is tried again after each of HELD_WAITS_MS; a path already gone counts as done. */
 async function settled(call: () => Promise<unknown>, signal: AbortSignal): Promise<void> {
   for (let tried = 0; ; tried += 1) {
     signal.throwIfAborted();

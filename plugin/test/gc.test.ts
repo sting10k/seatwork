@@ -35,7 +35,6 @@ import { PASEO_HOME, PROJECT_FILES, RUNTIMES_DIR, SEAT_TMP_DIR } from "../server
 
 shipSql();
 
-/** The sweeps' end, which these tests never reach. */
 const SWEEP = new AbortController().signal;
 
 /** The app's config as the room laid it: a provider for each seat the room knows. */

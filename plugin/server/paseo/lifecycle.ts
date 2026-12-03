@@ -481,6 +481,7 @@ export class Lifecycle {
     return run;
   }
 
+  /** One run of the file sweep: what it did, or that it failed. */
   private async sweepFilesOnce(): Promise<string[]> {
     try {
       const listed = isSetUp(ROOM_HOME) && this.room === null ? undefined : await seatsListed(this.host);
