@@ -1881,40 +1881,55 @@ test("a line resting on a Lead's quiet report still waiting and on its loud mail
   );
 });
 
-test("mails a Lead sends down that wait in its Peers' queues hold back no line its Supervisor is owed: a later mail up that never reaches the Supervisor still brings the line resting on it, once, by a digest", async () => {
+test("mails up still on their way to the Supervisor, more than one minute's pass reads, hold back no line it is owed: a mail up that never reaches it, the newest or one a round of passes already read, brings the line resting on it, once, by a digest within the passes a round takes", async () => {
   const r = room({ mode: "on" });
-  const down: MailItem[] = [];
-  // more mails down than one minute's pass reads waits for, so that, did they wait, they would hold back the wait of the mail up
+  const standing: MailItem[] = [];
+  // more waits stand than one pass reads, fewer than two do: a round of passes reads them all within three
   for (let n = 0; n < 60; n += 1) {
-    const one = r.mail("lead-1", ["peer-1"], `part ${n}`, `Write part ${n} of the lexer.`);
+    const one = r.mail("lead-1", ["sup-1"], `part ${n}`, `Part ${n} of the lexer is written.`);
     r.hold(one);
-    down.push(one);
+    standing.push(one);
   }
-  r.leadTurn(["I briefed Turing and Hopper on the lexer."]);
+  r.leadTurn(["I wrote up the lexer's parts."]);
   await r.fire();
   const first = r.lastPrompt();
   const item = (prompt: string, id: number) =>
     Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
   await r.answer({
-    lines: [{ text: "Payments has its Peers writing the lexer.", sources: down.map((one) => item(first, one.id)) }],
+    lines: [
+      { text: "Payments wrote the lexer's first part.", sources: [item(first, standing[0].id)] },
+      { text: "Payments has the lexer's parts written.", sources: standing.slice(1).map((one) => item(first, one.id)) },
+    ],
   });
-  const up = r.mail("lead-1", ["sup-1"], "the index", "The orders table gets a date index.");
-  r.hold(up);
+  const late = r.mail("lead-1", ["sup-1"], "the index", "The orders table gets a date index.");
+  r.hold(late);
   r.leadTurn(["I wrote up the index."]);
   await r.fire();
-  await r.answer({ lines: [{ text: "Payments adds a date index.", sources: [item(r.lastPrompt(), up.id)] }] });
-  // the mail up never reaches the Supervisor: it leaves its queue unread
-  for (let at = r.queued.length - 1; at >= 0; at -= 1) if (r.queued[at].mail === up) r.queued.splice(at, 1);
+  await r.answer({ lines: [{ text: "Payments adds a date index.", sources: [item(r.lastPrompt(), late.id)] }] });
+  // a mail up that never reaches the Supervisor leaves its queue unread
+  const lose = (mail: MailItem) => {
+    for (let at = r.queued.length - 1; at >= 0; at -= 1) if (r.queued[at].mail === mail) r.queued.splice(at, 1);
+  };
+  const told = (words: string) => r.posted.filter((one) => one.body.includes(words)).length;
+  const passes = async (words: string) => {
+    r.now += POLICY.digestMinutes * 60_000;
+    for (let pass = 0; pass < 3 && told(words) === 0; pass += 1) await r.timeline.tick();
+  };
+  lose(late);
+  await passes("adds a date index");
+  assert.equal(told("adds a date index"), 1, "the line the newest lost mail never told was not mailed within a round");
+  lose(standing[0]);
+  await passes("wrote the lexer's first part");
+  assert.equal(
+    told("wrote the lexer's first part"),
+    1,
+    "the line a mail lost after a round read it never told was not mailed within the next round",
+  );
   for (let n = 0; n < 3; n += 1) {
     r.now += POLICY.digestMinutes * 60_000;
     await r.timeline.tick();
-    await r.timeline.tick();
   }
-  assert.equal(
-    r.posted.filter((one) => one.body.includes("adds a date index")).length,
-    1,
-    "the line its lost mail never told was not mailed once",
-  );
+  assert.equal(told("adds a date index") + told("wrote the lexer's first part"), 2, "a line was mailed again");
 });
 
 test("lines that wait for quiet reports hold back no line written after them: where a whole read of lines waits, the digest due goes as a pointer naming the reports by id with no line, and the lines past them reach the Supervisor in the next", async () => {

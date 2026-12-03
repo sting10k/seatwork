@@ -122,6 +122,12 @@ const toWake = (row: Record<string, unknown>): Wake => ({
 });
 
 /** A project's timeline store, in its home's timeline folder. */
+/** A wait's place among the waits a pass reads in turn: the mail it waits for, then the seat. */
+export interface WaitPlace {
+  mail: number;
+  seat: string;
+}
+
 export class TimelineStore extends Sqlite {
   constructor(
     dir: string,
@@ -262,11 +268,13 @@ export class TimelineStore extends Sqlite {
     );
   }
 
-  /** The mails lines wait for, each with the seats it has yet to reach, oldest first, at most `most` seats in all. */
-  awaitedReports(most: number): { mail: number; seats: string[] }[] {
+  /** The mails lines wait for, each with the seats it has yet to reach, by mail and then seat from past `after` (from the first where null), at most `most` seats in all. */
+  awaitedReports(most: number, after: WaitPlace | null): { mail: number; seats: string[] }[] {
     const reports = new Map<number, string[]>();
     for (const row of this.rows<{ mail: number; seat: string }>(
-      "SELECT DISTINCT mail, seat FROM timeline_unread INDEXED BY timeline_unread_by_at ORDER BY at LIMIT ?",
+      "SELECT DISTINCT mail, seat FROM timeline_unread WHERE (mail, seat) > (?, ?) ORDER BY mail, seat LIMIT ?",
+      after?.mail ?? -1,
+      after?.seat ?? "",
       most,
     ))
       reports.set(Number(row.mail), [...(reports.get(Number(row.mail)) ?? []), row.seat]);

@@ -27,7 +27,7 @@ import {
 } from "./episodes";
 import { factLines, isAsk, overdueLine } from "./facts";
 import { ScribeSeat, type Job, type ScribeHost, type ScribeKept } from "./scribe";
-import { byTime, TimelineStore, type Line, type NewLine, type Pace, type WaitingRow } from "./store";
+import { byTime, TimelineStore, type Line, type NewLine, type Pace, type WaitingRow, type WaitPlace } from "./store";
 import { timelineTool, TimelineRefused } from "./tool";
 import {
   digestMail,
@@ -189,6 +189,7 @@ export class Timeline {
   private readonly letGone = new Set<string>();
   private readonly evaluating = new Set<string>();
   private readonly evaluateAgain = new Set<string>();
+  private readonly waitsRead = new Map<string, WaitPlace>();
   private closed = false;
 
   constructor(private readonly deps: TimelineDeps) {}
@@ -875,11 +876,19 @@ export class Timeline {
     return traits(this.deps.seat(seat)?.role).briefs === true && this.deps.running(seat);
   }
 
-  /** The mails up lines wait for, a Lead's reports among them, as the mail store has them now: a seat a mail reached knows the lines it told, and one it never will reach (it bounced or expired) is owed them again, though it counted them told while a loud mail was on its way; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one with the lines that rest on it alone, the others its news; the seats that learnt a line. Where not `ending`, only the waits go on, the reached and the lost left to the minute's pass. */
+  /** The mails up lines wait for, a Lead's reports among them, as the mail store has them now: a seat a mail reached knows the lines it told, and one it never will reach (it bounced or expired) is owed them again, though it counted them told while a loud mail was on its way; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one with the lines that rest on it alone, the others its news; the seats that learnt a line. The minute's pass takes the waits in turn, REPORTS_READ of them past where the last stopped and from the first again once it read the last, so however many stand, each is read within a round of passes; where not `ending`, only the waits go on, the reached and the lost left to the minute's pass, and the place stays. */
   private reportsRead(project: Project, ending: boolean): Set<string> {
     const learnt = new Set<string>();
     const { store } = project;
-    for (const { mail, seats } of store.awaitedReports(REPORTS_READ)) {
+    const awaited = store.awaitedReports(REPORTS_READ, this.waitsRead.get(project.root) ?? null);
+    if (ending) {
+      const last = awaited.at(-1);
+      const read = awaited.reduce((count, one) => count + one.seats.length, 0);
+      if (last && read === REPORTS_READ)
+        this.waitsRead.set(project.root, { mail: last.mail, seat: last.seats.at(-1)! });
+      else this.waitsRead.delete(project.root);
+    }
+    for (const { mail, seats } of awaited) {
       const now = this.deps.mail.reached(project.root, mail);
       for (const asked of seats) {
         const held = now.reached.includes(asked) || now.waiting.includes(asked);
