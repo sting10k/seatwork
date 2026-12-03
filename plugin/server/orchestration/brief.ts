@@ -14,6 +14,13 @@ export interface Brief {
   left: number;
 }
 
+/** The brief a line of the room's seat log holds, as the room reads it back; null where the line logged none. */
+export function loggedBrief(value: unknown): Brief | null {
+  const brief = value as { first?: unknown; mails?: unknown; left?: unknown } | null | undefined;
+  if (!brief || typeof brief.first !== "string" || !Array.isArray(brief.mails)) return null;
+  return { first: brief.first, mails: brief.mails.map(String), left: Number(brief.left) || 0 };
+}
+
 /** One mail as it stands in a brief: its subject, without its signal for a seat that reads none, then its words. */
 const asWritten = (mail: { signal: string; subject: string; body: string }, plain: boolean): string => {
   const subject =

@@ -571,6 +571,96 @@ test("GC keeps the record of the seat that adopted an open seat, though another 
   }
 });
 
+test("GC trims the records of an open seat and of the seat above it older than the log keeps to the last and the newest that logged its brief: a room started after the trim holds every seat as one started before it, the records of the last days stay, and the sweep counts the records that went", () => {
+  const file = join(ROOM_HOME, "registry-log.jsonl");
+  const [lead, peer, fresh] = ["lead-long", "peer-under", "lead-fresh"];
+  const paseo = { agents: { ref: () => ({ refresh: async () => null, current: () => null }) } };
+  let at = daysAgo(20);
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
+    now: () => new Date(at),
+  });
+  /** What `work` logs, `days` before the sweep. */
+  const on = (days: number, work: () => unknown) => {
+    at = daysAgo(days);
+    work();
+  };
+  const record = (agentId: string, role: string, parentAgentId: string | null, cwd: string) => ({
+    agentId,
+    parentAgentId,
+    role,
+    provider: `claude-${role}`,
+    title: `[${role}] ${agentId}`,
+    cwd,
+    project: null,
+  });
+  /** Every seat a room started now holds, by id. */
+  const started = () => {
+    const room = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
+    try {
+      return room.allSeats().sort((a, b) => a.agentId.localeCompare(b.agentId));
+    } finally {
+      room.close();
+    }
+  };
+  const now = (id: string) => engine.seat(id)!;
+  const brief = { first: "Build the streaming parser.", mails: ["### Later: escapes\nAdd the escape cases."], left: 1 };
+  try {
+    on(20, () =>
+      engine.rememberSeat({
+        ...record(lead, "lead", null, "/p/long"),
+        brief,
+        opener: "sup-long",
+        name: "Ada",
+        mcp: { saved: ["files"], given: ["files"] },
+      }),
+    );
+    on(19, () => engine.rememberSeat({ ...now(lead), decisions: { laid: "d1" } }));
+    on(18, () => engine.rememberSeat({ ...now(lead), decisions: { laid: "d1", told: "d1" } }));
+    on(17, () => engine.rememberSeat({ ...now(lead), table: { laid: "t1", told: "t1" } }));
+    on(16, () => engine.rememberSeat({ ...now(lead), decisions: { laid: "d2", told: "d1" } }));
+    on(15, () => engine.rememberSeat({ ...now(lead), prompt: "the prompt laid again" }));
+    on(14, () => engine.takeOpener(lead));
+    on(13, () => engine.archived(lead));
+    // listed again: the app holds it open after all
+    on(12, () => {
+      const { archived: _archived, ...seat } = now(lead);
+      engine.rememberSeat(seat);
+    });
+    on(11, () => engine.rememberSeat(record(peer, "peer", lead, "/p/shared")));
+    // seats no one needs are the newest in each folder: only being needed keeps the others' records
+    on(10, () => engine.rememberSeat({ ...record("peer-gone", "peer", null, "/p/shared"), archived: daysAgo(10) }));
+    on(9, () => engine.rememberSeat({ ...record("lead-gone", "lead", null, "/p/long"), archived: daysAgo(9) }));
+    on(2, () => engine.rememberSeat(record(fresh, "lead", null, "/p/fresh")));
+    on(1, () => engine.rememberSeat({ ...now(fresh), name: "Grace" }));
+    engine.close();
+    const whole = started();
+    const long = whole.find((seat) => seat.agentId === lead);
+    assert.deepEqual(long?.brief, brief, "the whole log gives no brief");
+    assert.equal(long?.prompt, "the prompt laid again");
+
+    const done = collectFiles(ROOM_HOME, NOW, {
+      open: new Set([peer, fresh]),
+      configured: new Set(["claude-lead", "claude-peer"]),
+    });
+
+    assert.deepEqual(started(), whole, "a room started on the trimmed log holds its seats otherwise");
+    assert.equal(lines(file).length, 7, "the open seat's older records stayed, or a record that was needed went");
+    const went = done.find((line) => line.includes("registry-log.jsonl"))?.match(/^\d+/)?.[0];
+    assert.equal(Number(went), 7, `the sweep counted otherwise: ${done.join("; ")}`);
+    assert.deepEqual(
+      collectFiles(ROOM_HOME, NOW, {
+        open: new Set([peer, fresh]),
+        configured: new Set(["claude-lead", "claude-peer"]),
+      }),
+      [],
+      "a second sweep found something",
+    );
+  } finally {
+    rmSync(file, { force: true });
+  }
+});
+
 test(
   "a seat home GC cannot clear is named, and the homes after it are still cleared",
   {

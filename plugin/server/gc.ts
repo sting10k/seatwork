@@ -16,6 +16,7 @@ import type { MailEngine } from "./coordination/engine";
 import { timed } from "./operations/vitals";
 import { ACP_DIR, PASEO_HOME, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
 import { ACP_AGENTS } from "../shared/harness";
+import { loggedBrief } from "./orchestration/brief";
 import { parseSeat } from "./orchestration/seats";
 import type { GcPolicy, RuntimeLeftovers } from "./policy";
 import { routeOpen } from "../shared/workflow";
@@ -247,14 +248,16 @@ function trimLog(file: string, keep: (lines: readonly (Line | null)[]) => boolea
   return texts.length - lines.length;
 }
 
-/** The seat records still needed: recent or undated ones, those of open seats and the seats above them, the newest of each folder; a seat whose last record is not archived and whose provider is out of the app's config, which the app does not list, is open. */
+/** The seat records still needed: recent or undated ones; of open seats and the seats above them, the last and the newest that logged the seat's brief, which are all a start reads of a seat; the newest of each folder; a seat whose last record is not archived and whose provider is out of the app's config, which the app does not list, is open. */
 function seatRecordsNeeded(since: number, open: ReadonlySet<string>, configured: ReadonlySet<string>) {
   return (lines: readonly (Line | null)[]): boolean[] => {
     const byId = new Map<string, Line>();
+    const briefed = new Map<string, Line>();
     const newest = new Map<string, Line>();
     for (const line of lines) {
       if (!line) continue;
       if (typeof line.agentId === "string") byId.set(line.agentId, line);
+      if (typeof line.agentId === "string" && loggedBrief(line.brief)) briefed.set(line.agentId, line);
       if (typeof line.cwd === "string") newest.set(line.cwd, line);
     }
     const unlisted = [...byId].filter(
@@ -273,7 +276,8 @@ function seatRecordsNeeded(since: number, open: ReadonlySet<string>, configured:
       (line) =>
         line !== null &&
         (!(Date.parse(String(line.at)) < since) ||
-          needed.has(String(line.agentId)) ||
+          (needed.has(String(line.agentId)) &&
+            (byId.get(String(line.agentId)) === line || briefed.get(String(line.agentId)) === line)) ||
           (typeof line.cwd === "string" && newest.get(line.cwd) === line)),
     );
   };

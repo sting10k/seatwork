@@ -9,6 +9,7 @@ import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
 import { NOT_BY_MAIL, QUIET, READ_WHOLE, verdictOf } from "../signals";
+import { loggedBrief } from "../orchestration/brief";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
 import { blockBody, seatLabel, writing, written, type Shown, type Writing } from "./envelope";
@@ -557,6 +558,7 @@ export class MailEngine implements Directory {
       try {
         const rec = JSON.parse(line) as SeatRecord;
         const earlier = this.seats.get(rec.agentId);
+        const logged = loggedBrief(rec.brief);
         this.seats.set(rec.agentId, {
           agentId: rec.agentId,
           parentAgentId: rec.parentAgentId ?? null,
@@ -579,17 +581,7 @@ export class MailEngine implements Directory {
             : {}),
           ...(typeof rec.archived === "string" ? { archived: rec.archived } : {}),
           ...(typeof rec.opener === "string" ? { opener: rec.opener } : {}),
-          ...(rec.brief && typeof rec.brief.first === "string" && Array.isArray(rec.brief.mails)
-            ? {
-                brief: {
-                  first: rec.brief.first,
-                  mails: rec.brief.mails.map(String),
-                  left: Number(rec.brief.left) || 0,
-                },
-              }
-            : earlier?.brief
-              ? { brief: earlier.brief }
-              : {}),
+          ...(logged ? { brief: logged } : earlier?.brief ? { brief: earlier.brief } : {}),
         });
       } catch {
         // a torn line
