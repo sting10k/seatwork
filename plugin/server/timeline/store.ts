@@ -121,13 +121,13 @@ const toWake = (row: Record<string, unknown>): Wake => ({
   mailId: row.mail_id === null ? null : Number(row.mail_id),
 });
 
-/** A project's timeline store, in its home's timeline folder. */
 /** A wait's place among the waits a pass reads in turn: the mail it waits for, then the seat. */
 export interface WaitPlace {
   mail: number;
   seat: string;
 }
 
+/** A project's timeline store, in its home's timeline folder. */
 export class TimelineStore extends Sqlite {
   constructor(
     dir: string,
