@@ -8,7 +8,7 @@ import { PASEO_HOME } from "../../server/paths";
 import { deliveryId } from "../../server/paseo/timeline";
 import { SPEC_LABEL } from "../../shared/workflow";
 import { agentMessage } from "./history";
-import { deliveredRow, type StandInApp } from "./stand-in-app";
+import { deliveredRow, PAGE_MOST, type StandInApp } from "./stand-in-app";
 import { until } from "./until";
 
 /** What every Host owes the room, one clause per promise of its contract, by method; each runs on a Host over a fresh stand-in app. */
@@ -226,6 +226,96 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
         await assert.rejects(
           host.openWorkspace("/work/tree", "parse hours"),
           /did not answer the workspace on \/work\/tree/,
+        );
+      },
+    },
+  ],
+  backgroundWorkspaces: [
+    {
+      says: "the app's background workspaces in its project on the folder, each one's id and folder, past the list's first page; none the person's lists show, none of another project, none archived",
+      async run({ host, app }) {
+        app.projects([
+          { name: "alpha", path: "/work/alpha" },
+          { name: "beta", path: "/work/beta" },
+        ]);
+        const alpha = app.projectIdOf("/work/alpha");
+        const put = (id: string, one: Parameters<typeof app.workspaces.set>[1]) => void app.workspaces.set(id, one);
+        for (let n = 0; n < PAGE_MOST + 1; n += 1)
+          put(`ws-bg-${n}`, { directory: `/rooms/alpha/${n}`, title: null, projectId: alpha, background: true });
+        put("ws-public", { directory: "/work/alpha", title: null, projectId: alpha });
+        put("ws-other", {
+          directory: "/rooms/beta",
+          title: null,
+          projectId: app.projectIdOf("/work/beta"),
+          background: true,
+        });
+        put("ws-gone", {
+          directory: "/rooms/alpha/gone",
+          title: null,
+          projectId: alpha,
+          background: true,
+          archived: true,
+        });
+        const found = await host.backgroundWorkspaces("/work/alpha");
+        assert.deepEqual(
+          found.sort((a, b) => a.id.localeCompare(b.id)),
+          Array.from({ length: PAGE_MOST + 1 }, (_, n) => ({ id: `ws-bg-${n}`, directory: `/rooms/alpha/${n}` })).sort(
+            (a, b) => a.id.localeCompare(b.id),
+          ),
+        );
+      },
+    },
+    {
+      says: "a folder the app holds no project on fails, naming it",
+      async run({ host, app }) {
+        app.projects([{ name: "alpha", path: "/work/alpha" }]);
+        await assert.rejects(host.backgroundWorkspaces("/work/beta"), /holds no project on \/work\/beta/);
+      },
+    },
+    {
+      says: "a list that never ends fails, rather than read as none",
+      async run({ host, app }) {
+        app.projects([{ name: "alpha", path: "/work/alpha" }]);
+        app.endless = true;
+        await assert.rejects(host.backgroundWorkspaces("/work/alpha"), /lists more than/);
+      },
+    },
+  ],
+  makeBackgroundWorkspace: [
+    {
+      says: "a background workspace is made on the folder, named as asked, in the app's project on the root, and the app makes no project of its own; its id comes back",
+      async run({ host, app }) {
+        app.projects([{ name: "alpha", path: "/work/alpha" }]);
+        const id = await host.makeBackgroundWorkspace("/work/alpha", "/rooms/alpha/narrator", "narrator of alpha");
+        assert.deepEqual(app.workspaces.get(id), {
+          directory: "/rooms/alpha/narrator",
+          title: "narrator of alpha",
+          projectId: app.projectIdOf("/work/alpha"),
+          background: true,
+        });
+        assert.deepEqual(app.listedProjects(), [{ name: "alpha", path: "/work/alpha" }]);
+      },
+    },
+    {
+      says: "a folder the app holds no project on fails, and nothing is made",
+      async run({ host, app }) {
+        app.projects([{ name: "alpha", path: "/work/alpha" }]);
+        await assert.rejects(
+          host.makeBackgroundWorkspace("/work/beta", "/rooms/beta/narrator", "narrator of beta"),
+          /holds no project on \/work\/beta/,
+        );
+        assert.equal(app.workspaces.size, 0);
+        assert.deepEqual(app.listedProjects(), [{ name: "alpha", path: "/work/alpha" }]);
+      },
+    },
+    {
+      says: "a workspace the app does not make in time fails",
+      async run({ host, app }) {
+        app.projects([{ name: "alpha", path: "/work/alpha" }]);
+        app.hang.add("workspace");
+        await assert.rejects(
+          host.makeBackgroundWorkspace("/work/alpha", "/rooms/alpha/narrator", "narrator of alpha"),
+          /did not answer the background workspace on \/rooms\/alpha\/narrator/,
         );
       },
     },
