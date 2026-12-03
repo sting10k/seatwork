@@ -1829,7 +1829,7 @@ test("a report a Lead kept and the room's report of its failed turn both go up l
   r.hold(kept);
   const failed = r.mail("lead-1", ["sup-1"], "TURN FAILED: Payments", "The turn failed after the merge.");
   r.hold(failed);
-  r.leadTurn(["The turn failed after the merge."], undefined, failed, { to: ["sup-1"], kept: kept.id });
+  r.leadTurn(["The turn failed after the merge."], undefined, failed, { to: ["sup-1"] });
   await r.fire();
   const prompt = r.lastPrompt();
   const item = (id: number) => Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
@@ -1858,6 +1858,44 @@ test("a report a Lead kept and the room's report of its failed turn both go up l
     "the line its lost report never told was not mailed once",
   );
   assert.ok(!r.posted.some((one) => one.body.includes(other)), "a line the lost report does not tell was mailed");
+});
+
+test("a line resting on a Lead's quiet report still waiting and on its loud mail up that reached the Supervisor is not the Supervisor's until the report comes: it rides the first call of a turn no mail opened", async () => {
+  const r = room({ mode: "on" });
+  const note = r.mail("lead-1", ["sup-1"], "orders table", "The orders table has no date index.");
+  const words = "Payments adds a date index, then the export.";
+  const report = r.mail("lead-1", ["sup-1"], "TURN ENDED: Payments", words);
+  r.hold(report);
+  r.leadTurn([words], undefined, report, { to: ["sup-1"], quiet: true });
+  await r.fire();
+  const prompt = r.lastPrompt();
+  const item = (id: number) => Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
+  const line = "Payments indexes its orders by date before the export.";
+  await r.answer({ lines: [{ text: line, sources: [item(note.id), item(report.id)] }] });
+  await r.timeline.tick();
+  r.timeline.turnStarted("sup-1");
+  const riding = r.timeline.ridingAt("sup-1", false);
+  assert.ok(
+    riding && riding.line.includes(line),
+    "the line was taken as told by the mail that reached before the report",
+  );
+});
+
+test("a mail a Lead sends down to a Peer holds no wait in the timeline's store: no reader of the timeline is counted by it", async () => {
+  const r = room({ mode: "on" });
+  const brief = r.mail("lead-1", ["peer-1"], "the parser", "Write the lexer for the streaming parser.");
+  // still in the Peer's queue: a mail up there would wait to reach it
+  r.hold(brief);
+  r.leadTurn(["I briefed Turing on the lexer."]);
+  await r.fire();
+  const item = Number(r.lastPrompt().match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${brief.id} `, "m"))?.[1]);
+  await r.answer({ lines: [{ text: "Payments has Turing writing the lexer.", sources: [item] }] });
+  const store = r.store();
+  try {
+    assert.deepEqual(store.awaitedReports(50), [], "a mail down waits to reach its reader");
+  } finally {
+    store.close();
+  }
 });
 
 test("lines that wait for quiet reports hold back no line written after them: where a whole read of lines waits, the digest due goes as a pointer naming the reports by id with no line, and the lines past them reach the Supervisor in the next", async () => {

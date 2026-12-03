@@ -863,6 +863,33 @@ test("a Lead's loud report waiting for its Supervisor in a turn when its line is
   assert.equal(told(sup, seen, /starts its parser with the lexer/), 1, "the line was told again");
 });
 
+test("a Lead's own mail to its Supervisor the app refuses as too long while the Supervisor stays the project's watcher: the line resting on that mail alone reaches the Supervisor once, by a digest", async () => {
+  const dir = parserRepo("mail-long");
+  const at = registerProject(dir, "mail-long");
+  const sup = await seat("sup-mail-long", "claude-supervisor", null, "[Supervisor] mail-long", dir);
+  const lead = await seat("lead-mail-long", "claude-lead", sup.agent.id, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(sup);
+  mock.timers.tick(1000);
+  const seen = sup.inbox.length;
+  await startTurn(lead, "ml1");
+  const undo = refusesLong(sup, (text) => text.includes("drop the second pass"));
+  await lead.mail({ to: "owner", subject: "the parser", body: "I mean to drop the second pass and stream the input." });
+  undo();
+  const report = "I build the parser as a lexer and a streaming reader.";
+  await turnEnds(lead, report);
+  await narratedWith(report, [{ text: "Payments drops its second parser pass.", on: ["drop the second pass"] }], at);
+  await turnEnds(sup, "Noted.");
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(sup, seen, /drops its second parser pass/),
+    1,
+    "no digest brought the line its bounced mail never told",
+  );
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(told(sup, seen, /drops its second parser pass/), 1, "the line was told again");
+});
+
 test("a DONE a Lead kept in its turn, refused as too long when it goes up: the line resting on that DONE alone reaches the Supervisor once, by a digest", async () => {
   const dir = parserRepo("kept-long");
   const at = registerProject(dir, "kept-long");

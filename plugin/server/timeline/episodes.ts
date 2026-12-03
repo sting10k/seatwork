@@ -34,7 +34,7 @@ export interface Named {
 
 export const ROOM_LABEL = "room";
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on a mail that went up as the turn's report, the room's or the one the seat kept, which tells its recipients nothing until the room delivers it to them, and `loud` on such a mail sent loud, which they count as told while it is on its way; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on a mail the Lead sent up, its report among them, which tells its recipients nothing until the room delivers it to them, and `loud` on such a mail but a report that went quiet, which they count as told while it is on its way; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
 export interface RawItem {
   address: string;
   at: string;
@@ -231,13 +231,16 @@ export function promptOf(
   return out.join("\n");
 }
 
-/** The seats an item reached: its sender, and its recipients unless it is a report up that has not reached them; `reached` the seats such a report reached or, sent loud, is on its way to. */
-const seatsOf = (item: RawItem, reached: readonly string[]): string[] => [
+/** The seats an item reached: its sender, and its recipients unless it is a mail up that has not reached them; `reached` the seats each such mail reached or, sent loud, is on its way to, by its address. */
+const seatsOf = (item: RawItem, reached: Reached): string[] => [
   item.from.seat,
-  ...item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.includes(seat)),
+  ...item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.get(item.address)?.includes(seat)),
 ];
 
-/** The reports an episode's turn sent up, which tell their recipients nothing until they reach them: each one's mail id, address and recipients, and whether it went loud. */
+/** The seats each mail up of an episode reached or, sent loud, is on its way to, by its address; a mail not in it reached none. */
+export type Reached = ReadonlyMap<string, readonly string[]>;
+
+/** The mails an episode's Lead sent up, which tell their recipients nothing until they reach them: each one's mail id, address and recipients, and whether it went loud. */
 export function upsOf(
   episode: Pick<Episode, "items">,
 ): { mail: number; address: string; to: string[]; loud: boolean }[] {
@@ -251,8 +254,8 @@ export function upsOf(
     }));
 }
 
-/** The seats that know every one of `items`: its sender, and its recipients unless it is a report up they may not have read; `reached` the seats the turn's reports up reached or, sent loud, are on their way to. */
-export function knownTo(items: readonly Item[], reached: readonly string[]): string[] {
+/** The seats that know every one of `items`: its sender, and its recipients unless it is a mail up they may not have read; `reached` the seats each of the episode's mails up reached or, sent loud, is on its way to. */
+export function knownTo(items: readonly Item[], reached: Reached): string[] {
   let known: string[] | null = null;
   for (const item of items) {
     const seats = seatsOf(item, reached);

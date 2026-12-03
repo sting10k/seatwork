@@ -21,6 +21,7 @@ import {
   type MailItem,
   type Named,
   type RawItem,
+  type Reached,
   type RecordEntry,
   type ShownFlag,
 } from "./episodes";
@@ -102,7 +103,7 @@ export interface TimelineDeps {
   scribe: ScribeHost;
 }
 
-/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended and, on the Lead's first, who wrote the prompt it was opened with, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next, `kept` the id of the report the seat kept, which went up; none when no report went. */
+/** A Lead's turns since it last came to rest, as the last ended, or, `goesOn`, its turns so far while it has not, since they were last given: where the record keeps each, oldest first, with when it began and ended and, on the Lead's first, who wrote the prompt it was opened with, when the first began and when the last ended or, `goesOn`, the turn after began, until which its mail is taken, the mail the room sent up from the last one's final message as its report, null for none, and the report that went up with the room's lines under it, `quiet` when it went quiet, read with its reader's next mail, as progress replaced unread by the next; none when no report went. */
 export interface LeadTurn {
   seat: string;
   turns: readonly {
@@ -115,7 +116,7 @@ export interface LeadTurn {
   startedAt: string;
   endedAt: string;
   report: number | null;
-  up?: { to: string[]; quiet?: boolean; kept?: number } | null;
+  up?: { to: string[]; quiet?: boolean } | null;
   goesOn?: boolean;
 }
 
@@ -399,8 +400,8 @@ export class Timeline {
       const reports = new Set(sentAll.filter((mail) => mail.id === turn.report));
       const reportedTo = [...new Set([...reports].flatMap((mail) => mail.to))];
       const quiet = turn.up?.quiet === true;
-      // the mails that went up wait to reach their readers: the room's report and the one the seat kept
-      const ups = new Set([turn.report, turn.up?.kept].filter((id) => typeof id === "number"));
+      // a mail the Lead sent up, its reports among them, waits to reach the seats above it; mail down tells no reader of the timeline
+      const up = (mail: MailItem) => !mail.to.every((to) => this.below(turn.seat, to));
       const turns = turn.turns;
       // a mail the Lead sent is of the last turn begun by its time; one sent before any is of the first
       const sentIn = (mail: MailItem) =>
@@ -410,7 +411,7 @@ export class Timeline {
         );
       const sent = (mail: MailItem, ref?: string): RawItem => ({
         ...this.item(mail, ref, reports.has(mail)),
-        ...(ups.has(mail.id) ? { unread: true, ...(quiet ? {} : { loud: true }) } : {}),
+        ...(up(mail) ? { unread: true, ...(quiet && reports.has(mail) ? {} : { loud: true }) } : {}),
       });
       const parts = turns.map((one, index) => [
         // a turn the record did not keep carries the steps a narration reads itself
@@ -559,7 +560,7 @@ export class Timeline {
     });
   }
 
-  /** The lines and objections of a narration; a line its episode's reports up tell waits for them to reach the seats they went to, which count it as told meanwhile where they went loud. */
+  /** The lines and objections of a narration; a line its episode's mails up tell waits for them to reach the seats they went to, which count it as told meanwhile where they went loud. */
   private keepLines(project: Project, job: Job, checked: Checked): void {
     const { store } = project;
     const model = this.modelOf(project.root);
@@ -567,10 +568,13 @@ export class Timeline {
     const keep = (
       episode: Episode,
       line: Pick<NewLine, "at" | "text" | "sources" | "kind" | "tier"> & Partial<NewLine>,
-      known: (reached: readonly string[]) => string[],
+      known: (reached: Reached) => string[],
     ) => {
       const ups = upsOf(episode);
-      const knownTo = known(ups.flatMap((up) => (up.loud ? up.to : [])));
+      // the seats each mail up reached, but for `left`, and with `loud` only the loud ones, on their way
+      const reached = (left: string | null, loud = false) =>
+        new Map(ups.filter((up) => up.address !== left && (up.loud || !loud)).map((up) => [up.address, up.to]));
+      const knownTo = known(reached(null, true));
       const id = store.addLine({
         seat: episode.lead.seat,
         name: episode.lead.name,
@@ -581,16 +585,17 @@ export class Timeline {
         ...line,
         knownTo,
       }).id;
-      // a seat the line is told by a report alone knows it once that report reached it, and is owed it if it never does
-      const alone = known([]);
-      for (const up of ups)
-        if (line.sources.includes(up.address))
-          store.awaitReport(
-            up.mail,
-            (up.loud ? knownTo : known(up.to)).filter((seat) => !alone.includes(seat)),
-            [id],
-            at,
-          );
+      // a seat that knows the line once every mail up reached it, and not without one, waits for that one, and is owed the line if it never comes
+      const all = known(reached(null));
+      for (const up of ups) {
+        const without = known(reached(up.address));
+        store.awaitReport(
+          up.mail,
+          all.filter((seat) => !without.includes(seat)),
+          [id],
+          at,
+        );
+      }
       return id;
     };
     for (const line of checked.lines) {
@@ -870,7 +875,7 @@ export class Timeline {
     return traits(this.deps.seat(seat)?.role).briefs === true && this.deps.running(seat);
   }
 
-  /** The reports lines wait for, as the mail store has them now: a seat a report reached knows the lines it told, and one it never will reach (it bounced or expired) is owed them again, though it counted them told while a loud report was on its way; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one with the lines that rest on it alone, the others its news; the seats that learnt a line. Where not `ending`, only the waits go on, the reached and the lost left to the minute's pass. */
+  /** The mails up lines wait for, a Lead's reports among them, as the mail store has them now: a seat a mail reached knows the lines it told, and one it never will reach (it bounced or expired) is owed them again, though it counted them told while a loud mail was on its way; a report that went on to a seat's successor, or to the seat that adopted its sender, waits for that one with the lines that rest on it alone, the others its news; the seats that learnt a line. Where not `ending`, only the waits go on, the reached and the lost left to the minute's pass. */
   private reportsRead(project: Project, ending: boolean): Set<string> {
     const learnt = new Set<string>();
     const { store } = project;

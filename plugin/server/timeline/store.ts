@@ -249,7 +249,7 @@ export class TimelineStore extends Sqlite {
     );
   }
 
-  /** These lines wait for the report `mail` to reach `seats`: each seat knows them once it did, and is owed them if it never does. */
+  /** These lines wait for the mail `mail` to reach `seats`: each seat knows them once it did, and is owed them if it never does. */
   awaitReport(mail: number, seats: readonly string[], lines: readonly number[], at: string): void {
     if (seats.length === 0 || lines.length === 0) return;
     this.run(
@@ -262,7 +262,7 @@ export class TimelineStore extends Sqlite {
     );
   }
 
-  /** The reports lines wait for, each with the seats it has yet to reach, oldest first, at most `most` seats in all. */
+  /** The mails lines wait for, each with the seats it has yet to reach, oldest first, at most `most` seats in all. */
   awaitedReports(most: number): { mail: number; seats: string[] }[] {
     const reports = new Map<number, string[]>();
     for (const row of this.rows<{ mail: number; seat: string }>(
@@ -273,7 +273,7 @@ export class TimelineStore extends Sqlite {
     return [...reports].map(([mail, seats]) => ({ mail, seats }));
   }
 
-  /** The lines among `lines` that wait for a report to reach `seat`, each with the reports it waits for; read across the waits still open, which end as their reports are read, bounce or expire. */
+  /** The lines among `lines` that wait for a mail to reach `seat`, each with the mails it waits for; read across the waits still open, which end as their mails are read, bounce or expire. */
   waits(seat: string, lines: readonly number[]): Map<number, number[]> {
     const waiting = new Map<number, number[]>();
     if (lines.length === 0) return waiting;
@@ -287,7 +287,7 @@ export class TimelineStore extends Sqlite {
     return waiting;
   }
 
-  /** The lines that wait for the report `mail` to reach `seat`. */
+  /** The lines that wait for the mail `mail` to reach `seat`. */
   waitingOn(mail: number, seat: string): number[] {
     return this.rows<{ line_id: number }>(
       "SELECT line_id FROM timeline_unread WHERE mail = ? AND seat = ? ORDER BY line_id",
@@ -296,7 +296,7 @@ export class TimelineStore extends Sqlite {
     ).map((row) => Number(row.line_id));
   }
 
-  /** The report `mail` went on from `from` to `to`, the seat that took its place: of the lines that waited for it to reach `from`, `lines` wait for it to reach `to`, and the rest wait no more. */
+  /** The mail `mail` went on from `from` to `to`, the seat that took its place: of the lines that waited for it to reach `from`, `lines` wait for it to reach `to`, and the rest wait no more. */
   passReport(mail: number, from: string, to: string, lines: readonly number[]): void {
     this.transaction("write", () => {
       this.run(
@@ -312,13 +312,18 @@ export class TimelineStore extends Sqlite {
     });
   }
 
-  /** The report `mail` reached `seat`, or never will: the lines that waited for it are known to the seat when it did; where it never will, they are not known to the seat unless they were shown to it, and wait for no other report to reach it; those lines. */
+  /** The mail `mail` reached `seat`, or never will: the lines that waited for it are known to the seat when it did, those that wait for no other mail to reach it; where it never will, they are not known to the seat unless they were shown to it, and wait for no other report to reach it; those lines. */
   reportReached(mail: number, seat: string, reached: boolean): number[] {
     return this.transaction("write", () => {
       const lines = this.waitingOn(mail, seat);
       this.run("DELETE FROM timeline_unread WHERE mail = ? AND seat = ?", mail, seat);
-      if (reached) this.know(lines, seat);
-      else if (lines.length) {
+      if (reached) {
+        const still = this.waits(seat, lines);
+        this.know(
+          lines.filter((id) => !still.has(id)),
+          seat,
+        );
+      } else if (lines.length) {
         const ids = JSON.stringify(lines);
         this.run(
           "DELETE FROM timeline_unread WHERE seat = ? AND line_id IN (SELECT value FROM json_each(?))",
