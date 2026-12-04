@@ -65,10 +65,11 @@ export interface Retry {
   like?: boolean;
 }
 
-/** What opened or cut into a turn the app cut off, kept so the turn resumed for it still knows what work it answers: `wakeIds` the mail that opened it, `cutInFrom` who sent mail for now that starts a turn inside it, and `resumeMailId` the RESUME mail sent to continue it. */
+/** What opened or cut into a turn the app cut off, kept so the turn resumed for it still knows what work it answers: `wakeIds` the mail that opened it, `cutInFrom` who sent mail for now that starts a turn inside it, `since` the earliest known start (ISO) of the cut work, and `resumeMailId` the RESUME mail sent to continue it. */
 export interface CutCause {
   wakeIds: number[];
   cutInFrom?: string[];
+  since?: string;
   resumeMailId?: number;
 }
 
@@ -217,12 +218,25 @@ export interface Outage {
 
 const STOPS: ReadonlySet<TurnCut> = new Set(["closed", "restarted", "reloaded"]);
 
-/** Combines a seat's saved cut cause with a newer cut's: a cut of the turn the room resumed keeps the original turn's cause without the RESUME mail, adding any mail that came with or into that resumed turn; any other cut starts anew. */
+/** The earliest valid ISO timestamp among `times`, normalized to UTC; undefined when none is known. */
+export function earliestTime(...times: (string | null | undefined)[]): string | undefined {
+  let best: number | undefined;
+  for (const at of times) {
+    if (!at) continue;
+    const ms = Date.parse(at);
+    if (Number.isNaN(ms)) continue;
+    if (best === undefined || ms < best) best = ms;
+  }
+  return best === undefined ? undefined : new Date(best).toISOString();
+}
+
+/** Combines a seat's saved cut cause with a newer cut's: a cut of the turn the room resumed keeps the original turn's cause and earliest known start without the RESUME mail, adding any mail that came with or into that resumed turn; any other cut starts anew. */
 function mergeCut(previous: CutCause | undefined, next: CutCause): CutCause {
   if (!previous?.resumeMailId || !next.wakeIds.includes(previous.resumeMailId)) return next;
   const wakeIds = [...new Set([...previous.wakeIds, ...next.wakeIds.filter((id) => id !== previous.resumeMailId)])];
   const cutInFrom = [...new Set([...(previous.cutInFrom ?? []), ...(next.cutInFrom ?? [])])];
-  return { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}) };
+  const since = earliestTime(previous.since, next.since);
+  return { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}), ...(since ? { since } : {}) };
 }
 
 /** The resumes the room plans for seats whose turn failed or was cut off, kept on disk across restarts; an unreadable file starts empty, a seat left failed being seen by its Owner's next look; the word to the seat above of an outage is handed to `withdraw` when the outage ends, to be taken back while unread. */

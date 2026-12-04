@@ -3,7 +3,15 @@ import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
-import { PERSON_CLOCKS, quotaWord, retryNote, rowOf, type CutCause, type Retry } from "../orchestration/recovery";
+import {
+  earliestTime,
+  PERSON_CLOCKS,
+  quotaWord,
+  retryNote,
+  rowOf,
+  type CutCause,
+  type Retry,
+} from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
 import { seatLabel } from "../coordination/envelope";
@@ -737,7 +745,7 @@ async function gather(
     reviewer,
     records: run.records,
     texts: run.texts,
-    since: run.startedAt,
+    since: cut ? (earliestTime(cut.since, run.startedAt) ?? run.startedAt) : run.startedAt,
     bare: run.bare === true,
     cutIn: run.cutIn === true || (cut?.cutInFrom?.length ?? 0) > 0,
     cutInFrom,

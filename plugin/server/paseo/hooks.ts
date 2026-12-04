@@ -115,7 +115,12 @@ async function turnEnded(room: Room, host: PaseoHost, event: PluginHookEvents["a
   const prompts = event.result?.prompts ?? [];
   const given = () => eventsOf(event.result?.items ?? [], false, otherPlugins(prompts));
   if (outcome.kind === "canceled" && outcome.cut)
-    return room.turnCut(event.agent.id, outcome.cut, event.result && roomPrompts(given(), prompts));
+    return room.turnCut(
+      event.agent.id,
+      outcome.cut,
+      event.result && roomPrompts(given(), prompts),
+      event.turn?.startedAt || null,
+    );
   const events = await stepsOf(host, event.agent.id, event.result);
   if (!events) console.error(`seatwork: the earlier steps of ${event.agent.id}'s ended turn could not be read`);
   const steps = events ?? given();

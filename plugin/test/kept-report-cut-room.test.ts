@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
-import { deferred } from "./support/room";
+import { deferred, ROOM_HOME } from "./support/room";
 import { turnOf, type TestSeat } from "./support/seats";
 
 /** A Lead's report that closes its work, kept for its turn's end, when the app cuts that turn: it goes up once, with the end of the turn the room resumes, or, where the room gives up resuming, as a kept report of a seat at rest goes. */
@@ -263,4 +265,150 @@ test("a stale idle state read from the minute's sweep does not steal a newer kep
   const after = supervisor.inbox.slice(seen);
   assert.equal(got(supervisor, seen, "DONE").length, 1, `the Supervisor got: ${after.join("\n---\n")}`);
   assert.match(after[0], /subject="DONE: new work"[\s\S]*NEW DONE WHILE RUNNING\./);
+});
+
+test("a promise self-wake set inside a cut turn survives its resumed DONE while an earlier backstop self-wake still cancels", async () => {
+  const supervisor = await seat("sup-r2-single", "claude-supervisor", null, "[Supervisor] r2-single");
+  const lead = await seat("lead-r2-single", "claude-lead", supervisor.agent.id, "[Lead] r2-single");
+
+  await startTurn(lead, "r2-single-t1");
+  await lead.mail({ action: "wake", in_minutes: 30, note: "earlier backstop: check writer" });
+  await turnEnds(lead, "Writer running.");
+  mock.timers.tick(5_000);
+
+  const seen = supervisor.inbox.length;
+  await startTurn(lead, "r2-single-t2");
+  mock.timers.tick(2_000);
+  await lead.mail({ action: "wake", in_minutes: 1440, note: "promise in DONE: rerun bench tomorrow" });
+  await lead.mail({ to: "owner", signal: "DONE", subject: "bench fix", body: "Merged; promise wake set." });
+  await cutTurn(lead, "agent_reloaded");
+  await minutes(3);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/);
+
+  await turnEnds(lead, "Already reported in kept DONE.");
+  assert.equal(got(supervisor, seen, "DONE").length, 1);
+  const { wakes } = JSON.parse(await lead.mail({ action: "wakes" })) as { wakes: { note: string }[] };
+  assert.deepEqual(
+    wakes.map((one) => one.note),
+    ["promise in DONE: rerun bench tomorrow"],
+    "promise wake set inside cut turn did not survive resumed DONE or earlier backstop was not canceled",
+  );
+});
+
+test("the earliest known start of a cut turn carries across consecutive cuts and a plugin restart so its promise self-wake survives resumed DONE", async () => {
+  const supervisor = await seat("sup-r2-chain", "claude-supervisor", null, "[Supervisor] r2-chain");
+  const lead = await seat("lead-r2-chain", "claude-lead", supervisor.agent.id, "[Lead] r2-chain");
+
+  await startTurn(lead, "r2-chain-t1");
+  await lead.mail({ action: "wake", in_minutes: 30, note: "earlier backstop: check parser" });
+  await turnEnds(lead, "Parser running.");
+  mock.timers.tick(5_000);
+
+  const seen = supervisor.inbox.length;
+  await startTurn(lead, "r2-chain-t2");
+  mock.timers.tick(2_000);
+  await lead.mail({ action: "wake", in_minutes: 1440, note: "promise in cut 1: check nightly" });
+  await lead.mail({ to: "owner", signal: "DONE", subject: "parser fix", body: "Merged; nightly promise wake set." });
+  await cutTurn(lead, "agent_reloaded");
+  await restart();
+  await minutes(3);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/, "first resume did not arrive after restart");
+
+  await startTurn(lead, "r2-chain-t3");
+  mock.timers.tick(2_000);
+  await lead.mail({ action: "wake", in_minutes: 1440, note: "promise in cut 2: verify logs" });
+  await cutTurn(lead, "agent_reloaded");
+  await minutes(3);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/, "second resume did not arrive");
+
+  await turnEnds(lead, "Finished after restart and two cuts.");
+  assert.equal(got(supervisor, seen, "DONE").length, 1);
+  const { wakes } = JSON.parse(await lead.mail({ action: "wakes" })) as { wakes: { note: string }[] };
+  assert.deepEqual(
+    wakes.map((one) => one.note),
+    ["promise in cut 1: check nightly", "promise in cut 2: verify logs"],
+    "earliest known start was lost across consecutive cuts or restart",
+  );
+});
+
+test("when a cut event carries no startedAt, the room invents no earlier timestamp and falls back to the resumed turn's start", async () => {
+  const supervisor = await seat("sup-r2-nostart", "claude-supervisor", null, "[Supervisor] r2-nostart");
+  const lead = await seat("lead-r2-nostart", "claude-lead", supervisor.agent.id, "[Lead] r2-nostart");
+
+  await startTurn(lead, "r2-nostart-t1");
+  mock.timers.tick(2_000);
+  await lead.mail({ action: "wake", in_minutes: 1440, note: "pre-cut wake with unknown start" });
+  await lead.mail({ to: "owner", signal: "DONE", subject: "no-start fix", body: "Merged." });
+  // emit a cut whose event supplies no turn.startedAt
+  await call(
+    "agent.turn.after",
+    {
+      agent: lead.agent,
+      turnId: "r2-nostart-t1",
+      outcome: { kind: "canceled", reason: "agent_closed", cause: "agent_closed" },
+      turn: { id: "r2-nostart-t1", startedAt: "", endedAt: new Date().toISOString() },
+      result: null,
+    },
+    context,
+  );
+  const saved = JSON.parse(readFileSync(join(ROOM_HOME, "recovery.json"), "utf8")) as Record<
+    string,
+    { cut?: { since?: string } }
+  >;
+  assert.equal(saved[lead.agent.id]?.cut?.since, undefined, "room invented a since timestamp when Paseo supplied none");
+
+  await minutes(3);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/);
+  await startTurn(lead, "r2-nostart-resumed");
+  mock.timers.tick(2_000);
+  await lead.mail({ action: "wake", in_minutes: 1440, note: "promise set in resumed turn" });
+  await turnEnds(lead, "Done after unknown-start cut.");
+  const { wakes } = JSON.parse(await lead.mail({ action: "wakes" })) as { wakes: { note: string }[] };
+  assert.deepEqual(
+    wakes.map((one) => one.note),
+    ["promise set in resumed turn"],
+    "an invented timestamp spared a wake from a cut with no start, or the resumed turn's own promise wake was canceled",
+  );
+});
+
+test("older recovery.json entries without cut or without cut.since still resume and cancel earlier backstops cleanly", async () => {
+  const supervisor = await seat("sup-r2-legacy", "claude-supervisor", null, "[Supervisor] r2-legacy");
+  const lead = await seat("lead-r2-legacy", "claude-lead", supervisor.agent.id, "[Lead] r2-legacy");
+
+  await startTurn(lead, "r2-legacy-t1");
+  await lead.mail({ action: "wake", in_minutes: 30, note: "legacy backstop" });
+  await turnEnds(lead, "Backstop set.");
+  mock.timers.tick(2_000);
+  await lead.mail({ to: "owner", signal: "DONE", subject: "legacy done", body: "Kept DONE." });
+
+  const recoveryFile = join(ROOM_HOME, "recovery.json");
+  const existing = existsSync(recoveryFile) ? JSON.parse(readFileSync(recoveryFile, "utf8")) : {};
+  existing[lead.agent.id] = {
+    attempts: 1,
+    resuming: false,
+    retry: {
+      agentId: lead.agent.id,
+      at: Date.now() + 30_000,
+      attempt: 1,
+      of: 3,
+      kind: "cut",
+      message: "its session closed in the middle of the turn",
+    },
+  };
+  writeFileSync(recoveryFile, JSON.stringify(existing));
+  await restart();
+
+  const seen = supervisor.inbox.length;
+  await minutes(2);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/, "legacy recovery.json entry did not resume");
+  await startTurn(lead, "r2-legacy-resumed");
+  mock.timers.tick(2_000);
+  await lead.mail({ action: "wake", in_minutes: 1440, note: "legacy resumed promise" });
+  await turnEnds(lead, "Done from legacy entry.");
+  assert.equal(got(supervisor, seen, "DONE").length, 1);
+  const { wakes } = JSON.parse(await lead.mail({ action: "wakes" })) as { wakes: { note: string }[] };
+  assert.deepEqual(
+    wakes.map((one) => one.note),
+    ["legacy resumed promise"],
+  );
 });

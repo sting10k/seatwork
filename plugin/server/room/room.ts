@@ -36,7 +36,7 @@ import { isInside, realOrSelf } from "../files";
 import type { SettingsChanged } from "../orchestration/onboard";
 import { findingLine, ProjectConfig, scanProjectConfig } from "../orchestration/project-config";
 import PROJECT_CONFIG from "../../shared/project-config.json";
-import { Recovery, resumeDue, rowOf, type CutCause, type QuotaReader } from "../orchestration/recovery";
+import { earliestTime, Recovery, resumeDue, rowOf, type CutCause, type QuotaReader } from "../orchestration/recovery";
 import { ReviewGate } from "../orchestration/review-gate";
 import { nextTitle, Rotations } from "../orchestration/rotation";
 import { appTitle, Draws, drawName, shownTitle } from "../orchestration/names";
@@ -157,7 +157,7 @@ export interface Room {
   turnStarted(seat: SeatEvent, turn: { id: string; startedAt: string }): void;
   turnEnded(end: TurnEnd, startedAt: string, begun: boolean, prompts: RoomPrompt[]): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
-  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null): Promise<void>;
+  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null, startedAt?: string | null): Promise<void>;
   archived(seat: SeatEvent): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
@@ -419,6 +419,7 @@ async function turnCut(
   why: TurnCut,
   wake: readonly Mail[],
   cutIn: readonly string[],
+  startedAt: string | null,
 ): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) {
@@ -428,7 +429,8 @@ async function turnCut(
   const prior = room.finishes.peek(agentId);
   const wakeIds = [...new Set([...(prior?.wake.map((mail) => mail.id) ?? []), ...wake.map((mail) => mail.id)])];
   const cutInFrom = [...new Set([...(prior?.cutInFrom ?? []), ...cutIn])];
-  const cause: CutCause = { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}) };
+  const since = earliestTime(prior?.startedAt, startedAt);
+  const cause: CutCause = { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}), ...(since ? { since } : {}) };
   const cut = room.recovery.cut(agentId, why, Date.now(), cause);
   if (cut) room.finishes.drop(agentId);
   if (!cut || "retry" in cut) {
@@ -1403,13 +1405,13 @@ export function startRoom(input: {
       await seatFinished(room, seat, finish);
     },
     /** The app cut a seat's turn: the mail of the room's texts its result names is kept as its cause, with no result (`prompts` null) the seat's texts are marked as maybe read and those not queued behind another turn kept, and the turn is mended. */
-    async turnCut(agentId, cut, prompts) {
+    async turnCut(agentId, cut, prompts, startedAt = null) {
       running.ended(agentId);
       room.mailedUp.delete(agentId);
       const wake = prompts ? engine.takeWake(agentId, prompts) : engine.maybeRead(agentId);
       const cutIn = startersOf(room, agentId, engine.takeCutIn(agentId));
       knowledge.turnLost(agentId);
-      await turnCut(room, agentId, cut, wake, cutIn).catch((error) =>
+      await turnCut(room, agentId, cut, wake, cutIn, startedAt).catch((error) =>
         log(`a turn cut off in ${agentId} was not mended: ${String(error)}`),
       );
     },
