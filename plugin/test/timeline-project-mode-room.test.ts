@@ -42,7 +42,6 @@ const narratorsIn = (at: string): TestSeat[] =>
 /** HQ registers the own project with `timeline`; its answer. */
 let registrations = 0;
 async function ownProject(timeline: string): Promise<string> {
-  client.projects.list = async () => ({ projects: [{ projectDisplayName: "own", projectRootPath: OWN }] });
   const hq = await seat(`hq-own-${(registrations += 1)}`, "claude-hq", null, "[HQ] room", roomProjectDir());
   return hq.call("seatwork_register_project", { path: OWN, name: "own", timeline });
 }
@@ -186,8 +185,8 @@ async function team(name: string, root: string): Promise<{ supervisor: TestSeat;
 }
 
 test("a project on by its own settings in a room in shadow: its Supervisor gets the digest, while the project beside it with no key of its own stays in shadow", async () => {
-  assert.match(await ownProject("on"), /\| timeline: on\./);
   starts = startsSeats();
+  assert.match(await ownProject("on"), /\| timeline: on\./);
   const own = await team("own", OWN);
   const beside = await team("beside", PROJECT);
 
