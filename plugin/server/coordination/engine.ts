@@ -1904,9 +1904,8 @@ export class MailEngine implements Directory {
         this.deliver(seat),
       );
       await this.each(store.kept(), "a kept report of the sweep", async (kept) => {
-        if (this.waits?.(kept.sender) === true) return;
         const status = await this.host.state(kept.sender);
-        if (status !== "idle" && status !== "gone") return;
+        if (this.waits?.(kept.sender) === true || (status !== "idle" && status !== "gone")) return;
         const report = this.takeReport(kept.sender);
         if (report) await this.postReport(report);
       });

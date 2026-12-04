@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
+import { deferred } from "./support/room";
 import { turnOf, type TestSeat } from "./support/seats";
 
 /** A Lead's report that closes its work, kept for its turn's end, when the app cuts that turn: it goes up once, with the end of the turn the room resumes, or, where the room gives up resuming, as a kept report of a seat at rest goes. */
 
-const { call, context, cutTurn, restart, seat, turnEnds } = pluginRoom(["claude-supervisor", "claude-lead"], {
+const { agents, call, context, cutTurn, restart, seat, turnEnds } = pluginRoom(["claude-supervisor", "claude-lead"], {
   timers: "clock",
 });
 
@@ -107,4 +108,37 @@ test("a Lead's kept DONE whose turn a reload cut, the room restarted before the 
   assert.equal(got(supervisor, seen, "DONE").length, 1);
   await minutes(2);
   assert.equal(got(supervisor, seen, "DONE").length, 1);
+});
+
+test("a Lead's kept DONE whose turn closes while the minute's sweep reads its state waits for the end of the turn the room resumes", async () => {
+  const { supervisor, lead, seen } = await keptDone("swept-cut", "cut during state read");
+  const handle = agents[lead.agent.id] as { refresh: () => Promise<unknown> };
+  const refresh = handle.refresh;
+  const reading = deferred();
+  const release = deferred();
+  handle.refresh = async () => {
+    handle.refresh = refresh;
+    reading.resolve();
+    await release.promise;
+    return refresh();
+  };
+  mock.timers.tick(60_000);
+  await reading.promise;
+  await cutTurn(lead, "agent_closed");
+  release.resolve();
+  await settle(() => got(supervisor, seen, "DONE").length > 0, 100);
+  assert.equal(got(supervisor, seen, "DONE").length, 0, "the sweep sent the DONE after the turn was cut");
+
+  await minutes(3);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/, "the room did not resume the cut turn");
+  assert.equal(got(supervisor, seen, "DONE").length, 0, "the DONE went before the resumed turn ended");
+
+  await turnEnds(lead, "The parser is merged.");
+  const after = supervisor.inbox.slice(seen);
+  assert.equal(got(supervisor, seen, "DONE").length, 1, `the Supervisor got: ${after.join("\n---\n")}`);
+  assert.match(
+    after[0],
+    /subject="DONE: the parser"[\s\S]*cut during state read/,
+    "the kept DONE was not delivered at the resumed turn's end",
+  );
 });
