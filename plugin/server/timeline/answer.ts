@@ -2,9 +2,6 @@ import { MORE_LINES, numbering, type Episode, type Item } from "./episodes";
 
 /** The narrator's answer as its tool takes it: held to what its prompt showed, each way it falls short said back to the narrator, so it fixes its call in the same turn. */
 
-/** What a Lead did with an objection: took it, set it aside, or left it open. */
-export type Outcome = "taken" | "set aside" | "open";
-
 /** A line that holds: its episode, the items it rests on, and the addresses of those that open what they name; `truncated` where one of those was cut. */
 export interface CheckedLine {
   episode: number;
@@ -14,18 +11,9 @@ export interface CheckedLine {
   truncated: boolean;
 }
 
-/** A seat's objection in a mail of an episode, in the narrator's words, and what its Lead did with it. */
-export interface CheckedObjection {
-  episode: number;
-  item: Item;
-  what: string;
-  outcome: Outcome;
-}
-
 /** An answer that holds. */
 export interface Checked {
   lines: CheckedLine[];
-  objections: CheckedObjection[];
 }
 
 /** The limits an answer is held to. */
@@ -34,7 +22,6 @@ export interface AnswerLimits {
   lineChars: number;
 }
 
-export const OUTCOMES: readonly Outcome[] = ["taken", "set aside", "open"];
 const PROBLEMS_MOST = 20;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -42,26 +29,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const whole = (value: unknown): value is number => Number.isInteger(value);
 const said = (value: unknown): string => (typeof value === "string" ? value.normalize("NFC").trim() : "");
 
-/** A mail id as the narrator names one (`m412`, `412` or 412); null for anything else. */
-function mailId(value: unknown): string | null {
-  const id = String(value ?? "")
-    .trim()
-    .replace(/^m/i, "");
-  return /^\d+$/.test(id) ? id : null;
-}
-
-/** An outcome as the narrator may spell it: any case, a dash or underscore for the space. */
-const outcomeOf = (value: unknown): Outcome | undefined =>
-  OUTCOMES.find(
-    (one) =>
-      one ===
-      String(value ?? "")
-        .trim()
-        .toLowerCase()
-        .replace(/[_-]/g, " "),
-  );
-
-/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown and stays within its bounds; an objection rests on its episode, on another seat's mail; any other key is not read. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
+/** Holds a call of the narrator's tool to what its prompt showed, and takes it whole or not at all: a line needs items of one episode it was shown and stays within its bounds; any other key is not read. Returns what to fix when anything falls short, the first PROBLEMS_MOST of it. */
 export function checkAnswer(
   answer: Record<string, unknown>,
   episodes: readonly Episode[],
@@ -71,27 +39,17 @@ export function checkAnswer(
   const problems: string[] = [];
   const numbered = numbering(episodes);
   const at = (n: number) => numbered[n - 1];
-  /** The entries of a list the answer gives; `optional` lists may be left out. */
-  const listOf = (key: string, optional: boolean): unknown[] => {
+  /** The entries of the list the answer gives under `key`. */
+  const listOf = (key: string): unknown[] => {
     const value = answer[key];
     if (Array.isArray(value)) return value;
-    if (!(optional && value === undefined))
-      problems.push(`\`${key}\` is an array${optional ? ", empty for none" : ""}`);
+    problems.push(`\`${key}\` is an array`);
     return [];
   };
-  /** The index of the episode an entry names; null, said, for none of them. */
-  const episodeOf = (value: unknown, label: string): number | null => {
-    if (whole(value) && value >= 1 && value <= episodes.length) return value - 1;
-    problems.push(`${label}: \`episode\` is the number of one of the ${episodes.length} episodes`);
-    return null;
-  };
-  /** The mail `m<id>` among an episode's items, or null. */
-  const mailIn = (episode: number, id: string): Item | null =>
-    episodes[episode].items.find((item) => item.kind === "mail" && item.address === `mail:${id}#0`) ?? null;
 
   const lines: CheckedLine[] = [];
   const perEpisode = new Map<number, number>();
-  listOf("lines", false).forEach((raw, index) => {
+  listOf("lines").forEach((raw, index) => {
     const label = `lines[${index}]`;
     if (!isObject(raw)) return problems.push(`${label} is an object with \`text\` and \`sources\``);
     const text = said(raw.text);
@@ -123,38 +81,8 @@ export function checkAnswer(
     });
   });
 
-  const objections: CheckedObjection[] = [];
-  listOf("objections", true).forEach((raw, index) => {
-    const label = `objections[${index}]`;
-    const id = isObject(raw) ? mailId(raw.mail) : null;
-    const outcome = isObject(raw) ? outcomeOf(raw.outcome) : undefined;
-    if (!isObject(raw) || !id || typeof raw.what !== "string" || !outcome)
-      return problems.push(
-        `${label} has \`episode\`, \`mail\` (a mail id as m412), \`what\` (one sentence) and \`outcome\` (taken, set aside or open)`,
-      );
-    const episode = episodeOf(raw.episode, label);
-    if (episode === null) return;
-    const item = mailIn(episode, id);
-    if (!item) return problems.push(`${label}: m${id} is no mail of episode ${episode + 1}`);
-    const lead = episodes[episode].lead;
-    if (item.from.seat === lead.seat)
-      return problems.push(`${label}: m${id} is the Lead's own mail; an objection comes from another seat`);
-    const what = said(raw.what);
-    if (!what) return problems.push(`${label}: \`what\` is empty`);
-    if (what.length > limits.lineChars)
-      problems.push(`${label}: \`what\` is ${what.length} characters; at most ${limits.lineChars}`);
-    // a Lead takes or sets aside only what it answered: something it said or sent after the objection
-    const items = episodes[episode].items;
-    const answered = items
-      .slice(items.indexOf(item) + 1)
-      .some((one) => one.from.seat === lead.seat && (one.kind === "said" || one.kind === "mail"));
-    if (outcome !== "open" && !answered)
-      problems.push(`${label}: ${lead.name} says nothing after m${id} in this episode, so its outcome is open`);
-    if (!objections.some((objection) => objection.item === item)) objections.push({ episode, item, what, outcome });
-  });
-
   if (problems.length > PROBLEMS_MOST)
     return { problems: [...problems.slice(0, PROBLEMS_MOST), `${problems.length - PROBLEMS_MOST} more like these`] };
   if (problems.length) return { problems };
-  return { checked: { lines, objections } };
+  return { checked: { lines } };
 }

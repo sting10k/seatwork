@@ -2,7 +2,6 @@ import table from "../../shared/tools.json";
 import work from "../../shared/work.json";
 import mailConfig from "../../shared/mail.json";
 import operations from "../../shared/operations.json";
-import timeline from "../../shared/timeline.json";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import {
   above,
@@ -24,8 +23,6 @@ import { VIEWS } from "../coordination/reader";
 import { ENTRY_KINDS } from "../knowledge/record";
 import { NOTE_KINDS } from "../operations/index";
 import { ON_OFF, ROOM_VALUE, TIMELINE_MODES } from "../../shared/project-switches";
-import { OUTCOMES } from "../timeline/answer";
-import { PACES } from "../timeline/tool";
 
 /** The room's own tools, written once in shared/tools.json: a seat is given those its role may call, each as its role is shown it. */
 
@@ -225,10 +222,6 @@ export function toolsOf(role: string, switches: ToolSwitches): RoomTool[] {
     snooze_most_hours: String(operations.snoozeMostHours),
     project_timeline: [...TIMELINE_MODES, ROOM_VALUE],
     project_on_off: [...ON_OFF, ROOM_VALUE],
-    paces: PACES,
-    stats_days: String(timeline.statsDays),
-    stats_days_most: String(timeline.statsDaysMost),
-    objection_outcomes: OUTCOMES,
   };
   return toolNamesOf(role, switches).map((name) => roomTool(name, vars, role));
 }

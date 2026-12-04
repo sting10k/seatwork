@@ -1,5 +1,5 @@
 {
-  "$comment": "The Windows live run of 1.9.4 (du-an-demo-194, 25 Oct 00:13-00:45 UTC), from its printed timeline and mail order: its seats, the mail with when it reached its seat, the narrator's lines and the room's facts it still notes, as written, the Supervisor's pace and the wakes the run sent (live line ids). The stores stayed on the Windows PC, so the Lead's turns are placed by the times of their lines and the reports that ended them, a line rests on the mail it retells or a step of its turn, and a mail's needs follows its signal.",
+  "$comment": "The Windows live run of 1.9.4 (du-an-demo-194, 25 Oct 00:13-00:45 UTC), from its printed timeline and mail order: its seats, the mail with when it reached its seat, the narrator's lines and the room's facts it still notes, as written, the time its Supervisor began to watch and the wakes the run sent (live line ids). The stores stayed on the Windows PC, so the Lead's turns are placed by the times of their lines and the reports that ended them, a line rests on the mail it retells or a step of its turn, and a mail's needs follows its signal.",
   "watcher": "cdff5bb1-7359-41fc-adf0-a305039eb232",
   "lead": "8fbc13b0-8e6b-4c22-a38e-7854829fd9b3",
   "seats": [
@@ -52,12 +52,7 @@
       "parent": "8fbc13b0-8e6b-4c22-a38e-7854829fd9b3"
     }
   ],
-  "pace": {
-    "at": "2026-10-25T00:14:46.859Z",
-    "seat": "8fbc13b0-8e6b-4c22-a38e-7854829fd9b3",
-    "pace": "close",
-    "hours": 12
-  },
+  "startedAt": "2026-10-25T00:14:46.859Z",
   "mails": [
     {
       "id": 1,

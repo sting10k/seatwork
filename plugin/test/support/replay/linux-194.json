@@ -1,5 +1,5 @@
 {
-  "$comment": "The Linux live run of 1.9.4 (sw-demo-194, 25 Oct 00:13-00:41 UTC), from read-only copies of its stores: its seats, the mail between them with when each reached whom, the Lead's turns (steps a narration reads, texts cut), the facts the room noted that it still notes, the narrator's lines with their sources, the Supervisor's pace, and the wakes the run sent (live line ids).",
+  "$comment": "The Linux live run of 1.9.4 (sw-demo-194, 25 Oct 00:13-00:41 UTC), from read-only copies of its stores: its seats, the mail between them with when each reached whom, the Lead's turns (steps a narration reads, texts cut), the facts the room noted that it still notes, the narrator's lines with their sources, the time its Supervisor began to watch, and the wakes the run sent (live line ids).",
   "watcher": "1b14478b-72cc-4a20-bd14-34603d6f84fa",
   "lead": "17b37d75-c3af-48b5-b4d0-664226c4878c",
   "seats": [
@@ -34,12 +34,7 @@
       "parent": "17b37d75-c3af-48b5-b4d0-664226c4878c"
     }
   ],
-  "pace": {
-    "at": "2026-10-25T00:14:12.000Z",
-    "seat": "17b37d75-c3af-48b5-b4d0-664226c4878c",
-    "pace": "close",
-    "hours": 12
-  },
+  "startedAt": "2026-10-25T00:14:12.000Z",
   "mails": [
     {
       "id": 1,

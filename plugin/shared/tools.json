@@ -618,13 +618,13 @@
     },
     "seatwork_timeline": {
       "callers": "watchers",
-      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them when on) and `by`: narrator for the narrator's reading of a Lead's turn (what it narrated, a course, an objection), which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about Leads still open, but for one that only retells a report of its Lead in your mail, as a {{timeline}} digest once enough gather or before your cache goes cold, and adds them to a turn of yours that opens for another reason; the first tool call of a turn no mail opened carries those that retell a report too; it wakes you at once only for a line that shows the work going other than its Lead said, or where it said nothing, and that no mail you sent or got and no read or digest already showed you. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`), and the paces in force; a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. pace: how soon such a line about one Lead (`seat`) wakes you for `hours`: close, at once; quiet, later than the room's usual wait; normal ends it. One pace a Lead; it lapses by itself and goes with the Lead. flag: a line that misreads its sources (`kind` wrong, `line`) or a story the lines miss (`kind` missing, `source`), with `why`: the narrator is shown the newest flags. stats: wakes by tier and how often your turn acted on them, flags by model, the paces, over `days`. A seat at home in the room reads any project's (`project`) and changes nothing.",
+      "description": "Your project's timeline: what each Lead and the seats under it did, in lines a narrator seat wrote from the record and lines the room wrote from facts it holds, each with the record addresses it rests on (seatwork_knowledge view reads them when on) and `by`: narrator for the narrator's reading of a Lead's turn, which it may misread, room for a fact the room holds. The room mails you the new lines you have not seen about Leads still open, but for one that only retells a report of its Lead in your mail, as a {{timeline}} digest once enough gather or before your cache goes cold, and adds them to a turn of yours that opens for another reason; the first tool call of a turn no mail opened carries those that retell a report too; it wakes you at once only for a fact it holds that no mail you sent or got and no read or digest already showed you: a Lead's ask for a decision left unanswered past its time, or the narrator down. `do` is the action. read: the lines since your last read, or `since` a time, of one Lead (`seat`) or holding words (`q`); a plain read moves your place, and what any read or digest showed wakes you no more; a plain read skips what a digest showed. A seat at home in the room reads any project's (`project`).",
       "inputSchema": {
         "type": "object",
         "properties": {
           "do": {
             "type": "string",
-            "enum": ["read", "pace", "flag", "stats"]
+            "enum": ["read"]
           },
           "since": {
             "type": "string",
@@ -632,41 +632,11 @@
           },
           "seat": {
             "type": "string",
-            "description": "read: one Lead, by id or name. pace: the Lead to pace."
+            "description": "read: one Lead, by id or name."
           },
           "q": {
             "type": "string",
             "description": "read: words a line holds."
-          },
-          "pace": {
-            "type": "string",
-            "enum": "{{paces}}",
-            "description": "pace: close, a line about the Lead that wakes you does so at once; quiet, later; normal ends its pace."
-          },
-          "hours": {
-            "type": "number",
-            "description": "pace close or quiet: how long it holds before it lapses, within the policy's timeline.paceHoursMost."
-          },
-          "kind": {
-            "type": "string",
-            "enum": ["wrong", "missing"],
-            "description": "flag: wrong, a line misreads its sources; missing, a source no line tells."
-          },
-          "line": {
-            "type": "integer",
-            "description": "flag: the id of the line, as read lists it."
-          },
-          "source": {
-            "type": "string",
-            "description": "flag missing: the record address whose story is missing."
-          },
-          "why": {
-            "type": "string",
-            "description": "flag: what the record says that the line does not."
-          },
-          "days": {
-            "type": "integer",
-            "description": "stats: how many days back ({{stats_days}} by default, {{stats_days_most}} at most)."
           },
           "project": {
             "type": "string",
@@ -678,7 +648,7 @@
     },
     "seatwork_narrate": {
       "callers": "narrators",
-      "description": "Your answer to the episodes of the room's last message: the lines and the objections, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
+      "description": "Your answer to the episodes of the room's last message: the lines, in one call. The room holds it to the episodes: a call it refuses keeps nothing and says what to fix, and you call again with the whole answer fixed. Once one is taken, end your turn.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -696,24 +666,6 @@
                 }
               },
               "required": ["text", "sources"]
-            }
-          },
-          "objections": {
-            "type": "array",
-            "description": "Each mail in which a seat other than the Lead objects.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "episode": { "type": "integer" },
-                "mail": { "type": "string", "description": "Its id, as m418." },
-                "what": { "type": "string", "description": "What it objects to, in one sentence." },
-                "outcome": {
-                  "type": "string",
-                  "enum": "{{objection_outcomes}}",
-                  "description": "What the Lead did with it in the episode; open when it has not answered it."
-                }
-              },
-              "required": ["episode", "mail", "what", "outcome"]
             }
           }
         },

@@ -2,6 +2,7 @@ import { PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { pluginRoom } from "./support/plugin";
 import { parserRepo, turnOf, type SeatStart, type TestSeat } from "./support/seats";
@@ -237,12 +238,14 @@ const quietNarrators = (since: number): SeatStart[] => narratorsIn(QUIET_HOME, s
 /** What the timeline of the project whose home is `at` keeps: its last line, and the wakes and digests it recorded and did not send. */
 function keptIn(at: string): { line: number; shadow: number } {
   const store = new TimelineStore(join(at, "timeline"), 1000);
+  const db = new DatabaseSync(join(at, "timeline", "timeline.db"), { readOnly: true });
   try {
     return {
       line: store.lastId(),
-      shadow: store.stats("2000-01-01").wakes.reduce((sum, wake) => sum + wake.shadow, 0),
+      shadow: Number(db.prepare("SELECT count(*) AS n FROM timeline_wakes WHERE sent = 0").get()!.n),
     };
   } finally {
+    db.close();
     store.close();
   }
 }

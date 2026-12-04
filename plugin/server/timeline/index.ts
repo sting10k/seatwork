@@ -5,7 +5,7 @@ import table from "../../shared/timeline.json";
 import { rolesWhere, traits } from "../../shared/workflow";
 import { PROJECT_FILES } from "../paths";
 import { QUIET } from "../signals";
-import { checkAnswer, type Checked, type Outcome } from "./answer";
+import { checkAnswer, type Checked } from "./answer";
 import {
   addressesOf,
   cutMark,
@@ -23,11 +23,10 @@ import {
   type RawItem,
   type Reached,
   type RecordEntry,
-  type ShownFlag,
 } from "./episodes";
 import { factLines, isAsk, overdueLine } from "./facts";
 import { ScribeSeat, type Job, type ScribeHost, type ScribeKept } from "./scribe";
-import { byTime, TimelineStore, type Line, type NewLine, type Pace, type WaitingRow, type WaitPlace } from "./store";
+import { byTime, TimelineStore, type Line, type NewLine, type WaitingRow, type WaitPlace } from "./store";
 import { timelineTool, TimelineRefused } from "./tool";
 import {
   digestMail,
@@ -39,7 +38,7 @@ import {
   type DigestReports,
 } from "./wakes";
 
-/** The Timeline district: a narrator seat tells what each Lead and the seats under it did and answers fixed questions of each episode through its tool, the room adds the facts it holds, the watching seat is mailed the new lines it has not seen as a digest, and is woken at once only by a line that shows the work going other than its Lead said and that no mail of it already told it, as soon as the pace it set for that Lead says. */
+/** The Timeline district: a narrator seat tells what each Lead and the seats under it did through its tool, the room adds the facts it holds, the watching seat is mailed the new lines it has not seen as a digest, and is woken at once only by a fact the room holds, an ask past its time or the narrator down, that no mail of it already told it, once it has waited coalesceMinutes. */
 
 export { TimelineRefused };
 
@@ -53,9 +52,6 @@ export interface TimelinePolicy {
   coalesceMinutes: number;
   digestLines: number;
   digestMinutes: number;
-  quietMinutes: number;
-  paceHoursMost: number;
-  flagsShown: number;
   keepDays: number;
 }
 
@@ -135,7 +131,6 @@ const FLUSHED_KEPT = 200;
 const WAKE_ITEMS = 200;
 const DIGEST_READ = 200;
 const RIDING_CHARS = 9_000;
-const FLAGS_MOST = 20;
 const WAKES_WITHDRAWN = 5;
 const REPORTS_READ = 50;
 const WAITING_READ = 1000;
@@ -159,12 +154,6 @@ const LIMITS = {
   linesMost: table.linesMost,
   lineChars: table.lineChars,
 };
-const OBJECTION_DONE: Record<Outcome, string> = {
-  taken: "took it",
-  "set aside": "set it aside",
-  open: "has not settled it",
-};
-const READING = table.reading;
 
 const hhmm = (at: string): string => at.slice(11, 16);
 
@@ -369,7 +358,7 @@ export class Timeline {
       now: () => this.now().getTime(),
       later: (ms, run) => this.later(ms, run),
       log: this.deps.log,
-      prompt: (job) => this.promptFor(root, job),
+      prompt: (job) => this.promptFor(job),
       failed: (job, reason) => this.failed(root, job, reason),
       overflowed: (job) => this.overflowed(root, job),
       sent: (job, seat, key) => this.sentTo(root, job, seat, key),
@@ -493,39 +482,20 @@ export class Timeline {
     return episode;
   }
 
-  /** What a prompt of this episode alone leaves its items within one delivery: past its own words, with no flag, and each item's cut mark. */
+  /** What a prompt of this episode alone leaves its items within one delivery: past its own words and each item's cut mark. */
   private itemsRoom(episode: Episode, raw: RawItem[]): number {
     const blank = {
       ...episode,
       items: raw.map((item) => ({ ...item, text: "", truncated: false })),
     };
-    const words = promptOf([blank], { flags: [], bounds: LIMITS }).length;
+    const words = promptOf([blank], { bounds: LIMITS }).length;
     const marks = raw.reduce((sum, item) => sum + cutMark(item).length, 0);
     return mailConfig.deliveryChars - words - marks;
   }
 
-  /** The newest flags of a project, shown to the narrator as what not to write. */
-  private flagsFor(project: Project): ShownFlag[] {
-    const most = Math.max(0, Math.min(FLAGS_MOST, this.policy.flagsShown));
-    if (most === 0) return [];
-    return project.store.flags(most).map((flag) => ({
-      kind: flag.kind,
-      text: flag.kind === "wrong" ? `"${flag.lineText ?? `line ${flag.lineId}`}"` : (flag.source ?? ""),
-      why: flag.why,
-    }));
-  }
-
-  /** A job's prompt: its episodes and the newest flags, of which a prompt of one episode shows as many as fit one delivery. */
-  private promptFor(root: string, job: Job): string {
-    const project = this.project(root)!;
-    const flags = this.flagsFor(project);
-    let prompt = promptOf(job.episodes, { flags, bounds: LIMITS });
-    // an episode alone always goes, its items fitted to one delivery when it was made: the flags give way, oldest first, where they would pass it
-    while (job.episodes.length === 1 && flags.length > 0 && prompt.length > mailConfig.deliveryChars) {
-      flags.pop();
-      prompt = promptOf(job.episodes, { flags, bounds: LIMITS });
-    }
-    return prompt;
+  /** A job's prompt: its episodes. */
+  private promptFor(job: Job): string {
+    return promptOf(job.episodes, { bounds: LIMITS });
   }
 
   /** Opens the project of a narrator `seat`, where a prompt the last run sent it may wait though nothing of this run opened it yet. */
@@ -549,11 +519,10 @@ export class Timeline {
     this.recovered(project);
     this.attempt(`the narration of ${project.root} was not kept`, () => this.keepNarration(project, job, read.checked));
     await this.evaluate(project.root);
-    const { lines, objections } = read.checked;
-    return `taken: ${plural(lines.length, "line")}, ${plural(objections.length, "objection")}. End your turn.`;
+    return `taken: ${plural(read.checked.lines.length, "line")}. End your turn.`;
   }
 
-  /** Keeps a narration whole, with its turns told: its lines and each objection as a line of its own; an objection set aside is what may wake the watching seat. */
+  /** Keeps a narration whole, with its turns told: its lines. */
   private keepNarration(project: Project, job: Job, checked: Checked): void {
     project.store.atomically(() => {
       this.keepLines(project, job, checked);
@@ -561,7 +530,7 @@ export class Timeline {
     });
   }
 
-  /** The lines and objections of a narration; a line its episode's mails up tell waits for them to reach the seats they went to, which count it as told meanwhile where they went loud. */
+  /** The lines of a narration; a line its episode's mails up tell waits for them to reach the seats they went to, which count it as told meanwhile where they went loud. */
   private keepLines(project: Project, job: Job, checked: Checked): void {
     const { store } = project;
     const model = this.modelOf(project.root);
@@ -612,22 +581,6 @@ export class Timeline {
           truncated: line.truncated,
         },
         (reached) => knownTo(line.items, reached),
-      );
-    }
-    for (const objection of checked.objections) {
-      const { item, what, outcome } = objection;
-      const episode = job.episodes[objection.episode];
-      keep(
-        episode,
-        {
-          at: item.at,
-          text: `${item.from.name} objected in m${item.address.slice(5, -2)} and ${episode.lead.name} ${OBJECTION_DONE[outcome]}, ${READING}: ${sentence(what)}`,
-          sources: [item.address],
-          kind: "objection",
-          tier: outcome === "set aside" ? "now" : "store",
-          truncated: item.truncated,
-        },
-        (reached) => knownTo([item], reached),
       );
     }
   }
@@ -865,12 +818,6 @@ export class Timeline {
     }
   }
 
-  /** How long a line that wakes waits under its Lead's pace, so that lines close in time go in one wake. */
-  private waitMs(pace: Pace["pace"] | undefined): number {
-    if (pace === "close") return 0;
-    return (pace === "quiet" ? this.policy.quietMinutes : this.policy.coalesceMinutes) * 60_000;
-  }
-
   /** Whether a Lead is in a turn. */
   private inTurn(seat: string): boolean {
     return traits(this.deps.seat(seat)?.role).briefs === true && this.deps.running(seat);
@@ -938,7 +885,7 @@ export class Timeline {
     }
   }
 
-  /** Mails the watching seat: a wake with the lines that show the work going other than a Lead said, that it does not know from mail or a read, once one of them is as old as its Lead's pace asks, carrying the lines that wait with it; else a digest of those lines when one is due, and where every line due waits for a report to reach it, a pointer to those reports; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
+  /** Mails the watching seat: a wake with the lines that wake, that it does not know from mail or a read, once one of them has waited coalesceMinutes, carrying the lines that wait with it; else a digest of those lines when one is due, and where every line due waits for a report to reach it, a pointer to those reports; each of only as many lines as its reader is handed whole, the rest left for the next, and all of them where its mail could not be posted. In shadow, each is only recorded. A report that reached it first tells it what it told, and a wake of only such lines still waiting for it is withdrawn. */
   private async mailWatcher(root: string): Promise<void> {
     if (this.closed) return;
     const project = this.project(root);
@@ -950,18 +897,17 @@ export class Timeline {
     const now = this.now().getTime();
     const due = this.attempt(`the wakes of ${root} were not read`, () => {
       const read = store.wakingAfter(store.cursor(CURSOR.wokeLines), WAKE_ITEMS);
-      const paces = new Map(store.paces(this.now().toISOString()).map((pace) => [pace.seat, pace.pace]));
       const seen = store.cursor(CURSOR.read(watcher));
       const open = read.filter((line) => line.id > seen && !line.knownTo.includes(watcher));
       // lines that wake for nothing are passed, so they never hold the place of those that wake
       const passed = read.filter((line) => line.id < (open[0]?.id ?? Infinity)).at(-1);
       if (passed) store.moveCursor(CURSOR.wokeLines, passed.id);
+      // lines close in time go in one wake
+      const wait = this.policy.coalesceMinutes * 60_000;
       const ripe = open.some((line) => {
-        const pace = paces.get(line.seat);
         const age = now - Date.parse(line.at);
-        const wait = this.waitMs(pace);
         // a Lead in a turn reads mail only when it ends, and the report that ends it may tell the line
-        const held = pace !== "close" && age < wait + table.heldMinutes * 60_000 && this.inTurn(line.seat);
+        const held = age < wait + table.heldMinutes * 60_000 && this.inTurn(line.seat);
         return age >= wait && !held;
       });
       return ripe ? { lines: open, last: read[read.length - 1].id } : null;
@@ -1194,17 +1140,13 @@ export class Timeline {
   get view() {
     return {
       deps: this.deps,
-      policy: () => this.policy,
-      now: () => this.now(),
       project: (root: string) => this.project(root),
-      named: (seat: string) => this.named(seat),
-      model: (root: string) => this.modelOf(root),
       degraded: (root: string) => this.project(root)?.degraded ?? null,
       read: (root: string, seat: string, shown: readonly number[]) => this.read(root, seat, shown),
     };
   }
 
-  /** An archived seat: a narrator is replaced at its next prompt, and a Lead's pace and places are dropped. */
+  /** An archived seat: a narrator is replaced at its next prompt, and a Lead's places are dropped. */
   forget(seat: string): void {
     // its project is opened first, so a prompt the last run sent it is there to be given up
     const root = this.deps.seat(seat)?.project;
@@ -1213,7 +1155,6 @@ export class Timeline {
     this.opening.delete(seat);
     if (!project) return;
     this.attempt(`what the timeline kept of ${seat} was not dropped`, () => {
-      project.store.dropPace(seat);
       project.store.dropFlushed(seat);
       project.store.dropCursors([CURSOR.received(seat), CURSOR.sent(seat), CURSOR.read(seat), CURSOR.digest(seat)]);
     });
@@ -1249,7 +1190,7 @@ export class Timeline {
     return this.project(root)?.store.wakesAbout(leads, since, most) ?? [];
   }
 
-  /** Drops what is past `keepDays` in every project's timeline whose mode, the room's or its own, is not off, a registered one with no seat open included, and the paces that lapsed; the GC calls it. */
+  /** Drops what is past `keepDays` in every project's timeline whose mode, the room's or its own, is not off, a registered one with no seat open included; the GC calls it. */
   expire(): number {
     if (!this.deps.policy()) return 0;
     const before = new Date(this.now().getTime() - this.policy.keepDays * 86_400_000);
@@ -1283,9 +1224,4 @@ export class Timeline {
     }
     this.projects.clear();
   }
-}
-
-/** A text ended as a sentence: a period added unless it ends with a stop or the ellipsis of a cut. */
-function sentence(text: string): string {
-  return /[.!?…]$/.test(text) ? text : `${text}.`;
 }
