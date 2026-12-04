@@ -150,6 +150,11 @@ export class Finishes {
     return [...this.runs.keys()];
   }
 
+  /** The seat's turns kept toward a finish so far, without taking them; undefined where none is kept. */
+  peek(agentId: string): Run | undefined {
+    return this.runs.get(agentId);
+  }
+
   /** The seat finished: its turns since the last finish and their steps, and whether its finish before them left work of its going, taken once; null where no turn was kept. */
   take(agentId: string): (Run & { events: TurnEvent[]; atWorkBefore: boolean }) | null {
     const run = this.runs.get(agentId);

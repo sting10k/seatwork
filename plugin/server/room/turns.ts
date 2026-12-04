@@ -3,7 +3,7 @@ import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
-import { PERSON_CLOCKS, quotaWord, retryNote, rowOf, type Retry } from "../orchestration/recovery";
+import { PERSON_CLOCKS, quotaWord, retryNote, rowOf, type CutCause, type Retry } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
 import { seatLabel } from "../coordination/envelope";
@@ -510,7 +510,7 @@ export async function turnEnded(
 }
 
 /** Who sent the mail of `ids`, handed to seat `id` inside its turn, that starts a turn, each once: a word that starts no turn is not counted. */
-function startersOf(room: RoomContext, id: string, ids: readonly number[]): string[] {
+export function startersOf(room: RoomContext, id: string, ids: readonly number[]): string[] {
   const from = ids.flatMap((mailId) => {
     const mail = room.engine.lookupMail(mailId, id);
     return mail && !QUIET.has(mail.signal) ? [mail.from] : [];
@@ -684,6 +684,18 @@ async function passOn(room: RoomContext, id: string): Promise<void> {
   await room.engine.deliver(id);
 }
 
+/** The mail that started a resumed turn's finish: the cut turn's opening mail in place of the RESUME mail that continued it, plus any other mail of the finish, each once. */
+function restoredWake(room: RoomContext, id: string, wake: readonly Mail[], cut: CutCause): Mail[] {
+  const seen = new Set<number>();
+  const out: Mail[] = [];
+  for (const mail of [...room.engine.mailFor(id, cut.wakeIds), ...wake.filter((one) => one.id !== cut.resumeMailId)]) {
+    if (seen.has(mail.id)) continue;
+    seen.add(mail.id);
+    out.push(mail);
+  }
+  return out;
+}
+
 /** Reads a room seat's work since its last finish: its task as its last turn ended, read once so every part of the finish speaks of the same one, the mail its turns ended with taken, a failure mended, and its last usage read; a seat that hands work in has the HEAD its turn ended on kept, and its turn changed the work where that HEAD moved in the turn. */
 async function gather(
   room: RoomContext,
@@ -697,6 +709,14 @@ async function gather(
   const mailed = room.mailedUp.get(id) ?? new Set<string>();
   room.mailedUp.delete(id);
   const reportsTo = readerOf(room, end.seat, role);
+  const cut = room.recovery.cutFor(
+    id,
+    run.wake.map((mail) => mail.id),
+  );
+  const wake = cut ? restoredWake(room, id, run.wake, cut) : run.wake;
+  const cutInFrom = cut?.cutInFrom?.length
+    ? [...new Set([...(run.cutInFrom ?? []), ...cut.cutInFrom])]
+    : (run.cutInFrom ?? []);
   const failure = await mend(room, end, role, reportsTo);
   // the app shows a named seat by its name and task: what it is was kept with its record
   const kind = room.engine.seat(id) ?? { role };
@@ -709,7 +729,7 @@ async function gather(
     role,
     task,
     reportsTo,
-    wake: run.wake,
+    wake,
     mailed,
     kept,
     failure,
@@ -719,8 +739,8 @@ async function gather(
     texts: run.texts,
     since: run.startedAt,
     bare: run.bare === true,
-    cutIn: run.cutIn === true,
-    cutInFrom: run.cutInFrom ?? [],
+    cutIn: run.cutIn === true || (cut?.cutInFrom?.length ?? 0) > 0,
+    cutInFrom,
     briefed: run.briefed === true,
     atWorkBefore: run.atWorkBefore,
   };

@@ -16,7 +16,7 @@ import {
   traits,
   unaware,
 } from "../../shared/workflow";
-import { INBOX_TOOL, MailEngine, ROOM_MAIL, type SeatRecord } from "../coordination/engine";
+import { INBOX_TOOL, MailEngine, ROOM_MAIL, type Mail, type SeatRecord } from "../coordination/engine";
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
 import { toolNamesOf } from "./tool-table";
 import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut } from "../host";
@@ -36,7 +36,7 @@ import { isInside, realOrSelf } from "../files";
 import type { SettingsChanged } from "../orchestration/onboard";
 import { findingLine, ProjectConfig, scanProjectConfig } from "../orchestration/project-config";
 import PROJECT_CONFIG from "../../shared/project-config.json";
-import { Recovery, resumeDue, rowOf, type QuotaReader } from "../orchestration/recovery";
+import { Recovery, resumeDue, rowOf, type CutCause, type QuotaReader } from "../orchestration/recovery";
 import { ReviewGate } from "../orchestration/review-gate";
 import { nextTitle, Rotations } from "../orchestration/rotation";
 import { appTitle, Draws, drawName, shownTitle } from "../orchestration/names";
@@ -105,6 +105,7 @@ import {
   quotaShown,
   recordNote,
   rotationFailed,
+  startersOf,
   turnEnded,
   type SeatEvent,
   type TurnEnd,
@@ -411,14 +412,24 @@ function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   return { routes, started, port: () => port, unbound: () => unbound };
 }
 
-/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, but the report it kept, which the resumed turn's finish sends, and once the tries are used it leaves its round and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
-async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promise<void> {
+/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, but the report it kept, which the resumed turn's finish sends, and what opened or cut into the cut turn, which that finish inherits; once the tries are used it leaves its round and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
+async function turnCut(
+  room: RoomContext,
+  agentId: string,
+  why: TurnCut,
+  wake: readonly Mail[],
+  cutIn: readonly string[],
+): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) {
     room.finishes.drop(agentId);
     return room.recovery.forget(agentId);
   }
-  const cut = room.recovery.cut(agentId, why, Date.now());
+  const prior = room.finishes.peek(agentId);
+  const wakeIds = [...new Set([...(prior?.wake.map((mail) => mail.id) ?? []), ...wake.map((mail) => mail.id)])];
+  const cutInFrom = [...new Set([...(prior?.cutInFrom ?? []), ...cutIn])];
+  const cause: CutCause = { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}) };
+  const cut = room.recovery.cut(agentId, why, Date.now(), cause);
   if (cut) room.finishes.drop(agentId);
   if (!cut || "retry" in cut) {
     if (cut) room.log(`the turn of ${agentId} was cut off when its session closed; the room resumes it`);
@@ -1380,15 +1391,14 @@ export function startRoom(input: {
         .catch((error) => log(`the changed prompt of ${seat.id} was not reloaded: ${String(error)}`));
       await seatFinished(room, seat, finish);
     },
-    /** The app cut a seat's turn: the mail of the room's texts its result names is dropped with the turn, with no result (`prompts` null) the seat's texts are marked as maybe read in it, and the turn is mended. */
+    /** The app cut a seat's turn: the mail of the room's texts its result names is kept as its cause, with no result (`prompts` null) the seat's texts are marked as maybe read and those not queued behind another turn kept, and the turn is mended. */
     async turnCut(agentId, cut, prompts) {
       running.ended(agentId);
       room.mailedUp.delete(agentId);
-      if (prompts) engine.takeWake(agentId, prompts);
-      else engine.maybeRead(agentId);
-      engine.takeCutIn(agentId);
+      const wake = prompts ? engine.takeWake(agentId, prompts) : engine.maybeRead(agentId);
+      const cutIn = startersOf(room, agentId, engine.takeCutIn(agentId));
       knowledge.turnLost(agentId);
-      await turnCut(room, agentId, cut).catch((error) =>
+      await turnCut(room, agentId, cut, wake, cutIn).catch((error) =>
         log(`a turn cut off in ${agentId} was not mended: ${String(error)}`),
       );
     },

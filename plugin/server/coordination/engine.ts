@@ -1366,12 +1366,14 @@ export class MailEngine implements Directory {
     return ids;
   }
 
-  /** Marks the texts on a seat's record as maybe read: a turn of it the app cut, reporting nothing of it, may have carried any of them; a later turn that names one is still credited with it. */
-  maybeRead(agentId: string): void {
+  /** Marks the texts on a seat's record as maybe read: a turn of it the app cut, reporting nothing of it, may have carried any of them; a later turn that names one is still credited with it. Returns the mail of the texts not already marked and not queued behind another turn, as its store holds it now. */
+  maybeRead(agentId: string): Mail[] {
     const record = this.handing.get(agentId) ?? [];
-    if (record.every((one) => one.maybeRead)) return;
+    if (record.every((one) => one.maybeRead)) return [];
+    const ids = record.flatMap((one) => (!one.maybeRead && one.receipt !== "queued" ? one.ids : []));
     for (const one of record) one.maybeRead = true;
     this.keepWakes();
+    return this.mailFor(agentId, ids);
   }
 
   /** The mail a turn of this seat that the app ended or cut was opened by, as its store holds it now: that of each text of the room's the app reports among the turn's `prompts`, and with it, where the prompt's length is that text's and, for each, a blank line and its own, that of the seat's texts handed after it that the app joined into that prompt; these are taken off the seat's record. Empty for a turn no text of the room's opened. */
@@ -1393,8 +1395,13 @@ export class MailEngine implements Directory {
     if (left.length) this.handing.set(agentId, left);
     else this.handing.delete(agentId);
     this.keepWakes();
-    const store = this.storeOf(agentId, false);
     const ids = record.flatMap((one, at) => (taken.has(at) ? one.ids : []));
+    return this.mailFor(agentId, ids);
+  }
+
+  /** The mail of `ids` as seat `agentId`'s store holds it now, skipping any no longer kept. */
+  mailFor(agentId: string, ids: readonly number[]): Mail[] {
+    const store = this.storeOf(agentId, false);
     return store ? ids.flatMap((id) => this.heldBy(store, id, agentId) ?? []) : [];
   }
 
