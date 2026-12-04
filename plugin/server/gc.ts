@@ -83,7 +83,7 @@ export class Collector {
     return pass;
   }
 
-  /** The room stops: a pass under way ends before its next call on the file system and runs no step after, and none starts; resolves once it has ended. A tree it was deleting stays set aside, for the next room's pass. */
+  /** The room stops: a pass under way ends before its next archive or call on the file system and runs no step after, and none starts; resolves once it has ended. A tree it was deleting stays set aside, for the next room's pass. */
   stop(): Promise<unknown> {
     this.ending.abort();
     return this.passing;
@@ -183,6 +183,7 @@ export class Collector {
     const hasLiveDescendant = (id: string) =>
       seats.some((s) => s.agentId !== id && live.has(s.agentId) && this.engine.isAncestor(id, s.agentId));
     for (const seat of seats) {
+      if (this.ending.signal.aborted) return;
       const agent = live.get(seat.agentId);
       if (!agent) continue;
       const hours = this.policy.idleHoursBeforeArchive[seat.role] ?? 0;
@@ -196,6 +197,7 @@ export class Collector {
         this.say(`gc: cannot read ${seat.agentId}, left alone: ${reason(error)}`);
         continue;
       }
+      if (this.ending.signal.aborted) return;
       if (!fresh || !(restMs(fresh) > hours * 3_600_000)) continue;
       const idleHours = Math.round(restMs(fresh) / 3_600_000);
       try {
@@ -323,16 +325,18 @@ function seatRecordsNeeded(since: number, open: ReadonlySet<string>, configured:
   };
 }
 
-/** The seats the app lists open, read between two reads of the providers in its config, and the providers in it at both, so that one taken out or laid again meanwhile counts as out; undefined where a read fails. */
+/** The seats the app lists open, read between two reads of the providers in its config, and the providers in it at both, so that one taken out or laid again meanwhile counts as out; undefined where a read fails or `signal` is aborted. */
 export async function seatsListed(
   host: Pick<Host, "live" | "configuredProviders">,
+  signal?: AbortSignal,
 ): Promise<{ open: ReadonlySet<string>; configured: ReadonlySet<string> } | undefined> {
+  if (signal?.aborted) return undefined;
   const before = await host.configuredProviders();
-  if (!before) return undefined;
+  if (!before || signal?.aborted) return undefined;
   const live = await host.live().catch(() => undefined);
-  if (!live) return undefined;
+  if (!live || signal?.aborted) return undefined;
   const after = await host.configuredProviders();
-  if (!after) return undefined;
+  if (!after || signal?.aborted) return undefined;
   return { open: new Set(live.keys()), configured: new Set([...before].filter((provider) => after.has(provider))) };
 }
 
@@ -344,6 +348,7 @@ export async function collectFiles(
   signal: AbortSignal,
 ): Promise<string[]> {
   const done: string[] = [];
+  if (signal.aborted) return done;
   const since = now.getTime() - KEEP_LOG_DAYS * DAY_MS;
   if (seats) {
     const gone = trimLog(join(roomHome, SEAT_RECORDS), seatRecordsNeeded(since, seats.open, seats.configured));
@@ -373,6 +378,7 @@ export async function collectFiles(
     )),
   );
   for (const [name, what] of Object.entries(EARLIER_LEFT)) {
+    if (signal.aborted) break;
     const left = join(roomHome, name);
     if (!existsSync(left)) continue;
     const line = await deleted(left, what, signal);
@@ -401,7 +407,7 @@ async function dropStamped(
   most = Infinity,
   ends = false,
 ): Promise<string[]> {
-  if (!existsSync(dir)) return [];
+  if (signal.aborted || !existsSync(dir)) return [];
   const dated: { path: string; at: number }[] = [];
   for (const entry of readdirSync(dir)) {
     const at = entry.startsWith(prefix) ? STAMP.exec(entry.slice(prefix.length)) : null;

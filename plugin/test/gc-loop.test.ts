@@ -1,9 +1,20 @@
-import { hostOf, MAIL_CHARS, MAIL_POLICY, PROJECT, ROOM_HOME, shipSql } from "./support/room";
+import { deferred, hostOf, MAIL_CHARS, MAIL_POLICY, PROJECT, ROOM_HOME, shipSql } from "./support/room";
 import { until } from "./support/until";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -402,4 +413,185 @@ test("what the CLI makes again, set aside by a sweep cut short, goes at the next
   const done = await sweepRuntimes(runtimes, () => new Set(), table, new AbortController().signal);
   assert.deepEqual(readdirSync(home), []);
   assert.equal(done.length, 1, done.join("\n"));
+});
+
+test("a file sweep started with an already aborted signal rewrites no registry-log and deletes nothing", async () => {
+  const home = join(ROOM_HOME, "pre-aborted-file-sweep");
+  mkdirSync(join(home, "prompts"), { recursive: true });
+  const regFile = join(home, "registry-log.jsonl");
+  const before =
+    JSON.stringify({
+      agentId: "old-a",
+      role: "peer",
+      provider: "claude-peer",
+      cwd: PROJECT,
+      at: OLD.toISOString(),
+      archived: OLD.toISOString(),
+    }) +
+    "\n" +
+    JSON.stringify({
+      agentId: "old-b",
+      role: "peer",
+      provider: "claude-peer",
+      cwd: PROJECT,
+      at: OLD.toISOString(),
+      archived: OLD.toISOString(),
+    }) +
+    "\n";
+  writeFileSync(regFile, before);
+  writeFileSync(join(home, "prompts", "old.txt"), "keep");
+  const end = new AbortController();
+  end.abort();
+  const done = await collectFiles(
+    home,
+    new Date(),
+    { open: new Set(), configured: new Set(["claude-peer"]) },
+    end.signal,
+  );
+  assert.deepEqual(done, []);
+  assert.equal(readFileSync(regFile, "utf8"), before, "pre-aborted collectFiles rewrote registry-log.jsonl");
+  assert.equal(
+    existsSync(join(home, "prompts", "old.txt")),
+    true,
+    "pre-aborted collectFiles deleted earlier leftovers",
+  );
+});
+
+/** Makes a directory link of `kind`, skipping only a Windows directory symlink refused without Developer Mode. */
+function tryDirLink(target: string, link: string, kind: "dir" | "junction"): boolean {
+  try {
+    symlinkSync(target, link, kind);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && kind === "dir" && (error as NodeJS.ErrnoException).code === "EPERM")
+      return false;
+    throw error;
+  }
+}
+
+test("deleting closed seats' folders removes directory symlinks and Windows junctions without deleting disposable files inside their targets", async () => {
+  // every link target stays inside this throwaway fixture folder, so even a deliberate break touches nothing outside it
+  const fixture = join(ROOM_HOME, "tmp-links-fixture");
+  const keep = join(fixture, "keep");
+  const tmp = join(fixture, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  const kinds: ("dir" | "junction")[] = process.platform === "win32" ? ["junction", "dir"] : ["dir"];
+  const targets: string[] = [];
+  let index = 0;
+  for (const kind of kinds) {
+    const nestedTarget = join(keep, `nested-${kind}`);
+    mkdirSync(nestedTarget, { recursive: true });
+    const nestedFile = join(nestedTarget, "disposable.txt");
+    writeFileSync(nestedFile, "keep");
+    const holder = join(tmp, `aa00000${(index += 1)}`);
+    mkdirSync(holder, { recursive: true });
+    if (tryDirLink(nestedTarget, join(holder, "link-out"), kind)) targets.push(nestedFile);
+    utimesSync(holder, OLD, OLD);
+
+    const topTarget = join(keep, `top-${kind}`);
+    mkdirSync(topTarget, { recursive: true });
+    const topFile = join(topTarget, "disposable.txt");
+    writeFileSync(topFile, "keep");
+    utimesSync(topTarget, OLD, OLD);
+    if (tryDirLink(topTarget, join(tmp, `bb00000${(index += 1)}`), kind)) targets.push(topFile);
+  }
+  assert.ok(targets.length > 0, "no directory link could be created");
+  const done = await dropSeatTmp(tmp, () => [], new AbortController().signal);
+  for (const file of targets) {
+    assert.equal(existsSync(file), true, `${file} was deleted through a link`);
+    assert.equal(readFileSync(file, "utf8"), "keep");
+  }
+  assert.deepEqual(readdirSync(tmp), [], done.join("\n"));
+});
+
+test("the room's stop during idle-seat archiving archives neither the seat being read nor seats after it", async () => {
+  const idleAt = new Date(Date.now() - 5 * 3_600_000).toISOString();
+  const makeIdleCollector = (holdAt: "seat" | "archive") => {
+    const entered = deferred();
+    const release = deferred();
+    const reads: string[] = [];
+    const archived: string[] = [];
+    const entry = (id: string) => ({
+      id,
+      provider: "codex-scribe",
+      title: `[Scribe] ${id}`,
+      cwd: PROJECT,
+      status: "idle",
+      updatedAt: idleAt,
+    });
+    const paseo = {
+      agents: {
+        list: async () => ({ entries: [{ agent: entry("scribe-1") }, { agent: entry("scribe-2") }] }),
+        ref: (id: string) => ({
+          refresh: async () => {
+            reads.push(id);
+            if (holdAt === "seat" && id === "scribe-1") {
+              entered.resolve();
+              await release.promise;
+            }
+          },
+          current: () => entry(id),
+          archive: async () => {
+            archived.push(id);
+            if (holdAt === "archive" && id === "scribe-1") {
+              entered.resolve();
+              await release.promise;
+            }
+          },
+        }),
+      },
+      config: { get: async () => ({ config: { providers: { "codex-scribe": {} } } }) },
+    };
+    const host = hostOf(paseo);
+    const engine = new MailEngine(host, MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
+    for (const id of ["scribe-1", "scribe-2"])
+      engine.rememberSeat({
+        agentId: id,
+        parentAgentId: null,
+        role: "scribe",
+        provider: "codex-scribe",
+        title: `[Scribe] ${id}`,
+        cwd: PROJECT,
+        project: PROJECT,
+      });
+    const gc = new Collector(
+      host,
+      engine,
+      { idleHoursBeforeArchive: { scribe: 1 }, tellParent: false, runtimes: {} } as never,
+      () => {},
+      () => {},
+      () => [],
+    );
+    return { engine, gc, entered, release, reads, archived };
+  };
+
+  // 1. stop while reading the first idle seat: neither seat is archived, and the second is never read
+  const onSeat = makeIdleCollector("seat");
+  try {
+    const pass = onSeat.gc.run();
+    await onSeat.entered.promise;
+    const stopping = onSeat.gc.stop();
+    onSeat.release.resolve();
+    await stopping;
+    await pass;
+    assert.deepEqual(onSeat.archived, [], "a seat was archived after stop aborted during host.seat");
+    assert.deepEqual(onSeat.reads, ["scribe-1"], "a second seat was read after stop");
+  } finally {
+    onSeat.engine.close();
+  }
+
+  // 2. stop while archiving the first idle seat: it finishes, and the second seat is neither read nor archived
+  const onArchive = makeIdleCollector("archive");
+  try {
+    const pass = onArchive.gc.run();
+    await onArchive.entered.promise;
+    const stopping = onArchive.gc.stop();
+    onArchive.release.resolve();
+    await stopping;
+    await pass;
+    assert.deepEqual(onArchive.archived, ["scribe-1"], "a second seat was archived after stop");
+    assert.deepEqual(onArchive.reads, ["scribe-1"], "a second seat was read after stop during host.archive");
+  } finally {
+    onArchive.engine.close();
+  }
 });

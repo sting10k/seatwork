@@ -1,10 +1,11 @@
-import { PROJECT, ROOM_HOME } from "./support/room";
+import { deferred, PROJECT, ROOM_HOME } from "./support/room";
 import { until } from "./support/until";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pluginRoom } from "./support/plugin";
 import { KEEP_LOG_DAYS, stamp } from "../server/gc";
 import { SEAT_TMP_DIR } from "../server/paths";
@@ -38,9 +39,48 @@ function filesUnder(dir: string): number {
     }
 }
 
-const { call, context, restart, stop } = pluginRoom(["claude-lead", "claude-peer"]);
+const { call, client, context, restart, stop } = pluginRoom(["claude-lead", "claude-peer"]);
 
 const clean = async () => ((await call("rpc room.clean", {}, context)) as { lines: string[] }).lines;
+
+/** Restarts the plugin and drains its start-up file sweep, so a test intercepts only its own clean-up calls. */
+async function ready(): Promise<void> {
+  const orig = client.agents.list;
+  const listed = deferred();
+  client.agents.list = async () => {
+    client.agents.list = orig;
+    listed.resolve();
+    return orig();
+  };
+  await restart();
+  await listed.promise;
+  await clean();
+}
+
+/** An old archived seat record in `registry-log.jsonl`, written for a clean-up test to leave untouched or trim; its text. */
+function oldSeatLog(): string {
+  const text =
+    JSON.stringify({
+      agentId: "old-seat-1",
+      role: "peer",
+      provider: "claude-peer",
+      cwd: PROJECT,
+      at: OLD.toISOString(),
+      archived: OLD.toISOString(),
+    }) +
+    "\n" +
+    JSON.stringify({
+      agentId: "old-seat-2",
+      role: "peer",
+      provider: "claude-peer",
+      cwd: PROJECT,
+      at: OLD.toISOString(),
+      archived: OLD.toISOString(),
+    }) +
+    "\n";
+  writeFileSync(join(ROOM_HOME, "registry-log.jsonl"), text);
+  return text;
+}
 
 test("a seat that opens while the room's clean-up deletes another's folder keeps its own temporary folder", async () => {
   const first = leftFolder("a0000000", 2_000);
@@ -107,4 +147,95 @@ test("the plugin's stop ends the file sweep's delete under way, and leaves the r
   await readdir(removed, { recursive: true });
   assert.equal(filesUnder(removed), kept, "a delete went on after the stop");
   await cleaning;
+});
+
+test("the plugin's stop waits for an in-flight room clean-up pass and starts no file sweep after it", async () => {
+  await ready();
+  const logBefore = oldSeatLog();
+  const origList = client.agents.list;
+  const inRoomPass = deferred();
+  const releaseRoomPass = deferred();
+  let listCalls = 0;
+  client.agents.list = async () => {
+    listCalls += 1;
+    if (listCalls === 1) {
+      inRoomPass.resolve();
+      await releaseRoomPass.promise;
+    }
+    return origList();
+  };
+  try {
+    const cleaning = clean().catch(() => []);
+    await inRoomPass.promise;
+
+    let stopped = false;
+    const stopping = stop().then(() => void (stopped = true));
+    await sleep(80);
+    assert.equal(stopped, false, "the plugin's stop returned before the room's clean-up pass ended");
+
+    releaseRoomPass.resolve();
+    await stopping;
+    await cleaning;
+    assert.equal(listCalls, 1, "clean started a file sweep after stop began");
+    assert.equal(
+      readFileSync(join(ROOM_HOME, "registry-log.jsonl"), "utf8"),
+      logBefore,
+      "a post-stop file sweep rewrote registry-log.jsonl",
+    );
+    // a clean-up asked after stop starts neither a room pass nor a file sweep
+    assert.deepEqual(await clean(), []);
+    assert.equal(listCalls, 1, "clean started new work after stop");
+  } finally {
+    releaseRoomPass.resolve();
+    client.agents.list = origList;
+  }
+});
+
+test("the plugin's stop waits for an in-flight file sweep, makes no further config read and leaves registry-log untouched", async () => {
+  await ready();
+  const logBefore = oldSeatLog();
+  const origList = client.agents.list;
+  const origConfig = client.config.get;
+  const inFileSweep = deferred();
+  const releaseFileSweep = deferred();
+  let listCalls = 0;
+  let stopStarted = false;
+  let configCallsAfterStop = 0;
+  client.agents.list = async () => {
+    listCalls += 1;
+    if (listCalls === 2) {
+      inFileSweep.resolve();
+      await releaseFileSweep.promise;
+    }
+    return origList();
+  };
+  client.config.get = async () => {
+    if (stopStarted) configCallsAfterStop += 1;
+    return origConfig();
+  };
+  try {
+    const cleaning = clean().catch(() => []);
+    await inFileSweep.promise;
+
+    let stopped = false;
+    stopStarted = true;
+    const stopping = stop().then(() => void (stopped = true));
+    await sleep(80);
+    assert.equal(stopped, false, "the plugin's stop returned before the file sweep ended");
+
+    releaseFileSweep.resolve();
+    await stopping;
+    await cleaning;
+    // close() reads config once in leaveIfRemoved(); seatsListed() must not add its post-live config read after abort
+    assert.equal(configCallsAfterStop, 1, "seatsListed read config again after stop aborted the file sweep");
+    assert.equal(
+      readFileSync(join(ROOM_HOME, "registry-log.jsonl"), "utf8"),
+      logBefore,
+      "the aborted file sweep rewrote registry-log.jsonl",
+    );
+  } finally {
+    releaseFileSweep.resolve();
+    client.agents.list = origList;
+    client.config.get = origConfig;
+  }
 });

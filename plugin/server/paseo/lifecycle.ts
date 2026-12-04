@@ -229,6 +229,7 @@ export class Lifecycle {
 
   /** The screen's clean-up: the room's own pass, then the file sweep; `running` when a pass was already under way. */
   async clean(): Promise<{ lines: string[]; running: boolean }> {
+    if (this.closed) return { lines: [], running: false };
     const room = this.room;
     const pass = room ? await room.clean() : [];
     const files = await this.sweepFiles();
@@ -380,17 +381,17 @@ export class Lifecycle {
     });
   }
 
-  /** The plugin stops: the sweep ends, a probe of a quota still running is stopped, work under way finishes and no start is begun after it, the room stops, and an uninstall leaves Paseo as it was. */
+  /** The plugin stops: the sweep ends, a probe of a quota still running is stopped, work under way finishes and no start is begun after it, the room stops, any file sweep under way finishes, and an uninstall leaves Paseo as it was. */
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.fileSweep);
     this.fileSweepEnd.abort();
     this.quota.close();
     await this.busy;
-    await this.fileSweeping;
     if (this.startRetry) clearTimeout(this.startRetry);
     this.startRetry = null;
     await this.stop();
+    await this.fileSweeping;
     await this.leaveIfRemoved();
   }
 
@@ -474,8 +475,9 @@ export class Lifecycle {
     }
   }
 
-  /** The file sweep, which runs with no room set up too, ended by the plugin's stop, which waits for it; it trims the seat records only once the daemon says which seats are open, and not while a room set up is not running, whose seats are not known yet. */
+  /** The file sweep, which runs with no room set up too, ended by the plugin's stop, which waits for it; none starts once the plugin is stopping; it trims the seat records only once the daemon says which seats are open, and not while a room set up is not running, whose seats are not known yet. */
   private sweepFiles(): Promise<string[]> {
+    if (this.closed) return Promise.resolve([]);
     const run = this.sweepFilesOnce();
     this.fileSweeping = Promise.allSettled([this.fileSweeping, run]).then(() => undefined);
     return run;
@@ -484,13 +486,16 @@ export class Lifecycle {
   /** One run of the file sweep: what it did, or that it failed. */
   private async sweepFilesOnce(): Promise<string[]> {
     try {
-      const listed = isSetUp(ROOM_HOME) && this.room === null ? undefined : await seatsListed(this.host);
+      const listed =
+        isSetUp(ROOM_HOME) && this.room === null ? undefined : await seatsListed(this.host, this.fileSweepEnd.signal);
+      if (this.closed) return [];
       // a gone seat the room still needs keeps its records as an open one does
       const seats = listed && { ...listed, open: new Set([...listed.open, ...(this.room?.retainedSeats() ?? [])]) };
       const done = await collectFiles(ROOM_HOME, new Date(), seats, this.fileSweepEnd.signal);
       for (const line of done) console.log(`seatwork: gc: ${line}`);
       return done;
     } catch (error) {
+      if (this.closed) return [];
       console.error("seatwork: gc: the file sweep failed", error);
       return [`the file sweep failed: ${error instanceof Error ? error.message : String(error)}`];
     }
