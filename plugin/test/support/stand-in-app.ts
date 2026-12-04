@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { PluginNotificationSendInput, PluginNotifications } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "../../server/paseo/api";
 import { PASEO_HOME } from "../../server/paths";
@@ -253,11 +253,6 @@ export class StandInApp {
   projects(list: { name: string; path: string }[]): this {
     this.projectList = list;
     return this;
-  }
-
-  /** The projects the app holds, by name and folder. */
-  listedProjects(): { name: string; path: string }[] {
-    return [...this.projectList];
   }
 
   /** The id the app gives its project on `path`, which is not its folder. */
@@ -584,17 +579,14 @@ export class StandInApp {
       create: ({ title, source, background }) =>
         this.answer("workspace", () => {
           if (source.kind === "directory") {
-            // as the fork's createWorkspaceForDirectory: in the project named, which must be one it holds, else in a project of its own on the folder
             const named = source.projectId;
             if (named && !this.projectList.some((one) => this.projectIdOf(one.path) === named))
               throw new Error(`unknown_project: ${named}`);
-            if (!named && !this.projectList.some((one) => one.path === source.path))
-              this.projectList.push({ name: basename(source.path), path: source.path });
             const id = `ws-${this.workspaces.size + 1}`;
             this.workspaces.set(id, {
               directory: source.path,
               title: title?.trim() || null,
-              projectId: named ?? this.projectIdOf(source.path),
+              ...(named ? { projectId: named } : {}),
               ...(background ? { background: true as const } : {}),
             });
             return this.workspace(id);

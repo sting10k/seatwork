@@ -1,7 +1,7 @@
 import { PROJECT, registerProject } from "./support/room";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pluginRoom } from "./support/plugin";
 import { projectIdOf, turnOf, type SeatStart, type TestSeat } from "./support/seats";
@@ -62,7 +62,34 @@ test("the room starts a project's narrator as a background agent at its first st
     source: { kind: "directory", path: join(PROJECT, "elsewhere"), projectId: projectIdOf(PROJECT) },
   });
 
-  await narratedTurn(starts, lead, "q1", 6000);
+  const narratorDir = join(home, "narrator");
+  assert.equal(existsSync(narratorDir), false, "the narrator folder existed before the room started a narrator");
+  const createWorkspace = client.workspaces.create;
+  let folderAtCreate: boolean | null = null;
+  client.workspaces.create = async (input: {
+    title?: string;
+    background?: boolean;
+    source: { kind: string; path: string; projectId?: string };
+  }) => {
+    if (input.source.kind === "directory" && input.source.path === narratorDir)
+      folderAtCreate = statSync(narratorDir, { throwIfNoEntry: false })?.isDirectory() ?? false;
+    return createWorkspace(input);
+  };
+  try {
+    await narratedTurn(starts, lead, "q1", 6000);
+  } finally {
+    client.workspaces.create = createWorkspace;
+  }
+  assert.equal(
+    folderAtCreate,
+    true,
+    "the narrator folder was not on disk when the room asked the app for its workspace",
+  );
+  assert.equal(
+    statSync(narratorDir, { throwIfNoEntry: false })?.isDirectory() ?? false,
+    true,
+    "the narrator folder is not on disk after the narrator started",
+  );
   assert.equal(starts.filter(narrates).length, 1, "the room started no narrator");
 
   // past scribeRotateTokens: the next prompt goes to a fresh narrator
@@ -101,7 +128,7 @@ test("the room starts a project's narrator as a background agent at its first st
   ]);
   assert.deepEqual(
     narrators.map((one) => [one.workspaceId, one.cwd]),
-    narrators.map(() => [mine[0].id, join(home, "narrator")]),
+    narrators.map(() => [mine[0].id, narratorDir]),
   );
 });
 
@@ -146,11 +173,20 @@ test("where the app holds no project on the project's folder, the narrator is no
     await call("agent.turn.before", { agent: lead.agent, turnId: "n1", turn: turnOf("n1") }, context);
     await turnEnds(lead, "Report of n1.");
     let read = "";
+    let answer: { lines: { text: string }[]; degraded?: string } = { lines: [] };
     await until("the timeline's word that the narrator could not start", async () => {
       read = await supervisor.call("seatwork_timeline", { do: "read" });
-      return /holds no project on/.test(read);
+      answer = JSON.parse(read) as { lines: { text: string }[]; degraded?: string };
+      return answer.lines.some((line) => /holds no project on/.test(line.text));
     });
-    assert.ok(read.includes(`the app holds no project on ${realpathSync(PROJECT)}`), read);
+    assert.ok(
+      typeof answer.degraded === "string" && answer.degraded.length > 0,
+      `the timeline did not report degraded status:\n${read}`,
+    );
+    assert.ok(
+      answer.lines.some((line) => line.text.includes(`the app holds no project on ${realpathSync(PROJECT)}`)),
+      read,
+    );
     assert.deepEqual(
       { starts: starts.filter(narrates).length, made: workspacesMade.length },
       before,
