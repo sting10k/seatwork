@@ -38,7 +38,7 @@ const settle = async (until: () => boolean, ms = 5_000) => {
 let starts: SeatStart[] | null = null;
 let from = 0;
 
-/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the workspace the room opens on the project's narrator folder, and any other seat the room starts. */
+/** Has the app start the narrator as a seat of the room when the timeline asks for one, in the background workspace the room makes on the project's narrator folder, and any other seat the room starts. */
 function narratorStarts(): void {
   starts ??= startsSeats();
   from = starts.length;
@@ -133,7 +133,9 @@ test("after a restart, a narrator the app holds outside its project's narrator f
   const old = scribe()!;
   const handle = agents[old.agent.id] as { current(): object; archive?: () => Promise<void> };
   const shown = handle.current.bind(handle);
-  const elsewhere = { cwd: join(home, "timeline") };
+  // where a release before started it: a workspace the person's lists show, on the folder the timeline's store now lies in
+  const { id: workspaceId } = await client.workspaces.open({ cwd: join(home, "timeline") });
+  const elsewhere = { cwd: join(home, "timeline"), workspaceId };
   handle.current = () => ({ ...shown(), ...elsewhere });
   let archived = false;
   handle.archive = async () => {
@@ -218,7 +220,6 @@ const quietSettings = () => JSON.parse(readFileSync(join(QUIET_HOME, "project.js
 let registrations = 0;
 async function ownProject(name: string, timeline: string): Promise<string> {
   const root = join(PROJECT, "..", name);
-  client.projects.list = async () => ({ projects: [{ projectDisplayName: name, projectRootPath: root }] });
   const hq = await seat(`hq-${name}-${(registrations += 1)}`, "claude-hq", null, "[HQ] room", roomProjectDir());
   return hq.call("seatwork_register_project", { path: root, name, timeline });
 }

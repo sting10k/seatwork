@@ -129,6 +129,10 @@ export interface Host {
   renameSeat(agentId: string, title: string, labels: Record<string, string>): Promise<void>;
   /** Opens a workspace of the app on a folder for seats to be started in, the one it has there or a new one, named `title` where one is given; its id. */
   openWorkspace(directory: string, title?: string): Promise<string>;
+  /** The app's background workspaces in its project on the folder `project`, those its lists show only when asked for them: each one's id and folder. Throws where the app holds no project on `project`. */
+  backgroundWorkspaces(project: string): Promise<{ id: string; directory: string }[]>;
+  /** Makes a background workspace of the app on `directory`, in its project on the folder `project`, named `title`: one its lists show only when asked for it, which makes no project of its own; its id. Throws where the app holds no project on `project`. */
+  makeBackgroundWorkspace(project: string, directory: string, title: string): Promise<string>;
   /** Makes a git worktree of the project at `project` on a new branch `branch`, where the app keeps its worktrees, with a workspace on it named `title`; the workspace's id and the worktree's folder. */
   makeWorktree(project: string, branch: string, title: string): Promise<{ workspaceId: string; directory: string }>;
   /** Archives the app's workspace on a worktree it made of `project` at `directory`, and with it the folder, keeping the branch; asked again, the app tries the folder again. Once the folder is gone, so is the app's folder for the project's worktrees if nothing else is in it and it is provably the app's. */

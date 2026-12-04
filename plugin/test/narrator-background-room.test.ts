@@ -1,21 +1,28 @@
 import { PROJECT, registerProject } from "./support/room";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { pluginRoom } from "./support/plugin";
-import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
+import { projectIdOf, turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { roomProjectDir } from "../server/orchestration/registry";
 import { until } from "./support/until";
 
-/** Which seats the room starts as background agents: a project's narrator, on every path that starts one, and no other. */
+/** Which seats the room starts as background agents: a project's narrator, on every path that starts one, and no other; and where it starts the narrator: in the one background workspace it makes in the project's own project of the app. */
 
-const { agents, call, context, restart, seat, startsSeats, turnEnds } = pluginRoom(
+let home = "";
+const { agents, call, client, context, restart, seat, startsSeats, turnEnds, workspacesMade } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 0, scribeRotateTokens: 5000 }),
     timers: "clock",
-    before: () => void registerProject(PROJECT, "demo"),
+    before: () => void (home = registerProject(PROJECT, "demo")),
   },
 );
+
+/** The starts the app makes for the file's tests, the narrator one test leaves standing among them. */
+let shared: SeatStart[] | null = null;
+const startsOnce = (): SeatStart[] => (shared ??= startsSeats());
 
 const narrates = (one: SeatStart) => one.request.config.provider.startsWith("codex-scribe/");
 
@@ -43,11 +50,17 @@ async function narratedTurn(starts: SeatStart[], lead: TestSeat, turnId: string,
   await turnEnds(narrator, "Narrated.");
 }
 
-test("the room starts a project's narrator as a background agent at its first start, at its rotation and after a restart, and no other seat it starts as one", async () => {
-  const starts = startsSeats();
+test("the room starts a project's narrator as a background agent at its first start, at its rotation and after a restart, and no other seat it starts as one; each in the one background workspace it made on the narrator folder in the project's own project of the app", async () => {
+  const starts = startsOnce();
   const hq = await seat("hq-quiet", "claude-hq", null, "[HQ] room", roomProjectDir());
   const supervisor = await seat("sup-quiet", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
   const lead = await seat("lead-quiet", "claude-lead", supervisor.agent.id, "[Lead] Payments");
+  // a background workspace of the project on another folder, as another plugin may make: not the narrator's
+  const { id: another } = await client.workspaces.create({
+    title: "another plugin's",
+    background: true,
+    source: { kind: "directory", path: join(PROJECT, "elsewhere"), projectId: projectIdOf(PROJECT) },
+  });
 
   await narratedTurn(starts, lead, "q1", 6000);
   assert.equal(starts.filter(narrates).length, 1, "the room started no narrator");
@@ -80,4 +93,70 @@ test("the room starts a project's narrator as a background agent at its first st
     starts.map((one) => [one.request.config.provider.split("/")[0], one.request.background ?? null]),
     starts.map((one) => [one.request.config.provider.split("/")[0], narrates(one) ? true : null]),
   );
+
+  const narrators = starts.filter(narrates);
+  const mine = workspacesMade.filter((one) => one.id !== another);
+  assert.deepEqual(mine, [
+    { id: mine[0]?.id, title: narrators[0].request.title, background: true, projectId: projectIdOf(PROJECT) },
+  ]);
+  assert.deepEqual(
+    narrators.map((one) => [one.workspaceId, one.cwd]),
+    narrators.map(() => [mine[0].id, join(home, "narrator")]),
+  );
+});
+
+test("a narrator standing in a workspace the person's lists show, as a release before started it, is let go at the room's first look after a restart, and the next prompt starts one in the room's background workspace", async () => {
+  const starts = startsOnce();
+  const hq = await seat("hq-shown", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const supervisor = await seat("sup-shown", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
+  const lead = await seat("lead-shown", "claude-lead", supervisor.agent.id, "[Lead] Search");
+  await narratedTurn(starts, lead, "s1", 1000);
+  const old = starts.findLast((one) => narrates(one) && one.seat)!;
+  const { id: shown } = await client.workspaces.open({ cwd: join(home, "narrator") });
+  const handle = agents[old.seat!.agent.id] as { current(): object; archive?: () => Promise<void> };
+  const now = handle.current.bind(handle);
+  const moved: Record<string, unknown> = { workspaceId: shown };
+  handle.current = () => ({ ...now(), ...moved });
+  let archived = false;
+  handle.archive = async () => {
+    archived = true;
+    moved.archivedAt = new Date().toISOString();
+  };
+  await restart();
+  await narratedTurn(starts, lead, "s2", 1000);
+  assert.equal(archived, true, "the narrator in a workspace the person's lists show stands");
+  const fresh = starts.findLast((one) => narrates(one) && one.seat)!;
+  assert.notEqual(fresh.seat, old.seat, "the narrator in a workspace the person's lists show was taken up");
+  assert.equal(fresh.workspaceId, old.workspaceId, "the fresh narrator is not in the room's background workspace");
+});
+
+test("where the app holds no project on the project's folder, the narrator is not started and no workspace is made, and the timeline says why", async () => {
+  const starts = startsOnce();
+  const hq = await seat("hq-none", "claude-hq", null, "[HQ] room", roomProjectDir());
+  const supervisor = await seat("sup-none", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
+  const lead = await seat("lead-none", "claude-lead", supervisor.agent.id, "[Lead] Billing");
+  for (const one of starts.filter(narrates))
+    await (agents[one.seat!.agent.id] as { archive(): Promise<void> }).archive?.();
+  await restart();
+  const held = client.projects.list;
+  client.projects.list = async () => ({ projects: [] });
+  const before = { starts: starts.filter(narrates).length, made: workspacesMade.length };
+  try {
+    mock.timers.tick(1000);
+    await call("agent.turn.before", { agent: lead.agent, turnId: "n1", turn: turnOf("n1") }, context);
+    await turnEnds(lead, "Report of n1.");
+    let read = "";
+    await until("the timeline's word that the narrator could not start", async () => {
+      read = await supervisor.call("seatwork_timeline", { do: "read" });
+      return /holds no project on/.test(read);
+    });
+    assert.ok(read.includes(`the app holds no project on ${realpathSync(PROJECT)}`), read);
+    assert.deepEqual(
+      { starts: starts.filter(narrates).length, made: workspacesMade.length },
+      before,
+      "a narrator was started or a workspace made with no project of the app to hold it",
+    );
+  } finally {
+    client.projects.list = held;
+  }
 });

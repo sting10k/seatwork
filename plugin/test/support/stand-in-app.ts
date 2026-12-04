@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { PluginNotificationSendInput, PluginNotifications } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "../../server/paseo/api";
 import { PASEO_HOME } from "../../server/paths";
@@ -74,7 +74,7 @@ const BUSY = new Set(["running", "initializing"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TITLE_MOST = 200;
 const KEY_MOST = 512;
-const PAGE_MOST = 200;
+export const PAGE_MOST = 200;
 
 const never = () => new Promise<never>(() => {});
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -158,13 +158,14 @@ export class StandInApp {
   private readonly starts: Start[] = [];
   private readonly keyed = new StartsByKey<string>();
   private projectList: { name: string; path: string }[] = [];
-  /** The workspaces opened or made, by id: the folder and the name given; a made worktree's project and branch, whether it was archived, and whether it is a background one, which the app's lists hide unless asked. */
+  /** The workspaces opened or made, by id: the folder and the name given; a made worktree's project and branch, the id of the project one made on a folder is in, whether it was archived, and whether it is a background one, which the app's lists hide unless asked. */
   readonly workspaces = new Map<
     string,
     {
       directory: string;
       title: string | null;
       worktree?: { project: string; branch: string };
+      projectId?: string;
       archived?: true;
       background?: true;
     }
@@ -252,6 +253,16 @@ export class StandInApp {
   projects(list: { name: string; path: string }[]): this {
     this.projectList = list;
     return this;
+  }
+
+  /** The projects the app holds, by name and folder. */
+  listedProjects(): { name: string; path: string }[] {
+    return [...this.projectList];
+  }
+
+  /** The id the app gives its project on `path`, which is not its folder. */
+  projectIdOf(path: string): string {
+    return `prj_${createHash("sha256").update(path).digest("hex").slice(0, 8)}`;
   }
 
   /** What reached each agent's turns, in order. */
@@ -538,9 +549,56 @@ export class StandInApp {
           this.workspaces.set(id, { directory, title: null });
           return this.workspace(id);
         }),
-      create: ({ title, source }) =>
+      list: ((options?: Parameters<Api["workspaces"]["list"]>[0]) =>
         this.answer("workspace", () => {
-          if (source.kind !== "worktree") throw new Error("stand-in: a workspace made on a folder is not modeled");
+          const limit = options?.page?.limit ?? PAGE_MOST;
+          if (this.endless) {
+            this.pages += 1;
+            return answerOf<Awaited<ReturnType<Api["workspaces"]["list"]>>>({
+              entries: [],
+              pageInfo: { hasMore: true, nextCursor: `page-${this.pages}`, prevCursor: null },
+            });
+          }
+          const filter = options?.filter;
+          const shown = [...this.workspaces]
+            .filter(
+              ([id, one]) =>
+                !one.archived &&
+                (!one.background || filter?.includeBackground === true || filter?.query === id) &&
+                (!filter?.projectId || one.projectId === filter.projectId),
+            )
+            .map(([id, one]) => ({
+              id,
+              projectId: one.projectId ?? "",
+              workspaceDirectory: one.directory,
+              ...(one.background ? { background: true } : {}),
+            }));
+          const from = Number(options?.page?.cursor ?? 0);
+          const entries = shown.slice(from, from + limit);
+          const hasMore = from + limit < shown.length;
+          return answerOf<Awaited<ReturnType<Api["workspaces"]["list"]>>>({
+            entries: entries as Awaited<ReturnType<Api["workspaces"]["list"]>>["entries"],
+            pageInfo: { hasMore, nextCursor: hasMore ? String(from + limit) : null, prevCursor: null },
+          });
+        })) as Api["workspaces"]["list"],
+      create: ({ title, source, background }) =>
+        this.answer("workspace", () => {
+          if (source.kind === "directory") {
+            // as the fork's createWorkspaceForDirectory: in the project named, which must be one it holds, else in a project of its own on the folder
+            const named = source.projectId;
+            if (named && !this.projectList.some((one) => this.projectIdOf(one.path) === named))
+              throw new Error(`unknown_project: ${named}`);
+            if (!named && !this.projectList.some((one) => one.path === source.path))
+              this.projectList.push({ name: basename(source.path), path: source.path });
+            const id = `ws-${this.workspaces.size + 1}`;
+            this.workspaces.set(id, {
+              directory: source.path,
+              title: title?.trim() || null,
+              projectId: named ?? this.projectIdOf(source.path),
+              ...(background ? { background: true as const } : {}),
+            });
+            return this.workspace(id);
+          }
           if (!source.cwd) throw new Error("cwd or projectId is required for a worktree-backed workspace");
           const id = `ws-${this.workspaces.size + 1}`;
           const branch = source.branchName ?? `worktree-${id}`;
@@ -572,7 +630,7 @@ export class StandInApp {
         this.answer("projects", () =>
           answerOf<Awaited<ReturnType<Api["projects"]["list"]>>>({
             projects: this.projectList.map((one) => ({
-              projectId: one.path,
+              projectId: this.projectIdOf(one.path),
               projectDisplayName: one.name,
               projectRootPath: one.path,
             })) as Awaited<ReturnType<Api["projects"]["list"]>>["projects"],
@@ -580,7 +638,7 @@ export class StandInApp {
         ),
       remove: (projectId) =>
         this.answer("projects", () => {
-          this.projectList = this.projectList.filter((one) => one.path !== projectId);
+          this.projectList = this.projectList.filter((one) => this.projectIdOf(one.path) !== projectId);
           return { removedWorkspaceIds: [] };
         }),
     };
