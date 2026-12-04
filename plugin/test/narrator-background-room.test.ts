@@ -173,11 +173,20 @@ test("where the app holds no project on the project's folder, the narrator is no
     await call("agent.turn.before", { agent: lead.agent, turnId: "n1", turn: turnOf("n1") }, context);
     await turnEnds(lead, "Report of n1.");
     let read = "";
+    let answer: { lines: { text: string }[]; degraded?: string } = { lines: [] };
     await until("the timeline's word that the narrator could not start", async () => {
       read = await supervisor.call("seatwork_timeline", { do: "read" });
-      return /holds no project on/.test(read);
+      answer = JSON.parse(read) as { lines: { text: string }[]; degraded?: string };
+      return answer.lines.some((line) => /holds no project on/.test(line.text));
     });
-    assert.ok(read.includes(`the app holds no project on ${realpathSync(PROJECT)}`), read);
+    assert.ok(
+      typeof answer.degraded === "string" && answer.degraded.length > 0,
+      `the timeline did not report degraded status:\n${read}`,
+    );
+    assert.ok(
+      answer.lines.some((line) => line.text.includes(`the app holds no project on ${realpathSync(PROJECT)}`)),
+      read,
+    );
     assert.deepEqual(
       { starts: starts.filter(narrates).length, made: workspacesMade.length },
       before,
