@@ -1336,3 +1336,136 @@ test("a digest due behind a quiet report that does not fit its delivery: the poi
     after.close();
   }
 });
+
+test("when more waits stand than one pass reads and the pass has moved past an adopted Lead's report, adopting that Lead brings its report with no duplicate riding line while another Lead's unpassed news still rides", async () => {
+  const dir = parserRepo("adopt-many-leads");
+  const at = registerProject(dir, "adopt-many-leads");
+  const old = await seat("sup-many-from", "claude-supervisor", null, "[Supervisor] adopt-many-leads", dir);
+  const lead1 = await adopted("lead-many-one", old, "[Lead] parser", dir);
+  const lead2 = await adopted("lead-many-two", old, "[Lead] billing", dir);
+  narratorStarts();
+  await caughtUp(old);
+  await startTurn(old, "many-busy");
+  mock.timers.tick(1000);
+
+  await startTurn(lead1, "many-l1");
+  const report = "We drop the two passes and stream the parser instead.";
+  await turnEnds(lead1, report);
+  assert.equal(reportOf(lead1, old, at).state, "queued", "Lead 1's report did not wait for the Supervisor");
+  await narratedOnReport("We drop the two passes", "Payments streams its parser now.", at);
+
+  mock.timers.tick(1000);
+  await startTurn(lead2, "many-l2");
+  for (let i = 0; i < 55; i += 1)
+    await lead2.mail({ to: old.agent.id, subject: `billing part ${i}`, body: `Billing part ${i} ready.` });
+  const batch = "Finished fifty-five billing parts.";
+  await turnEnds(lead2, batch);
+  await narratedWith(
+    batch,
+    [
+      {
+        text: "Billing sent fifty-five parts.",
+        on: Array.from({ length: 55 }, (_, i) => `Billing part ${i} ready.`),
+      },
+    ],
+    at,
+  );
+  // narrating lead2's batch ran one pass, moving the round past Lead 1's earlier wait
+
+  const handle = agents[old.agent.id] as { current(): object };
+  const now = handle.current.bind(handle);
+  Object.assign(handle, { current: () => ({ ...now(), archivedAt: new Date().toISOString() }) });
+  await call("agent.archive.after", { agent: old.agent, archivedAt: new Date().toISOString() }, context);
+
+  const next = await seat("sup-many-to", "claude-supervisor", null, "[Supervisor] adopt-many-leads again", dir);
+  const seen = next.inbox.length;
+  await next.adopt(lead1.agent.id);
+  await settle(() => next.inbox.length > seen, 2000);
+  const opening = next.inbox.slice(seen).join("\n");
+  assert.match(opening, /We drop the two passes/, "Lead 1's report did not open the adopter's turn");
+  assert.doesNotMatch(opening, /streams its parser now/, "a line retelling the passed report rode beside it");
+  assert.match(opening, /Billing sent fifty-five parts/, "another Lead's unpassed news did not ride");
+
+  const asked = await next.hook("Bash", { command: "git status" }, dir);
+  await turnEnds(next, "Noted.");
+  const after = next.inbox.length;
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(next, after, /streams its parser now/, [asked]),
+    0,
+    "the adopter was told again a line its passed report told",
+  );
+  assert.equal(
+    next.inbox.slice(after).filter((text) => pointerIn(text) !== null).length,
+    0,
+    "a spurious pointer went for an already-delivered passed report",
+  );
+});
+
+test("when one Lead leaves more waits than one pass reads, after a restart adopting that Lead suppresses lines on reports passed within the transfer limit while preserving legitimate lines on older unpassed mails", async () => {
+  const dir = parserRepo("adopt-limit");
+  const at = registerProject(dir, "adopt-limit");
+  const old = await seat("sup-limit-from", "claude-supervisor", null, "[Supervisor] adopt-limit", dir);
+  const lead = await adopted("lead-limit", old, "[Lead] parser", dir);
+  narratorStarts();
+  await caughtUp(old);
+  await startTurn(old, "limit-busy");
+  mock.timers.tick(1000);
+
+  await startTurn(lead, "limit-batch");
+  for (let i = 0; i < 55; i += 1)
+    await lead.mail({ to: old.agent.id, subject: `step ${i}`, body: `Step ${i} of the lexer is ready.` });
+  const early = "Sent fifty-five early lexer steps.";
+  await turnEnds(lead, early);
+  await narratedWith(
+    early,
+    [
+      { text: "Payments started step zero of the lexer.", on: ["Step 0 of the lexer is ready."] },
+      {
+        text: "Payments sent fifty-four more lexer steps.",
+        on: Array.from({ length: 54 }, (_, i) => `Step ${i + 1} of the lexer is ready.`),
+      },
+    ],
+    at,
+  );
+
+  mock.timers.tick(1000);
+  await startTurn(lead, "limit-final");
+  const target = "We switch to the single-pass streaming parser.";
+  await turnEnds(lead, target);
+  assert.equal(reportOf(lead, old, at).state, "queued", "the target report did not wait for the Supervisor");
+  await narratedOnReport("single-pass streaming parser", "Payments switches to a single-pass parser.", at);
+
+  const handle = agents[old.agent.id] as { current(): object };
+  const now = handle.current.bind(handle);
+  Object.assign(handle, { current: () => ({ ...now(), archivedAt: new Date().toISOString() }) });
+  await call("agent.archive.after", { agent: old.agent, archivedAt: new Date().toISOString() }, context);
+  await restart();
+
+  const next = await seat("sup-limit-to", "claude-supervisor", null, "[Supervisor] adopt-limit again", dir);
+  const seen = next.inbox.length;
+  await next.adopt(lead.agent.id);
+  await settle(() => next.inbox.length > seen, 2000);
+  const opening = next.inbox.slice(seen).join("\n");
+  assert.match(opening, /single-pass streaming parser/, "the newest report did not open the adopter's turn");
+  assert.doesNotMatch(
+    opening,
+    /switches to a single-pass parser/,
+    "a line retelling a passed report past the first pass rode beside it",
+  );
+  assert.match(
+    opening,
+    /started step zero of the lexer/,
+    "a legitimate line on an older mail never passed past the transfer limit was lost",
+  );
+
+  const asked = await next.hook("Bash", { command: "git status" }, dir);
+  await turnEnds(next, "Noted.");
+  const after = next.inbox.length;
+  await minutes(DIGEST_MINUTES + 2);
+  assert.equal(
+    told(next, after, /switches to a single-pass parser/, [asked]),
+    0,
+    "the adopter was told again a line its passed report told",
+  );
+});

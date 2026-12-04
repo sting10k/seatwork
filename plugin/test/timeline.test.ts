@@ -63,6 +63,7 @@ function room(
   const mails: MailItem[] = [];
   const delivered: Delivered[] = [];
   const queued: { seat: string; mail: MailItem }[] = [];
+  const heirs = new Map<string, string>();
   const records = new Map<string, RecordEntry[]>();
   const posted: { to: string; subject: string; body: string; id: number }[] = [];
   const posts: { failing: number; held: Promise<void> | null; tried: number } = { failing: 0, held: null, tried: 0 };
@@ -106,7 +107,7 @@ function room(
     mail: {
       received: (seat, afterMs, untilMs) =>
         delivered.filter((one) => one.seat === seat && one.at > afterMs && one.at <= untilMs).map((one) => one.mail),
-      heir: () => null,
+      heir: (_root, id, seat) => heirs.get(`${id}:${seat}`) ?? null,
       whole: options.whole ?? (() => true),
       opened: () => false,
       reached: (_root, id) => ({
@@ -181,6 +182,13 @@ function room(
   const hold = (one: MailItem) => {
     for (const seat of one.to) queued.push({ seat, mail: one });
     delivered.splice(0, delivered.length, ...delivered.filter((each) => each.mail !== one));
+  };
+  /** Hands a queued mail unread from `from` to `to`, keeping it queued for `to`. */
+  const pass = (one: MailItem, from: string, to: string) => {
+    heirs.set(`${one.id}:${from}`, to);
+    for (let at = queued.length - 1; at >= 0; at -= 1)
+      if (queued[at].mail === one && queued[at].seat === from) queued.splice(at, 1);
+    queued.push({ seat: to, mail: one });
   };
   /** A Lead, `lead-1` unless named, ends a turn that said `said`, begun after the mail posted before it and ended a second after the clock; `report` the mail the room sent up from its last words, its report up going to `up` when given. */
   const leadTurn = (
@@ -266,6 +274,8 @@ function room(
     seats,
     mail,
     hold,
+    pass,
+    delivered,
     queued,
     leadTurn,
     fire,
@@ -2188,4 +2198,212 @@ test("a digest that rides on a turn of the Supervisor while a mailed digest wait
   await laterPasses(r);
   assert.equal(postedWith(r, first), 1, "the line of the digest not posted was not mailed once");
   assert.equal(postedWith(r, second), 0, "the line that rode was mailed again");
+});
+
+test("when more waits stand than one pass reads, a report passed to the adopting Supervisor is not duplicated by a digest while queued, an unpassed report's line still goes, a later bounce repays the passed report's line once, and wait lookups stay indexed", async () => {
+  const r = room({ mode: "on" });
+  const standing: MailItem[] = [];
+  for (let n = 0; n < 60; n += 1) {
+    const one = r.mail("lead-1", ["sup-1"], `part ${n}`, `Part ${n} of the parser is ready.`);
+    r.hold(one);
+    standing.push(one);
+  }
+  r.leadTurn(["Sent sixty parts."]);
+  await r.fire();
+  const prompt = r.lastPrompt();
+  const item = (id: number) => Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
+  await r.answer({
+    lines: [
+      { text: "Payments finished part zero.", sources: [item(standing[0].id)] },
+      { text: "Payments finished part one.", sources: [item(standing[1].id)] },
+      {
+        text: "Payments finished the middle parts.",
+        sources: standing.slice(2, 59).map((one) => item(one.id)),
+      },
+      { text: "Payments finished part fifty-nine.", sources: [item(standing[59].id)] },
+    ],
+  });
+  // answer() ran one pass, moving the round past wait #1 (standing[0]) and wait #2 (standing[1])
+
+  // sup-1 closes, sup-2 opens: standing[0] passes and stays queued; standing[1] passes then abandons before digest; standing[59] is never passed
+  r.seats.set("sup-1", { ...r.seats.get("sup-1")!, open: false });
+  r.seats.set("sup-2", { seat: "sup-2", name: "Adopter", role: "supervisor", parent: null, project: ROOT, open: true });
+  r.pass(standing[0], "sup-1", "sup-2");
+  r.pass(standing[1], "sup-1", "sup-2");
+  for (let at = r.queued.length - 1; at >= 0; at -= 1)
+    if (r.queued[at].mail === standing[1] || r.queued[at].mail === standing[59]) r.queued.splice(at, 1);
+
+  r.now += POLICY.digestMinutes * 60_000;
+  await r.timeline.tick();
+  assert.equal(
+    postedWith(r, "finished part zero"),
+    0,
+    "a digest duplicated a line whose passed report is still queued for the adopter",
+  );
+  assert.equal(postedWith(r, "finished part one"), 1, "an abandoned passed report did not repay its line once");
+  assert.equal(
+    postedWith(r, "finished part fifty-nine"),
+    1,
+    "a legitimate line on a report never passed was not mailed to the adopter",
+  );
+
+  // check the new digest wait query uses the primary key with no table scan
+  const store = (r.timeline as unknown as { projects: Map<string, { store: TimelineStore }> }).projects.get(
+    ROOT,
+  )!.store;
+  const scans = plansOf(store).filter(({ plan }) => /\bSCAN (timeline_\w+|cursors)\b(?! USING)/.test(plan));
+  assert.deepEqual(scans, [], "a timeline query scanned a table without an index");
+
+  // later bounce: standing[0] leaves sup-2's queue unread and must repay its line once within a round of passes
+  for (let at = r.queued.length - 1; at >= 0; at -= 1)
+    if (r.queued[at].mail === standing[0] && r.queued[at].seat === "sup-2") r.queued.splice(at, 1);
+  r.now += POLICY.digestMinutes * 60_000;
+  for (let pass = 0; pass < 3 && postedWith(r, "finished part zero") === 0; pass += 1) await r.timeline.tick();
+  assert.equal(postedWith(r, "finished part zero"), 1, "a later-bounced passed report did not repay its line once");
+  await laterPasses(r);
+  assert.equal(postedWith(r, "finished part zero"), 1, "a repaid line was mailed again");
+  assert.equal(postedWith(r, "finished part one"), 1, "an abandoned passed report's line was mailed again");
+  r.timeline.close();
+});
+
+test("past the first pass of waits: another Supervisor still receives a line whose report passed elsewhere, chained adoption suppresses the duplicate for the final adopter, and once that report is delivered neither a bare turn nor a later digest repeats or points to it", async () => {
+  // part 1: another Supervisor (sup-3) is the watcher while m54 passed sup-1 -> sup-2
+  const other = room({ mode: "on" });
+  const batch: MailItem[] = [];
+  for (let n = 0; n < 55; n += 1) {
+    const one = other.mail("lead-1", ["sup-1"], `piece ${n}`, `Piece ${n} is ready.`);
+    other.hold(one);
+    batch.push(one);
+  }
+  other.leadTurn(["Sent fifty-five pieces."]);
+  await other.fire();
+  const prompt1 = other.lastPrompt();
+  const item1 = (id: number) => Number(prompt1.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
+  await other.answer({
+    lines: [
+      { text: "Payments finished the earlier pieces.", sources: batch.slice(0, 54).map((one) => item1(one.id)) },
+      { text: "Payments finished the last piece.", sources: [item1(batch[54].id)] },
+    ],
+  });
+  other.seats.set("sup-1", { ...other.seats.get("sup-1")!, open: false });
+  other.seats.set("sup-2", {
+    seat: "sup-2",
+    name: "Adopter",
+    role: "supervisor",
+    parent: null,
+    project: ROOT,
+    open: true,
+  });
+  other.seats.set("sup-3", {
+    seat: "sup-3",
+    name: "Watcher",
+    role: "supervisor",
+    parent: null,
+    project: ROOT,
+    open: true,
+  });
+  other.pass(batch[54], "sup-1", "sup-2");
+  other.now += POLICY.digestMinutes * 60_000;
+  await other.timeline.tick();
+  assert.equal(
+    postedWith(other, "finished the last piece"),
+    1,
+    "a watching Supervisor that did not receive the passed report was denied its line",
+  );
+  // once sup-3 closes and sup-2 watches, m54 still waits for sup-2 and must not duplicate in sup-2's opening
+  other.seats.set("sup-3", { ...other.seats.get("sup-3")!, open: false });
+  const sup2Riding = other.timeline.ridingAt("sup-2", true);
+  assert.ok(
+    !sup2Riding?.line.includes("finished the last piece"),
+    "the report passed to sup-2 was duplicated when sup-2 became watcher",
+  );
+  other.timeline.close();
+
+  // part 2: chained adoption sup-1 -> sup-2 -> sup-3 past 50 waits, followed by delivery and bare turn / digest
+  const chainWith = async (check: "bare" | "digest") => {
+    const chain = room({ mode: "on" });
+    // a closed second Lead leaves 54 waits in timeline_unread so only lead-1's line is eligible for sup-3's digest
+    chain.seats.set("lead-2", {
+      seat: "lead-2",
+      name: "Billing",
+      role: "lead",
+      parent: "sup-1",
+      project: ROOT,
+      open: true,
+    });
+    const filler: MailItem[] = [];
+    for (let n = 0; n < 54; n += 1) {
+      const one = chain.mail("lead-2", ["sup-1"], `chunk ${n}`, `Chunk ${n} is ready.`);
+      chain.hold(one);
+      filler.push(one);
+    }
+    chain.leadTurn(["Sent fifty-four chunks."], "lead-2:t1", null, undefined, "lead-2");
+    await chain.fire();
+    const fp = chain.lastPrompt();
+    const fItem = (id: number) => Number(fp.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
+    await chain.answer({
+      lines: [{ text: "Billing sent fifty-four chunks.", sources: filler.map((one) => fItem(one.id)) }],
+    });
+    chain.seats.set("lead-2", { ...chain.seats.get("lead-2")!, open: false });
+
+    const target = chain.mail("lead-1", ["sup-1"], "streaming lexer", "We shipped the streaming lexer.");
+    chain.hold(target);
+    chain.leadTurn(["Shipped the streaming lexer."]);
+    await chain.fire();
+    const tp = chain.lastPrompt();
+    const tItem = Number(tp.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${target.id} `, "m"))?.[1]);
+    await chain.answer({ lines: [{ text: "Payments shipped the streaming lexer.", sources: [tItem] }] });
+
+    chain.seats.set("sup-1", { ...chain.seats.get("sup-1")!, open: false });
+    chain.seats.set("sup-2", {
+      seat: "sup-2",
+      name: "Second",
+      role: "supervisor",
+      parent: null,
+      project: ROOT,
+      open: false,
+    });
+    chain.seats.set("sup-3", {
+      seat: "sup-3",
+      name: "Third",
+      role: "supervisor",
+      parent: null,
+      project: ROOT,
+      open: true,
+    });
+    chain.pass(target, "sup-1", "sup-2");
+    chain.pass(target, "sup-2", "sup-3");
+
+    // opening returns null (no other eligible lines), leaving CURSOR.digest("sup-3") before the target line
+    assert.equal(
+      chain.timeline.ridingAt("sup-3", true),
+      null,
+      "chained adoption past the first pass of waits duplicated the report's line",
+    );
+    // deliver target to sup-3 while the 54 filler waits still stand ahead of it in timeline_unread
+    for (let at = chain.queued.length - 1; at >= 0; at -= 1)
+      if (chain.queued[at].mail === target && chain.queued[at].seat === "sup-3") chain.queued.splice(at, 1);
+    chain.delivered.push({ mail: target, seat: "sup-3", at: chain.now });
+
+    if (check === "bare") {
+      chain.timeline.turnStarted("sup-3");
+      assert.equal(
+        chain.timeline.ridingAt("sup-3", false),
+        null,
+        "a bare turn duplicated a passed report that already reached the adopter",
+      );
+    } else {
+      const postedBefore = chain.posted.length;
+      chain.now += POLICY.digestMinutes * 60_000;
+      await chain.timeline.tick();
+      assert.equal(
+        chain.posted.slice(postedBefore).length,
+        0,
+        "a digest or spurious pointer was sent for an already-delivered passed report",
+      );
+    }
+    chain.timeline.close();
+  };
+  await chainWith("bare");
+  await chainWith("digest");
 });
