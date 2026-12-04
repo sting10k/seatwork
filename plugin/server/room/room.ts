@@ -412,7 +412,7 @@ function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   return { routes, started, port: () => port, unbound: () => unbound };
 }
 
-/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, but the report it kept, which the resumed turn's finish sends, and what opened or cut into the cut turn, which that finish inherits; once the tries are used it leaves its round and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
+/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, but the report it kept, which the resumed turn's finish sends, and what opened or cut into the cut turn, which that finish inherits; once the tries are used it leaves its round, clears any rotation whose handoff was cut (telling a different asker), and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
 async function turnCut(
   room: RoomContext,
   agentId: string,
@@ -436,6 +436,9 @@ async function turnCut(
     return;
   }
   const to = room.engine.ownerOf(agentId);
+  const asked = room.rotations.get(agentId);
+  const abandonedRotation = asked && cut.abandoned?.wakeIds.includes(asked.mailId) ? asked : null;
+  if (abandonedRotation) room.rotations.done(agentId);
   // a member of a round that will not report ends it, and its FAILED takes what the round held with it
   const left = room.gate.gone(agentId);
   room.operations.log(
@@ -446,24 +449,32 @@ async function turnCut(
     if (left) await room.engine.release(left.owner, left.round);
     const key = `${agentId}:${Date.now()}`;
     room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
-    return notifyFailed(
+    await notifyFailed(
       room,
       agentId,
       key,
       `Its session closed in the middle of a turn (${cut.gaveUpAfter} times); work is stopped.`,
     );
+  } else {
+    await room.engine.post({
+      from: fromRoom,
+      to,
+      priority: "blocking",
+      signal: "FAILED",
+      about: agentId,
+      subject: `FAILED: ${seatLabel(record)}: its session closed in the middle of a turn, ${cut.gaveUpAfter} times`,
+      body: "The room resumed it each time, and its work is stopped now: a mail to it starts it again, or archive it and brief a new seat.",
+      needs: "decision",
+      ...(left ? { round: left.round } : {}),
+    });
   }
-  await room.engine.post({
-    from: fromRoom,
-    to,
-    priority: "blocking",
-    signal: "FAILED",
-    about: agentId,
-    subject: `FAILED: ${seatLabel(record)}: its session closed in the middle of a turn, ${cut.gaveUpAfter} times`,
-    body: "The room resumed it each time, and its work is stopped now: a mail to it starts it again, or archive it and brief a new seat.",
-    needs: "decision",
-    ...(left ? { round: left.round } : {}),
-  });
+  if (abandonedRotation && abandonedRotation.by !== to)
+    await rotationFailed(
+      room,
+      abandonedRotation.by,
+      record,
+      `its session closed in the middle of its handoff (${cut.gaveUpAfter} times)`,
+    );
 }
 
 /** Starts again the failed seats whose retry has come due, a quota's mark reading the seat's quota first. */
