@@ -259,6 +259,20 @@ export class TimelineStore extends Sqlite {
     return [...reports].map(([mail, seats]) => ({ mail, seats }));
   }
 
+  /** The waits on `mails` held for seats other than `except`, by mail and then seat. */
+  waitsOnMails(mails: readonly number[], except: string): { mail: number; seats: string[] }[] {
+    if (mails.length === 0) return [];
+    const reports = new Map<number, string[]>();
+    for (const row of this.rows<{ mail: number; seat: string }>(
+      `SELECT DISTINCT mail, seat FROM timeline_unread
+         WHERE mail IN (SELECT value FROM json_each(?)) AND seat <> ? ORDER BY mail, seat`,
+      JSON.stringify(mails),
+      except,
+    ))
+      reports.set(Number(row.mail), [...(reports.get(Number(row.mail)) ?? []), row.seat]);
+    return [...reports].map(([mail, seats]) => ({ mail, seats }));
+  }
+
   /** The lines among `lines` that wait for a mail to reach `seat`, each with the mails it waits for; read across the waits still open, which end as their mails are read, bounce or expire. */
   waits(seat: string, lines: readonly number[]): Map<number, number[]> {
     const waiting = new Map<number, number[]>();

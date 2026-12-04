@@ -134,6 +134,15 @@ const RIDING_CHARS = 9_000;
 const WAKES_WITHDRAWN = 5;
 const REPORTS_READ = 50;
 const WAITING_READ = 1000;
+const HEIR_MOST = 16;
+
+/** The mail id a line rests on alone, or null where it rests on anything else. */
+function soleMail(sources: readonly string[]): number | null {
+  if (sources.length === 0) return null;
+  const match = /^mail:(\d+)#0$/.exec(sources[0]);
+  if (!match || sources.some((source) => source !== sources[0])) return null;
+  return Number(match[1]);
+}
 
 /** The largest count from 1 to `most` that `fits`, in a few tries, trying all first, as fewer may add a note of what is left; 0 when one does not fit. */
 function fitted(most: number, fits: (count: number) => boolean): number {
@@ -838,9 +847,7 @@ export class Timeline {
     for (const { mail, seats } of awaited) {
       const now = this.deps.mail.reached(project.root, mail);
       for (const asked of seats) {
-        const held = now.reached.includes(asked) || now.waiting.includes(asked);
-        const seat = held ? asked : (this.deps.mail.heir(project.root, mail, asked) ?? asked);
-        if (seat !== asked) this.passOn(store, mail, asked, seat);
+        const seat = this.followHeir(project, mail, asked, now);
         if (!ending || now.waiting.includes(seat)) continue;
         const reached = now.reached.includes(seat);
         const ended = store.reportReached(mail, seat, reached);
@@ -849,6 +856,62 @@ export class Timeline {
       }
     }
     return learnt;
+  }
+
+  /** Follows a report that went on from `asked` to its successor or adopter, passing the waits of lines resting on it alone at each step; the seat that holds it now, or `asked` where it did not go on. */
+  private followHeir(
+    project: Project,
+    mail: number,
+    asked: string,
+    now: { reached: readonly string[]; waiting: readonly string[] },
+  ): string {
+    let seat = asked;
+    const seen = new Set<string>([asked]);
+    while (!now.reached.includes(seat) && !now.waiting.includes(seat) && seen.size < HEIR_MOST) {
+      const next = this.deps.mail.heir(project.root, mail, seat);
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      this.passOn(project.store, mail, seat, next);
+      seat = next;
+    }
+    return seat;
+  }
+
+  /** Passes on any wait on a single-report line in `lines` whose report went on from another seat, settles any wait of `lines` whose report already reached `watcher` or was lost after passing to it, and returns `watcher`'s waits on `lines` and whether `watcher` learnt a line. */
+  private syncDigestWaits(
+    project: Project,
+    watcher: string,
+    lines: readonly Line[],
+  ): { waits: Map<number, number[]>; learnt: boolean } {
+    const { store } = project;
+    const states = new Map<number, { reached: string[]; waiting: string[] }>();
+    const stateOf = (mail: number) => {
+      let state = states.get(mail);
+      if (!state) {
+        state = this.deps.mail.reached(project.root, mail);
+        states.set(mail, state);
+      }
+      return state;
+    };
+    let learnt = false;
+    const mails = [...new Set(lines.map((line) => soleMail(line.sources)).filter((id): id is number => id !== null))];
+    for (const { mail, seats } of store.waitsOnMails(mails, watcher)) {
+      const now = stateOf(mail);
+      for (const asked of seats) {
+        const seat = this.followHeir(project, mail, asked, now);
+        if (seat !== asked && seat === watcher && !now.waiting.includes(watcher) && !now.reached.includes(watcher))
+          store.reportReached(mail, watcher, false);
+      }
+    }
+    const waits = store.waits(
+      watcher,
+      lines.map((line) => line.id),
+    );
+    for (const mail of new Set([...waits.values()].flat())) {
+      if (!stateOf(mail).reached.includes(watcher)) continue;
+      if (store.reportReached(mail, watcher, true).length) learnt = true;
+    }
+    return { waits, learnt };
   }
 
   /** The report `mail` went on from `from` to `to`: the lines that rest on it alone wait for it to reach `to`; a line that rests on more waits no more, as `to` holds no more than the report, and is its news as any line it does not know. */
@@ -990,7 +1053,7 @@ export class Timeline {
     });
   }
 
-  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and those that wait, and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the first digestMost written, shown by their time, the rest first in the next, and goes when digestLines lines have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. A line that waits for a report to reach the watcher counts toward when a digest goes but is not in it, as the report tells it, unless `waiting` (a turn no report came with); `reports` the reports such lines wait for, by Lead, which a digest of no line of its own points to. */
+  /** The digest due for `watcher`, carried by the wake of `woke` when one goes, or by a turn of it that opens anyway when `riding`, whatever the count and though its turn runs, with the place past the lines it shows and those that wait, and before the first it leaves, and `first` the same digest of fewer lines; null while none is due. A digest holds the lines the watcher has not seen about a Lead still open, its closed work too, the first digestMost written, shown by their time, the rest first in the next, and goes when digestLines lines have gathered for coalesceMinutes, or the oldest has waited digestMinutes; never while the watcher's turn runs, as the mail would wait for its end. Before checking waits, any single-report line here whose report went on from another seat takes its wait on, and any waiting report that already reached the watcher marks its lines known. A line that waits for a report to reach the watcher counts toward when a digest goes but is not in it, as the report tells it, unless `waiting` (a turn no report came with); `reports` the reports such lines wait for, by Lead, which a digest of no line of its own points to. */
   private digestOf(
     project: Project,
     watcher: string,
@@ -1006,7 +1069,7 @@ export class Timeline {
     const last = rows.at(-1)?.id ?? after;
     const waking = new Set(woke?.map((line) => line.id));
     const woken = store.cursor(CURSOR.wokeLines);
-    const lines = rows.filter((line) => {
+    let lines = rows.filter((line) => {
       if (waking.has(line.id) || line.knownTo.includes(watcher) || (line.tier === "now" && line.id <= woken))
         return false;
       const lead = this.deps.seat(line.seat);
@@ -1020,25 +1083,45 @@ export class Timeline {
     const now = this.now().getTime();
     const age = (line: Line) => now - Date.parse(line.at);
     const gathered = (line: Line | undefined) => !!line && age(line) >= this.policy.coalesceMinutes * 60_000;
-    const why = ((): string | null => {
+    const reason = (open: readonly Line[]): string | null => {
       if (woke) return null;
       if (riding) return RIDES;
-      if (gathered(lines[this.policy.digestLines - 1])) return `${plural(lines.length, "line")} waited`;
-      const oldest = Math.max(...lines.map(age));
+      if (gathered(open[this.policy.digestLines - 1])) return `${plural(open.length, "line")} waited`;
+      const oldest = Math.max(...open.map(age));
       if (oldest >= this.policy.digestMinutes * 60_000)
         return `the oldest line waited ${Math.round(oldest / 60_000)} minutes, before your cache goes cold`;
       return "";
-    })();
+    };
+    let why = reason(lines);
     if (why === "" || (!woke && !riding && this.deps.running(watcher))) {
       // the lines before the first that waits never wait again: the next pass reads from it
       store.moveCursor(CURSOR.digest(watcher), lines[0].id - 1);
       return null;
     }
-    // a line its report will tell waits for it, by the wait the store holds; the place passes it, and goes back for it if the report never reaches the watcher
-    const waits = store.waits(
-      watcher,
-      lines.map((line) => line.id),
-    );
+    // a line its report will tell waits for it, by the wait the store holds, passing on any report of these lines that went on from another seat first; the place passes it, and goes back for it if the report never reaches the watcher
+    let { waits, learnt } = this.syncDigestWaits(project, watcher, lines);
+    if (learnt) {
+      const known = new Set(
+        store
+          .linesById(lines.map((line) => line.id))
+          .filter((line) => line.knownTo.includes(watcher))
+          .map((line) => line.id),
+      );
+      lines = lines.filter((line) => !known.has(line.id));
+      if (lines.length === 0) {
+        store.moveCursor(CURSOR.digest(watcher), last);
+        return null;
+      }
+      why = reason(lines);
+      if (why === "") {
+        store.moveCursor(CURSOR.digest(watcher), lines[0].id - 1);
+        return null;
+      }
+      waits = store.waits(
+        watcher,
+        lines.map((line) => line.id),
+      );
+    }
     const told = waiting ? lines : lines.filter((line) => !waits.has(line.id));
     const reports = new Map<string, Set<number>>();
     for (const line of lines)
