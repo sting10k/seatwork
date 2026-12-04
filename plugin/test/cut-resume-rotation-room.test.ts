@@ -259,3 +259,77 @@ test("giving up on an unrelated cut turn while HANDOFF waits queued leaves the q
   assert.match(made[0].request.prompt, /MARKER: after-unrelated-giveup/);
   assert.match(await supervisor.held(), /ROTATED: lead/);
 });
+
+test("when a cut rotation handoff's RESUME finishes before host.deliver returns, the successor still starts and the rotation clears", async () => {
+  const { supervisor, lead, from } = await readyLead("r1-rot-fast");
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id, why: "fresh context" });
+  await startTurn(lead, "r1-rot-fast-0");
+  await cutTurn(lead, "agent_reloaded");
+
+  const handle = agents[lead.agent.id] as {
+    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
+  };
+  const deliver = handle.deliver;
+  let fired = false;
+  handle.deliver = async (text, options) => {
+    const receipt = await deliver(text, options);
+    if (!fired && text.includes("RESUME")) {
+      fired = true;
+      await startTurn(lead, "r1-rot-fast-resumed");
+      await turnEnds(lead, `${HANDOFF}\nMARKER: r1-rot-fast`);
+    }
+    return receipt;
+  };
+  try {
+    await minutes(3);
+  } finally {
+    handle.deliver = deliver;
+  }
+
+  assert.equal(fired, true, "RESUME deliver hook did not run");
+  const made = successorsSince(from);
+  assert.equal(made.length, 1, "fast finish during deliver missed the rotation handoff");
+  assert.match(made[0].request.prompt, /MARKER: r1-rot-fast/);
+  assert.match(await supervisor.held(), /ROTATED: lead/);
+});
+
+test("when a second cut arrives before RESUME #1's host.deliver returns on a rotation handoff, subsequent give-up still clears the rotation", async () => {
+  const { supervisor, lead } = await readyLead("r1-rot-fast-giveup");
+  const seen = supervisor.inbox.length;
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id, why: "fresh context" });
+  await startTurn(lead, "r1-rot-fg-0");
+  await cutTurn(lead, "agent_reloaded");
+
+  const handle = agents[lead.agent.id] as {
+    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
+  };
+  const deliver = handle.deliver;
+  let cutTwice = false;
+  handle.deliver = async (text, options) => {
+    const receipt = await deliver(text, options);
+    if (!cutTwice && text.includes("RESUME")) {
+      cutTwice = true;
+      await startTurn(lead, "r1-rot-fg-1");
+      await cutTurn(lead, "agent_reloaded");
+    }
+    return receipt;
+  };
+  try {
+    await minutes(3);
+  } finally {
+    handle.deliver = deliver;
+  }
+
+  assert.equal(cutTwice, true, "second cut did not fire during RESUME #1 deliver");
+  await minutes(3);
+  await startTurn(lead, "r1-rot-fg-2");
+  await cutTurn(lead, "agent_reloaded");
+  await minutes(4);
+  await startTurn(lead, "r1-rot-fg-3");
+  await cutTurn(lead, "agent_reloaded");
+  assert.equal(got(supervisor, seen, "FAILED").length, 1);
+
+  const reask = await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id, why: "retry after give-up" });
+  assert.doesNotMatch(reask, /already asked/, "fast second cut during deliver left rotation wedged after give-up");
+  assert.match(reask, /asked lead/);
+});

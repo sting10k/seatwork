@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { MailStore } from "../server/coordination/store";
 import { PROJECT_FILES } from "../server/paths";
 import { pluginRoom } from "./support/plugin";
-import { PROJECT, registerProject } from "./support/room";
+import { deferred, PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 
 /** A seat's resumed turn after a cut still knows what mail opened or cut into the cut turn: new work after a DONE goes up loudly (and is not woken a second time by the timeline), genuine quiet repeated DONE stays quiet in both mail and timeline, and a give-up leaves no stale cause behind. */
 
 let home = "";
-const { call, client, context, cutTurn, fails, restart, seat, startsSeats, turnEnds } = pluginRoom(
+const { agents, call, client, context, cutTurn, fails, restart, seat, startsSeats, turnEnds } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer", "codex-scribe"],
   {
     policy: (policy) => Object.assign(policy.timeline, { mode: "on", batchSeconds: 0 }),
@@ -304,4 +305,217 @@ test("giving up on a cut new-work turn leaves no stale cause to make a later not
     "a stale cut cause leaked past give-up onto a later repeated DONE",
   );
   assert.equal(storedMail(lead, supervisor, "DONE").quiet, true);
+});
+
+test("when a cut turn's RESUME finishes before host.deliver returns, the resumed turn still inherits the cut turn's cause and delivers Task 2 DONE loudly", async () => {
+  const { supervisor, lead } = await closed("r1-fast-done");
+  mock.timers.tick(1_000);
+  await supervisor.mail({ to: lead.agent.id, subject: "task 2", body: "Build the encoder." });
+  await startTurn(lead, "r1-fast-done-t2");
+  const seen = supervisor.inbox.length;
+  await lead.mail({ to: "owner", signal: "DONE", subject: "r1 fast encoder", body: "Merged encoder fast." });
+  await cutTurn(lead, "agent_reloaded");
+
+  const handle = agents[lead.agent.id] as {
+    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
+  };
+  const deliver = handle.deliver;
+  let fired = false;
+  handle.deliver = async (text, options) => {
+    const receipt = await deliver(text, options);
+    if (!fired && text.includes("RESUME")) {
+      fired = true;
+      await startTurn(lead, "r1-fast-done-resumed");
+      await turnEnds(lead, "Finished before deliver returned.");
+    }
+    return receipt;
+  };
+  try {
+    await minutes(3);
+  } finally {
+    handle.deliver = deliver;
+  }
+
+  assert.equal(fired, true, "RESUME deliver hook did not run");
+  assert.equal(got(supervisor, seen, "DONE").length, 1, "fast finish during deliver silenced Task 2 DONE");
+  const report = storedMail(lead, supervisor, "DONE");
+  assert.equal(report.quiet, false);
+  assert.equal(report.state, "delivered");
+});
+
+test("when a second cut arrives before RESUME #1's host.deliver returns, the original Task 2 cause survives onto RESUME #2", async () => {
+  const { supervisor, lead } = await closed("r1-fast-second-cut");
+  mock.timers.tick(1_000);
+  await supervisor.mail({ to: lead.agent.id, subject: "task 2", body: "Build the encoder." });
+  await startTurn(lead, "r1-fast-2nd-t2");
+  const seen = supervisor.inbox.length;
+  await lead.mail({ to: "owner", signal: "DONE", subject: "r1 second cut encoder", body: "Merged encoder." });
+  await cutTurn(lead, "agent_reloaded");
+
+  const handle = agents[lead.agent.id] as {
+    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
+  };
+  const deliver = handle.deliver;
+  let cutTwice = false;
+  handle.deliver = async (text, options) => {
+    const receipt = await deliver(text, options);
+    if (!cutTwice && text.includes("RESUME")) {
+      cutTwice = true;
+      await startTurn(lead, "r1-fast-2nd-resume1");
+      await cutTurn(lead, "agent_reloaded");
+    }
+    return receipt;
+  };
+  try {
+    await minutes(3);
+  } finally {
+    handle.deliver = deliver;
+  }
+
+  assert.equal(cutTwice, true, "second cut did not fire during RESUME #1 deliver");
+  await minutes(3);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/, "RESUME #2 did not arrive");
+  await startTurn(lead, "r1-fast-2nd-resume2");
+  await turnEnds(lead, "Normal finish on RESUME #2.");
+  assert.equal(got(supervisor, seen, "DONE").length, 1, "fast second cut during deliver lost Task 2 cause");
+  const report = storedMail(lead, supervisor, "DONE");
+  assert.equal(report.quiet, false);
+  assert.equal(report.state, "delivered");
+});
+
+test("when the plugin restarts while a cut RESUME's host.deliver is in flight, recovery.json already holds resumeMailId and the resumed finish delivers Task 2 DONE loudly", async () => {
+  const { supervisor, lead } = await closed("r1-restart-inflight");
+  mock.timers.tick(1_000);
+  await supervisor.mail({ to: lead.agent.id, subject: "task 2", body: "Build the encoder." });
+  await startTurn(lead, "r1-restart-t2");
+  const seen = supervisor.inbox.length;
+  await lead.mail({ to: "owner", signal: "DONE", subject: "r1 restart encoder", body: "Merged encoder." });
+  await cutTurn(lead, "agent_reloaded");
+
+  const handle = agents[lead.agent.id] as {
+    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
+  };
+  const deliver = handle.deliver;
+  const inDeliver = deferred();
+  const hang = deferred();
+  let captured = false;
+  handle.deliver = async (text, options) => {
+    const receipt = await deliver(text, options);
+    if (!captured && text.includes("RESUME")) {
+      captured = true;
+      inDeliver.resolve();
+      await hang.promise;
+    }
+    return receipt;
+  };
+  try {
+    mock.timers.tick(60_000);
+    await inDeliver.promise;
+    const saved = JSON.parse(readFileSync(join(ROOM_HOME, "recovery.json"), "utf8")) as Record<
+      string,
+      { cut?: { wakeIds: number[]; resumeMailId?: number } }
+    >;
+    assert.equal(
+      typeof saved[lead.agent.id]?.cut?.resumeMailId,
+      "number",
+      "resumeMailId was not durably saved to recovery.json before host.deliver returned",
+    );
+    await restart();
+  } finally {
+    handle.deliver = deliver;
+    hang.resolve();
+  }
+
+  await startTurn(lead, "r1-restart-resumed");
+  await turnEnds(lead, "Finished after plugin restart.");
+  assert.equal(got(supervisor, seen, "DONE").length, 1, "restart during deliver lost Task 2 cause");
+  const report = storedMail(lead, supervisor, "DONE");
+  assert.equal(report.quiet, false);
+  assert.equal(report.state, "delivered");
+});
+
+test("stale retries and service or quota RESUMEs do not misbind a saved cut cause", async () => {
+  // stale cut retry: seat finishes a turn while resumeOne awaits recipientStatus -> no stale RESUME posted
+  {
+    const { lead } = await closed("r1-stale-retry");
+    await startTurn(lead, "r1-stale-t2");
+    await cutTurn(lead, "agent_reloaded");
+
+    const handle = agents[lead.agent.id] as { refresh: () => Promise<unknown> };
+    const refresh = handle.refresh;
+    const reading = deferred();
+    const release = deferred();
+    handle.refresh = async () => {
+      handle.refresh = refresh;
+      reading.resolve();
+      await release.promise;
+      return refresh();
+    };
+    const beforeInbox = lead.inbox.length;
+    try {
+      mock.timers.tick(60_000);
+      await reading.promise;
+      await turnEnds(lead, "Handled before resume status check returned.");
+      release.resolve();
+      await settle(() => false, 100);
+    } finally {
+      handle.refresh = refresh;
+    }
+    assert.equal(
+      got(lead, beforeInbox, "RESUME").length,
+      0,
+      "a stale cut retry still posted RESUME after the seat finished",
+    );
+  }
+
+  // service retry with a leftover cut field (e.g. rollback/roll-forward): service RESUME must not rebind cut.resumeMailId
+  {
+    const { supervisor, lead } = await closed("r1-service-no-bind");
+    mock.timers.tick(1_000);
+    await supervisor.mail({ to: lead.agent.id, subject: "task 2", body: "Build encoder." });
+    const store = new MailStore(join(home, PROJECT_FILES.mail), 2000);
+    const task2Id = store.sent(supervisor.agent.id, 20).reduce((max, one) => Math.max(max, one.id), 0);
+    store.close();
+    await startTurn(lead, "r1-service-t2");
+    await turnEnds(lead, "Finished task 2 without DONE.");
+    // restore lastSignal to DONE via a fresh DONE turn
+    await startTurn(lead, "r1-service-t3");
+    await lead.mail({ to: "owner", signal: "DONE", subject: "task 2 done", body: "Done." });
+    await turnEnds(lead, "Done.");
+    await turnEnds(supervisor, "Accepted.");
+
+    const recoveryFile = join(ROOM_HOME, "recovery.json");
+    const kept = existsSync(recoveryFile) ? JSON.parse(readFileSync(recoveryFile, "utf8")) : {};
+    kept[lead.agent.id] = {
+      attempts: 1,
+      resuming: false,
+      retry: {
+        agentId: lead.agent.id,
+        at: Date.now() + 30_000,
+        attempt: 1,
+        of: 3,
+        kind: "service",
+        message: "API Error: 529 Overloaded",
+      },
+      cut: { wakeIds: [task2Id], resumeMailId: 999_999 },
+    };
+    writeFileSync(recoveryFile, JSON.stringify(kept));
+    await restart();
+
+    const seen = supervisor.inbox.length;
+    await minutes(2);
+    assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME: your last turn stopped on the model service/);
+    const mid = JSON.parse(readFileSync(recoveryFile, "utf8")) as Record<string, { cut?: { resumeMailId?: number } }>;
+    assert.equal(
+      mid[lead.agent.id]?.cut?.resumeMailId,
+      999_999,
+      "a service RESUME overwrote a leftover cut.resumeMailId",
+    );
+
+    await startTurn(lead, "r1-service-resumed");
+    await lead.mail({ to: "owner", signal: "DONE", subject: "repeated after service", body: "Still done." });
+    await turnEnds(lead, "Still done.");
+    assert.equal(supervisor.inbox.length, seen, "a service RESUME misbound leftover cut cause and woke Supervisor");
+    assert.equal(storedMail(lead, supervisor, "DONE").quiet, true);
+  }
 });

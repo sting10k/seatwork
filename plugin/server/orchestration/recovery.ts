@@ -323,13 +323,19 @@ export class Recovery {
     return Math.min(Math.max(at, now + 60_000, state.floor ?? 0), end);
   }
 
-  /** The seat's outage as a mark handed out found it, while it is still that one and nothing was planned since: no turn worked, no other failure came. */
+  /** The seat's recovery state as a due retry handed out found it, while it is still that one and nothing was planned since: no turn worked, no other failure or cut came. */
   private same(retry: Retry): SeatState | undefined {
     const state = this.seats.get(retry.agentId);
-    return state && state.resuming && !state.retry && state.limitedSince === retry.since ? state : undefined;
+    return state &&
+      state.resuming &&
+      !state.retry &&
+      state.attempts === retry.attempt &&
+      (retry.kind !== "limited" || state.limitedSince === retry.since)
+      ? state
+      : undefined;
   }
 
-  /** Whether the outage a mark was handed out for still waits as the mark left it. */
+  /** Whether the retry handed out still waits as it was left. */
   waitsAsLeft(retry: Retry): boolean {
     return this.same(retry) !== undefined;
   }
@@ -430,9 +436,9 @@ export class Recovery {
     return { retry: state.retry };
   }
 
-  /** Records the RESUME mail sent to continue a cut turn, so only the turn that mail opens inherits the cut turn's cause. */
-  resumedCut(agentId: string, mailId: number): void {
-    const state = this.seats.get(agentId);
+  /** Records the RESUME mail stored for a due cut retry before delivery runs, so only the turn that mail opens inherits the cut turn's cause. */
+  resumedCut(retry: Retry, mailId: number): void {
+    const state = this.same(retry);
     if (!state?.cut) return;
     state.cut = { ...state.cut, resumeMailId: mailId };
     this.save();
@@ -498,17 +504,20 @@ export class Recovery {
 export interface Resumes {
   recipientStatus(agentId: string): Promise<Liveness>;
   seat(agentId: string): { role: string; provider: string } | undefined;
-  post(mail: {
-    from: { agentId: string; role: "system" };
-    to: string;
-    priority: "action";
-    signal: string;
-    subject: string;
-    body: string;
-    needs: "nothing";
-    plain?: boolean;
-    urgent?: boolean;
-  }): Promise<unknown>;
+  post(
+    mail: {
+      from: { agentId: string; role: "system" };
+      to: string;
+      priority: "action";
+      signal: string;
+      subject: string;
+      body: string;
+      needs: "nothing";
+      plain?: boolean;
+      urgent?: boolean;
+    },
+    onStored?: (mail: { id: number }) => void,
+  ): Promise<unknown>;
 }
 
 /** What the room gives the marks of a quota: the reader of a seat's quota, the word to the seat above or the person when a seat is given up on it (`why` in words for them), and the note a planned mark now reads as. */
@@ -578,35 +587,37 @@ async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: num
   await post(mail, retry);
 }
 
-/** Posts the resume to one seat that is at rest; a seat that is gone or at work again needs none. */
+/** Posts the resume to one seat that is at rest; a seat that is gone, at work again or no longer waiting on this retry needs none. */
 async function resumeOne(recovery: Recovery, mail: Resumes, retry: Retry, now: number): Promise<void> {
   const status = await mail.recipientStatus(retry.agentId);
+  if (!recovery.waitsAsLeft(retry)) return;
   if (status === "unknown") recovery.postpone(retry, now);
   // a seat that is gone needs no resume, and nothing is kept for it
   if (status === "gone") recovery.forget(retry.agentId);
   if (status !== "idle") return;
-  const mailId = await post(mail, retry);
-  if (retry.kind === "cut" && mailId !== undefined) recovery.resumedCut(retry.agentId, mailId);
+  await post(mail, retry, retry.kind === "cut" ? ({ id }) => recovery.resumedCut(retry, id) : undefined);
 }
 
-/** The resume itself: it goes alone, past the mail held for the seat, so if the service still refuses nothing more is spent on a turn that fails; returns the posted mail's id when the store reports one. */
-async function post(mail: Resumes, retry: Retry): Promise<number | undefined> {
+/** The resume itself: it goes alone, past the mail held for the seat, so if the service still refuses nothing more is spent on a turn that fails. */
+async function post(mail: Resumes, retry: Retry, onStored?: (mail: { id: number }) => void): Promise<void> {
   const plain = unaware(mail.seat(retry.agentId)?.role);
-  const sent = await mail.post({
-    from: ROOM_SENDER,
-    to: retry.agentId,
-    priority: "action",
-    signal: "RESUME",
-    subject:
-      retry.kind === "cut"
-        ? "RESUME: your last turn was cut off when its session closed"
-        : "RESUME: your last turn stopped on the model service, not on your work",
-    body: resumeText(retry, plain),
-    needs: "nothing",
-    plain: true,
-    urgent: true,
-  });
-  return typeof sent === "object" && sent !== null && "id" in sent && typeof sent.id === "number" ? sent.id : undefined;
+  await mail.post(
+    {
+      from: ROOM_SENDER,
+      to: retry.agentId,
+      priority: "action",
+      signal: "RESUME",
+      subject:
+        retry.kind === "cut"
+          ? "RESUME: your last turn was cut off when its session closed"
+          : "RESUME: your last turn stopped on the model service, not on your work",
+      body: resumeText(retry, plain),
+      needs: "nothing",
+      plain: true,
+      urgent: true,
+    },
+    onStored,
+  );
 }
 
 const clock = (at: number) => new Date(at).toTimeString().slice(0, 5);
