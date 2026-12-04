@@ -142,3 +142,125 @@ test("a Lead's kept DONE whose turn closes while the minute's sweep reads its st
     "the kept DONE was not delivered at the resumed turn's end",
   );
 });
+
+test("a Lead's kept DONE stays kept when the app already shows the seat idle while the room still holds its turn running", async () => {
+  const { supervisor, lead, seen } = await keptDone("idle-before-cut", "idle before cut event");
+  const handle = agents[lead.agent.id] as { current: () => Record<string, unknown> };
+  const current = handle.current;
+  handle.current = () => ({ ...current(), status: "idle" });
+  try {
+    await minutes(1);
+    assert.equal(
+      got(supervisor, seen, "DONE").length,
+      0,
+      "the sweep took the DONE while the room held the turn running",
+    );
+  } finally {
+    handle.current = current;
+  }
+
+  await cutTurn(lead, "agent_closed");
+  await minutes(3);
+  assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/, "the room did not resume the cut turn");
+  assert.equal(got(supervisor, seen, "DONE").length, 0, "the DONE went before the resumed turn ended");
+
+  await turnEnds(lead, "The parser is merged.");
+  const after = supervisor.inbox.slice(seen);
+  assert.equal(got(supervisor, seen, "DONE").length, 1, `the Supervisor got: ${after.join("\n---\n")}`);
+  assert.match(after[0], /subject="DONE: the parser"[\s\S]*idle before cut event/);
+});
+
+test("a Lead's kept DONE stays with its normal finish when the minute's sweep runs while the finish reads the seat: its self-wake-ups are canceled and no second report is queued", async () => {
+  const supervisor = await seat("sup-finish-sweep", "claude-supervisor", null, "[Supervisor] finish-sweep");
+  const lead = await seat("lead-finish-sweep", "claude-lead", supervisor.agent.id, "[Lead] finish-sweep");
+  await startTurn(lead, "finish-sweep-t0");
+  await lead.mail({ action: "wake", in_minutes: 30, note: "check build later" });
+  await turnEnds(lead, "Waiting on the build.");
+  await minutes(1);
+  const seen = supervisor.inbox.length;
+  await startTurn(lead, "finish-sweep-t1");
+  await lead.mail({ to: "owner", signal: "DONE", subject: "the parser", body: "Merged during finish sweep." });
+
+  const handle = agents[lead.agent.id] as { refresh: () => Promise<unknown>; current: () => Record<string, unknown> };
+  const refresh = handle.refresh;
+  const current = handle.current;
+  const inSpent = deferred();
+  const release = deferred();
+  let held = false;
+  handle.current = () => ({ ...current(), status: "idle" });
+  handle.refresh = async () => {
+    if (!held) {
+      held = true;
+      inSpent.resolve();
+      await release.promise;
+    }
+    return refresh();
+  };
+  try {
+    const ending = turnEnds(lead, "The parser is merged.");
+    await inSpent.promise;
+    await minutes(1);
+    assert.equal(got(supervisor, seen, "DONE").length, 0, "the sweep stole the kept DONE mid-finish");
+    release.resolve();
+    await ending;
+  } finally {
+    handle.refresh = refresh;
+    handle.current = current;
+  }
+
+  const after = supervisor.inbox.slice(seen);
+  assert.equal(got(supervisor, seen, "DONE").length, 1, `the Supervisor got: ${after.join("\n---\n")}`);
+  assert.match(after[0], /subject="DONE: the parser"[\s\S]*Merged during finish sweep\./);
+  assert.doesNotMatch(
+    await lead.mail({ action: "wakes" }),
+    /check build later/,
+    "closeOwnWakes did not cancel the earlier self-wake-up",
+  );
+  // a later mail that opens the Supervisor's turn pulls any queued quiet mail with it, proving no stray TURN ENDED was queued
+  const later = supervisor.inbox.length;
+  await lead.mail({ to: "owner", subject: "follow-up note", body: "Ready for the next task." });
+  assert.equal(
+    got(supervisor, later, "turn ended").length,
+    0,
+    `a duplicate TURN ENDED rode onto the Supervisor's next opening: ${supervisor.inbox.slice(later).join("\n---\n")}`,
+  );
+});
+
+test("a stale idle state read from the minute's sweep does not steal a newer kept DONE from a turn that started meanwhile", async () => {
+  const supervisor = await seat("sup-stale-replace", "claude-supervisor", null, "[Supervisor] stale-replace");
+  const lead = await seat("lead-stale-replace", "claude-lead", supervisor.agent.id, "[Lead] stale-replace");
+  await turnEnds(lead, "I read the brief; the parser is next.");
+  await minutes(1);
+  const seen = supervisor.inbox.length;
+  await lead.mail({ to: "owner", signal: "DONE", subject: "old work", body: "older kept DONE." });
+
+  const handle = agents[lead.agent.id] as { refresh: () => Promise<unknown>; current: () => Record<string, unknown> };
+  const refresh = handle.refresh;
+  const current = handle.current;
+  const reading = deferred();
+  const release = deferred();
+  handle.refresh = async () => {
+    handle.refresh = refresh;
+    reading.resolve();
+    await release.promise;
+    return refresh();
+  };
+  try {
+    mock.timers.tick(60_000);
+    await reading.promise;
+    await startTurn(lead, "stale-replace-new");
+    await lead.mail({ to: "owner", signal: "DONE", subject: "new work", body: "NEW DONE WHILE RUNNING." });
+    handle.current = () => ({ ...current(), status: "idle" });
+    release.resolve();
+    await settle(() => got(supervisor, seen, "DONE").length > 0, 100);
+    assert.equal(got(supervisor, seen, "DONE").length, 0, "the sweep stole the new running turn's kept DONE");
+  } finally {
+    handle.refresh = refresh;
+    handle.current = current;
+  }
+
+  await turnEnds(lead, "New work is merged.");
+  const after = supervisor.inbox.slice(seen);
+  assert.equal(got(supervisor, seen, "DONE").length, 1, `the Supervisor got: ${after.join("\n---\n")}`);
+  assert.match(after[0], /subject="DONE: new work"[\s\S]*NEW DONE WHILE RUNNING\./);
+});
