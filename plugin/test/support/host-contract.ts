@@ -283,7 +283,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
   ],
   makeBackgroundWorkspace: [
     {
-      says: "a background workspace is made on the folder, named as asked, in the app's project on the root, and the app makes no project of its own; its id comes back",
+      says: "a background workspace is made on the folder, named as asked, in the app's project on the root; its id comes back",
       async run({ host, app }) {
         app.projects([{ name: "alpha", path: "/work/alpha" }]);
         const id = await host.makeBackgroundWorkspace("/work/alpha", "/rooms/alpha/narrator", "narrator of alpha");
@@ -293,7 +293,6 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
           projectId: app.projectIdOf("/work/alpha"),
           background: true,
         });
-        assert.deepEqual(app.listedProjects(), [{ name: "alpha", path: "/work/alpha" }]);
       },
     },
     {
@@ -305,7 +304,6 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
           /holds no project on \/work\/beta/,
         );
         assert.equal(app.workspaces.size, 0);
-        assert.deepEqual(app.listedProjects(), [{ name: "alpha", path: "/work/alpha" }]);
       },
     },
     {

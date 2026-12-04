@@ -1762,6 +1762,42 @@ test("mails up still on their way to the Supervisor, more than one minute's pass
   assert.equal(told("adds a date index") + told("wrote the lexer's first part"), 2, "a line was mailed again");
 });
 
+test("opening turns of the Supervisor between minute passes never hold back a line its lost mail up owes when more waits stand than one pass reads", async () => {
+  const r = room({ mode: "on" });
+  const standing: MailItem[] = [];
+  for (let n = 0; n < 60; n += 1) {
+    const one = r.mail("lead-1", ["sup-1"], `part ${n}`, `Part ${n} of the lexer is written.`);
+    r.hold(one);
+    standing.push(one);
+  }
+  r.leadTurn(["I wrote up the lexer's parts."]);
+  await r.fire();
+  const first = r.lastPrompt();
+  const item = (prompt: string, id: number) =>
+    Number(prompt.match(new RegExp(`^\\[(\\d+)\\] [^\\n]*mail m${id} `, "m"))?.[1]);
+  await r.answer({
+    lines: [
+      { text: "Payments wrote the lexer's first part.", sources: [item(first, standing[0].id)] },
+      { text: "Payments has the lexer's parts written.", sources: standing.slice(1).map((one) => item(first, one.id)) },
+    ],
+  });
+  const late = r.mail("lead-1", ["sup-1"], "the index", "The orders table gets a date index.");
+  r.hold(late);
+  r.leadTurn(["I wrote up the index."]);
+  await r.fire();
+  await r.answer({ lines: [{ text: "Payments adds a date index.", sources: [item(r.lastPrompt(), late.id)] }] });
+  for (const lost of [standing[0], late])
+    for (let at = r.queued.length - 1; at >= 0; at -= 1) if (r.queued[at].mail === lost) r.queued.splice(at, 1);
+  r.now += POLICY.digestMinutes * 60_000;
+  for (let pass = 0; pass < 6; pass += 1) {
+    r.timeline.ridingAt("sup-1", true);
+    await r.timeline.tick();
+  }
+  const told = (words: string) => r.posted.filter((one) => one.body.includes(words)).length;
+  assert.equal(told("wrote the lexer's first part"), 1, "the earliest lost mail's line was held back or repeated");
+  assert.equal(told("adds a date index"), 1, "the latest lost mail's line was held back or repeated");
+});
+
 test("lines that wait for quiet reports hold back no line written after them: where a whole read of lines waits, the digest due goes as a pointer naming the reports by id with no line, and the lines past them reach the Supervisor in the next", async () => {
   const r = room({ mode: "on" });
   const waiting: string[] = [];
