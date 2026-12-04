@@ -1128,9 +1128,9 @@ export class MailEngine implements Directory {
     if (ask) store.answer(ask.id, mail.id);
   }
 
-  /** Stores a mail, writes its files, settles the ask it answers and hands it to each recipient that can take it. */
-  post(posted: NewMail): Promise<Mail> {
-    return this.put(posted, false);
+  /** Stores a mail, writes its files, settles the ask it answers, notifies `onStored` synchronously before delivery, and hands it to each recipient that can take it. */
+  post(posted: NewMail, onStored?: (mail: Mail) => void): Promise<Mail> {
+    return this.put(posted, false, onStored);
   }
 
   /** A verdict on the hand-ins of a seat the app archived: stored, filed and settled as `post` does, its delivery to that seat bounced at once, as the app will never take it, with no notice to its sender, whose receipt says so. */
@@ -1139,7 +1139,7 @@ export class MailEngine implements Directory {
   }
 
   /** `post`, the delivery to its first recipient bounced where `gone`. */
-  private async put(posted: NewMail, gone: boolean): Promise<Mail> {
+  private async put(posted: NewMail, gone: boolean, onStored?: (mail: Mail) => void): Promise<Mail> {
     const input = this.aboveUnaware(posted);
     const to = [input.to].flat();
     const recipients = [...to, ...(input.cc ?? []).filter((seat) => !to.includes(seat))];
@@ -1158,6 +1158,7 @@ export class MailEngine implements Directory {
     this.file(store, dir, mail.id);
     this.settle(store, mail, to, !input.quiet);
     this.stored?.(mail, store.deliveries(mail.id), input.about);
+    onStored?.(mail);
     for (const seat of recipients) await this.deliver(seat);
     return this.heldBy(store, mail.id, to[0])!;
   }
