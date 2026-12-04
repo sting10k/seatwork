@@ -525,6 +525,7 @@ export type Finish = { kind: "idle" } | { kind: "stopped" } | { kind: "error"; e
 export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: Finish): Promise<void> {
   const role = parseSeat(seat.provider)?.role;
   const run = room.finishes.take(seat.id);
+  const kept = role && run && !narrates(role) ? room.engine.takeReport(seat.id) : null;
   await endRounds(room, seat.id);
   if (role && finish.kind === "stopped") room.operations.cards.stopped(seat.id);
   // only the room's own seats are read
@@ -548,7 +549,7 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
   };
   if (narrates(role)) return narratorEnded(room, end);
   const endedAt = Date.now();
-  const turn = await gather(room, end, role, run);
+  const turn = await gather(room, end, role, run, kept);
   if (!turn.reportsTo) await oweOwner(room, turn);
   const out = await outgoing(room, turn);
   if (await rotationAnswered(room, turn, out)) return;
@@ -689,10 +690,10 @@ async function gather(
   end: TurnEnd,
   role: string,
   run: Run & { atWorkBefore: boolean },
+  kept: NewMail | null,
 ): Promise<Gathered> {
   const id = end.seat.id;
   const task = run.turns > 0 ? run.task : taskOf(room, id);
-  const kept = room.engine.takeReport(id);
   const mailed = room.mailedUp.get(id) ?? new Set<string>();
   room.mailedUp.delete(id);
   const reportsTo = readerOf(room, end.seat, role);

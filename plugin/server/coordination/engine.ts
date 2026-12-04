@@ -207,7 +207,7 @@ const sum = (counts: readonly number[]) => counts.reduce((total, count) => total
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 
-/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `opensWith`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `opensWith` the text the room puts last in a delivery that opens a seat's turn, read before the pass decides anything, null for none, `runs` naming a seat in a turn, `steers` one whose app takes a text into its running turn now, `waits` one that takes only urgent mail, and whose kept report the sweep leaves, until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
+/** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `opensWith`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `opensWith` the text the room puts last in a delivery that opens a seat's turn, read before the pass decides anything, null for none, `runs` naming a seat in a turn, whose kept report the sweep leaves, `steers` one whose app takes a text into its running turn now, `waits` one that takes only urgent mail, and whose kept report the sweep leaves, until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
 export class MailEngine implements Directory {
   appendix: ((agentId: string) => Addition | null) | null = null;
   opensWith: ((agentId: string) => Promise<string | null>) | null = null;
@@ -1192,10 +1192,10 @@ export class MailEngine implements Directory {
     return this.write(store, input, "kept");
   }
 
-  /** The report kept for this seat, taken out of waiting; null when it wrote none. */
-  takeReport(agentId: string): NewMail | null {
+  /** The report kept for this seat (or mail `id` alone when named), taken out of waiting; null when it wrote none or that mail is no longer kept. */
+  takeReport(agentId: string, id?: number): NewMail | null {
     const store = this.storeOf(agentId, false);
-    const kept = store?.kept(agentId)[0];
+    const kept = store?.kept(agentId).find((one) => id === undefined || one.id === id);
     if (!store || !kept) return null;
     store.mark(kept.seat, [kept.id], "withdrawn", TAKEN);
     return {
@@ -1897,7 +1897,7 @@ export class MailEngine implements Directory {
     }
   }
 
-  /** Delivers what is held, and posts the kept reports whose turn end never reached the room, but for a seat `waits` holds, whose resumed turn's end sends its own. */
+  /** Delivers what is held, and posts the kept reports whose turn end never reached the room, but for a seat `runs` or `waits` holds, whose own turn end sends its report. */
   async sweep(): Promise<void> {
     await this.each(this.known(), "the sweep of one store", async (store) => {
       await this.each(store.waiting(this.now().toISOString()).keys(), "a delivery of the sweep", (seat) =>
@@ -1905,8 +1905,13 @@ export class MailEngine implements Directory {
       );
       await this.each(store.kept(), "a kept report of the sweep", async (kept) => {
         const status = await this.host.state(kept.sender);
-        if (this.waits?.(kept.sender) === true || (status !== "idle" && status !== "gone")) return;
-        const report = this.takeReport(kept.sender);
+        if (
+          this.waits?.(kept.sender) === true ||
+          this.runs?.(kept.sender) === true ||
+          (status !== "idle" && status !== "gone")
+        )
+          return;
+        const report = this.takeReport(kept.sender, kept.id);
         if (report) await this.postReport(report);
       });
     });
