@@ -109,6 +109,48 @@ async function closed(name: string, withScribe = false) {
   return { supervisor, lead };
 }
 
+/** Runs `work` inside `who`'s first RESUME delivery before `host.deliver` returns, advancing the clock until it starts, waiting for it to finish (propagating errors), and restoring `deliver` in `finally`. */
+async function duringNextResume(who: TestSeat, work: () => Promise<void>, missing: string): Promise<void> {
+  const handle = agents[who.agent.id] as {
+    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
+  };
+  const deliver = handle.deliver;
+  let captured: Promise<void> | null = null;
+  handle.deliver = async (text, options) => {
+    if (!captured && text.includes("RESUME")) {
+      handle.deliver = deliver;
+      let finish!: () => void;
+      let fail!: (error: unknown) => void;
+      captured = new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      });
+      captured.catch(() => {});
+      try {
+        const receipt = await deliver(text, options);
+        await work();
+        finish();
+        return receipt;
+      } catch (error) {
+        fail(error);
+        throw error;
+      }
+    }
+    return deliver(text, options);
+  };
+  try {
+    for (let minute = 0; minute < 3 && !captured; minute += 1) {
+      mock.timers.tick(60_000);
+      await settle(() => captured !== null, 40);
+    }
+    assert.ok(captured, missing);
+    await captured;
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    handle.deliver = deliver;
+  }
+}
+
 /** A Peer of `lead` hits a quota limit, sending a room QUOTA notice (`needs: "nothing"`) that opens `lead`'s turn, then is archived so no quota marks run later. */
 async function quotaNoticeOpens(lead: TestSeat, peerId: string): Promise<void> {
   const peer = await seat(peerId, "claude-peer", lead.agent.id, "[Peer] lexer");
@@ -316,27 +358,15 @@ test("when a cut turn's RESUME finishes before host.deliver returns, the resumed
   await lead.mail({ to: "owner", signal: "DONE", subject: "r1 fast encoder", body: "Merged encoder fast." });
   await cutTurn(lead, "agent_reloaded");
 
-  const handle = agents[lead.agent.id] as {
-    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
-  };
-  const deliver = handle.deliver;
-  let fired = false;
-  handle.deliver = async (text, options) => {
-    const receipt = await deliver(text, options);
-    if (!fired && text.includes("RESUME")) {
-      fired = true;
+  await duringNextResume(
+    lead,
+    async () => {
       await startTurn(lead, "r1-fast-done-resumed");
       await turnEnds(lead, "Finished before deliver returned.");
-    }
-    return receipt;
-  };
-  try {
-    await minutes(3);
-  } finally {
-    handle.deliver = deliver;
-  }
+    },
+    "RESUME deliver hook did not run",
+  );
 
-  assert.equal(fired, true, "RESUME deliver hook did not run");
   assert.equal(got(supervisor, seen, "DONE").length, 1, "fast finish during deliver silenced Task 2 DONE");
   const report = storedMail(lead, supervisor, "DONE");
   assert.equal(report.quiet, false);
@@ -352,27 +382,15 @@ test("when a second cut arrives before RESUME #1's host.deliver returns, the ori
   await lead.mail({ to: "owner", signal: "DONE", subject: "r1 second cut encoder", body: "Merged encoder." });
   await cutTurn(lead, "agent_reloaded");
 
-  const handle = agents[lead.agent.id] as {
-    deliver: (text: string, options: { when?: string; messageId?: string }) => Promise<unknown>;
-  };
-  const deliver = handle.deliver;
-  let cutTwice = false;
-  handle.deliver = async (text, options) => {
-    const receipt = await deliver(text, options);
-    if (!cutTwice && text.includes("RESUME")) {
-      cutTwice = true;
+  await duringNextResume(
+    lead,
+    async () => {
       await startTurn(lead, "r1-fast-2nd-resume1");
       await cutTurn(lead, "agent_reloaded");
-    }
-    return receipt;
-  };
-  try {
-    await minutes(3);
-  } finally {
-    handle.deliver = deliver;
-  }
+    },
+    "second cut did not fire during RESUME #1 deliver",
+  );
 
-  assert.equal(cutTwice, true, "second cut did not fire during RESUME #1 deliver");
   await minutes(3);
   assert.match(lead.inbox.at(-1) ?? "", /subject="RESUME/, "RESUME #2 did not arrive");
   await startTurn(lead, "r1-fast-2nd-resume2");
