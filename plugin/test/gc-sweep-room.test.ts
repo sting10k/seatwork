@@ -1,0 +1,280 @@
+import { deferred, PROJECT, ROOM_HOME } from "./support/room";
+import { until } from "./support/until";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pluginRoom } from "./support/plugin";
+import { KEEP_LOG_DAYS, stamp } from "../server/gc";
+import { SEAT_TMP_DIR } from "../server/paths";
+
+/** The room's sweep of closed seats' folders, as the plugin runs it: a seat that opens meanwhile, and a restart in the middle of a delete. */
+
+const OLD = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+const POLL_MS = 10;
+
+/** Waits for a file-system claim with a short pause between checks so polling yields to asynchronous deletes. */
+function untilFs(what: string, holds: () => boolean): Promise<void> {
+  return until(what, async () => {
+    if (holds()) return true;
+    await sleep(POLL_MS);
+    return false;
+  });
+}
+
+/** How many entries sit directly in `dir`, none when it is gone. */
+function entryCount(dir: string): number {
+  try {
+    return readdirSync(dir).length;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
+}
+
+/** A closed seat's temporary folder of `files` small files, dated before the keep. */
+function leftFolder(name: string, files: number): string {
+  const dir = join(SEAT_TMP_DIR, name);
+  for (let index = 0; index < files; index += 1) {
+    const folder = join(dir, `part${Math.floor(index / 50)}`);
+    if (index % 50 === 0) mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `file${index}`), "x");
+  }
+  utimesSync(dir, OLD, OLD);
+  return dir;
+}
+
+/** How many files lie under `dir`, none when it is gone; counted again where a folder went while they were counted. */
+function filesUnder(dir: string): number {
+  for (;;)
+    try {
+      if (!existsSync(dir)) return 0;
+      return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).length;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+}
+
+const { call, client, context, restart, stop } = pluginRoom(["claude-lead", "claude-peer"]);
+
+const clean = async () => ((await call("rpc room.clean", {}, context)) as { lines: string[] }).lines;
+
+/** Restarts the plugin and drains its start-up file sweep, so a test intercepts only its own clean-up calls. */
+async function ready(): Promise<void> {
+  const orig = client.agents.list;
+  const listed = deferred();
+  client.agents.list = async () => {
+    client.agents.list = orig;
+    listed.resolve();
+    return orig();
+  };
+  await restart();
+  await listed.promise;
+  await clean();
+}
+
+/** An old archived seat record in `registry-log.jsonl`, written for a clean-up test to leave untouched or trim; its text. */
+function oldSeatLog(): string {
+  const text =
+    JSON.stringify({
+      agentId: "old-seat-1",
+      role: "peer",
+      provider: "claude-peer",
+      cwd: PROJECT,
+      at: OLD.toISOString(),
+      archived: OLD.toISOString(),
+    }) +
+    "\n" +
+    JSON.stringify({
+      agentId: "old-seat-2",
+      role: "peer",
+      provider: "claude-peer",
+      cwd: PROJECT,
+      at: OLD.toISOString(),
+      archived: OLD.toISOString(),
+    }) +
+    "\n";
+  writeFileSync(join(ROOM_HOME, "registry-log.jsonl"), text);
+  return text;
+}
+
+test("a seat that opens while the room's clean-up deletes another's folder keeps its own temporary folder", async () => {
+  const first = leftFolder("a0000000", 2_000);
+  const again = leftFolder("b1111111", 1);
+  const cleaning = clean();
+  const settled = cleaning.catch(() => undefined);
+  let ok = false;
+  try {
+    await untilFs("the deletion of the first folder", () => !existsSync(first));
+    // the app opens the seat again, as it does an archived one for a send
+    await call(
+      "agent.open.before",
+      {
+        request: {
+          agentId: "b1111111-listed-again",
+          workspaceId: null,
+          provider: "claude-peer",
+          cwd: PROJECT,
+          reason: "resume",
+          purpose: "interactive",
+          env: {},
+        },
+      },
+      context,
+    );
+    await cleaning;
+    assert.equal(filesUnder(again), 1, "the folder of the seat that opened went");
+    assert.deepEqual(readdirSync(SEAT_TMP_DIR), ["b1111111"]);
+    ok = true;
+  } finally {
+    if (!ok) await stop();
+    await settled;
+  }
+});
+
+test("a restart of the plugin in the middle of a delete ends it, and the restarted room's clean-up deletes what it left", async () => {
+  const tree = leftFolder("c2222222", 5_000);
+  const cleaning = clean().catch(() => []);
+  let ok = false;
+  try {
+    await untilFs("the deletion of the folder", () => !existsSync(tree));
+    await restart();
+    const aside = readdirSync(SEAT_TMP_DIR).filter((name) => name !== "b1111111");
+    assert.equal(aside.length, 1, `the folder is not set aside: ${aside.join(", ")}`);
+    const kept = filesUnder(join(SEAT_TMP_DIR, aside[0]));
+    assert.ok(kept > 0, "the delete ran to its end before the restart");
+    // no call of the stopped room is under way: its walk would take files on
+    await readdir(join(SEAT_TMP_DIR, aside[0]), { recursive: true });
+    assert.equal(filesUnder(join(SEAT_TMP_DIR, aside[0])), kept, "a delete went on after the restart");
+    await cleaning;
+    // what the cut delete left was written to last now, not before the keep
+    utimesSync(join(SEAT_TMP_DIR, aside[0]), new Date(), new Date());
+    await clean();
+    assert.ok(!readdirSync(SEAT_TMP_DIR).includes(aside[0]), "what the cut delete left stayed");
+    ok = true;
+  } finally {
+    if (!ok) await stop();
+    await cleaning;
+  }
+});
+
+test("the plugin's stop ends the file sweep's delete under way, and leaves the rest of the tree for a later sweep", async () => {
+  const removed = join(
+    ROOM_HOME,
+    "..",
+    `${basename(ROOM_HOME)}.removed-${stamp(new Date(Date.now() - 400 * 86_400_000))}`,
+  );
+  for (let index = 0; index < 5_000; index += 1) {
+    const folder = join(removed, `part${Math.floor(index / 50)}`);
+    if (index % 50 === 0) mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `file${index}`), "x");
+  }
+  const cleaning = clean().catch(() => []);
+  try {
+    await untilFs("the deletion of the removed room home", () => entryCount(removed) < 100);
+    await stop();
+    const kept = filesUnder(removed);
+    assert.ok(kept > 0, "the delete ran to its end before the stop");
+    // no call of the stopped plugin is under way: its walk would take files on
+    await readdir(removed, { recursive: true });
+    assert.equal(filesUnder(removed), kept, "a delete went on after the stop");
+    await cleaning;
+  } finally {
+    await stop();
+    await cleaning;
+    rmSync(removed, { recursive: true, force: true });
+  }
+});
+
+test("the plugin's stop waits for an in-flight room clean-up pass and starts no file sweep after it", async () => {
+  await ready();
+  const logBefore = oldSeatLog();
+  const origList = client.agents.list;
+  const inRoomPass = deferred();
+  const releaseRoomPass = deferred();
+  let listCalls = 0;
+  client.agents.list = async () => {
+    listCalls += 1;
+    if (listCalls === 1) {
+      inRoomPass.resolve();
+      await releaseRoomPass.promise;
+    }
+    return origList();
+  };
+  try {
+    const cleaning = clean().catch(() => []);
+    await inRoomPass.promise;
+
+    let stopped = false;
+    const stopping = stop().then(() => void (stopped = true));
+    await sleep(80);
+    assert.equal(stopped, false, "the plugin's stop returned before the room's clean-up pass ended");
+
+    releaseRoomPass.resolve();
+    await stopping;
+    await cleaning;
+    assert.equal(listCalls, 1, "clean started a file sweep after stop began");
+    assert.equal(
+      readFileSync(join(ROOM_HOME, "registry-log.jsonl"), "utf8"),
+      logBefore,
+      "a post-stop file sweep rewrote registry-log.jsonl",
+    );
+    // a clean-up asked after stop starts neither a room pass nor a file sweep
+    assert.deepEqual(await clean(), []);
+    assert.equal(listCalls, 1, "clean started new work after stop");
+  } finally {
+    releaseRoomPass.resolve();
+    client.agents.list = origList;
+  }
+});
+
+test("the plugin's stop waits for an in-flight file sweep, makes no further config read and leaves registry-log untouched", async () => {
+  await ready();
+  const logBefore = oldSeatLog();
+  const origList = client.agents.list;
+  const origConfig = client.config.get;
+  const inFileSweep = deferred();
+  const releaseFileSweep = deferred();
+  let listCalls = 0;
+  let stopStarted = false;
+  let configCallsAfterStop = 0;
+  client.agents.list = async () => {
+    listCalls += 1;
+    if (listCalls === 2) {
+      inFileSweep.resolve();
+      await releaseFileSweep.promise;
+    }
+    return origList();
+  };
+  client.config.get = async () => {
+    if (stopStarted) configCallsAfterStop += 1;
+    return origConfig();
+  };
+  try {
+    const cleaning = clean().catch(() => []);
+    await inFileSweep.promise;
+
+    let stopped = false;
+    stopStarted = true;
+    const stopping = stop().then(() => void (stopped = true));
+    await sleep(80);
+    assert.equal(stopped, false, "the plugin's stop returned before the file sweep ended");
+
+    releaseFileSweep.resolve();
+    await stopping;
+    await cleaning;
+    // close() reads config once in leaveIfRemoved(); seatsListed() must not add its post-live config read after abort
+    assert.equal(configCallsAfterStop, 1, "seatsListed read config again after stop aborted the file sweep");
+    assert.equal(
+      readFileSync(join(ROOM_HOME, "registry-log.jsonl"), "utf8"),
+      logBefore,
+      "the aborted file sweep rewrote registry-log.jsonl",
+    );
+  } finally {
+    releaseFileSweep.resolve();
+    client.agents.list = origList;
+    client.config.get = origConfig;
+  }
+});

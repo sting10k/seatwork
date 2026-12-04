@@ -19,7 +19,7 @@ You ── daily work ──▶ Supervisor     one per project
 | **Lead** | Owns one request: plans, briefs Peers, integrates, accepts or sends work back. Writes no code. |
 | **Peer** | Does one task inside the scope its brief names. A spec in its title (`search`, `scout`, `review`, `arch`) makes it answer a question or judge a candidate, a plan or a design instead. It knows nothing of the room: it takes its Lead for the person it works for. |
 | **HQ** | Sees every project, adds new ones and runs the room: incidents, turn budgets, the settings it may tune. |
-| **Scribe** | One per project, started by the room: reads each Lead's turn and the mail around it and tells the project's timeline in a few checked lines. With `timeline.mode` `on` in the policy, the lines that show the work going other than its Lead said wake the Supervisor, and the rest reach it as a digest, but for those a Lead's report still on its way to it tells; as shipped (`shadow`) they are only kept. It writes nothing and runs on Claude Code or Codex. |
+| **Scribe** | One per project, started by the room: reads each Lead's turn and the mail around it and tells the project's timeline in a few checked lines. With `timeline.mode` `on` in the policy, the lines reach the Supervisor as a digest, but for those a Lead's report still on its way to it tells, and an ask of a Lead's left unanswered past its time, or the narrator down, wakes it; as shipped (`shadow`) they are only kept. It writes nothing and runs on Claude Code or Codex. |
 
 The room is built around attention: each seat should see what changes its
 next move, when it can act on it, and little else. Mail waits for a turn to

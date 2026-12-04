@@ -63,16 +63,19 @@ test("on Windows the room runs git and tar by their path on PATH, never a progra
   assert.equal(programFile("git", { ...machine(""), platform: "linux" }), "git");
 });
 
-test("GC clears a seat's home by names of the home itself, not a name through a folder that links elsewhere", () => {
+test("GC clears a seat's home by names of the home itself, not a name through a folder that links elsewhere", async () => {
   const runtimes = join(ROOM_HOME, "runtimes-linked");
   const shared = join(base, "shared-rules");
   mkdirSync(join(shared, "x"), { recursive: true });
   writeFileSync(join(shared, "x", "kept.md"), "mine");
   mkdirSync(join(runtimes, "codex", "lens"), { recursive: true });
   symlinkSync(shared, join(runtimes, "codex", "lens", "rules"));
-  const done = sweepRuntimes(runtimes, new Set(), {
-    codex: { rebuilt: ["rules/x", "rules\\x"], sessions: ["rules/x"] },
-  });
+  const done = await sweepRuntimes(
+    runtimes,
+    () => new Set(),
+    { codex: { rebuilt: ["rules/x", "rules\\x"], sessions: ["rules/x"] } },
+    new AbortController().signal,
+  );
   assert.deepEqual(done, []);
   assert.ok(existsSync(join(shared, "x", "kept.md")));
 });

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { narrates, rolesWhere, traits } from "../../shared/workflow";
 import { ROOM_SENDER } from "../coordination/address";
+import { WAKE } from "../signals";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import type { Message } from "../coordination/store";
 import { isInside, realOrSelf } from "../files";
@@ -29,7 +30,7 @@ import { seatModelAt } from "./launch";
 const RECORD_MOST = 5000;
 const NARRATOR: string | undefined = rolesWhere((role) => role.narrates === true)[0];
 const REACHED = ["delivered", "read"];
-const WAITING = ["kept", "queued", "sending"];
+const WAITING = ["queued", "sending"];
 
 /** What the timeline is built on. */
 interface TimelineRoom {
@@ -64,9 +65,17 @@ export function seatName(seat: Pick<SeatRecord, "agentId" | "role" | "name">): s
 function timelineMail(engine: MailEngine): TimelineMail {
   const own = (seat: string) => engine.storeOf(seat, false);
   return {
-    received: (seat, afterMs, untilMs, limit) =>
-      own(seat)?.deliveredTo(seat, new Date(afterMs).toISOString(), new Date(untilMs).toISOString(), limit).map(item) ??
-      [],
+    received(seat, afterMs, untilMs, limit) {
+      const store = own(seat);
+      if (!store) return [];
+      return store
+        .deliveredTo(seat, new Date(afterMs).toISOString(), new Date(untilMs).toISOString(), limit)
+        .map((mail) => {
+          const wake =
+            mail.signal === WAKE && mail.sender === ROOM_SENDER.agentId ? store.firedWake(mail.id, mail.at) : null;
+          return { ...item(mail), ...(wake && wake.by === wake.seat && !wake.repeats ? { ownWake: true } : {}) };
+        });
+    },
     waiting: (seat, limit) => own(seat)?.queuedFirst(seat, limit).map(item) ?? [],
     sent: (seat, afterId, limit) => own(seat)?.sentAfter(seat, afterId, limit).map(item) ?? [],
     after: (root, afterId, limit) => engine.mailAfter(root, afterId, limit).map(item),
@@ -77,9 +86,11 @@ function timelineMail(engine: MailEngine): TimelineMail {
         .map((mail) => ({ ...item(mail), answered: mail.answeredAt !== null })) ?? [],
     reached(root, id) {
       const deliveries = engine.mailStoreOf(root)?.deliveries(id) ?? [];
-      const seatsIn = (states: readonly string[]) =>
-        deliveries.filter((one) => states.includes(one.state)).map((one) => one.seat);
-      return { reached: seatsIn(REACHED), waiting: seatsIn(WAITING) };
+      const seats = (be: (one: (typeof deliveries)[number]) => boolean) => deliveries.filter(be).map((one) => one.seat);
+      return {
+        reached: seats((one) => REACHED.includes(one.state)),
+        waiting: seats((one) => one.held || WAITING.includes(one.state)),
+      };
     },
     heir(root, id, seat) {
       const store = engine.mailStoreOf(root);
@@ -113,6 +124,11 @@ function scribeHost(room: TimelineRoom): ScribeHost {
     const home = projectHomeOf(root);
     return home ? join(home, PROJECT_FILES.narrator) : null;
   };
+  /** The app's background workspaces of the project at `root` that lie in its narrator folder, read from the app each time: the room keeps no copy. */
+  const hiddenIn = async (root: string, folder: string): Promise<string[]> =>
+    (await host.backgroundWorkspaces(root))
+      .filter((one) => isInside(realOrSelf(one.directory), realOrSelf(folder)))
+      .map((one) => one.id);
   return {
     model(root) {
       const folder = folderOf(root);
@@ -127,8 +143,9 @@ function scribeHost(room: TimelineRoom): ScribeHost {
       const folder = folderOf(input.root);
       if (!folder) throw new Error(`the project at ${input.root} has no home in the room home`);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      // started with no workspace, the app would make one beside the project's for this folder each time
-      const workspaceId = await host.openWorkspace(folder, input.title);
+      // the narrator is the room's own: its workspace is one the person's lists do not show, in the project's own project of the app, so the app makes no project for this folder; the one made at the first start serves each after it
+      const [made] = await hiddenIn(input.root, folder);
+      const workspaceId = made ?? (await host.makeBackgroundWorkspace(input.root, folder, input.title));
       return host.create({
         key: input.key,
         provider: input.provider,
@@ -151,7 +168,8 @@ function scribeHost(room: TimelineRoom): ScribeHost {
       const live = await host.seat(seat);
       if (!live) return null;
       const folder = folderOf(root);
-      return folder !== null && isInside(realOrSelf(live.cwd), realOrSelf(folder));
+      // one in a workspace the person's lists show, as an earlier release started it, is let go for one in the room's own
+      return folder !== null && live.workspaceId !== null && (await hiddenIn(root, folder)).includes(live.workspaceId);
     },
     narrators: (root) =>
       engine

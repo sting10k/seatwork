@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { acpAgent } from "../../shared/harness";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { git, repoWith } from "./git";
 import { turnHeadNoted } from "./start";
 import room from "../../shared/host.json";
@@ -41,6 +41,17 @@ export interface StartRequest {
   prompt: string;
   background?: boolean;
 }
+
+/** What the room asks the app to make a workspace with, as `PaseoHost.makeBackgroundWorkspace` asks it. */
+interface WorkspaceCreate {
+  title?: string;
+  background?: boolean;
+  source: { kind: string; path: string; projectId?: string };
+}
+
+/** The id the app gives its project on a folder, which is not the folder. */
+export const projectIdOf = (root: string): string =>
+  `prj_${createHash("sha256").update(root).digest("hex").slice(0, 8)}`;
 
 /** A start the app took: its key, the room's request, the workspace it was made in (null for none), the folder its seat works in, the agent config the create hook answered (null until it answers), the seat once it stands or the error it failed with (both null while it is under way), and the app's word that it was created, once given. */
 export interface SeatStart {
@@ -604,8 +615,12 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   };
 
   const keyed = new StartsByKey<Promise<{ id: string }>>();
-  /** The folder of each workspace the app opened, by id. */
+  /** The folder of each workspace the app opened or made, by id. */
   const folders = new Map<string, string>();
+  /** The background workspaces the app made, by id: the project each is in. */
+  const hiddenWorkspaces = new Map<string, string>();
+  /** Each workspace the app made on a folder, in order: its id, name, whether a background one, and its project. */
+  const workspacesMade: { id: string; title: string | null; background: boolean; projectId: string }[] = [];
 
   /** The app starts the seats the room asks for, as the fork's agent create starts an agent: kept by its key (`StartsByKey`), a seat of the room made and opened through the plugin's hooks before the start answers, under the id, provider, title and labels asked, its parent the one Paseo's parent label names, in the folder asked or its workspace's, with the test's `steps`. A start's prompt is kept on the start, not run: a test runs the seat's turns. The starts this call answers, in order, until a later call takes over. */
   const startsSeats = ({ before = () => {}, heard }: StartSteps = {}): SeatStart[] => {
@@ -653,12 +668,52 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     client.agents = { ...client.agents, create: (request: StartRequest) => start(request, null) };
     client.workspaces = {
       ...client.workspaces,
+      // as the fork's open by folder: it finds and makes only a workspace the person's lists show
       open: async ({ cwd }: { cwd: string }) => {
-        const id = [...folders].find(([, folder]) => folder === cwd)?.[0] ?? `ws-${folders.size + 1}`;
+        const id =
+          [...folders].find(([id, folder]) => folder === cwd && !hiddenWorkspaces.has(id))?.[0] ??
+          `ws-${folders.size + 1}`;
         folders.set(id, cwd);
         return { id, setTitle: async () => ({ title: null }) };
       },
+      // as the fork's create on a folder: always a fresh workspace, in the project named, which the app must hold; a background one only as asked
+      create: async ({ title, background: hidden, source }: WorkspaceCreate) => {
+        if (source.kind !== "directory") throw new Error("stand-in: only a workspace made on a folder is modeled here");
+        const held = (await client.projects.list()).projects as { projectId?: string }[];
+        if (!source.projectId || !held.some((one) => one.projectId === source.projectId))
+          throw new Error(
+            `stand-in: a workspace on ${source.path} in no project the app holds would make one of its own`,
+          );
+        const id = `ws-${folders.size + 1}`;
+        folders.set(id, source.path);
+        if (hidden) hiddenWorkspaces.set(id, source.projectId);
+        workspacesMade.push({ id, title: title ?? null, background: hidden === true, projectId: source.projectId });
+        return { id };
+      },
+      // as the fork's list: open workspaces, a background one only when asked, narrowed to a project where one is named
+      list: async ({ filter }: { filter?: { projectId?: string; includeBackground?: boolean } } = {}) => ({
+        entries: [...hiddenWorkspaces]
+          .filter(([, projectId]) => filter?.includeBackground && (!filter.projectId || filter.projectId === projectId))
+          .map(([id, projectId]) => ({ id, projectId, workspaceDirectory: folders.get(id), background: true })),
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
       ref: (id: string) => ({ id, agents: { create: (request: StartRequest) => start(request, id) } }),
+    };
+    // as the app holds a project on each folder a seat of it works in with no workspace named, as it makes one for such a seat, and on each folder a workspace the person's lists show was opened on
+    client.projects.list = async () => {
+      const roots = new Set<string>();
+      for (const handle of Object.values(agents)) {
+        const now = (handle as { current?: () => { cwd?: string; workspaceId?: string | null } | null }).current?.();
+        if (now?.cwd && !now.workspaceId) roots.add(now.cwd);
+      }
+      for (const [id, folder] of folders) if (!workspacesMade.some((one) => one.id === id)) roots.add(folder);
+      return {
+        projects: [...roots].map((root) => ({
+          projectId: projectIdOf(root),
+          projectDisplayName: basename(root),
+          projectRootPath: root,
+        })),
+      };
     };
     return starts;
   };
@@ -723,6 +778,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     handsIn,
     fails,
     startsSeats,
+    workspacesMade,
     rotatable,
     shownAs,
     restarted,

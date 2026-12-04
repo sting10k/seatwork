@@ -125,11 +125,14 @@ const RECLAIM_PAGES = 4000;
 const LINEAGE_MOST = 16;
 const MAX_ID = Number.MAX_SAFE_INTEGER;
 const LIVE = `EXISTS (SELECT 1 FROM deliveries l WHERE l.message_id = m.id AND l.state NOT IN ('replaced', 'withdrawn', 'bounced'))`;
-const HELD = `(h.state = 'kept' OR (h.state = 'withdrawn' AND h.how = '${TAKEN}'))`;
 const OWED = `m.needs <> 'nothing' AND m.answered_at IS NULL AND m.sender_role <> 'system'
   AND d.kind = 'to' AND d.state IN ('delivered', 'read')`;
 const SEEN_BY = `(m.sender IN (SELECT value FROM json_each(?1))
   OR EXISTS (SELECT 1 FROM deliveries s WHERE s.message_id = m.id AND s.seat IN (SELECT value FROM json_each(?1))))`;
+
+/** The clause that the delivery at `alias` is a report held back from going out: kept, or taken to go out. */
+const heldAt = (alias: string) =>
+  `(${alias}.state = 'kept' OR (${alias}.state = 'withdrawn' AND ${alias}.how = '${TAKEN}'))`;
 
 /** The clause that leaves out a mail whose delivery to the seat at `?<seat>` is a report held for its round until after `?<now>`. */
 const notHeldFor = (seat: number, now: number) =>
@@ -372,7 +375,7 @@ export class MailStore extends Sqlite {
       `SELECT ${MESSAGE} FROM messages m
        WHERE m.id > ?1
          AND m.id < coalesce((SELECT min(h.message_id) FROM deliveries h INDEXED BY deliveries_held
-                              WHERE h.message_id > ?1 AND ${HELD}), ${MAX_ID})
+                              WHERE h.message_id > ?1 AND ${heldAt("h")}), ${MAX_ID})
          AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND NOT (d.state = 'replaced' AND d.how = '${DRAFT}'))
        ORDER BY m.id LIMIT ?2`,
       id,
@@ -473,9 +476,12 @@ export class MailStore extends Sqlite {
     );
   }
 
-  /** The deliveries of one message, a line per recipient. */
-  deliveries(id: number): Delivery[] {
-    return this.rows(`SELECT ${DELIVERY} FROM deliveries d WHERE d.message_id = ? ORDER BY d.seat`, id).map(toDelivery);
+  /** The deliveries of one message, a line per recipient, `held` where it is a report held back from going out, as `after` reads it. */
+  deliveries(id: number): (Delivery & { held: boolean })[] {
+    return this.rows(
+      `SELECT ${DELIVERY}, ${heldAt("d")} AS held FROM deliveries d WHERE d.message_id = ? ORDER BY d.seat`,
+      id,
+    ).map((row) => ({ ...toDelivery(row), held: row.held === 1 }));
   }
 
   /** The same text from the same sender since `since`: a retry, not a second mail. */
@@ -928,7 +934,13 @@ export class MailStore extends Sqlite {
       const wake = this.wakeUp(id);
       if (!wake) return false;
       this.run("DELETE FROM wakeups WHERE id = ?", id);
-      this.event(`wakeup-${outcome}`, mail, wake.seat, { id, by: wake.by, at: wake.at, due: wake.due });
+      this.event(`wakeup-${outcome}`, mail, wake.seat, {
+        id,
+        by: wake.by,
+        at: wake.at,
+        due: wake.due,
+        ...(wake.repeat ? { every: wake.repeat.every } : {}),
+      });
       return true;
     });
     if (closed) this.soonest = this.soonestDue();
@@ -942,11 +954,32 @@ export class MailStore extends Sqlite {
       const wake = this.wakeUp(id);
       if (!wake?.repeat) return false;
       this.run("UPDATE wakeups SET fired = fired + ?, due = ? WHERE id = ?", mail === null ? 0 : 1, due, id);
-      if (mail !== null) this.event("wakeup-fired", mail, wake.seat, { id, by: wake.by, at: wake.at, due: wake.due });
+      if (mail !== null)
+        this.event("wakeup-fired", mail, wake.seat, {
+          id,
+          by: wake.by,
+          at: wake.at,
+          due: wake.due,
+          every: wake.repeat.every,
+        });
       return true;
     });
     if (moved) this.soonest = this.soonestDue();
     return moved;
+  }
+
+  /** The wake-up whose WAKE is the mail `mail`, posted at `at`: the seat that set it, the seat it woke, and whether it repeats; null for a mail no wake-up fired. */
+  firedWake(mail: number, at: string): { by: string; seat: string; repeats: boolean } | null {
+    const row = this.row<{ seat: string; detail: string }>(
+      "SELECT seat, detail FROM events INDEXED BY events_by_kind WHERE kind = 'wakeup-fired' AND at >= ? AND message_id = ? LIMIT 1",
+      at,
+      mail,
+    );
+    if (!row) return null;
+    const detail = JSON.parse(row.detail) as { by?: unknown; every?: unknown };
+    return typeof detail.by === "string"
+      ? { by: detail.by, seat: row.seat, repeats: detail.every !== undefined }
+      : null;
   }
 
   /** The wake-ups `sender` fired whose WAKE still waits unread: the one of id `id`, or each waiting for `seat`, oldest first. */

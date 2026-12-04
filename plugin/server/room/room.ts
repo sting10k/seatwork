@@ -16,7 +16,7 @@ import {
   traits,
   unaware,
 } from "../../shared/workflow";
-import { INBOX_TOOL, MailEngine, ROOM_MAIL, type SeatRecord } from "../coordination/engine";
+import { INBOX_TOOL, MailEngine, ROOM_MAIL, type Mail, type SeatRecord } from "../coordination/engine";
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
 import { toolNamesOf } from "./tool-table";
 import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut } from "../host";
@@ -36,7 +36,7 @@ import { isInside, realOrSelf } from "../files";
 import type { SettingsChanged } from "../orchestration/onboard";
 import { findingLine, ProjectConfig, scanProjectConfig } from "../orchestration/project-config";
 import PROJECT_CONFIG from "../../shared/project-config.json";
-import { Recovery, resumeDue, rowOf, type QuotaReader } from "../orchestration/recovery";
+import { earliestTime, Recovery, resumeDue, rowOf, type CutCause, type QuotaReader } from "../orchestration/recovery";
 import { ReviewGate } from "../orchestration/review-gate";
 import { nextTitle, Rotations } from "../orchestration/rotation";
 import { appTitle, Draws, drawName, shownTitle } from "../orchestration/names";
@@ -105,6 +105,7 @@ import {
   quotaShown,
   recordNote,
   rotationFailed,
+  startersOf,
   turnEnded,
   type SeatEvent,
   type TurnEnd,
@@ -156,7 +157,7 @@ export interface Room {
   turnStarted(seat: SeatEvent, turn: { id: string; startedAt: string }): void;
   turnEnded(end: TurnEnd, startedAt: string, begun: boolean, prompts: RoomPrompt[]): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
-  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null): Promise<void>;
+  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null, startedAt?: string | null): Promise<void>;
   archived(seat: SeatEvent): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
@@ -411,20 +412,35 @@ function serve(room: RoomContext, hook: RoomHook, knowledge: Knowledge) {
   return { routes, started, port: () => port, unbound: () => unbound };
 }
 
-/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, and once the tries are used it leaves its round and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
-async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promise<void> {
+/** A seat whose turn the app cut: one its session took is resumed like a passing fault, with nothing kept of its turns since its last finish, as the resume reports on its own, but the report it kept, which the resumed turn's finish sends, and what opened or cut into the cut turn, which that finish inherits; once the tries are used it leaves its round, clears any rotation whose handoff was cut (telling a different asker), and its Owner is told by mail, or the person by its line FAILED where no seat above reads it, the line waking the operator for a seat that is not its own; a turn another superseded goes on in that one. */
+async function turnCut(
+  room: RoomContext,
+  agentId: string,
+  why: TurnCut,
+  wake: readonly Mail[],
+  cutIn: readonly string[],
+  startedAt: string | null,
+): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) {
     room.finishes.drop(agentId);
     return room.recovery.forget(agentId);
   }
-  const cut = room.recovery.cut(agentId, why, Date.now());
+  const prior = room.finishes.peek(agentId);
+  const wakeIds = [...new Set([...(prior?.wake.map((mail) => mail.id) ?? []), ...wake.map((mail) => mail.id)])];
+  const cutInFrom = [...new Set([...(prior?.cutInFrom ?? []), ...cutIn])];
+  const since = earliestTime(prior?.startedAt, startedAt);
+  const cause: CutCause = { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}), ...(since ? { since } : {}) };
+  const cut = room.recovery.cut(agentId, why, Date.now(), cause);
   if (cut) room.finishes.drop(agentId);
   if (!cut || "retry" in cut) {
     if (cut) room.log(`the turn of ${agentId} was cut off when its session closed; the room resumes it`);
     return;
   }
   const to = room.engine.ownerOf(agentId);
+  const asked = room.rotations.get(agentId);
+  const abandonedRotation = asked && cut.abandoned?.wakeIds.includes(asked.mailId) ? asked : null;
+  if (abandonedRotation) room.rotations.done(agentId);
   // a member of a round that will not report ends it, and its FAILED takes what the round held with it
   const left = room.gate.gone(agentId);
   room.operations.log(
@@ -435,24 +451,32 @@ async function turnCut(room: RoomContext, agentId: string, why: TurnCut): Promis
     if (left) await room.engine.release(left.owner, left.round);
     const key = `${agentId}:${Date.now()}`;
     room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
-    return notifyFailed(
+    await notifyFailed(
       room,
       agentId,
       key,
       `Its session closed in the middle of a turn (${cut.gaveUpAfter} times); work is stopped.`,
     );
+  } else {
+    await room.engine.post({
+      from: fromRoom,
+      to,
+      priority: "blocking",
+      signal: "FAILED",
+      about: agentId,
+      subject: `FAILED: ${seatLabel(record)}: its session closed in the middle of a turn, ${cut.gaveUpAfter} times`,
+      body: "The room resumed it each time, and its work is stopped now: a mail to it starts it again, or archive it and brief a new seat.",
+      needs: "decision",
+      ...(left ? { round: left.round } : {}),
+    });
   }
-  await room.engine.post({
-    from: fromRoom,
-    to,
-    priority: "blocking",
-    signal: "FAILED",
-    about: agentId,
-    subject: `FAILED: ${seatLabel(record)}: its session closed in the middle of a turn, ${cut.gaveUpAfter} times`,
-    body: "The room resumed it each time, and its work is stopped now: a mail to it starts it again, or archive it and brief a new seat.",
-    needs: "decision",
-    ...(left ? { round: left.round } : {}),
-  });
+  if (abandonedRotation && abandonedRotation.by !== to)
+    await rotationFailed(
+      room,
+      abandonedRotation.by,
+      record,
+      `its session closed in the middle of its handoff (${cut.gaveUpAfter} times)`,
+    );
 }
 
 /** Starts again the failed seats whose retry has come due, a quota's mark reading the seat's quota first. */
@@ -1054,7 +1078,7 @@ export function startRoom(input: {
     const parsed = parseSeat(engine.seat(seat)?.provider);
     return parsed !== null && steersIn(capabilitiesOf(cliOf(parsed)));
   };
-  // a seat waiting on the model service takes only the room's resume until a turn of it works: a turn that fails would spend its mail
+  // a seat waiting on the model service or cut off takes only the room's resume until a turn of it works: a turn that fails would spend its mail, and its kept report waits for that turn's end
   engine.waits = (seat) => room.recovery.holding(seat);
   const timeline = startTimeline({
     host,
@@ -1236,7 +1260,7 @@ export function startRoom(input: {
         expire: () => operations.cards.expire(),
       },
       {
-        what: "timeline (lines, wakes, flags, turns waiting, paces, lines waiting for unread reports)",
+        what: "timeline (lines, wakes, turns waiting, lines waiting for unread reports)",
         expire: () => timeline.expire(),
       },
       { what: "worktree folders the app had left on disk", went: "are removed", expire: () => finishWorktrees(room) },
@@ -1306,6 +1330,7 @@ export function startRoom(input: {
     opened(agentId, provider, cwd) {
       const seat = parseSeat(provider);
       if (!seat) return null;
+      gc.seatOpens(agentId, provider);
       if (inRoom(seat.role)) operators.add(agentId);
       ensureRuntime(seat, policy);
       trustSeatFolder(seat, cwd, policy.codex.projectTrust);
@@ -1379,15 +1404,14 @@ export function startRoom(input: {
         .catch((error) => log(`the changed prompt of ${seat.id} was not reloaded: ${String(error)}`));
       await seatFinished(room, seat, finish);
     },
-    /** The app cut a seat's turn: the mail of the room's texts its result names is dropped with the turn, with no result (`prompts` null) the seat's texts are marked as maybe read in it, and the turn is mended. */
-    async turnCut(agentId, cut, prompts) {
+    /** The app cut a seat's turn: the mail of the room's texts its result names is kept as its cause, with no result (`prompts` null) the seat's texts are marked as maybe read and those not queued behind another turn kept, and the turn is mended. */
+    async turnCut(agentId, cut, prompts, startedAt = null) {
       running.ended(agentId);
       room.mailedUp.delete(agentId);
-      if (prompts) engine.takeWake(agentId, prompts);
-      else engine.maybeRead(agentId);
-      engine.takeCutIn(agentId);
+      const wake = prompts ? engine.takeWake(agentId, prompts) : engine.maybeRead(agentId);
+      const cutIn = startersOf(room, agentId, engine.takeCutIn(agentId));
       knowledge.turnLost(agentId);
-      await turnCut(room, agentId, cut).catch((error) =>
+      await turnCut(room, agentId, cut, wake, cutIn, startedAt).catch((error) =>
         log(`a turn cut off in ${agentId} was not mended: ${String(error)}`),
       );
     },
@@ -1459,10 +1483,12 @@ export function startRoom(input: {
     async stop() {
       stopping = true;
       timers.stop();
-      // the stores close last: no tool call or hook question starts more work, a tool call or a seat's start under way ends, and a server still binding is closed too
+      const swept = gc.stop();
+      // the stores close last: no tool call or hook question starts more work, a tool call, a seat's start or a garbage collection pass under way ends, and a server still binding is closed too
       await served.started;
       await served.routes.close();
       await Promise.allSettled(pending);
+      await swept;
       room.works.close();
       engine.close();
       acceptance.close();

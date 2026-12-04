@@ -7,7 +7,7 @@ import type { NextCall } from "../refusal";
 import type { Timeline } from "./index";
 import { byTime, type Line } from "./store";
 
-/** The seatwork_timeline tool: a watching seat reads its project's timeline, flags it and paces its Leads; a seat at home in the room reads any project's. */
+/** The seatwork_timeline tool: a watching seat reads its project's timeline; a seat at home in the room reads any project's. */
 
 /** A call the timeline cannot do as asked; it reaches the seat as a refusal it can fix. */
 export class TimelineRefused extends Error {
@@ -21,9 +21,7 @@ export class TimelineRefused extends Error {
   }
 }
 
-const READS = new Set(["read", "stats"]);
-const WRITES = new Set(["pace", "flag"]);
-export const PACES = ["close", "quiet", "normal"];
+const READS = new Set(["read"]);
 const SEVERAL_SHOWN = 4;
 const READINGS: readonly string[] = table.readings;
 
@@ -60,18 +58,13 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
   const { deps } = view;
   const caller = deps.seat(me);
   const act = text(args.do) || "read";
-  if (!READS.has(act) && !WRITES.has(act))
-    throw new TimelineRefused(`\`do\` is one of ${[...READS, ...WRITES].join(", ")}; ${JSON.stringify(act)} is none`);
+  if (!READS.has(act))
+    throw new TimelineRefused(`\`do\` is one of ${[...READS].join(", ")}; ${JSON.stringify(act)} is none`);
   const watcher = traits(caller?.role).watches === true;
   if (!watcher && !inRoom(caller?.role))
     throw new TimelineRefused(
       `the timeline is read by the seat that watches a project, and a ${caller?.role} seat is none`,
     );
-  if (!watcher && WRITES.has(act))
-    throw new TimelineRefused(`do=${act} belongs to the seat that watches the project; you read it only`, {
-      tool: "seatwork_timeline",
-      args: { do: "read" },
-    });
 
   const root = watcher ? caller?.project : projectArg(timeline, args.project);
   if (!root) throw new TimelineRefused("you sit in no project of the room, so no timeline is yours");
@@ -85,8 +78,6 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
   const project = view.project(root);
   if (!project) throw new TimelineRefused(`the project at ${root} has no home in the room, so no timeline`);
   const { store } = project;
-  const policy = view.policy();
-  const now = view.now().toISOString();
   const seatArg = (value: unknown): string | null => {
     const word = text(value);
     if (!word) return null;
@@ -105,115 +96,45 @@ export function timelineTool(timeline: Timeline, me: string, args: Record<string
       );
     return found[0].agentId;
   };
-  const paces = () =>
-    store
-      .paces(now)
-      .map((pace) => ({ lead: view.named(pace.seat).name, seat: pace.seat, pace: pace.pace, until: pace.until }));
 
-  switch (act) {
-    case "read": {
-      const since = timeArg(args.since, "since");
-      const seat = seatArg(args.seat);
-      const q = text(args.q);
-      const cursor = `timeline:read:${me}`;
-      const plain = !since && !seat && !q;
-      const from = since ? 0 : store.cursor(cursor);
-      const newest = plain ? store.lastId() : 0;
-      const lines = store.lines({
-        afterId: from,
-        ...(since ? { since } : {}),
-        ...(seat ? { seat } : {}),
-        ...(q ? { q } : {}),
-        ...(plain ? { unshownTo: me } : {}),
-        limit: table.readMost + 1,
-      });
-      const more = lines.length > table.readMost;
-      const page = lines.slice(0, table.readMost);
-      // what any read shows, its reader knows: a plain read passes what a narrowed one showed and goes on past all it saw
-      if (plain) store.moveCursor(cursor, more ? page[page.length - 1].id : Math.max(newest, page.at(-1)?.id ?? 0));
-      view.read(
-        root,
-        me,
-        page.map((line) => line.id),
-      );
-      const degraded = view.degraded(root);
-      const paced = paces();
-      return {
-        project: deps.projectName(root),
-        mode,
-        lines: byTime(page).map(shown),
-        ...(paced.length ? { paces: paced } : {}),
-        ...(more
-          ? {
-              more: `more lines follow; call do=read again${seat || q || since ? " with the same filters and since set past the last line's at" : ""}`,
-            }
-          : {}),
-        ...(degraded
-          ? { degraded: `the narrator has failed since ${degraded.since}: read the seats and mail yourself` }
-          : {}),
-      };
-    }
-    case "pace": {
-      const seat = seatArg(args.seat);
-      if (!seat) throw new TimelineRefused("do=pace needs `seat`: the Lead to pace, by id or name");
-      const lead = view.named(seat).name;
-      if (!traits(deps.seat(seat)?.role).briefs)
-        throw new TimelineRefused(`${lead} is no Lead: a pace is set for a seat that briefs others`);
-      const pace = text(args.pace);
-      if (!PACES.includes(pace)) throw new TimelineRefused(`\`pace\` is one of ${PACES.join(", ")}`);
-      if (pace === "normal") {
-        store.dropPace(seat);
-        return { lead, seat, pace };
-      }
-      const hours = Number(args.hours);
-      if (args.hours === undefined || args.hours === null || !Number.isFinite(hours) || hours <= 0)
-        throw new TimelineRefused(
-          `do=pace ${pace} needs \`hours\`: how long it holds, at most ${policy.paceHoursMost}; it lapses by itself`,
-        );
-      if (hours > policy.paceHoursMost)
-        throw new TimelineRefused(`a pace holds at most ${policy.paceHoursMost} hours; ${hours} is more`);
-      const until = new Date(view.now().getTime() + hours * 3_600_000).toISOString();
-      store.setPace({ seat, pace: pace as "close" | "quiet", until, by: me, at: now });
-      return { lead, seat, pace, until };
-    }
-    case "flag": {
-      const kind = text(args.kind);
-      if (kind !== "wrong" && kind !== "missing")
-        throw new TimelineRefused(
-          "do=flag needs `kind`: wrong (a line misreads its sources) or missing (a source no line tells)",
-        );
-      const why = text(args.why).slice(0, table.flagChars);
-      if (!why) throw new TimelineRefused("do=flag needs `why`: what the record says that the line does not");
-      const lineId = Number(args.line);
-      const line = Number.isInteger(lineId) && lineId > 0 ? store.line(lineId) : null;
-      const source = text(args.source);
-      if (kind === "wrong" && !line) throw new TimelineRefused("a wrong line is named by `line`, its id in do=read");
-      if (kind === "missing" && !source && !line)
-        throw new TimelineRefused("a missing story is named by `source`, the record address it is in");
-      const id = store.addFlag({
-        lineId: line?.id ?? null,
-        source: source || null,
-        kind,
-        why,
-        by: me,
-        at: now,
-        scribeModel: line?.model ?? view.model(root),
-      });
-      return { flag: id, shown: `the narrator is shown the newest ${policy.flagsShown} flags with each prompt` };
-    }
-    case "stats": {
-      const days = Math.min(table.statsDaysMost, Math.max(1, Number(args.days) || table.statsDays));
-      const since = new Date(view.now().getTime() - days * 86_400_000).toISOString();
-      return {
-        mode,
-        days,
-        ...store.stats(since),
-        paces: paces(),
-        note: "tier now: lines that woke you; digest: the new lines told you, mailed alone or with a wake, or with a turn that opened anyway; another tier (heartbeat, soft): a wake only an older room sent. sent: delivered as mail; rode: carried by a turn that opened anyway; scheduled: a heartbeat a still older room set for later, not known to be delivered; shadow: only recorded. acted: the turn it opened mailed a Lead a word that starts its turn, or asked the owner; it informs, it tunes nothing",
-      };
-    }
-  }
-  throw new TimelineRefused(`do=${act} is not served`);
+  const since = timeArg(args.since, "since");
+  const seat = seatArg(args.seat);
+  const q = text(args.q);
+  const cursor = `timeline:read:${me}`;
+  const plain = !since && !seat && !q;
+  const from = since ? 0 : store.cursor(cursor);
+  const newest = plain ? store.lastId() : 0;
+  const lines = store.lines({
+    afterId: from,
+    ...(since ? { since } : {}),
+    ...(seat ? { seat } : {}),
+    ...(q ? { q } : {}),
+    ...(plain ? { unshownTo: me } : {}),
+    limit: table.readMost + 1,
+  });
+  const more = lines.length > table.readMost;
+  const page = lines.slice(0, table.readMost);
+  // what any read shows, its reader knows: a plain read passes what a narrowed one showed and goes on past all it saw
+  if (plain) store.moveCursor(cursor, more ? page[page.length - 1].id : Math.max(newest, page.at(-1)?.id ?? 0));
+  view.read(
+    root,
+    me,
+    page.map((line) => line.id),
+  );
+  const degraded = view.degraded(root);
+  return {
+    project: deps.projectName(root),
+    mode,
+    lines: byTime(page).map(shown),
+    ...(more
+      ? {
+          more: `more lines follow; call do=read again${seat || q || since ? " with the same filters and since set past the last line's at" : ""}`,
+        }
+      : {}),
+    ...(degraded
+      ? { degraded: `the narrator has failed since ${degraded.since}: read the seats and mail yourself` }
+      : {}),
+  };
 }
 
 /** The project a seat at home in the room names: its name or its folder. */

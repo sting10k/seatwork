@@ -620,6 +620,34 @@ test("a report kept for a turn end goes out once: as it stands when the turn end
   assert.match(lead.got[1], /subject="DONE: docs"/);
 });
 
+test("a sweep whose state read was overtaken by a newer kept report leaves that newer report kept", async () => {
+  const id = names("lead", "peer");
+  const lead = listener();
+  const reading = deferred();
+  const release = deferred();
+  const peer = {
+    ...IDLE,
+    refresh: async () => {
+      reading.resolve();
+      await release.promise;
+    },
+  };
+  const engine = engineOver({ [id.lead]: lead.handle, [id.peer]: peer });
+  engine.rememberSeat(seat(id.lead, "lead"));
+  engine.rememberSeat(seat(id.peer, "peer", id.lead));
+  const report = (subject: string) =>
+    mail(id.lead, subject, { from: { agentId: id.peer, role: "peer" }, needs: "reply" });
+  engine.keepReport(report("DONE: old work"));
+  const sweeping = engine.sweep();
+  await reading.promise;
+  const newer = engine.keepReport(report("DONE: new work"));
+  release.resolve();
+  await sweeping;
+  assert.deepEqual(lead.got, [], "the sweep took the newer kept report");
+  assert.equal(engine.takeReport(id.peer)?.id, newer.id, "the newer kept report did not stay kept");
+  engine.close();
+});
+
 test("a report kept for its turn's end, its note given the room's lines when the turn ends past the most a note holds, goes with its note cut within that most, one mark saying so", async () => {
   const id = names("lead", "peer");
   const lead = listener();

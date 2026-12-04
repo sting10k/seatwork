@@ -41,7 +41,7 @@ const settle = async (until: () => boolean, ms = 5_000) => {
 /** The starts the app made since a test first let the narrator start, the narrators of every test among them. */
 let starts: SeatStart[] | null = null;
 
-/** Has the app start the narrator as a seat of the room, in the workspace the room opens on the project's narrator folder. */
+/** Has the app start the narrator as a seat of the room, in the background workspace the room makes on the project's narrator folder. */
 function narratorStarts(): void {
   starts ??= startsSeats();
 }
@@ -50,63 +50,56 @@ function narratorStarts(): void {
 const scribe = (): TestSeat | null =>
   starts?.findLast((one) => one.request.config.provider.startsWith("codex-scribe/") && one.seat)?.seat ?? null;
 
-/** The narrator's answer to the Lead's turn that ended last: the lines `told`, resting on its first item, and what `more` adds from the prompt it was sent. */
-async function narrated(
-  told: string | readonly string[] = "The Lead went on with its work.",
-  more: (prompt: string) => Record<string, unknown> = () => ({}),
-): Promise<void> {
+/** The narrator once the Lead's turn that ended last reached it. */
+async function narratorGiven(): Promise<TestSeat> {
   const standing = scribe();
   const seen = standing?.inbox.length ?? 0;
   await settle(() => scribe() !== standing || (scribe()?.inbox.length ?? 0) > seen);
   const narrator = scribe();
   assert.ok(narrator, "the narrator was not started");
-  const prompt =
-    narrator === standing ? narrator.inbox.at(-1)! : starts!.findLast((one) => one.seat === narrator)!.request.prompt;
-  await narrator.call("seatwork_narrate", {
-    lines: [told].flat().map((text) => ({ text, sources: [1] })),
-    ...more(prompt),
-  });
+  return narrator;
+}
+
+/** The narrator's answer to the Lead's turn that ended last: the lines `told`, resting on its first item. */
+async function narrated(told: string | readonly string[] = "The Lead went on with its work."): Promise<void> {
+  const narrator = await narratorGiven();
+  await narrator.call("seatwork_narrate", { lines: [told].flat().map((text) => ({ text, sources: [1] })) });
   await turnEnds(narrator, "Narrated.");
 }
 
 let turns = 0;
-/** A turn of the Lead that says a step of its own and ends with `words`, its report going up, narrated with the lines `told`, which rest on its first item, and what `more` adds. */
-async function progresses(
-  lead: TestSeat,
-  words: string,
-  told?: string | readonly string[],
-  more?: (prompt: string) => Record<string, unknown>,
-): Promise<void> {
+/** A turn of the Lead that says a step of its own and ends with `words`, its report going up, begun with `first` before it ends. */
+async function leadTurn(lead: TestSeat, words: string, first: () => Promise<unknown>): Promise<void> {
   mock.timers.tick(1000);
   const turnId = `${lead.agent.id}-${(turns += 1)}`;
   await call("agent.turn.before", { agent: lead.agent, turnId, turn: turnOf(turnId) }, context);
-  await lead.mail({ action: "wake", in_minutes: 600, note: "look at the work" });
+  await first();
   await endTurn(lead, [
     { type: "assistant_message", text: "I looked at the work first." },
     { type: "assistant_message", text: words },
   ]);
-  await narrated(told, more);
 }
 
-/** A Peer under the Lead objects to `now`, `between` runs, and the Lead's next turn goes on with `now` all the same: the narrator reads the objection set aside, `objected` in its words, a line that wakes. */
-async function setsAside(
-  lead: TestSeat,
-  root: string,
-  now: string,
-  between: () => Promise<void> = async () => {},
-): Promise<string> {
-  const objected = `The Peer says ${now} will not hold.`;
-  const peer = await seat(`${lead.agent.id}-peer`, "claude-peer", lead.agent.id, "[Peer] review", root);
+/** A turn of the Lead that says a step of its own and ends with `words`, its report going up, narrated with the lines `told`, which rest on its first item. */
+async function progresses(lead: TestSeat, words: string, told?: string | readonly string[]): Promise<void> {
+  await leadTurn(lead, words, () => lead.mail({ action: "wake", in_minutes: 600, note: "look at the work" }));
+  await narrated(told);
+}
+
+/** A turn of the Lead whose narration fails: the narrator ends its turn with no answer the room took, and the room's line that the timeline is degraded, its own, wakes the seat that watches the project. */
+async function narrationFails(lead: TestSeat): Promise<void> {
   narratorStarts();
-  mock.timers.tick(1000);
-  await turnEnds(peer, `${now} will not hold under load.`);
-  await between();
-  await progresses(lead, `We go on with ${now}.`, undefined, (prompt) => ({
-    objections: [
-      { episode: 1, mail: /mail (m\d+) from [^\n]*\(peer\)/.exec(prompt)![1], what: objected, outcome: "set aside" },
-    ],
-  }));
-  return objected;
+  await leadTurn(lead, "We go on.", async () => {});
+  await turnEnds(await narratorGiven(), "I read the episode.");
+}
+
+/** A turn of the Lead that asks the seat above it for a decision on `what`, narrated, and that nobody answers: past its time the room's line for it wakes a seat that watches the project and was not asked. */
+async function asks(lead: TestSeat, what: string): Promise<void> {
+  narratorStarts();
+  await leadTurn(lead, `I asked about ${what}.`, () =>
+    lead.mail({ to: "owner", signal: "DECISION_NEEDED", subject: what, body: `${what}: yes or no?` }),
+  );
+  await narrated();
 }
 
 /** A Lead a person opened in `cwd`, which `supervisor` adopted: no first turn of it on a seat's brief carries a plan up, so its reports while its work goes on are progress from the first. */
@@ -162,9 +155,9 @@ test("a project's timeline wakes its open Supervisor, not a newer one the app ar
   const mistaken = await seat("sup-watched-mistaken", "claude-supervisor", null, "[Supervisor] watched", root);
   await archive(mistaken);
 
-  await setsAside(lead, root, "a streaming parser");
+  await narrationFails(lead);
   await minutesPass(5);
-  assert.equal(timelineMail(open).length, 1, "the open Supervisor was not woken for the work its Lead started");
+  assert.equal(timelineMail(open).length, 1, "the open Supervisor was not woken for its project's narrator down");
   assert.deepEqual(mistaken.inbox, []);
   assert.deepEqual(bounced(home), []);
 });
@@ -175,7 +168,8 @@ test("with no open Supervisor nothing is mailed and the lines wait: the Supervis
   const gone = await seat("sup-unwatched-gone", "claude-supervisor", null, "[Supervisor] unwatched", root);
   const lead = await adopted("lead-unwatched", gone, "[Lead] Search", root);
 
-  await setsAside(lead, root, "a sampled index", () => archive(gone));
+  await asks(lead, "a sampled index");
+  await archive(gone);
   await minutesPass(66);
   assert.deepEqual(bounced(home), [], "the timeline mailed a Supervisor the app archived");
 
@@ -196,9 +190,9 @@ test("a Supervisor the app archived while the room was not told is known archive
   await archive(mistaken, false);
   await minutesPass(10);
 
-  await setsAside(lead, root, "one CSV per day");
+  await narrationFails(lead);
   await minutesPass(5);
-  assert.equal(timelineMail(open).length, 1, "the open Supervisor was not woken for the work its Lead started");
+  assert.equal(timelineMail(open).length, 1, "the open Supervisor was not woken for its project's narrator down");
   assert.deepEqual(bounced(home), []);
 });
 
@@ -207,19 +201,17 @@ test("lines a Supervisor has not seen about open work reach it as one digest onc
   registerProject(root, "digest");
   const sup = await seat("sup-digest", "claude-supervisor", null, "[Supervisor] digest", root);
   const lead = await seat("lead-digest", "claude-lead", sup.agent.id, "[Lead] Billing", root);
-  await setsAside(lead, root, "invoices from a template");
-  await minutesPass(5);
-  assert.equal(timelineMail(sup).length, 1);
+  narratorStarts();
   await progresses(lead, "The template renders the first invoice.");
   const minutes: number = JSON.parse(readFileSync(join(__dirname, "..", "paseo", "policy.json"), "utf8")).timeline
     .digestMinutes;
   await minutesPass(minutes - 2);
-  assert.equal(timelineMail(sup).length, 1, "a digest went before its lines waited digestMinutes");
+  assert.equal(timelineMail(sup).length, 0, "a digest went before its lines waited digestMinutes");
   await minutesPass(3);
-  assert.equal(timelineMail(sup).length, 2, "the line that waited reached the Supervisor in no digest");
-  assert.ok(timelineMail(sup)[1].includes("The Lead went on with its work."), "the digest does not hold the line");
+  assert.equal(timelineMail(sup).length, 1, "the line that waited reached the Supervisor in no digest");
+  assert.ok(timelineMail(sup)[0].includes("The Lead went on with its work."), "the digest does not hold the line");
   await minutesPass(2 * minutes);
-  assert.equal(timelineMail(sup).length, 2, "a line a digest showed was mailed again");
+  assert.equal(timelineMail(sup).length, 1, "a line a digest showed was mailed again");
 });
 
 test("a digest of more lines than one mail shows whole goes as the lines it shows, uncut, each line the store marks shown handed to the Supervisor, and the rest come in the next digest: none lost, none twice", async () => {
@@ -227,8 +219,7 @@ test("a digest of more lines than one mail shows whole goes as the lines it show
   const home = registerProject(root, "digest-long");
   const sup = await seat("sup-digest-long", "claude-supervisor", null, "[Supervisor] digest long", root);
   const lead = await seat("lead-digest-long", "claude-lead", sup.agent.id, "[Lead] Ledger", root);
-  await setsAside(lead, root, "the ledger from the bank's export");
-  await minutesPass(5);
+  narratorStarts();
   const before = sup.inbox.length;
   const tags: string[] = [];
   for (let turn = 0; turn < 9; turn += 1) {
@@ -287,13 +278,11 @@ for (const harness of ["claude", "codex"])
       root,
     );
     const lead = await seat(`lead-riding-${harness}`, "claude-lead", sup.agent.id, `[Lead] Ledger ${harness}`, root);
-    await setsAside(lead, root, "the ledger from imports");
-    await minutesPass(5);
-    assert.equal(timelineMail(sup).length, 1);
+    narratorStarts();
     const waiting = ["Imports read the March file.", "Imports match the bank's rows.", "Imports flag two rows."];
     for (const told of waiting) await progresses(lead, "Worked on the imports.", told);
     await minutesPass(5);
-    assert.equal(timelineMail(sup).length, 1, "three lines went as a mail of their own");
+    assert.equal(timelineMail(sup).length, 0, "three lines went as a mail of their own");
 
     let opened = 0;
     /** A turn of the Supervisor its Owner opens: what its shell calls and a knowledge answer in it are told. */
@@ -314,20 +303,30 @@ for (const harness of ["claude", "codex"])
       assert.ok(!rest.some((one) => one.includes(told)), `the turn was told twice: ${told}`);
     }
     assert.match(first, /with this turn/, "the digest does not say it came with this turn");
-    const store = new TimelineStore(join(home, "timeline"), 1000);
-    const digests = store.stats("2000-01-01").wakes.find((wake) => wake.tier === "digest");
-    store.close();
-    assert.deepEqual(
-      digests && { sent: digests.sent, rode: digests.rode, scheduled: digests.scheduled },
-      { sent: 1, rode: 1, scheduled: 0 },
-      "the digest the turn carried is not counted as one that rode on it, beside the one the wake carried",
-    );
+    /** What the store records of the timeline's mail about the Lead, as the run cards read it: mailed or not. */
+    const recorded = () => {
+      const store = new TimelineStore(join(home, "timeline"), 1000);
+      try {
+        return store.wakesAbout([lead.agent.id], "2000-01-01", 10).map((wake) => [wake.tier, wake.sent]);
+      } finally {
+        store.close();
+      }
+    };
+    assert.deepEqual(recorded(), [["digest", false]], "the digest the turn carried is counted as one mailed");
 
     const more = Array.from({ length: DIGEST_LINES }, (_, n) => `Imports post batch ${n + 1}.`);
     for (const told of more) await progresses(lead, "Worked on the imports.", told);
     await minutesPass(5);
-    assert.equal(timelineMail(sup).length, 2, "no digest went for the threshold");
-    const digest = timelineMail(sup)[1];
+    assert.equal(timelineMail(sup).length, 1, "no digest went for the threshold");
+    assert.deepEqual(
+      recorded(),
+      [
+        ["digest", false],
+        ["digest", true],
+      ],
+      "the digest mailed for the threshold is not counted as mailed",
+    );
+    const digest = timelineMail(sup)[0];
     assert.ok(
       more.every((told) => digest.includes(told)),
       "the threshold digest lacks the new lines",
@@ -357,13 +356,11 @@ for (const harness of ["claude", "codex"])
       `[Lead] Payroll ${harness}`,
       root,
     );
-    await setsAside(lead, root, "payroll from the sheet");
-    await minutesPass(5);
-    assert.equal(timelineMail(sup).length, 1);
+    narratorStarts();
     const waiting = ["The sheet parses.", "The sheet's totals match."];
     for (const told of waiting) await progresses(lead, "Worked on the sheet.", told);
     await minutesPass(5);
-    assert.equal(timelineMail(sup).length, 1, "two lines went as a mail of their own");
+    assert.equal(timelineMail(sup).length, 0, "two lines went as a mail of their own");
     const turnId = `sup-riding-any-${harness}-owner`;
     await call("agent.turn.before", { agent: sup.agent, turnId, turn: turnOf(turnId) }, context);
     const first = await sup.hook("mcp__paseo__seatwork_inbox", {}, root, harness);

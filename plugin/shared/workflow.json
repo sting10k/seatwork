@@ -57,7 +57,7 @@
       "profile": "Scribe",
       "icon": "BookOpen",
       "count": "one per project, started by the room",
-      "job": "Tells the project's timeline: reads each Lead's turn and the mail around it, writes what happened in a few checked lines and answers fixed questions of each turn. It runs on one model, a small one does.",
+      "job": "Tells the project's timeline: reads each Lead's turn and the mail around it, writes what happened in a few checked lines. It runs on one model, a small one does.",
       "models": "one",
       "unaware": true,
       "narrates": true,

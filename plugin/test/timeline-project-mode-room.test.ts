@@ -2,6 +2,7 @@ import { PLUGIN_DIR, PROJECT, registerProject, ROOM_HOME } from "./support/room"
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
@@ -42,7 +43,6 @@ const narratorsIn = (at: string): TestSeat[] =>
 /** HQ registers the own project with `timeline`; its answer. */
 let registrations = 0;
 async function ownProject(timeline: string): Promise<string> {
-  client.projects.list = async () => ({ projects: [{ projectDisplayName: "own", projectRootPath: OWN }] });
   const hq = await seat(`hq-own-${(registrations += 1)}`, "claude-hq", null, "[HQ] room", roomProjectDir());
   return hq.call("seatwork_register_project", { path: OWN, name: "own", timeline });
 }
@@ -106,9 +106,11 @@ async function minutes(count: number): Promise<void> {
 /** The wakes and digests the timeline of the project whose home is `at` recorded and did not send. */
 function recorded(at: string): number {
   const store = new TimelineStore(join(at, "timeline"), 1000);
+  const db = new DatabaseSync(join(at, "timeline", "timeline.db"), { readOnly: true });
   try {
-    return store.stats("2000-01-01").wakes.reduce((sum, wake) => sum + wake.shadow, 0);
+    return Number(db.prepare("SELECT count(*) AS n FROM timeline_wakes WHERE sent = 0").get()!.n);
   } finally {
+    db.close();
     store.close();
   }
 }
@@ -186,8 +188,8 @@ async function team(name: string, root: string): Promise<{ supervisor: TestSeat;
 }
 
 test("a project on by its own settings in a room in shadow: its Supervisor gets the digest, while the project beside it with no key of its own stays in shadow", async () => {
-  assert.match(await ownProject("on"), /\| timeline: on\./);
   starts = startsSeats();
+  assert.match(await ownProject("on"), /\| timeline: on\./);
   const own = await team("own", OWN);
   const beside = await team("beside", PROJECT);
 

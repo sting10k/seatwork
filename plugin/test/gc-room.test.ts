@@ -146,7 +146,7 @@ test("the room's clean-up empties every district of what is past its keep, and s
     "1 seat starts past their keep left the room",
     "1 task keys past their keep left the room",
     "1 task rounds past their keep left the room",
-    "1 timeline (lines, wakes, flags, turns waiting, paces, lines waiting for unread reports) past their keep left the room",
+    "1 timeline (lines, wakes, turns waiting, lines waiting for unread reports) past their keep left the room",
     "1 verdict records (accepts, hand-ins) past their keep left the room",
   ]);
   assert.deepEqual(await clean(), [], "nothing past its keep is left for the next pass");

@@ -23,6 +23,7 @@ import type { PaseoApi } from "./api";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { parseJson } from "../persisted";
 import { savedServers } from "./agent-record";
+import { realOrSelf, samePath } from "../files";
 
 /** The room's Host on Paseo: the plugin's own client, which Paseo hands it at start. */
 
@@ -329,6 +330,49 @@ export class PaseoHost implements Host {
     await within(this.limits.writeSeconds, `the name of the workspace on ${directory}`, () =>
       workspace.setTitle(title),
     ).catch(() => {});
+    return workspace.id;
+  }
+
+  /** The id of the app's project on the folder `project`, read from its list as the app names each by its root. */
+  private async projectIdOf(project: string): Promise<string> {
+    const paseo = this.paseo;
+    const { projects } = await within(this.limits.readSeconds, "the list of projects", () => paseo.projects.list());
+    const real = realOrSelf(project);
+    const found = projects.find((one) => samePath(realOrSelf(one.projectRootPath), real));
+    // a workspace made with no project would make one of its own, named for its folder, in the person's list
+    if (!found) throw new Error(`the app holds no project on ${project}`);
+    return found.projectId;
+  }
+
+  /** Read page by page, narrowed to the project, so its cost follows the project's open workspaces, not the app's history. */
+  async backgroundWorkspaces(project: string): Promise<{ id: string; directory: string }[]> {
+    const paseo = this.paseo;
+    const projectId = await this.projectIdOf(project);
+    const out: { id: string; directory: string }[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < LIST_PAGES; page += 1) {
+      const result = await within(this.limits.readSeconds, `the workspaces of ${project}`, () =>
+        paseo.workspaces.list({
+          filter: { projectId, includeBackground: true },
+          page: { limit: LIST_PAGE_SIZE, ...(cursor ? { cursor } : {}) },
+        }),
+      );
+      for (const one of result.entries)
+        if (one.background === true && one.workspaceDirectory)
+          out.push({ id: one.id, directory: one.workspaceDirectory });
+      cursor = result.pageInfo?.hasMore && result.pageInfo.nextCursor ? result.pageInfo.nextCursor : undefined;
+      if (!cursor) return out;
+    }
+    // a workspace missing from a cut list would read as none, and a second would be made
+    throw new Error(`Paseo lists more than ${LIST_PAGES * LIST_PAGE_SIZE} workspaces in ${project}`);
+  }
+
+  async makeBackgroundWorkspace(project: string, directory: string, title: string): Promise<string> {
+    const paseo = this.paseo;
+    const projectId = await this.projectIdOf(project);
+    const workspace = await within(this.limits.writeSeconds, `the background workspace on ${directory}`, () =>
+      paseo.workspaces.create({ title, background: true, source: { kind: "directory", path: directory, projectId } }),
+    );
     return workspace.id;
   }
 

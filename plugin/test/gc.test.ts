@@ -35,6 +35,8 @@ import { PASEO_HOME, PROJECT_FILES, RUNTIMES_DIR, SEAT_TMP_DIR } from "../server
 
 shipSql();
 
+const SWEEP = new AbortController().signal;
+
 /** The app's config as the room laid it: a provider for each seat the room knows. */
 const configOf = (engine: MailEngine) => ({
   get: async () => ({
@@ -143,7 +145,7 @@ const lines = (file: string) =>
         .map((line) => JSON.parse(line) as { subject?: string; kind: string })
     : [];
 
-test("GC's file sweep clears what the room left longer ago than it keeps it, and what an earlier version left that this one never writes", () => {
+test("GC's file sweep clears what the room left longer ago than it keeps it, and what an earlier version left that this one never writes", async () => {
   mkdirSync(PASEO_HOME, { recursive: true });
   const backups = ["20260901-120000", "20261001-120000", "20261019-120000"].map((at) => `config.json.bak-${at}`);
   for (const name of [...backups, "config.json.bak-mine"]) writeFileSync(join(PASEO_HOME, name), "{}");
@@ -156,7 +158,7 @@ test("GC's file sweep clears what the room left longer ago than it keeps it, and
   for (const at of ["20260901-120000", "20261015-120000"])
     mkdirSync(join(removed, at, "peer", "flaky"), { recursive: true });
 
-  const done = collectFiles(ROOM_HOME, NOW);
+  const done = await collectFiles(ROOM_HOME, NOW, undefined, SWEEP);
 
   assert.deepEqual(readdirSync(removed), ["20261015-120000"]);
   // the oldest backup is the owner's config.json from before the room, and stays with the newest
@@ -168,16 +170,18 @@ test("GC's file sweep clears what the room left longer ago than it keeps it, and
   );
   assert.equal(existsSync(prompts), false);
   assert.equal(done.length, 3);
-  assert.deepEqual(collectFiles(ROOM_HOME, NOW), [], "a second sweep found something to clear");
+  assert.deepEqual(await collectFiles(ROOM_HOME, NOW, undefined, SWEEP), [], "a second sweep found something to clear");
   assert.deepEqual(
-    collectFiles(ROOM_HOME, new Date(2027, 0, 1)).filter((line) => line.includes("config.json.bak-")),
+    (await collectFiles(ROOM_HOME, new Date(2027, 0, 1), undefined, SWEEP)).filter((line) =>
+      line.includes("config.json.bak-"),
+    ),
     [],
     "the newest backup stays, however old",
   );
   for (const name of [backups[0], backups[2], "config.json.bak-mine"]) rmSync(join(PASEO_HOME, name));
 });
 
-test("GC deletes a closed seat's temporary directory once its keep has passed, and leaves an open seat's", () => {
+test("GC deletes a closed seat's temporary directory once its keep has passed, and leaves an open seat's", async () => {
   const tmp = join(ROOM_HOME, "tmp");
   const old = new Date(Date.now() - (KEEP_LOG_DAYS * 86_400_000 + 60_000));
   const within = new Date(Date.now() - (KEEP_LOG_DAYS * 86_400_000 - 60_000));
@@ -189,7 +193,9 @@ test("GC deletes a closed seat's temporary directory once its keep has passed, a
   utimesSync(join(tmp, "bbbbbbbb"), old, old);
   utimesSync(join(tmp, "cccccccc"), within, within);
   // aaaaaaaa is closed and past its keep, bbbbbbbb is past it and still open, cccccccc closed a minute short of it
-  assert.deepEqual(dropSeatTmp(tmp, ["bbbbbbbb-1111-2222"]), [join(tmp, "aaaaaaaa")]);
+  assert.deepEqual(await dropSeatTmp(tmp, () => ["bbbbbbbb-1111-2222"], SWEEP), [
+    `deleted ${join(tmp, "aaaaaaaa")}, a closed seat's`,
+  ]);
   assert.deepEqual(readdirSync(tmp).sort(), ["bbbbbbbb", "cccccccc"]);
 });
 
@@ -222,7 +228,7 @@ test("GC clears what agent CLIs left in a seat's home once no seat of it is open
     pi: { rebuilt: [], sessions: ["sessions"] },
   };
 
-  const done = sweepRuntimes(runtimes, new Set(["codex-peer"]), table);
+  const done = await sweepRuntimes(runtimes, () => new Set(["codex-peer"]), table, SWEEP);
   const left = (home: string) =>
     (readdirSync(join(runtimes, home), { recursive: true }) as string[])
       .filter((path) => statSync(join(runtimes, home, path)).isFile())
@@ -235,7 +241,7 @@ test("GC clears what agent CLIs left in a seat's home once no seat of it is open
   assert.equal(left("codex/peer").length, 7);
   assert.ok(existsSync(join(runtimes, "owner", "kept.jsonl")));
   assert.equal(done.length, 4);
-  assert.deepEqual(sweepRuntimes(runtimes, new Set(["codex-peer"]), table), []);
+  assert.deepEqual(await sweepRuntimes(runtimes, () => new Set(["codex-peer"]), table, SWEEP), []);
 
   // inside a GC pass, Paseo says which seats are open
   const scratch = (home: string) => join(ROOM_HOME, "runtimes", home, ".tmp");
@@ -428,7 +434,7 @@ test("one step of a GC pass that fails is logged and the others still run", asyn
   }
 });
 
-test("GC trims the seat records to what the room can still need: recent seats, open seats and the seats above them, the newest seat of each folder, and a seat not archived on a provider out of the app's config, which the app does not list", () => {
+test("GC trims the seat records to what the room can still need: recent seats, open seats and the seats above them, the newest seat of each folder, and a seat not archived on a provider out of the app's config, which the app does not list", async () => {
   const file = join(ROOM_HOME, "registry-log.jsonl");
   const seat = (
     agentId: string,
@@ -474,11 +480,11 @@ test("GC trims the seat records to what the room can still need: recent seats, o
   try {
     // without a daemon there is no telling which seats are open: the records stay
     const before = readFileSync(file, "utf8");
-    collectFiles(ROOM_HOME, NOW);
+    await collectFiles(ROOM_HOME, NOW, undefined, SWEEP);
     assert.equal(readFileSync(file, "utf8"), before);
 
     const seats = { open: new Set(["c-open"]), configured: new Set(["claude-peer"]) };
-    collectFiles(ROOM_HOME, NOW, seats);
+    await collectFiles(ROOM_HOME, NOW, seats, SWEEP);
 
     assert.deepEqual(ids(), [
       "a-newer",
@@ -492,7 +498,7 @@ test("GC trims the seat records to what the room can still need: recent seats, o
       "undated",
       "e-newest",
     ]);
-    assert.deepEqual(collectFiles(ROOM_HOME, NOW, seats), [], "a second sweep found something");
+    assert.deepEqual(await collectFiles(ROOM_HOME, NOW, seats, SWEEP), [], "a second sweep found something");
   } finally {
     rmSync(file, { force: true });
   }
@@ -559,7 +565,12 @@ test("GC keeps the record of the seat that adopted an open seat, though another 
     engine.rememberSeat(record(later, "lead", null, "/p/shared"));
     engine.close();
 
-    collectFiles(ROOM_HOME, NOW, { open: new Set([child]), configured: new Set(["claude-lead", "claude-peer"]) });
+    await collectFiles(
+      ROOM_HOME,
+      NOW,
+      { open: new Set([child]), configured: new Set(["claude-lead", "claude-peer"]) },
+      SWEEP,
+    );
 
     const again = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
     assert.equal(again.parentOf(child), adopter);
@@ -571,13 +582,107 @@ test("GC keeps the record of the seat that adopted an open seat, though another 
   }
 });
 
+test("GC trims the records of an open seat and of the seat above it older than the log keeps to the last and the newest that logged its brief: a room started after the trim holds every seat as one started before it, the records of the last days stay, and the sweep counts the records that went", async () => {
+  const file = join(ROOM_HOME, "registry-log.jsonl");
+  const [lead, peer, fresh] = ["lead-long", "peer-under", "lead-fresh"];
+  const paseo = { agents: { ref: () => ({ refresh: async () => null, current: () => null }) } };
+  let at = daysAgo(20);
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, {
+    mailChars: MAIL_CHARS,
+    now: () => new Date(at),
+  });
+  /** What `work` logs, `days` before the sweep. */
+  const on = (days: number, work: () => unknown) => {
+    at = daysAgo(days);
+    work();
+  };
+  const record = (agentId: string, role: string, parentAgentId: string | null, cwd: string) => ({
+    agentId,
+    parentAgentId,
+    role,
+    provider: `claude-${role}`,
+    title: `[${role}] ${agentId}`,
+    cwd,
+    project: null,
+  });
+  /** Every seat a room started now holds, by id. */
+  const started = () => {
+    const room = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
+    try {
+      return room.allSeats().sort((a, b) => a.agentId.localeCompare(b.agentId));
+    } finally {
+      room.close();
+    }
+  };
+  const now = (id: string) => engine.seat(id)!;
+  const brief = { first: "Build the streaming parser.", mails: ["### Later: escapes\nAdd the escape cases."], left: 1 };
+  try {
+    on(20, () =>
+      engine.rememberSeat({
+        ...record(lead, "lead", null, "/p/long"),
+        brief,
+        opener: "sup-long",
+        name: "Ada",
+        mcp: { saved: ["files"], given: ["files"] },
+      }),
+    );
+    on(19, () => engine.rememberSeat({ ...now(lead), decisions: { laid: "d1" } }));
+    on(18, () => engine.rememberSeat({ ...now(lead), decisions: { laid: "d1", told: "d1" } }));
+    on(17, () => engine.rememberSeat({ ...now(lead), table: { laid: "t1", told: "t1" } }));
+    on(16, () => engine.rememberSeat({ ...now(lead), decisions: { laid: "d2", told: "d1" } }));
+    on(15, () => engine.rememberSeat({ ...now(lead), prompt: "the prompt laid again" }));
+    on(14, () => engine.takeOpener(lead));
+    on(13, () => engine.archived(lead));
+    // listed again: the app holds it open after all
+    on(12, () => {
+      const { archived: _archived, ...seat } = now(lead);
+      engine.rememberSeat(seat);
+    });
+    on(11, () => engine.rememberSeat(record(peer, "peer", lead, "/p/shared")));
+    // seats no one needs are the newest in each folder: only being needed keeps the others' records
+    on(10, () => engine.rememberSeat({ ...record("peer-gone", "peer", null, "/p/shared"), archived: daysAgo(10) }));
+    on(9, () => engine.rememberSeat({ ...record("lead-gone", "lead", null, "/p/long"), archived: daysAgo(9) }));
+    on(2, () => engine.rememberSeat(record(fresh, "lead", null, "/p/fresh")));
+    on(1, () => engine.rememberSeat({ ...now(fresh), name: "Grace" }));
+    engine.close();
+    const whole = started();
+    const long = whole.find((seat) => seat.agentId === lead);
+    assert.deepEqual(long?.brief, brief, "the whole log gives no brief");
+    assert.equal(long?.prompt, "the prompt laid again");
+
+    const done = await collectFiles(
+      ROOM_HOME,
+      NOW,
+      { open: new Set([peer, fresh]), configured: new Set(["claude-lead", "claude-peer"]) },
+      SWEEP,
+    );
+
+    assert.deepEqual(started(), whole, "a room started on the trimmed log holds its seats otherwise");
+    assert.equal(lines(file).length, 7, "the open seat's older records stayed, or a record that was needed went");
+    const went = done.find((line) => line.includes("registry-log.jsonl"))?.match(/^\d+/)?.[0];
+    assert.equal(Number(went), 7, `the sweep counted otherwise: ${done.join("; ")}`);
+    assert.deepEqual(
+      await collectFiles(
+        ROOM_HOME,
+        NOW,
+        { open: new Set([peer, fresh]), configured: new Set(["claude-lead", "claude-peer"]) },
+        SWEEP,
+      ),
+      [],
+      "a second sweep found something",
+    );
+  } finally {
+    rmSync(file, { force: true });
+  }
+});
+
 test(
   "a seat home GC cannot clear is named, and the homes after it are still cleared",
   {
     skip:
       process.getuid?.() === 0 || (process.platform === "win32" && "Windows keeps no mode bits to lock a folder by"),
   },
-  () => {
+  async () => {
     const runtimes = join(ROOM_HOME, "runtimes-locked");
     const scratch = (role: string) => join(runtimes, "codex", role, ".tmp");
     for (const role of ["lens", "peer"]) {
@@ -586,7 +691,12 @@ test(
     }
     chmodSync(scratch("lens"), 0o500);
     try {
-      const done = sweepRuntimes(runtimes, new Set(), { codex: { rebuilt: [".tmp"], sessions: [] } });
+      const done = await sweepRuntimes(
+        runtimes,
+        () => new Set(),
+        { codex: { rebuilt: [".tmp"], sessions: [] } },
+        SWEEP,
+      );
 
       assert.ok(!existsSync(scratch("peer")), "the home after the locked one was not cleared");
       assert.ok(
@@ -594,7 +704,9 @@ test(
         done.join("\n"),
       );
     } finally {
-      chmodSync(scratch("lens"), 0o700);
+      // the folder that could not go may stand set aside under a name of the sweep's
+      const lens = dirname(scratch("lens"));
+      for (const name of readdirSync(lens)) chmodSync(join(lens, name), 0o700);
     }
   },
 );
@@ -996,7 +1108,7 @@ test("a seat archived is forgotten as a step of the room's own: a forgetting tha
   }
 });
 
-test("GC deletes the log files an ACP agent's home keeps once unwritten past the keep, and its sessions' files only while no seat of the agent is open; the home's sign-in and newer files stay", () => {
+test("GC deletes the log files an ACP agent's home keeps once unwritten past the keep, and its sessions' files only while no seat of the agent is open; the home's sign-in and newer files stay", async () => {
   const acp = join(ROOM_HOME, "acp-swept");
   const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
   const put = (path: string, aged: boolean) => {
@@ -1028,13 +1140,13 @@ test("GC deletes the log files an ACP agent's home keeps once unwritten past the
     symlinkSync(own, join(acp, "agy", "antigravity-cli", "antigravity-oauth-token.link"), "file");
     symlinkSync(own, join(acp, "agy", "antigravity-cli", "brain", "s1", "login"), "file");
     const before = Date.now() - KEEP_LOG_DAYS * 86_400_000;
-    sweepAcpLogs(acp, before, new Set(["claude-lead", "agy-peer", "kite-lead"]));
+    await sweepAcpLogs(acp, before, () => new Set(["claude-lead", "agy-peer", "kite-lead"]), SWEEP);
     assert.deepEqual(readdirSync(join(acp, "kite", "logs")), ["new.log"]);
     assert.ok(
       existsSync(join(acp, "agy", "antigravity-cli", "brain", "s1", "task.md")),
       "a session was swept under an open seat",
     );
-    sweepAcpLogs(acp, before, new Set(["claude-lead"]));
+    await sweepAcpLogs(acp, before, () => new Set(["claude-lead"]), SWEEP);
     assert.ok(!existsSync(join(acp, "agy", "antigravity-cli", "brain", "s1", "task.md")));
     assert.ok(!existsSync(join(acp, "agy", "antigravity-cli", "conversations", "s1.pb")));
     assert.ok(existsSync(join(acp, "agy", "antigravity-cli", "brain", "s2", "task.md")));

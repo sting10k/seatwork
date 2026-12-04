@@ -2,7 +2,7 @@ import { redact } from "../redact";
 
 /** A Lead's episode: its turns since they were last given, up to its rest or while it goes on, and the mail it got and sent since the one before, or reports from below as they came, cut to size and numbered for the narrator. */
 
-/** A mail as the timeline reads it; `to` the seats it went to. */
+/** A mail as the timeline reads it; `to` the seats it went to; `ownWake` on the room's WAKE of a wake-up its reader set for itself, once, which holds only that reader's own note. */
 export interface MailItem {
   id: number;
   at: string;
@@ -13,6 +13,7 @@ export interface MailItem {
   body: string;
   needs: string;
   to: string[];
+  ownWake?: boolean;
 }
 
 /** The kinds of a turn's entries a narration reads: what the seat said, what a person typed, and its brief. */
@@ -34,7 +35,7 @@ export interface Named {
 
 export const ROOM_LABEL = "room";
 
-/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on such a report sent quiet, which tells its recipients nothing until the room delivers it to them; `unkept` on a step of a turn the record did not keep, whose address opens nothing. */
+/** What happened, before it is cut: where the record keeps it, when, who said it to whom; `turn` the turn a step is of or a mail was sent in; `report` on the mail the room sent from a turn's last words as its report; `unread` on a mail the Lead sent up, its report among them, which tells its recipients nothing until the room delivers it to them, and `loud` on such a mail but a report that went quiet, which they count as told while it is on its way; `unkept` on a step of a turn the record did not keep, whose address opens nothing; `ownWake` on the room's WAKE of a wake-up the Lead set for itself, once, which tells no seat anything. */
 export interface RawItem {
   address: string;
   at: string;
@@ -45,6 +46,8 @@ export interface RawItem {
   turn?: string;
   report?: boolean;
   unread?: boolean;
+  loud?: boolean;
+  ownWake?: true;
   unkept?: true;
 }
 
@@ -66,13 +69,6 @@ export interface Episode {
   refs: string[];
   items: Item[];
   flushed: boolean;
-}
-
-/** A line a reader flagged, shown as what not to write. */
-export interface ShownFlag {
-  kind: "wrong" | "missing";
-  text: string;
-  why: string;
 }
 
 const MIN_SHARE = 40;
@@ -115,6 +111,7 @@ export function mailItem(mail: MailItem, named: (seat: string) => Named, turn?: 
     text: redact(`${mail.subject}\n\n${mail.body}`.normalize("NFC").trim()),
     ...(turn ? { turn } : {}),
     ...(report ? { report: true } : {}),
+    ...(mail.ownWake ? { ownWake: true } : {}),
   };
 }
 
@@ -192,12 +189,12 @@ function partHead(episode: Episode, part: string, ref: string | undefined, same:
 
 export const MORE_LINES = "much to tell takes more lines, each resting on its own items, not a longer one";
 
-/** One prompt to the narrator: the episodes, then the flags to learn from. */
+/** One prompt to the narrator: the episodes. */
 export function promptOf(
   episodes: readonly Episode[],
-  options: { flags: readonly ShownFlag[]; bounds?: { linesMost: number; lineChars: number } },
+  options: { bounds?: { linesMost: number; lineChars: number } },
 ): string {
-  const out: string[] = ["Narrate the episodes below and answer their questions with one call of seatwork_narrate."];
+  const out: string[] = ["Narrate the episodes below with one call of seatwork_narrate."];
   const bounds = options.bounds;
   if (bounds)
     out.push(
@@ -223,29 +220,36 @@ export function promptOf(
       out.push(`[${n}] ${itemHead(item)}: ${item.text}`);
     }
   });
-  if (options.flags.length) {
-    out.push("", "## Lines a reader found wrong or missing: do not narrate like this");
-    for (const flag of options.flags) out.push(`- ${flag.kind}: ${flag.text}; why: ${flag.why}`);
-  }
   return out.join("\n");
 }
 
-/** The seats an item reached: its sender, and its recipients unless it is a report sent quiet that has not reached them; `reached` the seats such a report reached. */
-const seatsOf = (item: RawItem, reached: readonly string[]): string[] => [
+/** The seats an item reached: its sender, and its recipients unless it is a mail up that has not reached them; `reached` the seats each such mail reached or, sent loud, is on its way to, by its address. */
+const seatsOf = (item: RawItem, reached: Reached): string[] => [
   item.from.seat,
-  ...item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.includes(seat)),
+  ...item.to.map((one) => one.seat).filter((seat) => !item.unread || reached.get(item.address)?.includes(seat)),
 ];
 
-/** The quiet report an episode's turn sent up, which tells its recipients nothing until it reaches them: its mail id and recipients; null for none. */
-export function unreadOf(episode: Pick<Episode, "items">): { mail: number; to: string[] } | null {
-  const report = episode.items.find((item) => item.unread && item.kind === "mail");
-  return report ? { mail: Number(report.address.slice(5, -2)), to: report.to.map((one) => one.seat) } : null;
+/** The seats each mail up of an episode reached or, sent loud, is on its way to, by its address; a mail not in it reached none. */
+export type Reached = ReadonlyMap<string, readonly string[]>;
+
+/** The mails an episode's Lead sent up, which tell their recipients nothing until they reach them: each one's mail id, address and recipients, and whether it went loud. */
+export function upsOf(
+  episode: Pick<Episode, "items">,
+): { mail: number; address: string; to: string[]; loud: boolean }[] {
+  return episode.items
+    .filter((item) => item.unread && item.kind === "mail")
+    .map((item) => ({
+      mail: Number(item.address.slice(5, -2)),
+      address: item.address,
+      to: item.to.map((one) => one.seat),
+      loud: item.loud === true,
+    }));
 }
 
-/** The seats that know every one of `items`: its sender, and its recipients unless it is a report they may not have read; `reached` the seats the turn's quiet report reached. */
-export function knownTo(items: readonly Item[], reached: readonly string[]): string[] {
+/** The seats that know every one of `items`: its sender, and its recipients unless it is a mail up they may not have read; `reached` the seats each of the episode's mails up reached or, sent loud, is on its way to. A seat's own WAKE tells no seat anything, so it narrows none, and a line on it alone tells the seats above a note none of them has. */
+export function knownTo(items: readonly Item[], reached: Reached): string[] {
   let known: string[] | null = null;
-  for (const item of items) {
+  for (const item of items.filter((one) => !one.ownWake)) {
     const seats = seatsOf(item, reached);
     known = known ? known.filter((seat) => seats.includes(seat)) : [...new Set(seats)];
     if (known.length === 0) return [];

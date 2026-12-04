@@ -65,8 +65,18 @@ export interface Retry {
   like?: boolean;
 }
 
-/** What the room does after a failed or cut turn: the retry it plans, `began` where that failure began the seat's wait on its quota and `told` where the seat above was mailed of the wait it is in, or after how many tries it gave the seat up. */
-type Outcome = { retry: Retry; began?: boolean; told?: boolean } | { gaveUpAfter: number; kind: FailureKind | "cut" };
+/** What opened or cut into a turn the app cut off, kept so the turn resumed for it still knows what work it answers: `wakeIds` the mail that opened it, `cutInFrom` who sent mail for now that starts a turn inside it, `since` the earliest known start (ISO) of the cut work, and `resumeMailId` the RESUME mail sent to continue it. */
+export interface CutCause {
+  wakeIds: number[];
+  cutInFrom?: string[];
+  since?: string;
+  resumeMailId?: number;
+}
+
+/** What the room does after a failed or cut turn: the retry it plans, `began` where that failure began the seat's wait on its quota and `told` where the seat above was mailed of the wait it is in, or after how many tries it gave the seat up, with `abandoned` the cut turn's cause when giving up on a cut. */
+type Outcome =
+  | { retry: Retry; began?: boolean; told?: boolean }
+  | { gaveUpAfter: number; kind: FailureKind | "cut"; abandoned?: CutCause };
 
 /** The word to the seat above that a seat's wait on its quota began: its reader and the mail's id. */
 interface Told {
@@ -184,7 +194,7 @@ function classify(
   return kind === "limited" ? { kind, liftsAt: liftsAt(message, now) } : { kind };
 }
 
-/** `resuming`: its resume went out, or its quota is being read, and no turn has worked since; for a quota, `failedAt` when its last turn failed on it, `step` how many marks of the list have passed, `floor` the earliest its next resume may go, `reset` and `by` the latest reset a reading named and who named it, `told` the word that told the seat above of the outage; each absent, as at the outage's start. */
+/** `resuming`: its resume went out, or its quota is being read, and no turn has worked since; `cut`: what opened or cut into a cut turn; for a quota, `failedAt` when its last turn failed on it, `step` how many marks of the list have passed, `floor` the earliest its next resume may go, `reset` and `by` the latest reset a reading named and who named it, `told` the word that told the seat above of the outage; each absent, as at the outage's start. */
 interface SeatState {
   attempts: number;
   limitedSince?: number;
@@ -196,6 +206,7 @@ interface SeatState {
   floor?: number;
   reset?: number;
   by?: string;
+  cut?: CutCause;
 }
 
 /** A seat that waits on a quota: since when, and when its last turn failed on it (ms). */
@@ -206,6 +217,27 @@ export interface Outage {
 }
 
 const STOPS: ReadonlySet<TurnCut> = new Set(["closed", "restarted", "reloaded"]);
+
+/** The earliest valid ISO timestamp among `times`, normalized to UTC; undefined when none is known. */
+export function earliestTime(...times: (string | null | undefined)[]): string | undefined {
+  let best: number | undefined;
+  for (const at of times) {
+    if (!at) continue;
+    const ms = Date.parse(at);
+    if (Number.isNaN(ms)) continue;
+    if (best === undefined || ms < best) best = ms;
+  }
+  return best === undefined ? undefined : new Date(best).toISOString();
+}
+
+/** Combines a seat's saved cut cause with a newer cut's: a cut of the turn the room resumed keeps the original turn's cause and earliest known start without the RESUME mail, adding any mail that came with or into that resumed turn; any other cut starts anew. */
+function mergeCut(previous: CutCause | undefined, next: CutCause): CutCause {
+  if (!previous?.resumeMailId || !next.wakeIds.includes(previous.resumeMailId)) return next;
+  const wakeIds = [...new Set([...previous.wakeIds, ...next.wakeIds.filter((id) => id !== previous.resumeMailId)])];
+  const cutInFrom = [...new Set([...(previous.cutInFrom ?? []), ...(next.cutInFrom ?? [])])];
+  const since = earliestTime(previous.since, next.since);
+  return { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}), ...(since ? { since } : {}) };
+}
 
 /** The resumes the room plans for seats whose turn failed or was cut off, kept on disk across restarts; an unreadable file starts empty, a seat left failed being seen by its Owner's next look; the word to the seat above of an outage is handed to `withdraw` when the outage ends, to be taken back while unread. */
 export class Recovery {
@@ -228,6 +260,7 @@ export class Recovery {
     let at: number | null = null;
     const began = kind === "limited" && state.limitedSince === undefined;
     state.resuming = false;
+    delete state.cut;
     if (kind === "limited") {
       state.limitedSince ??= now;
       state.failedAt = now;
@@ -304,13 +337,19 @@ export class Recovery {
     return Math.min(Math.max(at, now + 60_000, state.floor ?? 0), end);
   }
 
-  /** The seat's outage as a mark handed out found it, while it is still that one and nothing was planned since: no turn worked, no other failure came. */
+  /** The seat's recovery state as a due retry handed out found it, while it is still that one and nothing was planned since: no turn worked, no other failure or cut came. */
   private same(retry: Retry): SeatState | undefined {
     const state = this.seats.get(retry.agentId);
-    return state && state.resuming && !state.retry && state.limitedSince === retry.since ? state : undefined;
+    return state &&
+      state.resuming &&
+      !state.retry &&
+      state.attempts === retry.attempt &&
+      (retry.kind !== "limited" || state.limitedSince === retry.since)
+      ? state
+      : undefined;
   }
 
-  /** Whether the outage a mark was handed out for still waits as the mark left it. */
+  /** Whether the retry handed out still waits as it was left. */
   waitsAsLeft(retry: Retry): boolean {
     return this.same(retry) !== undefined;
   }
@@ -383,18 +422,21 @@ export class Recovery {
     return true;
   }
 
-  /** The app cut a turn of the seat: one that stopped its work (its session closed under the turn, the app restarted, or a reloaded session took it) is resumed like a passing fault, or given up after the tries; null for a cut that left it working, a turn another superseded going on in that one. */
-  cut(agentId: string, cut: TurnCut, now: number): Outcome | null {
+  /** The app cut a turn of the seat: one that stopped its work (its session closed under the turn, the app restarted, or a reloaded session took it) is resumed like a passing fault, keeping `cause` for the resumed turn, or given up after the tries; null for a cut that left it working, a turn another superseded going on in that one. */
+  cut(agentId: string, cut: TurnCut, now: number, cause?: CutCause): Outcome | null {
     if (!STOPS.has(cut)) return null;
     const state = this.seats.get(agentId) ?? { attempts: 0 };
     const of = this.policy.delaysSeconds.length;
+    const merged = cause ? mergeCut(state.cut, cause) : state.cut;
     if (state.attempts >= of) {
       this.drop(agentId);
       this.save();
-      return { gaveUpAfter: state.attempts, kind: "cut" };
+      return { gaveUpAfter: state.attempts, kind: "cut", ...(merged ? { abandoned: merged } : {}) };
     }
     state.attempts += 1;
     state.resuming = false;
+    if (merged) state.cut = merged;
+    else delete state.cut;
     state.retry = {
       agentId,
       at: now + this.policy.delaysSeconds[state.attempts - 1] * 1000,
@@ -406,6 +448,20 @@ export class Recovery {
     this.seats.set(agentId, state);
     this.save();
     return { retry: state.retry };
+  }
+
+  /** Records the RESUME mail stored for a due cut retry before delivery runs, so only the turn that mail opens inherits the cut turn's cause. */
+  resumedCut(retry: Retry, mailId: number): void {
+    const state = this.same(retry);
+    if (!state?.cut) return;
+    state.cut = { ...state.cut, resumeMailId: mailId };
+    this.save();
+  }
+
+  /** The cut turn's cause when `wakeIds` carries the RESUME mail sent for it; null for any other turn. */
+  cutFor(agentId: string, wakeIds: readonly number[]): CutCause | null {
+    const cut = this.seats.get(agentId)?.cut;
+    return cut?.resumeMailId !== undefined && wakeIds.includes(cut.resumeMailId) ? cut : null;
   }
 
   /** Whether mail for the seat waits: a resume is planned or went out, and no turn has worked since. */
@@ -462,17 +518,20 @@ export class Recovery {
 export interface Resumes {
   recipientStatus(agentId: string): Promise<Liveness>;
   seat(agentId: string): { role: string; provider: string } | undefined;
-  post(mail: {
-    from: { agentId: string; role: "system" };
-    to: string;
-    priority: "action";
-    signal: string;
-    subject: string;
-    body: string;
-    needs: "nothing";
-    plain?: boolean;
-    urgent?: boolean;
-  }): Promise<unknown>;
+  post(
+    mail: {
+      from: { agentId: string; role: "system" };
+      to: string;
+      priority: "action";
+      signal: string;
+      subject: string;
+      body: string;
+      needs: "nothing";
+      plain?: boolean;
+      urgent?: boolean;
+    },
+    onStored?: (mail: { id: number }) => void,
+  ): Promise<unknown>;
 }
 
 /** What the room gives the marks of a quota: the reader of a seat's quota, the word to the seat above or the person when a seat is given up on it (`why` in words for them), and the note a planned mark now reads as. */
@@ -542,33 +601,37 @@ async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: num
   await post(mail, retry);
 }
 
-/** Posts the resume to one seat that is at rest; a seat that is gone or at work again needs none. */
+/** Posts the resume to one seat that is at rest; a seat that is gone, at work again or no longer waiting on this retry needs none. */
 async function resumeOne(recovery: Recovery, mail: Resumes, retry: Retry, now: number): Promise<void> {
   const status = await mail.recipientStatus(retry.agentId);
+  if (!recovery.waitsAsLeft(retry)) return;
   if (status === "unknown") recovery.postpone(retry, now);
   // a seat that is gone needs no resume, and nothing is kept for it
   if (status === "gone") recovery.forget(retry.agentId);
   if (status !== "idle") return;
-  await post(mail, retry);
+  await post(mail, retry, retry.kind === "cut" ? ({ id }) => recovery.resumedCut(retry, id) : undefined);
 }
 
 /** The resume itself: it goes alone, past the mail held for the seat, so if the service still refuses nothing more is spent on a turn that fails. */
-async function post(mail: Resumes, retry: Retry): Promise<void> {
+async function post(mail: Resumes, retry: Retry, onStored?: (mail: { id: number }) => void): Promise<void> {
   const plain = unaware(mail.seat(retry.agentId)?.role);
-  await mail.post({
-    from: ROOM_SENDER,
-    to: retry.agentId,
-    priority: "action",
-    signal: "RESUME",
-    subject:
-      retry.kind === "cut"
-        ? "RESUME: your last turn was cut off when its session closed"
-        : "RESUME: your last turn stopped on the model service, not on your work",
-    body: resumeText(retry, plain),
-    needs: "nothing",
-    plain: true,
-    urgent: true,
-  });
+  await mail.post(
+    {
+      from: ROOM_SENDER,
+      to: retry.agentId,
+      priority: "action",
+      signal: "RESUME",
+      subject:
+        retry.kind === "cut"
+          ? "RESUME: your last turn was cut off when its session closed"
+          : "RESUME: your last turn stopped on the model service, not on your work",
+      body: resumeText(retry, plain),
+      needs: "nothing",
+      plain: true,
+      urgent: true,
+    },
+    onStored,
+  );
 }
 
 const clock = (at: number) => new Date(at).toTimeString().slice(0, 5);

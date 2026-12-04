@@ -3,7 +3,15 @@ import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination
 import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
-import { PERSON_CLOCKS, quotaWord, retryNote, rowOf, type Retry } from "../orchestration/recovery";
+import {
+  earliestTime,
+  PERSON_CLOCKS,
+  quotaWord,
+  retryNote,
+  rowOf,
+  type CutCause,
+  type Retry,
+} from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
 import { appTitle } from "../orchestration/names";
 import { seatLabel } from "../coordination/envelope";
@@ -510,7 +518,7 @@ export async function turnEnded(
 }
 
 /** Who sent the mail of `ids`, handed to seat `id` inside its turn, that starts a turn, each once: a word that starts no turn is not counted. */
-function startersOf(room: RoomContext, id: string, ids: readonly number[]): string[] {
+export function startersOf(room: RoomContext, id: string, ids: readonly number[]): string[] {
   const from = ids.flatMap((mailId) => {
     const mail = room.engine.lookupMail(mailId, id);
     return mail && !QUIET.has(mail.signal) ? [mail.from] : [];
@@ -525,6 +533,7 @@ export type Finish = { kind: "idle" } | { kind: "stopped" } | { kind: "error"; e
 export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: Finish): Promise<void> {
   const role = parseSeat(seat.provider)?.role;
   const run = room.finishes.take(seat.id);
+  const kept = role && run && !narrates(role) ? room.engine.takeReport(seat.id) : null;
   await endRounds(room, seat.id);
   if (role && finish.kind === "stopped") room.operations.cards.stopped(seat.id);
   // only the room's own seats are read
@@ -548,7 +557,7 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
   };
   if (narrates(role)) return narratorEnded(room, end);
   const endedAt = Date.now();
-  const turn = await gather(room, end, role, run);
+  const turn = await gather(room, end, role, run, kept);
   if (!turn.reportsTo) await oweOwner(room, turn);
   const out = await outgoing(room, turn);
   if (await rotationAnswered(room, turn, out)) return;
@@ -641,7 +650,7 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
   }
 }
 
-/** A seat began a turn with as many turns kept as the room holds toward its finish: the timeline is given them now, a Lead's as its turns so far, the mail it got until this turn began among them, with no report up and nothing marked as told to a report's readers, and its finish tells the turns after; another seat's turns no narrator reads. */
+/** A seat began a turn with as many turns kept as the room holds toward its finish: the timeline is given them now, a Lead's as its turns so far, the mail it got until this turn began among them, with no report named, each mail it sent up, a report it kept among them, waiting to reach the seat above as any loud mail up does, and its finish tells the turns after; another seat's turns no narrator reads. */
 export function handOver(room: RoomContext, seat: string, records: readonly TurnRecord[], startedAt: string): void {
   try {
     room.timeline.leadTurnEnded({
@@ -677,11 +686,22 @@ async function narratorEnded(room: RoomContext, end: TurnEnd): Promise<void> {
   await room.engine.deliver(id);
 }
 
-/** The finish of an agent the room did not set up, or of a seat whose turns the room kept none of: what it left with the room is dropped, and mail held for it goes on. */
+/** The finish of an agent the room did not set up, or of a seat whose turns the room kept none of, as when the app cut its turn: mail held for it goes on, and a report it kept stays kept, for the finish of the turn the room resumes or for the sweep once nothing holds the seat. */
 async function passOn(room: RoomContext, id: string): Promise<void> {
-  room.engine.takeReport(id);
   room.mailedUp.delete(id);
   await room.engine.deliver(id);
+}
+
+/** The mail that started a resumed turn's finish: the cut turn's opening mail in place of the RESUME mail that continued it, plus any other mail of the finish, each once. */
+function restoredWake(room: RoomContext, id: string, wake: readonly Mail[], cut: CutCause): Mail[] {
+  const seen = new Set<number>();
+  const out: Mail[] = [];
+  for (const mail of [...room.engine.mailFor(id, cut.wakeIds), ...wake.filter((one) => one.id !== cut.resumeMailId)]) {
+    if (seen.has(mail.id)) continue;
+    seen.add(mail.id);
+    out.push(mail);
+  }
+  return out;
 }
 
 /** Reads a room seat's work since its last finish: its task as its last turn ended, read once so every part of the finish speaks of the same one, the mail its turns ended with taken, a failure mended, and its last usage read; a seat that hands work in has the HEAD its turn ended on kept, and its turn changed the work where that HEAD moved in the turn. */
@@ -690,13 +710,21 @@ async function gather(
   end: TurnEnd,
   role: string,
   run: Run & { atWorkBefore: boolean },
+  kept: NewMail | null,
 ): Promise<Gathered> {
   const id = end.seat.id;
   const task = run.turns > 0 ? run.task : taskOf(room, id);
-  const kept = room.engine.takeReport(id);
   const mailed = room.mailedUp.get(id) ?? new Set<string>();
   room.mailedUp.delete(id);
   const reportsTo = readerOf(room, end.seat, role);
+  const cut = room.recovery.cutFor(
+    id,
+    run.wake.map((mail) => mail.id),
+  );
+  const wake = cut ? restoredWake(room, id, run.wake, cut) : run.wake;
+  const cutInFrom = cut?.cutInFrom?.length
+    ? [...new Set([...(run.cutInFrom ?? []), ...cut.cutInFrom])]
+    : (run.cutInFrom ?? []);
   const failure = await mend(room, end, role, reportsTo);
   // the app shows a named seat by its name and task: what it is was kept with its record
   const kind = room.engine.seat(id) ?? { role };
@@ -709,7 +737,7 @@ async function gather(
     role,
     task,
     reportsTo,
-    wake: run.wake,
+    wake,
     mailed,
     kept,
     failure,
@@ -717,10 +745,10 @@ async function gather(
     reviewer,
     records: run.records,
     texts: run.texts,
-    since: run.startedAt,
+    since: cut ? (earliestTime(cut.since, run.startedAt) ?? run.startedAt) : run.startedAt,
     bare: run.bare === true,
-    cutIn: run.cutIn === true,
-    cutInFrom: run.cutInFrom ?? [],
+    cutIn: run.cutIn === true || (cut?.cutInFrom?.length ?? 0) > 0,
+    cutInFrom,
     briefed: run.briefed === true,
     atWorkBefore: run.atWorkBefore,
   };
