@@ -113,6 +113,8 @@ export class Lifecycle {
   private busy: Promise<unknown> = Promise.resolve();
   private closed = false;
   private readonly fileSweep: ReturnType<typeof setInterval>;
+  private readonly fileSweepEnd = new AbortController();
+  private fileSweeping: Promise<unknown> = Promise.resolve();
   private readonly missing: string[];
   private readonly tools = new AgentTools((name, input, agentId) => this.callTool(name, input, agentId));
 
@@ -382,8 +384,10 @@ export class Lifecycle {
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.fileSweep);
+    this.fileSweepEnd.abort();
     this.quota.close();
     await this.busy;
+    await this.fileSweeping;
     if (this.startRetry) clearTimeout(this.startRetry);
     this.startRetry = null;
     await this.stop();
@@ -470,13 +474,20 @@ export class Lifecycle {
     }
   }
 
-  /** The file sweep, which runs with no room set up too; it trims the seat records only once the daemon says which seats are open, and not while a room set up is not running, whose seats are not known yet. */
-  private async sweepFiles(): Promise<string[]> {
+  /** The file sweep, which runs with no room set up too, ended by the plugin's stop, which waits for it; it trims the seat records only once the daemon says which seats are open, and not while a room set up is not running, whose seats are not known yet. */
+  private sweepFiles(): Promise<string[]> {
+    const run = this.sweepFilesOnce();
+    this.fileSweeping = Promise.allSettled([this.fileSweeping, run]).then(() => undefined);
+    return run;
+  }
+
+  /** One run of the file sweep: what it did, or that it failed. */
+  private async sweepFilesOnce(): Promise<string[]> {
     try {
       const listed = isSetUp(ROOM_HOME) && this.room === null ? undefined : await seatsListed(this.host);
       // a gone seat the room still needs keeps its records as an open one does
       const seats = listed && { ...listed, open: new Set([...listed.open, ...(this.room?.retainedSeats() ?? [])]) };
-      const done = collectFiles(ROOM_HOME, new Date(), seats);
+      const done = await collectFiles(ROOM_HOME, new Date(), seats, this.fileSweepEnd.signal);
       for (const line of done) console.log(`seatwork: gc: ${line}`);
       return done;
     } catch (error) {

@@ -908,7 +908,7 @@ test("a seat added to a running room is kept by every later setup, and adding it
   await assert.rejects(addSeats(source, ["pi-boss"]), /"pi-boss" is not a seat/);
 });
 
-test("a folder set aside by Remove is deleted once its keep is over, by the time in its name, and nothing else beside the room home is", () => {
+test("a folder set aside by Remove is deleted once its keep is over, by the time in its name, and nothing else beside the room home is", async () => {
   const parent = join(ROOM_HOME, "..", "kept");
   const home = join(parent, "seatwork");
   const names = [
@@ -920,9 +920,11 @@ test("a folder set aside by Remove is deleted once its keep is over, by the time
   ];
   for (const name of names) mkdirSync(join(parent, name, "mail"), { recursive: true });
 
-  const gone = sweepRemoved(home, 30, new Date(2026, 9, 12, 9, 0, 0));
+  const gone = await sweepRemoved(home, 30, new Date(2026, 9, 12, 9, 0, 0), new AbortController().signal);
 
-  assert.deepEqual(gone.map((folder) => folder.slice(parent.length + 1)).sort(), ["seatwork.removed-20260901-120000"]);
+  assert.deepEqual(gone, [
+    `deleted ${join(parent, "seatwork.removed-20260901-120000")}, set aside more than 30 days ago`,
+  ]);
   assert.deepEqual(readdirSync(parent).sort(), [
     "other.removed-20260901-120000",
     "seatwork",
