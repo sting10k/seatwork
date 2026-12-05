@@ -8,7 +8,7 @@ import { projectTables, writeProjectModels } from "../orchestration/onboard";
 import fork from "../../shared/seams.json";
 import { ROOM_ROLE } from "../../shared/workflow";
 import { acpModels, acpUnready, layHomes, type HomesLaid } from "../orchestration/runtimes";
-import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
+import { chosenSeats, enabledSeats, HARNESSES, isRoomProvider, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
 import { loadPolicy } from "../policy";
 import { switchesFor } from "../room/launch";
@@ -131,9 +131,13 @@ export class Lifecycle {
       console.log(
         `seatwork ${version}: no room is set up on this daemon; its setup screen is Seatwork, in the sidebar`,
       );
-    // nothing of the room opens on an earlier version's files: they are brought up first
-    else if (readSetup(ROOM_HOME).version === version) this.room = this.start();
-    else void this.bringUp(server.paseo, true);
+    else {
+      const locked = this.oneAtATime(() => this.lockSeats(server.paseo));
+      server.beforeReady?.(() => locked);
+      // nothing of the room opens on an earlier version's files: they are brought up first
+      if (readSetup(ROOM_HOME).version === version) this.room = this.start();
+      else void this.bringUp(server.paseo, true);
+    }
     void this.sweepFiles();
     this.fileSweep = setInterval(() => void this.sweepFiles(), FILE_SWEEP_MS);
   }
@@ -560,6 +564,26 @@ export class Lifecycle {
     const from = filed ? `version ${filed}` : "an earlier version";
     const behind = this.behind ? `; the plugin could not bring them to ${this.version}: ${this.behind.why}` : "";
     return `the room's files were set up by ${from} of the plugin and this is ${this.version}${behind}`;
+  }
+
+  /** Ensures every existing room seat provider in Paseo's config disables in-chat provider switching before clients connect or queues drain. */
+  private async lockSeats(paseo: PaseoApi): Promise<void> {
+    if (this.closed || this.missing.length || !isSetUp(ROOM_HOME) || !paseo.config?.get || !paseo.config?.patch) return;
+    try {
+      const { config } = await paseo.config.get();
+      const providers = config.providers ?? {};
+      const unlocked = Object.keys(providers).filter(
+        (id) => isRoomProvider(id) && providers[id]?.allowProviderSwitch !== false,
+      );
+      if (!unlocked.length) return;
+      await this.host.whileConfiguring(() =>
+        paseo.config.patch({
+          providers: Object.fromEntries(unlocked.map((id) => [id, { allowProviderSwitch: false }])),
+        }),
+      );
+    } catch (error) {
+      console.error(`seatwork: could not lock seat providers before ready: ${String(error)}`);
+    }
   }
 
   /** Starts a room set up and not running, its files brought to this version first after an update, on its saved choices; a failed try is repeated by the room itself a minute later, and when the room is asked for, not at each question of the app. */

@@ -44,6 +44,7 @@ import { registerProject } from "../server/orchestration/onboard";
 import { Collector, sweepRemoved } from "../server/gc";
 import { MailEngine, type NewMail } from "../server/coordination/engine";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
+import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { IDLE, seatRecord } from "./support/mail";
 import { FORK_SEAMS } from "./support/server";
@@ -1201,6 +1202,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
     extends: "acp",
     label: "Antigravity Lead",
     command: ["/opt/agy/agy", "acp", "--disable-telemetry", "--dangerously-skip-permissions", "--gemini_dir", home],
+    allowProviderSwitch: false,
     paseoTools: providers["claude-lead"].paseoTools,
     options: {
       systemPromptMeta: "antigravity.systemPrompt.append",
@@ -1366,4 +1368,40 @@ test("a room home whose policy has the safety block an earlier release shipped, 
   assert.deepEqual([laid.hook, laid.acceptance, "safety" in laid], [shipped.hook, shipped.acceptance, false]);
   assert.deepEqual(policyWarnings(warnings), []);
   assert.equal(loadPolicy().hook.mode, "on");
+});
+
+test("every seat setup writes, on each built-in harness and ACP agent, disables in-chat provider switching in Paseo's schema while leaving the owner's own CLIs unrestricted", async () => {
+  await withAcpProgram("agy", "/opt/agy/agy");
+  const home = join(ROOM_HOME, "acp", "agy");
+  mkdirSync(join(home, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
+  editPolicy((policy) => {
+    policy.daemon.ownAgentTools = "roles";
+  });
+  const builtInSeats = HARNESSES.flatMap((harness) => Object.keys(workflow.roles).map((role) => `${harness}-${role}`));
+  const acpSeats = Object.keys(workflow.roles).map((role) => `agy-${role}`);
+  const seats = [...builtInSeats, ...acpSeats];
+  const planned = await plan({ seats });
+
+  const parsedPatch = MutableDaemonConfigPatchSchema.parse({ providers: planned.providers });
+  for (const id of seats) {
+    assert.ok(id in planned.providers, id);
+    const entry = planned.providers[id];
+    assert.equal(entry.allowProviderSwitch, false, `${id} should set allowProviderSwitch: false`);
+    assert.equal(
+      parsedPatch.providers?.[id]?.allowProviderSwitch,
+      false,
+      `${id} should keep allowProviderSwitch: false in MutableDaemonConfigPatchSchema`,
+    );
+    const parsed = ProviderOverrideSchema.strip().parse(entry);
+    assert.equal(parsed.allowProviderSwitch, false, `${id} should keep allowProviderSwitch: false after schema parse`);
+  }
+  assert.ok(Object.keys(planned.ownTools).length > 0, "expected ownTools entries when ownAgentTools is roles");
+  for (const [cli, entry] of Object.entries(planned.ownTools)) {
+    assert.equal(
+      "allowProviderSwitch" in (entry as Record<string, unknown>),
+      false,
+      `${cli} ownTools stays unrestricted`,
+    );
+  }
 });
