@@ -42,12 +42,13 @@ export type Catalog = (harness: Harness) => Promise<Record<string, CatalogModel>
 /** The Paseo tools a provider gives its agents: all of them but `disabledTools`, or none when not `enabled`. */
 type PaseoTools = { enabled: boolean; disabledTools?: string[] };
 
-/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S10 session options and whose `modes` the fork's S11 takes; `holdBackgroundCommands` and `holdRunningTools`, the fork's S6 hold on a Codex and on an ACP agent's seat. */
+/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S10 session options and whose `modes` the fork's S11 takes; `holdBackgroundCommands` and `holdRunningTools`, the fork's S6 hold on a Codex and on an ACP agent's seat; `allowProviderSwitch`, the fork's S12 guard keeping seats out of in-chat provider switching. */
 interface ProviderEntry {
   extends: string;
   label: string;
   description: string;
   command?: string[];
+  allowProviderSwitch: boolean;
   paseoTools: PaseoTools;
   env?: Record<string, string>;
   options?: {
@@ -371,6 +372,7 @@ function acpProvider(id: string, seat: Seat, context: ProviderContext): Provider
     label: `${profile.label} ${traits(seat.role).profile}`,
     description: `${traits(seat.role).profile} seat on ${profile.label}, through Paseo's ACP provider, in the home its seats share (${acpHome(agent)}); Paseo tools: ${allow.join(", ") || "none"}`,
     command: launch.command,
+    allowProviderSwitch: false,
     paseoTools: paseoToolsOf(seat.role, tools),
     ...(launch.env ? { env: launch.env } : {}),
     ...(launch.options ? { options: launch.options } : {}),
@@ -407,6 +409,7 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     extends: harness,
     label: `${shown.label} ${traits(role).profile}`,
     description: `${traits(role).profile} seat ${shown.isolation}; Paseo tools: ${allow.join(", ") || "none"}`,
+    allowProviderSwitch: false,
     paseoTools: paseoToolsOf(role, tools),
     // the seat's isolation is part of its provider: it holds for a session the plugin did not open
     env: Object.fromEntries(

@@ -1001,6 +1001,23 @@ test("on a Paseo whose failed Claude turns carry no kind of error, one without S
   }
 });
 
+test("on a Paseo without S12 (provider-switch guard), the room does not start: seats and Init are refused, and the screen names S12", async () => {
+  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S12"));
+  const output = { log: console.log, error: console.error };
+  console.log = console.error = () => {};
+  const dispose = contribute(lacking.server);
+  try {
+    const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
+    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS12\b/);
+    await assert.rejects(lacking.call("rpc setup.init", { models: {}, notify: true }, context), /\bS12\b/);
+    const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
+    assert.ok(screen.checks.some((check) => check.id === "paseo-fork" && /\bS12\b/.test(check.detail ?? "")));
+  } finally {
+    await dispose();
+    Object.assign(console, output);
+  }
+});
+
 test("the screen names the room's seats and profiles Paseo lacks, as an uninstall cut off midway left them, and Apply puts them back", async () => {
   delete daemon.config.providers["claude-hq"];
   daemon.config.agentProfiles = daemon.config.agentProfiles.filter((p) => p.id !== "agent_profile_seatwork_hq");
@@ -1016,6 +1033,55 @@ test("the screen names the room's seats and profiles Paseo lacks, as an uninstal
   await init({ models: screen.applied!.models, notify: true });
   assert.ok("claude-hq" in daemon.config.providers);
   assert.ok(!(await state()).checks.some((check) => check.id === "paseo-seats"));
+});
+
+test("on cold start or reload over an earlier room whose seat providers lack allowProviderSwitch, beforeReady locks every seat provider before clients connect and leaves ordinary providers untouched; the screen also flags hand-removed guards and Apply restores them", async () => {
+  const beforeModels = (await state()).applied!.models;
+  // Simulate an existing 2.16.0 config where seat providers lack allowProviderSwitch: false
+  delete (daemon.config.providers["claude-hq"] as Record<string, unknown>).allowProviderSwitch;
+  delete (daemon.config.providers["claude-lead"] as Record<string, unknown>).allowProviderSwitch;
+
+  // Before restart, setup.state flags the unlocked seats with applies: true
+  const preScreen = await state();
+  const guardCheck = preScreen.checks.find((check) => check.id === "paseo-switch-guard") as
+    { ok: boolean; detail: string; applies?: boolean } | undefined;
+  assert.deepEqual([guardCheck?.ok, guardCheck?.applies], [false, true]);
+  assert.match(guardCheck?.detail ?? "", /claude-hq/);
+
+  // Cold start (same version) runs beforeReady and locks all unlocked seat providers without touching ordinary CLIs
+  daemon.patches.length = 0;
+  const booted = fakeServer(FORK_SEAMS);
+  Object.assign(booted.client, paseo);
+  const dispose = contribute(booted.server);
+  try {
+    await booted.flushBeforeReady();
+    assert.equal((daemon.config.providers["claude-hq"] as Record<string, unknown>).allowProviderSwitch, false);
+    assert.equal((daemon.config.providers["claude-lead"] as Record<string, unknown>).allowProviderSwitch, false);
+    assert.equal("allowProviderSwitch" in (daemon.config.providers["claude"] as Record<string, unknown>), false);
+    assert.equal("allowProviderSwitch" in (daemon.config.providers["my-own"] as Record<string, unknown>), false);
+    assert.equal(daemon.patches.length, 1);
+
+    // Second cold start when already locked sends zero config patches
+    daemon.patches.length = 0;
+    const booted2 = fakeServer(FORK_SEAMS);
+    Object.assign(booted2.client, paseo);
+    const dispose2 = contribute(booted2.server);
+    try {
+      await booted2.flushBeforeReady();
+      assert.equal(daemon.patches.length, 0);
+    } finally {
+      await dispose2();
+    }
+  } finally {
+    await dispose();
+  }
+
+  // Hand-removing the guard again is caught by setup.state and restored by Apply
+  delete (daemon.config.providers["claude-hq"] as Record<string, unknown>).allowProviderSwitch;
+  assert.ok((await state()).checks.some((check) => check.id === "paseo-switch-guard" && check.ok === false));
+  await init({ models: beforeModels, notify: true });
+  assert.equal((daemon.config.providers["claude-hq"] as Record<string, unknown>).allowProviderSwitch, false);
+  assert.ok(!(await state()).checks.some((check) => check.id === "paseo-switch-guard"));
 });
 
 test("a project's own models are written into its home from the screen and taken out again; a table the room cannot run on changes nothing", async () => {
