@@ -18,6 +18,7 @@ const {
   seat: openSeat,
   cutTurn,
   startsSeats,
+  restart,
   turnEnds,
   endTurn,
   fails,
@@ -380,8 +381,9 @@ test("a seat whose reports nobody above reads, given up on its quota at the outa
 
 test("the operator's own seat given up on its quota at the outage's end is left FAILED on the person's list, its line kept for the readings, and wakes nobody by mail", async () => {
   const hq = await seat("hq-quota-own", "claude-hq", null, "[HQ] room", roomProjectDir());
-  usage.claude = "full";
-  await fails(hq, "You've hit your session limit", "rate_limit");
+  const before = notified.length;
+  usage.claude = { full: 30 * 3_600_000 };
+  await fails(hq, "You've hit your weekly limit", "rate_limit");
   const reads = usageReads;
   const marks = [3, 13, 33, 63, 123, 183, 243, 303];
   for (let minute = 1; minute < 6 * 60; minute += 1) {
@@ -391,6 +393,32 @@ test("the operator's own seat given up on its quota at the outage's end is left 
   }
   minutes(1);
   await until("the person's FAILED line", async () => (await lineOf(hq.agent.id)) === "FAILED");
+  assert.deepEqual(
+    (notified.slice(before) as { title: string }[]).map((n) => n.title.split(" · ").at(-1)),
+    ["Quota limit"],
+  );
+  const backlog = await seat("lead-quota-own-mail", "claude-lead", null, "[Lead] sender");
+  await fails(backlog, "Invalid API key · Please run /login");
+  for (let period = 1; period <= 3; period++) {
+    mock.timers.setTime(Date.now() + 6 * 3_600_000);
+    minutes(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(hq.inbox.length, 0, "queued mail woke HQ while its sign-in was still limited");
+  }
+  const row = (
+    (await call("rpc room.waiting", {}, context)) as { waiting: { agentId: string; quotaResetsAt?: number }[] }
+  ).waiting.find((item) => item.agentId === hq.agent.id);
+  assert.ok(row?.quotaResetsAt && row.quotaResetsAt > Date.now(), "the stopped task lost its expected reset time");
+  usage.claude = "room";
+  mock.timers.setTime(Date.now() + 3_600_000);
+  minutes(1);
+  await until("the independent incident after quota recovery", () =>
+    hq.inbox.some((m) => m.includes(backlog.agent.id)),
+  );
+  assert.equal(hq.inbox.filter((m) => m.includes(backlog.agent.id)).length, 1);
+  assert.doesNotMatch(hq.inbox.join("\n"), /Your last turn stopped/);
+  assert.doesNotMatch(hq.inbox.join("\n"), /subject="INCIDENT[^<]*turn of hq-quota-own failed/);
+  await turnEnds(hq, "Read the incidents.");
   assert.doesNotMatch(
     await witnessTold(hq, "lead-quota-own-witness"),
     /hq-quota-own \(hq\) failed \(limited\): "given up/,
@@ -656,4 +684,40 @@ test("a failed turn's code that is no kind the room knows, as upstream's own (th
       `a quota in words with the code ${code} was not read by its words`,
     );
   }
+});
+
+test("an expired quota wait survives restart and admits one new piece of work on unknown usage; a failed trial keeps the quota push quiet", async () => {
+  const lead = await seat("lead-quota-trial", "claude-lead", null, "[Lead] waits");
+  const peer = await seat("peer-quota-trial", "codex-peer", lead.agent.id, "[Peer] trial");
+  const initial = notified.length;
+  const quotaPushes = () =>
+    (notified.slice(initial) as { title: string }[]).filter((n) => n.title.endsWith("Quota limit")).length;
+  usage.codex = { full: 30 * 3_600_000 };
+  await fails(peer, "The weekly quota is full", "rate_limit");
+  for (const body of ["First new job", "Second new job"])
+    await lead.mail({ to: peer.agent.id, subject: body, body, needs: "reply" });
+  mock.timers.setTime(Date.now() + 6 * 3_600_000);
+  minutes(1);
+  await until("the stopped task's FAILED", () => lead.inbox.some((m) => m.includes('subject="FAILED')));
+  await restart();
+  assert.equal(peer.inbox.length, 0);
+  delete usage.codex;
+  mock.timers.setTime(Date.now() + 3_600_000);
+  minutes(1);
+  await until("the new task admitted alone", () => peer.inbox.length > 0);
+  assert.match(peer.inbox[0], /First new job/);
+  assert.doesNotMatch(peer.inbox[0], /Second new job|Your last turn stopped/);
+  await restart();
+  minutes(1);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(peer.inbox.length, 1, "another mail started while the trial was outstanding");
+  await fails(peer, "The weekly quota is still full", "rate_limit");
+  assert.equal(quotaPushes(), 1);
+  usage.codex = "room";
+  minutes(3);
+  await until("resume the new job", () => peer.inbox.length === 2);
+  await turnEnds(peer, "Finished the first new job.");
+  await until("the second job", () => peer.inbox.some((m) => m.includes("Second new job")));
+  await fails(peer, "Another quota limit", "rate_limit");
+  assert.equal(quotaPushes(), 2, "a separate outage was silenced");
 });

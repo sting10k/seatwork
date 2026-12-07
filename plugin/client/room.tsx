@@ -73,7 +73,12 @@ export function RoomScreen({ theme, layout, navigation }: PluginScreenProps) {
                 style={[row, index > 0 ? line : null]}
                 onPress={() => open(item.agentId)}
               >
-                <Text style={[warn, { flexShrink: 1 }]}>{item.what}</Text>
+                <Text style={[warn, { flexShrink: 1 }]}>
+                  {item.what}
+                  {item.quotaResetsAt === undefined
+                    ? ""
+                    : ` · quota reset ${new Date(item.quotaResetsAt).toLocaleString()}`}
+                </Text>
                 <Text style={[text, { flex: 1 }]} numberOfLines={1}>
                   {item.title ?? item.agentId}
                 </Text>

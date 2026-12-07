@@ -616,3 +616,38 @@ test("under a host zone that is not UTC, the word to the seat above, the seat li
     else process.env.TZ = zone;
   }
 });
+
+test("restart between quota expiry and its FAILED notice settles the original task once, and a stale open reading cannot clear a later failure", async () => {
+  const file = fresh();
+  const { mail, sent } = engineFor();
+  const end = T0 + 6 * 60 * MIN;
+  let recovery = new Recovery(file, POLICY, untold);
+  recovery.failed("p1", SEAT, CODEX_LIMIT, T0);
+  const [due] = recovery.due(end);
+  recovery.giveUp(due, end);
+  recovery = new Recovery(file, POLICY, untold);
+  const told: string[] = [];
+  await resumeDue(recovery, mail, end, () => {}, marks([], told));
+  recovery = new Recovery(file, POLICY, untold);
+  await resumeDue(recovery, mail, end, () => {}, marks([], told));
+  assert.equal(told.filter((one) => one.startsWith("gave up")).length, 1);
+  let answer!: (r: QuotaReading) => void;
+  let started!: () => void;
+  const reading = new Promise<QuotaReading>((resolve) => (answer = resolve));
+  const called = new Promise<void>((resolve) => (started = resolve));
+  const check = resumeDue(recovery, mail, end + 60 * MIN, () => {}, {
+    ...marks(),
+    quota: {
+      read: () => {
+        started();
+        return reading;
+      },
+    },
+  });
+  await called;
+  recovery.failed("p1", SEAT, CODEX_LIMIT, end + 61 * MIN);
+  answer({ state: "open" });
+  await check;
+  assert.equal(recovery.holding("p1"), true);
+  assert.deepEqual(sent, []);
+});

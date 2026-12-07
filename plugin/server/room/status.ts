@@ -17,6 +17,7 @@ interface Owed {
   what: string;
   at: string;
   question?: number;
+  quotaResetsAt?: number;
 }
 
 export const OWNER_QUESTION_CHARS = 300;
@@ -34,6 +35,7 @@ export class OwedList {
   constructor(
     private readonly file: string,
     private readonly changed: () => void,
+    private readonly quotaReset?: (agentId: string) => number | undefined,
   ) {
     for (const item of readJson<Owed[]>(file, [])) {
       if (item.question === undefined) this.turns.set(item.agentId, item);
@@ -125,7 +127,10 @@ export class OwedList {
     if (gone.some((item) => item.question === undefined)) this.save();
     return all
       .filter((item) => live.has(item.agentId))
-      .map(({ key, agentId, title, what, at }) => ({ key, agentId, title, what, at }));
+      .map(({ key, agentId, title, what, at, question }) => {
+        const reset = question === undefined && what === "FAILED" ? this.quotaReset?.(agentId) : undefined;
+        return { key, agentId, title, what, at, ...(reset === undefined ? {} : { quotaResetsAt: reset }) };
+      });
   }
 
   /** What still waits; the app is asked only when something does. */

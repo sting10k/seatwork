@@ -75,9 +75,11 @@ export function notifyQuota(room: RoomContext, retry: Retry, row: string | null)
 }
 
 /** Whether a seat on the sign-in of `provider` waits on its quota already. */
-export function rowWaits(room: RoomContext, provider: string): boolean {
+export function rowWaits(room: RoomContext, provider: string, id: string): boolean {
   const row = rowOf(provider);
-  return room.recovery.outages().some((one) => rowOf(room.engine.seat(one.agentId)?.provider) === row);
+  return room.recovery
+    .outages()
+    .some((one) => one.agentId === id || (row !== null && rowOf(room.engine.seat(one.agentId)?.provider) === row));
 }
 
 /** A seat nobody above reads stopped: its turn failed for good, or it was given up on its quota. */
