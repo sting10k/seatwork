@@ -575,7 +575,11 @@ async function quotaTold(room: RoomContext, turn: Gathered): Promise<void> {
   if (!failure || !("retry" in failure) || failure.retry.kind !== "limited") return;
   const id = end.seat.id;
   const waits = `turn of ${id} failed (limited); the room starts it again when its quota is back`;
-  if (!reportsTo) return room.log(`${waits}; nobody above it reads its reports, the person's list shows it`);
+  if (!reportsTo)
+    return room.operations.log(
+      `${waits}; nobody above it reads its reports, the person's list shows it`,
+      !inRoom(role),
+    );
   if (!failure.began && failure.told)
     return room.operations.log(
       `turn of ${id} failed (limited) again; the room keeps waiting for its quota, and mailed ${reportsTo} when the wait began`,
@@ -816,11 +820,12 @@ async function mend(room: RoomContext, end: TurnEnd, role: string, reportsTo: st
   const id = end.seat.id;
   const { outcome } = end;
   if (outcome.kind !== "failed") {
-    room.recovery.forget(id);
+    if (outcome.kind === "completed") room.recovery.forget(id);
+    else room.recovery.canceled(id, Date.now());
     return null;
   }
   // read before the failure joins them: a seat on a sign-in already out, itself among them, tells the person nothing new
-  const rowOut = rowWaits(room, end.seat.provider);
+  const rowOut = rowWaits(room, end.seat.provider, id);
   const failure = room.recovery.failed(id, end.seat.provider, outcome.error, Date.now(), outcome.code);
   if ("retry" in failure && failure.retry.kind !== "limited")
     room.operations.log(`turn of ${id} failed (${failure.retry.kind}); the room resumes it, nobody is told`, false);
@@ -843,7 +848,7 @@ async function mend(room: RoomContext, end: TurnEnd, role: string, reportsTo: st
 /** A quota is the person's to know of: the app lists the seat waiting, once for each time it ran out, its words following the room's last look. */
 export function quotaShown(room: RoomContext, retry: Retry): void {
   room.owed.set({
-    key: `${retry.agentId}:quota:${retry.since ?? 0}`,
+    key: `${retry.agentId}:quota:${room.recovery.episode(retry.agentId) ?? retry.since ?? 0}`,
     agentId: retry.agentId,
     title: appTitle(room.engine.seat(retry.agentId)),
     what: retryNote(retry, PERSON_CLOCKS),
@@ -851,8 +856,8 @@ export function quotaShown(room: RoomContext, retry: Retry): void {
   });
 }
 
-/** A seat given up on its quota at a mark of the room's, no turn of its carrying the word: out of its round, FAILED to the seat above that reads its reports, as a turn that failed for good goes, its line on the person's list settled, or that line FAILED where nobody above reads them; nothing is kept for it, and mail to it starts it again. */
-export async function quotaGaveUp(room: RoomContext, agentId: string, why: string): Promise<void> {
+/** A seat given up on its quota at a mark of the room's, no turn of its carrying the word: out of its round, FAILED to the seat above that reads its reports, as a turn that failed for good goes, its line on the person's list settled, or that line FAILED where nobody above reads them; the stopped seat keeps its mail until its sign-in serves again. */
+export async function quotaGaveUp(room: RoomContext, agentId: string, why: string, taskSince: number): Promise<void> {
   const record = room.engine.seat(agentId);
   if (!record) return;
   const to = readerOf(room, { id: agentId, parentId: record.parentAgentId } as SeatEvent, record.role);
@@ -865,19 +870,23 @@ export async function quotaGaveUp(room: RoomContext, agentId: string, why: strin
   );
   if (!to) {
     if (left) await room.engine.release(left.owner, left.round);
-    const key = `${agentId}:${Date.now()}`;
+    const key = `${agentId}:quota:${room.recovery.episode(agentId) ?? Date.now()}`;
     room.owed.set({ key, agentId, title: appTitle(record), what: "FAILED", at: new Date().toISOString() });
+    if (inRoom(record.role)) return;
     return notifyFailed(room, agentId, key, `Out of quota (${why}); work is stopped.`);
   }
   room.owed.turnSettled(agentId);
+  const key = `quota-failed:${agentId}:${taskSince}`;
+  if (room.engine.roomNotice(to, key)) return;
   await room.engine.post({
+    key,
     from: fromRoom,
     to,
     priority: "blocking",
     signal: "FAILED",
     about: agentId,
     subject: `FAILED: ${seatLabel(record)}: out of quota, ${why}`,
-    body: "The room read its quota at its marks and sent it nothing while it waited. Its work is stopped: a mail to it starts it again, or archive it and brief a new seat.",
+    body: "The room read its quota at its marks and sent it nothing while it waited. Its work is stopped. New mail waits for its quota, or you can archive it and brief a new seat.",
     needs: "decision",
     ...(left ? { round: left.round } : {}),
   });
@@ -888,7 +897,8 @@ async function oweOwner(room: RoomContext, turn: Gathered): Promise<void> {
   const { end, failure } = turn;
   const id = end.seat.id;
   if (end.outcome.kind !== "failed" || (failure && "retry" in failure)) return;
-  const key = `${id}:${Date.now()}`;
+  const quotaEnded = failure && "kind" in failure && failure.kind === "limited" && room.recovery.stopped(id);
+  const key = quotaEnded ? `${id}:quota:${room.recovery.episode(id)}` : `${id}:${Date.now()}`;
   room.owed.set({
     key,
     agentId: id,
@@ -896,6 +906,7 @@ async function oweOwner(room: RoomContext, turn: Gathered): Promise<void> {
     what: "FAILED",
     at: new Date().toISOString(),
   });
+  if (quotaEnded && inRoom(turn.role)) return;
   await notifyFailed(room, id, key, end.outcome.error || "Stopped on an unrecovered error.");
 }
 

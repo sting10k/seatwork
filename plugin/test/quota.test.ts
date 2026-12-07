@@ -539,3 +539,14 @@ test("a kept reading does not outlive the reset it names: the mark a minute past
   }
   assert.deepEqual([at, resumed], [[3, 6], [6]]);
 });
+
+test("reading availability after a task has stopped uses the usage report and starts no CLI turn when it is missing", async () => {
+  const probe = runner([]);
+  let reports: Report[] = [];
+  const reader = new PaseoQuota(app(() => reports).paseo, probe.run, () => {});
+  const seat = seatOn("claude-hq");
+  assert.deepEqual(await reader.read(seat, true), { state: "unknown" });
+  reports = [report("claude", ROOM)];
+  assert.deepEqual(await reader.read(seat, true), { state: "open" });
+  assert.equal(probe.runs.length, 0);
+});

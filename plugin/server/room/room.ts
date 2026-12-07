@@ -483,7 +483,7 @@ async function turnCut(
 async function resumeFailed(room: RoomContext): Promise<void> {
   await resumeDue(room.recovery, room.engine, Date.now(), room.log, {
     quota: room.quota,
-    gaveUp: (agentId, why) => quotaGaveUp(room, agentId, why),
+    gaveUp: (agentId, why, taskSince) => quotaGaveUp(room, agentId, why, taskSince),
     noted: (retry) => quotaShown(room, retry),
   }).catch((error) => room.log(`resuming a failed seat did not work: ${String(error)}`));
 }
@@ -505,10 +505,13 @@ async function likeTurnWorked(room: RoomContext, end: TurnEnd, startedAt: string
   const model = live.get(end.seat.id)?.model ?? null;
   if (model === null) return;
   const now = Date.now();
-  const woken = waiting.filter((one) => live.get(one.agentId)?.model === model && room.recovery.wake(one.agentId, now));
+  const woken = waiting.filter(
+    (one) => live.get(one.agentId)?.model === model && room.recovery.wake(one.agentId, now, one.failedAt),
+  );
   if (woken.length === 0) return;
   room.log(`a turn of ${end.seat.id} worked on its sign-in: ${woken.map((one) => one.agentId).join(", ")} resumed`);
   await resumeFailed(room);
+  for (const one of woken) if (!room.recovery.holding(one.agentId)) await room.engine.deliver(one.agentId);
 }
 
 /** How the seat `reader` looks at a seat under it gone silent: its activity, where its role has Paseo's reader of it, else its line in seatwork_seats. */
@@ -1090,6 +1093,10 @@ export function startRoom(input: {
     taskOf: (seat) => taskOf(room, seat),
   });
   const configs = new Map<string, ProjectConfig>();
+  const waitingChanged = () => {
+    input.changed("waiting");
+    input.changed("status");
+  };
   const room: RoomContext = {
     host,
     policy,
@@ -1115,22 +1122,24 @@ export function startRoom(input: {
     taskKeys: new TaskKeys(join(ROOM_HOME, "task-keys.json"), log),
     gate: new ReviewGate(),
     // the word to the seat above of a seat's outage is taken back unread when the outage ends first
-    recovery: new Recovery(join(ROOM_HOME, "recovery.json"), policy.room.recovery, (told) => {
-      try {
-        engine.withdraw(told.to, told.mail, "the seat no longer waits on its quota");
-      } catch (error) {
-        log(`mail: the quota word #${told.mail} to ${told.to} was not withdrawn: ${String(error)}`);
-      }
-    }),
+    recovery: new Recovery(
+      join(ROOM_HOME, "recovery.json"),
+      policy.room.recovery,
+      (told) => {
+        try {
+          engine.withdraw(told.to, told.mail, "the seat no longer waits on its quota");
+        } catch (error) {
+          log(`mail: the quota word #${told.mail} to ${told.to} was not withdrawn: ${String(error)}`);
+        }
+      },
+      waitingChanged,
+    ),
     quota: input.quota,
     running,
     finishes,
     rotations: new Rotations(join(ROOM_HOME, "rotations.json")),
     draws: new Draws(),
-    owed: new OwedList(join(ROOM_HOME, "owed.json"), () => {
-      input.changed("waiting");
-      input.changed("status");
-    }),
+    owed: new OwedList(join(ROOM_HOME, "owed.json"), waitingChanged, (id) => room.recovery.stoppedReset(id)),
     acceptance,
     knowledge,
     operations,
@@ -1152,6 +1161,8 @@ export function startRoom(input: {
       );
     },
   };
+
+  engine.quota = room.recovery;
   const asked = new Map<string, Pick<SeatRecord, "asked" | "spec" | "mcp"> & { parent: string | null; at: number }>();
   /** The MCP servers a seat opens with beside those the app saved with it: its role's present ones, less every name it saved, as the room recorded them at its creation or, for a seat an earlier version created, as the app's files hold them; none where they cannot be known, so it opens on its saved ones alone. What it is given anew or no more is logged, and kept with its record. */
   const serversAt = (agentId: string, role: string): Record<string, SeatMcpServer> => {

@@ -32,7 +32,7 @@ export interface QuotaSeat {
 
 /** Reads whether a seat's sign-in serves again; implemented outside the room, by the app's own sources. */
 export interface QuotaReader {
-  read(seat: QuotaSeat): Promise<QuotaReading>;
+  read(seat: QuotaSeat, reportsOnly?: boolean): Promise<QuotaReading>;
 }
 
 /** The CLI row or ACP agent a seat runs on, which seats of one sign-in share; null for a provider that is no seat. */
@@ -194,8 +194,20 @@ function classify(
   return kind === "limited" ? { kind, liftsAt: liftsAt(message, now) } : { kind };
 }
 
+/** A stopped task's sign-in hold: next usage read, earliest trial, and the one mail admitted on an inconclusive reading. */
+interface StoppedQuota {
+  checkAt: number;
+  tryAfter: number;
+  trial?: number;
+  trialAllowed?: boolean;
+  settlement?: string;
+}
+
 /** `resuming`: its resume went out, or its quota is being read, and no turn has worked since; `cut`: what opened or cut into a cut turn; for a quota, `failedAt` when its last turn failed on it, `step` how many marks of the list have passed, `floor` the earliest its next resume may go, `reset` and `by` the latest reset a reading named and who named it, `told` the word that told the seat above of the outage; each absent, as at the outage's start. */
 interface SeatState {
+  stopped?: StoppedQuota;
+  episodeSince?: number;
+  checking?: Retry;
   attempts: number;
   limitedSince?: number;
   told?: Told;
@@ -243,13 +255,19 @@ function mergeCut(previous: CutCause | undefined, next: CutCause): CutCause {
 export class Recovery {
   private readonly seats = new Map<string, SeatState>();
 
+  private readonly inspecting = new Set<string>();
+
   constructor(
     private readonly file: string,
     private readonly policy: RecoveryPolicy,
     private readonly withdraw: (told: Told) => void,
+    private readonly waitingChanged?: () => void,
   ) {
-    for (const [agentId, state] of Object.entries(readJson<Record<string, SeatState>>(file, {})))
+    for (const [agentId, state] of Object.entries(readJson<Record<string, SeatState>>(file, {}))) {
+      if (state.checking && !state.retry) state.retry = state.checking;
+      delete state.checking;
       this.seats.set(agentId, state);
+    }
   }
 
   /** A turn of a seat on `provider` failed with `message` and, where its harness names one, the kind of error `code`, read by its ACP agent's profile where it runs on one: the retry the room plans, or after how many tries it gives the seat up. A quota is planned a mark: a read of the quota, or a resume at the time its failure names where nothing reads it; a seat whose quota nothing reads and whose failure names no time within the outage is given up at once. */
@@ -258,7 +276,21 @@ export class Recovery {
     const { kind, liftsAt: lifts } = classify(message, now, code, failureWords(provider));
     const of = this.policy.delaysSeconds.length;
     let at: number | null = null;
-    const began = kind === "limited" && state.limitedSince === undefined;
+    const wasStopped = state.stopped !== undefined;
+    if (wasStopped && kind === "fatal") {
+      this.canceled(agentId, now);
+      return { gaveUpAfter: state.attempts, kind };
+    }
+    if (wasStopped) {
+      state.episodeSince ??= state.limitedSince;
+      state.limitedSince = now;
+      state.attempts = 0;
+      delete state.stopped;
+      delete state.step;
+      delete state.floor;
+    }
+    delete state.checking;
+    const began = kind === "limited" && (wasStopped || state.limitedSince === undefined);
     state.resuming = false;
     delete state.cut;
     if (kind === "limited") {
@@ -270,7 +302,9 @@ export class Recovery {
       at = now + this.policy.delaysSeconds[state.attempts - 1] * 1000;
     }
     if (at === null) {
-      this.drop(agentId);
+      if (state.episodeSince !== undefined || (kind === "limited" && this.seats.has(agentId) && readable(provider)))
+        this.stopQuota(agentId, state, now, lifts);
+      else this.drop(agentId);
       this.save();
       return { gaveUpAfter: state.attempts, kind };
     }
@@ -291,7 +325,7 @@ export class Recovery {
   /** The seat above was told that the outage begun at `since` began: kept with it while it is still the one waiting, else taken back now. */
   told(agentId: string, since: number, told: Told): void {
     const state = this.seats.get(agentId);
-    if (state?.limitedSince !== since) return this.withdraw(told);
+    if (state?.limitedSince !== since || state.stopped) return this.withdraw(told);
     state.told = told;
     this.save();
   }
@@ -299,7 +333,9 @@ export class Recovery {
   /** The seat's state goes; the word of its outage to the seat above is taken back if still unread. */
   private drop(agentId: string): boolean {
     const told = this.seats.get(agentId)?.told;
+    const reset = this.stoppedReset(agentId);
     const had = this.seats.delete(agentId);
+    if (reset !== undefined) this.waitingChanged?.();
     if (told) this.withdraw(told);
     return had;
   }
@@ -344,7 +380,7 @@ export class Recovery {
       state.resuming &&
       !state.retry &&
       state.attempts === retry.attempt &&
-      (retry.kind !== "limited" || state.limitedSince === retry.since)
+      (retry.kind !== "limited" || state.checking === retry)
       ? state
       : undefined;
   }
@@ -359,7 +395,11 @@ export class Recovery {
     const out: Outage[] = [];
     for (const [agentId, state] of this.seats)
       if (state.limitedSince !== undefined)
-        out.push({ agentId, since: state.limitedSince, failedAt: state.failedAt ?? state.limitedSince });
+        out.push({
+          agentId,
+          since: state.episodeSince ?? state.limitedSince,
+          failedAt: state.failedAt ?? state.limitedSince,
+        });
     return out;
   }
 
@@ -369,16 +409,132 @@ export class Recovery {
     return !!state && now >= this.end(state);
   }
 
-  /** The seat is given up on its quota: nothing is kept for it; why, in words for the seat above, or null where the mark's outage is no longer the one waiting. */
+  /** A canceled turn settles its task without declaring its quota available. */
+  canceled(agentId: string, now: number): void {
+    const state = this.seats.get(agentId);
+    if (state?.limitedSince === undefined) return this.forget(agentId);
+    if (state.stopped?.settlement) return;
+    this.stopQuota(agentId, state, now, state.retry?.lifts ?? state.stopped?.tryAfter);
+    this.save();
+  }
+
+  /** The task is over. Persist the delivery hold separately from work still waiting for a resume. */
+  private stopQuota(id: string, state: SeatState, now: number, lifts?: number): void {
+    const told = state.told;
+    delete state.told;
+    delete state.checking;
+    delete state.retry;
+    delete state.resuming;
+    state.episodeSince ??= state.limitedSince;
+    state.reset ??= lifts;
+    const next = now + this.wait(state);
+    state.stopped = {
+      checkAt: Math.min(next, Math.max(now + 60_000, state.reset ?? lifts ?? next)),
+      tryAfter: state.reset ?? lifts ?? next,
+    };
+    this.seats.set(id, state);
+    if (told) this.withdraw(told);
+  }
+
+  /** Stop retrying this task once, retaining the sign-in failure until evidence of recovery. */
   giveUp(retry: Retry, now: number): string | null {
     const state = this.same(retry);
     if (!state) return null;
-    this.drop(retry.agentId);
-    this.save();
     const hours = Math.round((now - (state.limitedSince ?? now)) / 360_000) / 10;
-    return state.reset !== undefined && state.reset > now
-      ? `its quota comes back only at ${utc(state.reset)}, past the ${this.policy.limitedMaxHours} h the room waits`
-      : `its quota was not back after ${hours} h`;
+    const why =
+      state.reset !== undefined && state.reset > now
+        ? `its quota comes back only at ${utc(state.reset)}, past the ${this.policy.limitedMaxHours} h the room waits`
+        : `its quota was not back after ${hours} h`;
+    this.stopQuota(retry.agentId, state, now, retry.lifts);
+    state.stopped!.settlement = why;
+    this.save();
+    return why;
+  }
+
+  stopped(agentId: string): boolean {
+    return this.seats.get(agentId)?.stopped !== undefined;
+  }
+
+  stoppedReset(agentId: string): number | undefined {
+    const state = this.seats.get(agentId);
+    return state?.stopped ? state.reset : undefined;
+  }
+
+  episode(agentId: string): number | undefined {
+    const state = this.seats.get(agentId);
+    return state?.episodeSince ?? state?.limitedSince;
+  }
+
+  /** Reserve one actionable mail on an inconclusive reading. Retries of that delivery retain its ID across restart. */
+  trial(agentId: string, id: number, now: number): boolean {
+    const stop = this.seats.get(agentId)?.stopped;
+    if (!stop || stop.settlement) return false;
+    if (!stop.trialAllowed || now < stop.tryAfter || now >= stop.checkAt) return false;
+    if (stop.trial !== undefined) return stop.trial === id;
+    stop.trial = id;
+    this.save();
+    return true;
+  }
+
+  /** A trial the host explicitly refused can give way to another attempt at the next check. */
+  trialRefused(agentId: string, ids: readonly number[], now: number): void {
+    const state = this.seats.get(agentId);
+    const stop = state?.stopped;
+    if (!state || !stop || stop.trial === undefined || !ids.includes(stop.trial)) return;
+    delete stop.trial;
+    delete stop.trialAllowed;
+    stop.tryAfter = Math.max(stop.tryAfter, now + this.wait(state));
+    this.save();
+  }
+
+  /** Inspect stopped seats at existing quota intervals. Only a passive report can release the whole queue. */
+  async inspectStopped(mail: Resumes, marks: QuotaMarks, now: number, log: (line: string) => void): Promise<void> {
+    for (const [id, state] of this.seats) {
+      const stop = state.stopped;
+      if (!stop || this.inspecting.has(id) || (!stop.settlement && now < stop.checkAt)) continue;
+      this.inspecting.add(id);
+      try {
+        if (stop.settlement) {
+          const why = stop.settlement;
+          await marks.gaveUp(id, why, state.limitedSince!);
+          if (this.seats.get(id)?.stopped !== stop) continue;
+          delete stop.settlement;
+          this.save();
+        }
+        if (now < stop.checkAt) continue;
+        const next = now + this.wait(state);
+        const provider = mail.seat(id)?.provider;
+        if (!provider) {
+          this.forget(id);
+          continue;
+        }
+        const reading = await marks.quota.read(
+          { agentId: id, provider, failedAt: state.failedAt!, rowSince: state.episodeSince ?? state.limitedSince! },
+          true,
+        );
+        if (this.seats.get(id)?.stopped !== stop) continue;
+        if (reading.state === "open") {
+          this.forget(id);
+        } else {
+          stop.trialAllowed = reading.state === "unknown";
+          if (reading.state === "shut") {
+            if (reading.resetsAt !== undefined && reading.resetsAt !== state.reset) {
+              state.reset = reading.resetsAt;
+              this.waitingChanged?.();
+            }
+            stop.tryAfter = Math.max(next, state.reset ?? stop.tryAfter);
+            if (state.reset !== undefined && state.reset > now) stop.tryAfter = state.reset;
+          }
+          stop.checkAt = Math.min(next, stop.tryAfter > now ? stop.tryAfter : next);
+          this.save();
+        }
+        await mail.deliver?.(id);
+      } catch (error) {
+        log(`checking the stopped quota of ${id} did not work: ${errorText(error)}`);
+      } finally {
+        this.inspecting.delete(id);
+      }
+    }
   }
 
   /** A read at a mark said the quota is not back, or told nothing: the next mark, or why the seat is given up (the outage's end), or nothing where the outage is no longer the one the mark was for. */
@@ -396,6 +552,7 @@ export class Recovery {
       const why = this.giveUp(retry, now);
       return why === null ? null : { why };
     }
+    delete state.checking;
     state.retry = { ...retry, at, ...this.quotaFields(state, retry.lifts, true) };
     delete state.retry.misses;
     delete state.retry.like;
@@ -408,14 +565,20 @@ export class Recovery {
   resumed(retry: Retry, now: number): void {
     const state = this.same(retry);
     if (!state) return;
+    delete state.checking;
     state.step = (state.step ?? 0) + 1;
     state.floor = now + this.wait(state);
     this.save();
   }
 
   /** A like seat's turn worked: a seat waiting on the same quota is resumed at the next sweep, unless its floor holds it; whether it is. */
-  wake(agentId: string, now: number): boolean {
+  wake(agentId: string, now: number, failedAt?: number): boolean {
     const state = this.seats.get(agentId);
+    if (failedAt !== undefined && state?.failedAt !== failedAt) return false;
+    if (state?.stopped && !state.stopped.settlement) {
+      this.forget(agentId);
+      return true;
+    }
     if (!state?.retry || state.retry.kind !== "limited" || now < (state.floor ?? 0)) return false;
     state.retry = { ...state.retry, at: now, like: true };
     this.save();
@@ -425,6 +588,10 @@ export class Recovery {
   /** The app cut a turn of the seat: one that stopped its work (its session closed under the turn, the app restarted, or a reloaded session took it) is resumed like a passing fault, keeping `cause` for the resumed turn, or given up after the tries; null for a cut that left it working, a turn another superseded going on in that one. */
   cut(agentId: string, cut: TurnCut, now: number, cause?: CutCause): Outcome | null {
     if (!STOPS.has(cut)) return null;
+    if (this.stopped(agentId)) {
+      this.canceled(agentId, now);
+      return null;
+    }
     const state = this.seats.get(agentId) ?? { attempts: 0 };
     const of = this.policy.delaysSeconds.length;
     const merged = cause ? mergeCut(state.cut, cause) : state.cut;
@@ -493,6 +660,7 @@ export class Recovery {
     for (const state of this.seats.values()) {
       if (!state.retry || state.retry.at > now) continue;
       out.push(state.retry);
+      if (state.retry.kind === "limited") state.checking = state.retry;
       delete state.retry;
       state.resuming = true;
     }
@@ -503,7 +671,8 @@ export class Recovery {
   /** A retry that could not be carried out, kept for later: each miss in a row doubles the wait, up to a ceiling. */
   postpone(retry: Retry, now: number): void {
     const state = this.seats.get(retry.agentId);
-    if (!state) return;
+    if (!this.waitsAsLeft(retry) || !state) return;
+    delete state.checking;
     const misses = (retry.misses ?? 0) + 1;
     state.retry = { ...retry, misses, at: now + Math.min(MISS_WAIT_MS * 2 ** (misses - 1), MISS_WAIT_MAX_MS) };
     this.save();
@@ -516,6 +685,7 @@ export class Recovery {
 
 /** The part of the mail engine a resume needs. */
 export interface Resumes {
+  deliver?(agentId: string): Promise<void>;
   recipientStatus(agentId: string): Promise<Liveness>;
   seat(agentId: string): { role: string; provider: string } | undefined;
   post(
@@ -537,7 +707,7 @@ export interface Resumes {
 /** What the room gives the marks of a quota: the reader of a seat's quota, the word to the seat above or the person when a seat is given up on it (`why` in words for them), and the note a planned mark now reads as. */
 export interface QuotaMarks {
   quota: QuotaReader;
-  gaveUp(agentId: string, why: string): Promise<void>;
+  gaveUp(agentId: string, why: string, taskSince: number): Promise<void>;
   noted(retry: Retry): void;
 }
 
@@ -560,25 +730,29 @@ export async function resumeDue(
       recovery.postpone(retry, now);
     }
   }
+  await recovery.inspectStopped(mail, marks, now, log);
 }
 
 /** A quota's mark for a seat at rest: past the outage's end it is given up; else it is resumed where a like seat's turn worked, its failure's time has come or nothing reads its quota, and otherwise only on a reading that its sign-in serves again, the seat still at rest in the same outage; a reading that says no plans the next mark. A seat in a turn is left to that turn's end. */
 async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: number, marks: QuotaMarks): Promise<void> {
   const id = retry.agentId;
   const status = await mail.recipientStatus(id);
+  if (!recovery.waitsAsLeft(retry)) return;
   if (status === "unknown") return recovery.postpone(retry, now);
   if (status === "gone") return recovery.forget(id);
   if (status !== "idle") return;
-  const giveUp = async () => {
-    const why = recovery.giveUp(retry, now);
-    if (why !== null) await marks.gaveUp(id, why);
-  };
-  if (recovery.ended(retry, now)) return giveUp();
+  if (recovery.ended(retry, now)) {
+    recovery.giveUp(retry, now);
+    return;
+  }
   const provider = mail.seat(id)?.provider ?? "";
   const come = retry.lifts !== undefined && now >= retry.lifts;
   if (!retry.like && !come) {
     // nothing reads this row's quota and the time its failure named has not come: the mark has nothing to do
-    if (!readable(provider)) return giveUp();
+    if (!readable(provider)) {
+      recovery.giveUp(retry, now);
+      return;
+    }
     const outage = recovery.outages().find((one) => one.agentId === id);
     const row = rowOf(provider);
     const rowSince = Math.min(
@@ -591,11 +765,10 @@ async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: num
     if (reading.state !== "open") {
       const next = recovery.read(retry, reading, now);
       if (next && "retry" in next) marks.noted(next.retry);
-      else if (next) await marks.gaveUp(id, next.why);
       return;
     }
     // the read took time: a turn that worked meanwhile, an archive or a rotation wins
-    if (!recovery.waitsAsLeft(retry) || (await mail.recipientStatus(id)) !== "idle") return;
+    if ((await mail.recipientStatus(id)) !== "idle" || !recovery.waitsAsLeft(retry)) return;
   }
   recovery.resumed(retry, now);
   await post(mail, retry);

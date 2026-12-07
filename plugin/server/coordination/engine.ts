@@ -8,7 +8,7 @@ import { HandRefused, MaybeTaken, type Handed, type Landing, type RoomPrompt } f
 import { parseJson, readJson, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
-import { NOT_BY_MAIL, QUIET, READ_WHOLE, verdictOf } from "../signals";
+import { NOT_BY_MAIL, QUIET, READ_WHOLE, STOP, verdictOf } from "../signals";
 import { loggedBrief } from "../orchestration/brief";
 import { type Directory, MailError, mayWrite, over, ROOM_SENDER, type SeatRecord } from "./address";
 import { appendThread, countFiles, dropFiles, forgetSettled, readArchive, readSettled, writeMessage } from "./archive";
@@ -215,6 +215,11 @@ export class MailEngine implements Directory {
   runs: ((agentId: string) => boolean) | null = null;
   steers: ((agentId: string) => boolean) | null = null;
   waits: ((agentId: string) => boolean) | null = null;
+  quota: {
+    stopped(agentId: string): boolean;
+    trial(agentId: string, mailId: number, now: number): boolean;
+    trialRefused(agentId: string, ids: readonly number[], now: number): void;
+  } | null = null;
   stored: ((mail: Mail, deliveries: readonly Delivery[], about: string | undefined) => void) | null = null;
   expired: (() => void) | null = null;
   refused: ((agentId: string, code: string) => void) | null = null;
@@ -1265,7 +1270,12 @@ export class MailEngine implements Directory {
 
   /** Whether a seat takes mail its sender marked for now inside its running turn: not one paused, held or waiting, which takes only what is urgent. */
   takesNow(agentId: string): boolean {
-    return !this.paused.has(agentId) && this.holds?.(agentId) == null && this.waits?.(agentId) !== true;
+    return (
+      !this.quota?.stopped(agentId) &&
+      !this.paused.has(agentId) &&
+      this.holds?.(agentId) == null &&
+      this.waits?.(agentId) !== true
+    );
   }
 
   /** The mail marked for now that still waits for a seat in its turn, as the seat reads any mail, headed by a line that says it came while the turn runs, within the `most` characters its carrier takes, and `told` to call once it rode on the answer to the seat's tool call: then it is delivered there, once; null when none waits, or when the first, cut as far as its inbox allows or whole for a seat told nothing of the room, does not fit, as it waits for the next carrier. Mail a delivery already took is passed over, so it goes once whichever comes first; mail the app is being handed keeps its mark, as it may come back to wait. */
@@ -1619,7 +1629,7 @@ export class MailEngine implements Directory {
       return;
     }
     let opening: string | null = null;
-    if (!stops && this.mayOpen(agentId)) {
+    if (!stops && !this.quota?.stopped(agentId) && this.mayOpen(agentId)) {
       this.reading.add(agentId);
       try {
         opening = await this.opensWith!(agentId).catch((error) => {
@@ -1671,6 +1681,40 @@ export class MailEngine implements Directory {
     const running = this.runs?.(agentId) === true;
     if (running) this.cutAway(store, agentId);
     const queue = store.queued(agentId);
+    if (this.quota?.stopped(agentId)) {
+      const ready = this.deliverable(store, agentId, queue, this.now().getTime());
+      let work = running ? ready.find((m) => m.urgent && m.signal === STOP) : undefined;
+      const stop = work !== undefined;
+      const retry = this.unsure.get(agentId);
+      if (!work && !held && !running) {
+        work = ready.find(
+          (m) =>
+            !m.urgent &&
+            (!retry || retry.ids.includes(m.id)) &&
+            this.opensTurn(agentId, m) &&
+            (m.senderRole !== ROOM_SENDER.role || m.needs !== "nothing") &&
+            this.quota!.trial(agentId, m.id, this.now().getTime()),
+        );
+      }
+      if (!work) return;
+      let attempt = retry?.ids.includes(work.id) ? retry : this.attemptOf(agentId, [work], stop, 0, null);
+      if (!retry && !stop) {
+        const prior = this.handing.get(agentId)?.find((sent) => sent.ids.includes(work.id));
+        if (prior?.receipt) {
+          store.mark(agentId, prior.ids, "delivered", "idle");
+          return;
+        }
+        if (prior && prior.ids.length > 1) {
+          const batch = prior.ids.flatMap((id) => queue.find((m) => m.id === id) ?? []);
+          if (batch.length !== prior.ids.length) return;
+          attempt = this.attemptOf(agentId, batch, false, 0, null);
+        }
+        attempt.id = prior?.id ?? hashOf([agentId, work.id, "quota-trial"]);
+      }
+      if ((await this.handOver(store, agentId, queue, attempt)) === "long")
+        await this.bounce(store, agentId, [work], "long");
+      return;
+    }
     const steering = this.steering.get(agentId);
     if (steering && !steering.ids.every((id) => queue.some((mail) => mail.id === id && mail.state === "sending")))
       this.steering.delete(agentId);
@@ -1879,8 +1923,10 @@ export class MailEngine implements Directory {
     try {
       handed = await this.host.deliver(agentId, text, now ? "now" : "idle", id);
     } catch (error) {
-      if (error instanceof HandRefused) this.unsure.delete(agentId);
-      else this.unsure.set(agentId, attempt);
+      if (error instanceof HandRefused) {
+        this.unsure.delete(agentId);
+        this.quota?.trialRefused(agentId, ids, this.now().getTime());
+      } else this.unsure.set(agentId, attempt);
       // the file keeps it until its next write, where no turn ever names it
       if (error instanceof HandRefused) this.unhand(agentId, id);
       if (error instanceof HandRefused && !this.refusedBefore(store, agentId, ids))

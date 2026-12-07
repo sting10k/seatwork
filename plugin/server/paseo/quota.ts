@@ -215,7 +215,7 @@ export class PaseoQuota implements QuotaReader {
     if (!this.reports) log("the app's client has no call for a seat's usage reports: no usage report is read");
   }
 
-  async read(seat: QuotaSeat): Promise<QuotaReading> {
+  async read(seat: QuotaSeat, reportsOnly = false): Promise<QuotaReading> {
     const row = rowOf(seat.provider);
     const quota = row === null ? undefined : capabilitiesOf(row)?.quota;
     if (row === null || !quota || this.closing.signal.aborted) return UNKNOWN;
@@ -242,7 +242,7 @@ export class PaseoQuota implements QuotaReader {
       }
     }
     // a close that came while the report was asked starts no probe
-    if (!quota.probe || this.closing.signal.aborted) return UNKNOWN;
+    if (reportsOnly || !quota.probe || this.closing.signal.aborted) return UNKNOWN;
     const last = this.kept.get(row);
     if (last && answers(last, seat, quota.probe.keptSeconds, Date.now())) return last.reading;
     const running = this.probing.get(row);
