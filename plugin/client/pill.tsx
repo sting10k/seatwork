@@ -1,11 +1,16 @@
 import type { RpcOutput } from "@getpaseo/plugin";
-import type {
-  PluginButton,
-  PluginButtonContentProps,
-  PluginButtonRegistration,
-  PluginClientContext,
+import {
+  openExternalUrl,
+  type PluginButton,
+  type PluginButtonContentProps,
+  type PluginButtonRegistration,
+  type PluginClientContext,
+  type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
+  type PluginHostProps,
 } from "@getpaseo/plugin/client";
-import { useEffect, useState } from "react";
+import { ComposerPill, ScrollView, Shortcut } from "@getpaseo/plugin/client/ui";
+import { useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { roomWaiting } from "../shared/room";
 
@@ -13,11 +18,52 @@ import { roomWaiting } from "../shared/room";
 
 type Waiting = RpcOutput<typeof roomWaiting>;
 
+interface WaitingSnapshot {
+  answer: Waiting | null;
+  seats: ReadonlySet<string>;
+}
+
+interface WaitingStore {
+  subscribe(listener: () => void): () => void;
+  get(): WaitingSnapshot;
+  set(answer: Waiting): void;
+  clear(): void;
+}
+
 const LISTED_MOST = 200;
 const LOOK_AGAIN_MS = 60_000;
+const EMPTY_SEATS: ReadonlySet<string> = new Set();
+const EMPTY_SNAPSHOT: WaitingSnapshot = { answer: null, seats: EMPTY_SEATS };
 
-let latest: Waiting | null = null;
-const listeners = new Set<(answer: Waiting) => void>();
+/** Per-instance waiting snapshot shared between the pill and its popover. */
+function waitingStore(): WaitingStore {
+  let current: WaitingSnapshot = EMPTY_SNAPSHOT;
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    get: () => current,
+    set(answer) {
+      current = { answer, seats: new Set(answer.seats) };
+      notify();
+    },
+    clear() {
+      current = EMPTY_SNAPSHOT;
+      notify();
+      listeners.clear();
+    },
+  };
+}
+
+/** Subscribes a component to the room's latest waiting snapshot. */
+function useWaiting(store: WaitingStore): WaitingSnapshot {
+  return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
 
 /** Hour and minute on this device's clock. */
 const clock = (at: string) =>
@@ -29,31 +75,63 @@ const labelOf = (answer: Waiting | null) => {
   return count > 0 ? `Room · ${count} waiting` : "Room";
 };
 
-/** The list the pill opens on: what waits, and a way to every seat. */
-function RoomPopover(props: PluginButtonContentProps & { openRoom(): void }) {
-  const { theme, close, openRoom } = props;
+/** An in-app Paseo link to one seat's conversation on this host, or null if either id is blank. */
+function agentLink(hostId: string, agentId: string): string | null {
+  const server = hostId.trim();
+  const agent = agentId.trim();
+  return server && agent ? `paseo://h/${encodeURIComponent(server)}/agent/${encodeURIComponent(agent)}` : null;
+}
+
+/** Opens one waiting seat's conversation via Paseo's internal link router, falling back to the Room screen. */
+function openSeatConversation(hostId: string, agentId: string, fallback: () => void): void {
+  const link = typeof openExternalUrl === "function" ? agentLink(hostId, agentId) : null;
+  if (!link) {
+    fallback();
+    return;
+  }
+  void Promise.resolve(openExternalUrl(link)).catch(() => fallback());
+}
+
+/** The list the pill opens on: what waits, each pointing to its seat when supported, and a way to every seat. */
+function RoomPopover(props: {
+  theme: PluginHostProps["theme"];
+  host: PluginHostProps["host"];
+  close(): void;
+  openRoom(): void;
+  openSeat?: (hostId: string, agentId: string, fallback: () => void) => void;
+  shortcutAction?: string;
+  store: WaitingStore;
+}) {
+  const { theme, host, close, openRoom, openSeat, shortcutAction, store } = props;
   const c = theme.colors;
-  const [answer, setAnswer] = useState(latest);
-  useEffect(() => {
-    listeners.add(setAnswer);
-    return () => void listeners.delete(setAnswer);
-  }, []);
+  const { answer } = useWaiting(store);
   const muted = { color: c.foregroundMuted, fontSize: 12, lineHeight: 17 };
   const all = () => {
     close();
     openRoom();
   };
-  const shown = answer as Waiting | null;
-  const waiting: Waiting["waiting"] = shown?.waiting ?? [];
+  const openItem = (agentId: string) => {
+    close();
+    if (openSeat) openSeat(host.id, agentId, openRoom);
+    else openRoom();
+  };
+  const waiting: Waiting["waiting"] = answer?.waiting ?? [];
+  const Body = ScrollView ?? View;
   return (
-    <View style={{ width: 540, maxWidth: "100%", padding: 6, gap: 2 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingVertical: 4 }}>
+    <View style={{ flexShrink: 1, minHeight: 0, minWidth: 260, width: "100%", maxWidth: "100%", padding: 6, gap: 2 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 8, paddingVertical: 4 }}>
         <Text style={{ flex: 1, ...muted }}>Waiting on you</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="All seats" onPress={all}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="All seats"
+          onPress={all}
+          style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+        >
           <Text style={muted}>All seats</Text>
+          {shortcutAction && Shortcut ? <Shortcut action={shortcutAction} /> : null}
         </Pressable>
       </View>
-      <View>
+      <Body style={{ flexShrink: 1, minHeight: 0 }}>
         {waiting.length === 0 ? (
           <Text style={{ ...muted, paddingHorizontal: 8, paddingVertical: 7 }}>Nothing waits on you.</Text>
         ) : null}
@@ -61,8 +139,10 @@ function RoomPopover(props: PluginButtonContentProps & { openRoom(): void }) {
           <Pressable
             key={item.key}
             accessibilityRole="button"
-            accessibilityLabel={`${item.title ?? item.agentId}: open the room`}
-            onPress={all}
+            accessibilityLabel={
+              openSeat ? `Open ${item.title ?? item.agentId}` : `${item.title ?? item.agentId}: open the room`
+            }
+            onPress={() => openItem(item.agentId)}
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -81,17 +161,54 @@ function RoomPopover(props: PluginButtonContentProps & { openRoom(): void }) {
             <Text style={muted}>{clock(item.at)}</Text>
           </Pressable>
         ))}
-      </View>
+      </Body>
     </View>
   );
 }
 
-/** Keeps a Room pill on the composer of each room seat the app shows and takes it off a seat that is gone; `sync` takes each answer of the room, `stop` takes every pill off. */
-export function roomPills(client: PluginClientContext, openRoom: () => void) {
+/** Keeps a Room pill on each room seat's composer, declaratively on Paseo 0.20+ and imperatively on older apps; `sync` takes each answer of the room, `stop` takes every pill off. */
+export function roomPills(client: PluginClientContext, openRoom: () => void, options?: { shortcutAction?: string }) {
+  const store = waitingStore();
+  let stopped = false;
+
+  if (typeof client.addComposerPillItem === "function" && Boolean(ComposerPill)) {
+    const Popover = (props: PluginComposerPillPopoverProps) => (
+      <RoomPopover
+        theme={props.theme}
+        host={props.host}
+        close={props.close}
+        openRoom={() => props.openScreen({ screenId: "room" })}
+        openSeat={openSeatConversation}
+        shortcutAction={options?.shortcutAction}
+        store={store}
+      />
+    );
+    const Pill = ({ agentId, openPopover }: PluginComposerPillItemProps) => {
+      const { answer, seats } = useWaiting(store);
+      if (!answer || !seats.has(agentId)) return null;
+      return <ComposerPill icon="Network" label={labelOf(answer)} onPress={() => openPopover(Popover)} />;
+    };
+    const remove = client.addComposerPillItem({ id: "room", title: "Room", Component: Pill });
+    return {
+      async sync(answer: Waiting): Promise<void> {
+        if (stopped) return;
+        store.set(answer);
+      },
+      stop(): void {
+        if (stopped) return;
+        stopped = true;
+        void remove();
+        store.clear();
+      },
+    };
+  }
+
   const pills = new Map<string, { pill: PluginButtonRegistration; label: string }>();
   const workspaceOf = new Map<string, string>();
   let lookedAt = 0;
-  const Content = (props: PluginButtonContentProps) => <RoomPopover {...props} openRoom={openRoom} />;
+  const Content = (props: PluginButtonContentProps) => (
+    <RoomPopover theme={props.theme} host={props.host} close={props.close} openRoom={openRoom} store={store} />
+  );
   const button = (label: string): PluginButton => ({
     title: "Room",
     icon: "Network",
@@ -108,10 +225,11 @@ export function roomPills(client: PluginClientContext, openRoom: () => void) {
   };
   return {
     async sync(answer: Waiting): Promise<void> {
-      latest = answer;
-      for (const listener of listeners) listener(answer);
+      if (stopped) return;
+      store.set(answer);
       const seats = new Set(answer.seats);
       await lookUp(answer.seats).catch(() => undefined);
+      if (stopped) return;
       const label = labelOf(answer);
       for (const seat of seats) {
         const workspaceId = workspaceOf.get(seat);
@@ -138,9 +256,12 @@ export function roomPills(client: PluginClientContext, openRoom: () => void) {
       for (const seat of workspaceOf.keys()) if (!seats.has(seat)) workspaceOf.delete(seat);
     },
     stop(): void {
+      if (stopped) return;
+      stopped = true;
       for (const held of pills.values()) held.pill.remove();
       pills.clear();
-      latest = null;
+      workspaceOf.clear();
+      store.clear();
     },
   };
 }

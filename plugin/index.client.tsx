@@ -7,9 +7,39 @@ import { SetupItem, SetupScreen, type Open } from "./client/setup";
 import { roomChanges, roomWaiting } from "./shared/room";
 import { watchWaiting } from "./client/waiting";
 
-/** Seatwork in the app: its two screens, the room's pill on each seat's composer, and the decisions and follow-ups tabs of the right panel. */
+const ROOM_ACTION = "room.open";
+const ROOM_SHORTCUT = "Mod+Alt+R";
+const ROOM_KEYWORDS = ["seatwork", "waiting", "seats"];
+
+/** Seatwork in the app: its two screens, the room's pill on each seat's composer, its Room action and shortcut, and the decisions and follow-ups tabs of the right panel. */
 export default function contribute(client: PluginClientContext) {
-  const pills = roomPills(client, () => client.openScreen({ screenId: "room" }));
+  const roomAction =
+    typeof client.addAction === "function"
+      ? client.addAction({
+          id: ROOM_ACTION,
+          title: "Open Room",
+          icon: "Network",
+          context: "global",
+          run: ({ openScreen }) => openScreen({ screenId: "room" }),
+        })
+      : null;
+  const roomKey =
+    roomAction && typeof client.addKeybinding === "function"
+      ? client.addKeybinding({ action: ROOM_ACTION, combo: ROOM_SHORTCUT })
+      : null;
+  const roomCommand = roomAction
+    ? client.addCommandCenterItem({ id: "room", action: ROOM_ACTION, keywords: ROOM_KEYWORDS })
+    : client.addCommandCenterItem({
+        id: "room",
+        title: "Open Room",
+        icon: "Network",
+        context: "global",
+        keywords: ROOM_KEYWORDS,
+        onSelect: ({ openScreen }) => openScreen({ screenId: "room" }),
+      });
+  const pills = roomPills(client, () => client.openScreen({ screenId: "room" }), {
+    shortcutAction: roomAction ? ROOM_ACTION : undefined,
+  });
   const stopWatching = watchWaiting(
     (marked) => client.subscribe(roomChanges, { shows: ["waiting"] }, marked),
     () => client.rpc(roomWaiting, {}),
@@ -54,6 +84,9 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     stopWatching();
     pills.stop();
+    void roomCommand();
+    void roomKey?.();
+    void roomAction?.();
     void panel();
     void followups();
     void command();
