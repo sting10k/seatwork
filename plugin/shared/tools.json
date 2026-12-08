@@ -175,7 +175,7 @@
           },
           "models": {
             "type": "object",
-            "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge, lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
+            "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge except each custom seats.<role> row owns its alternatives (omitting alternatives leaves none), lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
           },
           "timeline": { "type": "string", "enum": "{{project_timeline}}" },
           "acceptance": { "type": "string", "enum": "{{project_on_off}}" },
