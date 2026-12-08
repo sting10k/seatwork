@@ -24,7 +24,16 @@ export type Table = { seats: Record<string, TableSeat & { alternatives?: TableSe
 const tiers = (table: Table, role: string): Record<string, TableTier> =>
   ((table[role] as { tiers?: Record<string, TableTier> } | undefined)?.tiers ?? {}) as Record<string, TableTier>;
 
+export const SEAT_ROLES: readonly string[] = rolesWhere((role) => role.models === "one");
+export const TIER_ROLES: readonly string[] = rolesWhere((role) => role.models === "tiers");
+
 type Json = Record<string, unknown>;
+/** Whether a JSON object holds at least one defined key. */
+const hasKeys = (value: Json): boolean => Object.values(value).some((entry) => entry !== undefined);
+/** Whether a seat table overrides `role`: present and, when an object, non-empty. */
+const hasSeat = (seats: Json, role: string): boolean =>
+  Object.hasOwn(seats, role) && seats[role] !== undefined && (!isObject(seats[role]) || hasKeys(seats[role]));
+
 /** Objects merge key by key, anything else replaces; `null` removes a key (a tier, say). */
 export function merge(base: unknown, over: unknown): unknown {
   if (!isObject(base) || !isObject(over)) return over;
@@ -36,8 +45,23 @@ export function merge(base: unknown, over: unknown): unknown {
   return out;
 }
 
-export const SEAT_ROLES: readonly string[] = rolesWhere((role) => role.models === "one");
-export const TIER_ROLES: readonly string[] = rolesWhere((role) => role.models === "tiers");
+/** A project's model choices laid over the room's table: objects merge like `merge`, except each custom seat row owns its alternatives too, so omitting `alternatives` leaves none instead of inheriting the room's. */
+export function mergeProject(base: unknown, over: unknown): unknown {
+  const merged = merge(base, over);
+  if (!isObject(merged) || !isObject(over) || !isObject(over.seats) || !isObject(merged.seats)) return merged;
+  const seats: Json = { ...merged.seats };
+  for (const role of SEAT_ROLES) {
+    if (!Object.hasOwn(over.seats, role)) continue;
+    const own = over.seats[role];
+    const row = seats[role];
+    if (!isObject(own) || !hasKeys(own) || !isObject(row)) continue;
+    if (!Object.hasOwn(own, "alternatives") || own.alternatives === undefined) {
+      const { alternatives: _dropped, ...rest } = row;
+      seats[role] = rest;
+    }
+  }
+  return { ...merged, seats };
+}
 
 /** A model as the screen chooses it: agent CLI, model, thinking level ("" where the model has none). */
 export interface ModelChoice {
@@ -234,8 +258,8 @@ export function seatChanged(now: Table | null, next: Table, role: string): boole
 export function changedRoles(choices: Json): string[] {
   const seats = isObject(choices.seats) ? choices.seats : {};
   return [
-    ...SEAT_ROLES.filter((role) => role in seats),
-    ...TIER_ROLES.filter((role) => isObject(choices[role]) && Object.keys(choices[role] as Json).length > 0),
+    ...SEAT_ROLES.filter((role) => hasSeat(seats, role)),
+    ...TIER_ROLES.filter((role) => isObject(choices[role]) && hasKeys(choices[role] as Json)),
   ];
 }
 

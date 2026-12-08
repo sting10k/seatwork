@@ -65,6 +65,7 @@ import {
   hasOthers,
   makeFirst,
   merge,
+  mergeProject,
   openedBy,
   otherSeats,
   SEAT_ROLES,
@@ -521,6 +522,152 @@ test("the line under a row names, by its label, each role that opens the row's r
   for (const role of roles)
     for (const parent of roles)
       assert.equal(openedBy(role).includes(traits(parent).label), maySpawn(parent, role), `${parent} opening ${role}`);
+});
+
+test("a project's custom seat row omitting alternatives owns no alternatives and keeps its selected model free in the editor, even when matching a room alternative or when the room changes later; room-wide edits and tiers stay unchanged", async () => {
+  const shipped = roomModels(PLUGIN_DIR) as unknown as Table;
+  const room = merge(shipped, {
+    seats: {
+      supervisor: {
+        provider: "claude-supervisor/claude-opus-5-5",
+        thinking: "high",
+        alternatives: [{ provider: "claude-supervisor/claude-fable-5-2", thinking: "high" }],
+      },
+      lead: {
+        provider: "claude-lead/claude-opus-5-5",
+        thinking: "high",
+        alternatives: [
+          { provider: "claude-lead/claude-fable-5-2", thinking: "high" },
+          { provider: "codex-lead/gpt-6", thinking: "medium" },
+        ],
+      },
+    },
+  }) as Table;
+  const own = {
+    seats: {
+      supervisor: { provider: "claude-supervisor/claude-fable-5-2", thinking: "high" },
+    },
+  };
+  const project = mergeProject(room, own) as Table;
+  const claude = {
+    id: "claude",
+    available: true,
+    models: [
+      { id: "claude-opus-5-5", defaultThinking: "high" },
+      { id: "claude-fable-5-2", defaultThinking: "high" },
+      { id: "claude-sonnet-5-5", defaultThinking: "high" },
+    ],
+  };
+
+  assert.deepEqual(seatChoice(project, "supervisor"), {
+    harness: "claude",
+    model: "claude-fable-5-2",
+    thinking: "high",
+  });
+  assert.deepEqual(otherSeats(project, "supervisor"), []);
+  assert.deepEqual(
+    freeModels(project, "supervisor", 0, claude).map((m) => m.id),
+    ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"],
+  );
+  assert.deepEqual(freshSeat(project, "supervisor", [claude]), {
+    harness: "claude",
+    model: "claude-opus-5-5",
+    thinking: "high",
+  });
+  assert.deepEqual([seatChanged(room, project, "supervisor"), seatChanged(room, project, "lead")], [true, false]);
+  assert.deepEqual(changedRoles(own), ["supervisor"]);
+  // Unoverridden Lead inherits the whole room row (default + alternatives)
+  assert.deepEqual(otherSeats(project, "lead"), otherSeats(room, "lead"));
+
+  // Later room changes to Supervisor alternatives do not bleed into the project, while Lead follows the room
+  const later = merge(room, {
+    seats: {
+      supervisor: {
+        provider: "claude-supervisor/claude-opus-5-5",
+        thinking: "high",
+        alternatives: [{ provider: "codex-supervisor/gpt-6", thinking: "low" }],
+      },
+      lead: {
+        provider: "claude-lead/claude-opus-5-5",
+        thinking: "high",
+        alternatives: [{ provider: "claude-lead/claude-fable-5-1", thinking: "high" }],
+      },
+    },
+  }) as Table;
+  const afterRoomChange = mergeProject(later, own) as Table;
+  assert.deepEqual(otherSeats(afterRoomChange, "supervisor"), []);
+  assert.deepEqual(otherSeats(afterRoomChange, "lead"), otherSeats(later, "lead"));
+
+  // Editor actions from the partial override write explicit alternatives (including []) and clearRole restores room inheritance
+  const edited = chooseFirst(own, project, "supervisor", {
+    harness: "claude",
+    model: "claude-fable-5-2",
+    thinking: "medium",
+  });
+  assert.deepEqual((edited.seats as Table["seats"]).supervisor, {
+    provider: "claude-supervisor/claude-fable-5-2",
+    thinking: "medium",
+    alternatives: [],
+  });
+  const withAlt = addOther(own, project, "supervisor", {
+    harness: "claude",
+    model: "claude-opus-5-5",
+    thinking: "high",
+  });
+  assert.deepEqual(otherSeats(mergeProject(later, withAlt) as Table, "supervisor"), [
+    { harness: "claude", model: "claude-opus-5-5", thinking: "high" },
+  ]);
+  const dropped = dropOther(withAlt, mergeProject(later, withAlt) as Table, "supervisor", 0);
+  assert.deepEqual((dropped.seats as Table["seats"]).supervisor.alternatives, []);
+  assert.deepEqual(otherSeats(mergeProject(later, dropped) as Table, "supervisor"), []);
+  const back = mergeProject(later, clearRole(own, "supervisor")) as Table;
+  assert.deepEqual(
+    [seatChoice(back, "supervisor"), otherSeats(back, "supervisor")],
+    [seatChoice(later, "supervisor"), otherSeats(later, "supervisor")],
+  );
+
+  // Legacy partial shapes and empty seat object stay consistent between mergeProject and changedRoles
+  const providerOnly = { seats: { supervisor: { provider: "claude-supervisor/claude-fable-5-2" } } };
+  assert.deepEqual(changedRoles(providerOnly), ["supervisor"]);
+  assert.deepEqual(seatChoice(mergeProject(room, providerOnly) as Table, "supervisor"), {
+    harness: "claude",
+    model: "claude-fable-5-2",
+    thinking: "high",
+  });
+  assert.deepEqual(otherSeats(mergeProject(room, providerOnly) as Table, "supervisor"), []);
+
+  const thinkingOnly = { seats: { supervisor: { thinking: "medium" } } };
+  assert.deepEqual(changedRoles(thinkingOnly), ["supervisor"]);
+  assert.deepEqual(seatChoice(mergeProject(room, thinkingOnly) as Table, "supervisor"), {
+    harness: "claude",
+    model: "claude-opus-5-5",
+    thinking: "medium",
+  });
+  assert.deepEqual(otherSeats(mergeProject(room, thinkingOnly) as Table, "supervisor"), []);
+
+  const altsOnly = {
+    seats: { supervisor: { alternatives: [{ provider: "codex-supervisor/gpt-6", thinking: "low" }] } },
+  };
+  assert.deepEqual(changedRoles(altsOnly), ["supervisor"]);
+  assert.deepEqual(otherSeats(mergeProject(room, altsOnly) as Table, "supervisor"), [
+    { harness: "codex", model: "gpt-6", thinking: "low" },
+  ]);
+
+  const emptySeat = { seats: { supervisor: {} } };
+  assert.deepEqual(changedRoles(emptySeat), []);
+  assert.deepEqual(otherSeats(mergeProject(room, emptySeat) as Table, "supervisor"), otherSeats(room, "supervisor"));
+
+  // Tiered role overrides still inherit untouched room tiers under mergeProject
+  const tierOwn = chooseTier({}, "peer", "light", { harness: "pi", model: "m-one", thinking: "" });
+  assert.deepEqual(
+    tierChoices(mergeProject(room, tierOwn) as Table, "peer").map((tier) => tier.label),
+    tierChoices(room, "peer").map((tier) => tier.label),
+  );
+
+  // Room-wide default edits via chooseSeat + planRoom still inherit shipped alternatives
+  const roomEdit = chooseSeat({}, "lead", { harness: "pi", model: "vendor/m-two", thinking: "" });
+  const { models } = await plan({ models: roomEdit });
+  assert.deepEqual(otherSeats(models as unknown as Table, "lead"), otherSeats(shipped, "lead"));
 });
 
 test("a project's own choices name the roles they change, and a role given back leaves nothing of itself behind", () => {

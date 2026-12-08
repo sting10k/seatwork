@@ -8,6 +8,7 @@ import { Pressable, Text, View } from "react-native";
 import {
   changedRoles,
   merge,
+  mergeProject,
   sameChoices,
   otherSeats,
   SEAT_ROLES,
@@ -986,7 +987,7 @@ function ProjectChanges(props: {
   const { project, running, harnesses, brief, colors: c } = props;
   if (project.error) return <Badge text="Needs you" tone="warn" colors={c} />;
   const roles = project.own ? changedRoles(project.models) : [];
-  const own = merge(running, project.models) as Table;
+  const own = mergeProject(running, project.models) as Table;
   const items: { key: string; role: string; chip: Inside }[] = [];
   for (const role of roles) {
     if (TIER_ROLES.includes(role)) {
@@ -1169,7 +1170,9 @@ function ProjectModels({
             : "The room's table. Change a role to make it this project's own."
         }
         right={
-          fit.narrow ? undefined : <Legend table={merge(table, draft) as Table} harnesses={data.harnesses} colors={c} />
+          fit.narrow ? undefined : (
+            <Legend table={mergeProject(table, draft) as Table} harnesses={data.harnesses} colors={c} />
+          )
         }
         colors={c}
       />

@@ -1,6 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { allowed, checkModels, layModels, modeOf, tiersOf, type Models } from "../../orchestration/models";
+import {
+  allowed,
+  checkModels,
+  layModels,
+  layProjectModels,
+  modeOf,
+  tiersOf,
+  type Models,
+} from "../../orchestration/models";
 import { PASEO_HOME } from "../../paths";
 import { claudeDisallowed, type RuntimePolicy } from "../../policy";
 import { cliOf, HARNESSES, parseSeat, type BuiltIn, type Harness, type Seat } from "../../orchestration/seats";
@@ -540,7 +548,7 @@ export async function planRoom(input: {
   for (const { file, models: own } of ownTables()) {
     let laid: Models;
     try {
-      laid = layModels(models, own, file);
+      laid = layProjectModels(models, own, file);
     } catch {
       continue; // the setup screen names what is wrong with it, and its seats refuse to start on it
     }

@@ -19,6 +19,7 @@ import {
   isTierLabel,
   makeFirst,
   merge,
+  mergeProject,
   openedBy,
   otherSeats,
   seatChanged,
@@ -89,7 +90,7 @@ export function RoleTree(props: {
   const open = opened as Role | null;
   const [measured, setWidth] = useState(0);
   const width = (measured as number) || (compact ? 340 : 720);
-  const table = merge(base, choices) as Table;
+  const table = (mode === "project" ? mergeProject(base, choices) : merge(base, choices)) as Table;
   const own = changedRoles(choices);
   // a role's models sit at the far end of its row when there is room, else under its name
   const extra = mode === "project" ? 90 : 0;

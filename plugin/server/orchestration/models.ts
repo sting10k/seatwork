@@ -3,7 +3,7 @@ import { acpAgent } from "../../shared/harness";
 import { join } from "node:path";
 import { ROOM_DIR } from "../paths";
 import type { RoomParams } from "../policy";
-import { merge } from "../../shared/model-choices";
+import { merge, mergeProject } from "../../shared/model-choices";
 import { rolesWhere, tableNote, traits } from "../../shared/workflow";
 import families from "../../shared/families.json";
 import { isObject } from "../../shared/json";
@@ -148,15 +148,21 @@ const isRowSeat = (entry: unknown): entry is RowSeat =>
 
 const providerOf = (entry: string): string => String(entry).split("/")[0];
 
-/** The room's table with `override` laid over it, checked for everything but whether its seats exist. */
+/** The room's table with a project's `override` laid over it, checked for everything but whether its seats exist. */
 function laidOver(override: unknown, where: string): Models {
-  return layModels(loadModels(), override, where);
+  return layProjectModels(loadModels(), override, where);
 }
 
 /** `base` with `override` laid over it: objects merge, other values replace, null removes a key. */
 export function layModels(base: Models, override: unknown, where: string): Models {
   if (!isObject(override)) throw new Error(`${where}: "models" must be an object shaped like ${MODELS_FILE}`);
   return checkModels(merge(base, override) as Models, where);
+}
+
+/** `base` with a project's `override` laid over it: objects merge like `layModels`, except each custom seat row owns its alternatives too. */
+export function layProjectModels(base: Models, override: unknown, where: string): Models {
+  if (!isObject(override)) throw new Error(`${where}: "models" must be an object shaped like ${MODELS_FILE}`);
+  return checkModels(mergeProject(base, override) as Models, where);
 }
 
 /** `table` as the room reads a table: each role's seats written as the table writes them; throws, naming the entry, where it is not. */
