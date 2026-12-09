@@ -29,7 +29,7 @@ import { TimelineRefused } from "../timeline/index";
 import { StoreError } from "../sqlite";
 import { errorText, fromRoom, namedSeat, ownedSeat, taskOf, type RoomContext } from "./context";
 import { readInbox, refused, sendMail } from "./mail-tools";
-import { seatShown, shownName } from "./owner";
+import { seatSeen, seatShown } from "./owner";
 import { clip } from "../excerpt";
 import { KEEP_LOG_DAYS } from "../gc";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
@@ -308,7 +308,7 @@ export function roomTools(room: RoomContext): ToolCall {
       by: me,
       card: room.operations.cards.cardOf(me),
       from: (named: string | null) => followupFrom(room, me, named),
-      named: (seat: string, kept?: { name: string | null; label: string | null }) => shownName(room, seat, me, kept),
+      seen: (seat: string, kept?: { name: string | null; label: string | null }) => seatSeen(room, seat, me, kept),
     };
     return JSON.stringify(await answered(() => followups(store, rules, call, args)));
   });

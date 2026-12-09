@@ -3,12 +3,18 @@ import { WorkError, type Followup, type FollowupKind, type WorkPolicy, type Work
 
 /** What a seat does with its project's follow-ups through seatwork_followups. */
 
-/** What the room knows of a call: the caller, its open run card, the task key, open run card, name and role label of the seat `from` names (the caller where none is named), which throws a WorkError to refuse a seat neither the caller nor under it, and the name the caller knows a seat by, given the name and label a follow-up `kept` of it, null where neither the room nor those name it. */
+/** What the room knows of a call: the caller, its open run card, the task key, open run card, name and role label of the seat `from` names (the caller where none is named), which throws a WorkError to refuse a seat neither the caller nor under it, and a seat as the caller knows it, given the name and label a follow-up `kept` of it, null where neither the room nor those name it. */
 export interface FollowupCall {
   by: string;
   card: number | null;
   from(named: string | null): { task: string; card: number | null; name: string | null; label: string | null };
-  named(seat: string, kept?: { name: string | null; label: string | null }): string | null;
+  seen(seat: string, kept?: { name: string | null; label: string | null }): SeatSeen | null;
+}
+
+/** A seat as a caller knows it: `owner`, `unnamed` (by its id alone), by its `role`, a `person`, or `unknown` (no role of the room has its label); `shown` the words that name it so, null for none. */
+export interface SeatSeen {
+  as: "owner" | "unnamed" | "role" | "person" | "unknown";
+  shown: string | null;
 }
 
 type Args = Record<string, unknown>;
@@ -34,22 +40,50 @@ function oneOf(args: Args, field: string, words: readonly string[]): string | un
 }
 
 /** A follow-up as a list shows a seat at a glance: the id it passes to `show` and `close`, its title and kind, the seat it came from by the name kept with it, as the caller knows that seat, and the day; a closed one adds the day, its closer and why, if it was told. */
-function brief(one: Followup, named: FollowupCall["named"]): Record<string, string> {
-  const from =
-    one.from_name || one.from_label
-      ? named(one.from_task ?? one.created_by, { name: one.from_name, label: one.from_label })
-      : null;
+function brief(one: Followup, seen: FollowupCall["seen"]): Record<string, string> {
+  const from = one.from_name || one.from_label ? cameFrom(one, seen)?.shown : null;
   const item: Record<string, string> = { id: one.id, title: one.title, kind: one.kind };
   if (from) item.from = from;
   item.day = one.created_at.slice(0, 10);
   if (one.closed_at === null) return item;
-  const by = named(one.closed_by!);
+  const by = seen(one.closed_by!)?.shown;
   return {
     ...item,
     closed: one.closed_at.slice(0, 10),
     ...(by ? { by } : {}),
     ...(one.close_reason ? { reason: one.close_reason } : {}),
   };
+}
+
+/** The seat a follow-up came from, its task's, as the caller knows it, by the name and label kept with it where it has them. */
+const cameFrom = (one: Followup, seen: FollowupCall["seen"]): SeatSeen | null =>
+  seen(
+    one.from_task ?? one.created_by,
+    one.from_name || one.from_label ? { name: one.from_name, label: one.from_label } : undefined,
+  );
+
+/** A follow-up whole as the caller reads it: each seat it names as the caller knows that seat (its id where it knows it by its role, as kept), the task key it came from only where the caller knows that seat by its role, the rest as kept. */
+function whole(one: Followup, seen: FollowupCall["seen"]): Record<string, unknown> {
+  const from = cameFrom(one, seen);
+  const known = (as: SeatSeen["as"] | undefined) => as === "role" || as === "person";
+  const seat = (id: string | null) => {
+    if (id === null) return null;
+    const it = id === one.from_task ? from : seen(id);
+    return known(it?.as) ? id : (it?.shown ?? null);
+  };
+  const named = known(from?.as)
+    ? {}
+    : {
+        from_task: undefined,
+        from_name: from?.as === "unknown" ? one.from_name : null,
+        from_label: from?.as === "unknown" ? null : (from?.shown ?? null),
+      };
+  const shown: Record<string, unknown> = { ...named, created_by: seat(one.created_by), closed_by: seat(one.closed_by) };
+  return Object.fromEntries(
+    Object.entries(one).flatMap(([key, value]) =>
+      !Object.hasOwn(shown, key) ? [[key, value]] : shown[key] === undefined ? [] : [[key, shown[key]]],
+    ),
+  );
 }
 
 /** One thing done to the project's follow-ups, named by `do`. */
@@ -71,7 +105,7 @@ export function followups(store: WorkStore, rules: WorkPolicy, call: FollowupCal
           card: from.card,
           by: call.by,
         }),
-        call.named,
+        call.seen,
       );
     }
     case "close":
@@ -81,7 +115,7 @@ export function followups(store: WorkStore, rules: WorkPolicy, call: FollowupCal
           { reason: need(args, "reason"), by: call.by, card: call.card },
           rules.close,
         ),
-        call.named,
+        call.seen,
       );
     case "list": {
       const found = store.list({
@@ -89,9 +123,9 @@ export function followups(store: WorkStore, rules: WorkPolicy, call: FollowupCal
         kind: oneOf(args, "kind", KINDS) as FollowupKind | undefined,
         limit: Number(args.limit) >= 1 ? Number(args.limit) : undefined,
       });
-      return { followups: found.followups.map((one) => brief(one, call.named)), total: found.total };
+      return { followups: found.followups.map((one) => brief(one, call.seen)), total: found.total };
     }
     case "show":
-      return store.get(need(args, "id"));
+      return whole(store.get(need(args, "id")), call.seen);
   }
 }
