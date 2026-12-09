@@ -33,7 +33,7 @@ import { seatShown, shownName } from "./owner";
 import { clip } from "../excerpt";
 import { KEEP_LOG_DAYS } from "../gc";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
-import { openSeat } from "./open";
+import { openOnce } from "./open-cut";
 import { successorRefusal } from "./launch";
 import { OwnerAskRefused, projectGroups, seatTree, unlessUnwell } from "./status";
 import { notifyAsked } from "./notify";
@@ -265,18 +265,29 @@ async function ownerTool(room: RoomContext, me: string, args: Record<string, unk
   }
 }
 
-/** A call of one of the room's tools by the seat `me`, answered as text; a refusal throws, with what the seat can act on. */
-export type ToolCall = (name: string, args: Record<string, unknown>, me: string) => Promise<string>;
+/** A call of one of the room's tools by the seat `me`, answered as text; a refusal throws, with what the seat can act on; `signal` aborts once Paseo gives up on the call. */
+export type ToolCall = (
+  name: string,
+  args: Record<string, unknown>,
+  me: string,
+  signal: AbortSignal,
+) => Promise<string>;
 
 /** The room's tools, each run for the seat that called it, which must be one the room registered. */
 export function roomTools(room: RoomContext): ToolCall {
   const { engine } = room;
   const unknown = (tool: string) => new Error(`${tool}: this session is not a registered room seat (unknown caller)`);
-  const handlers = new Map<string, (args: Record<string, unknown>, me: string) => Promise<string>>();
-  const add = (name: string, run: (args: Record<string, unknown>, me: string) => Promise<string> | string) =>
-    handlers.set(name, async (args, me) => {
+  const handlers = new Map<
+    string,
+    (args: Record<string, unknown>, me: string, signal: AbortSignal) => Promise<string>
+  >();
+  const add = (
+    name: string,
+    run: (args: Record<string, unknown>, me: string, signal: AbortSignal) => Promise<string> | string,
+  ) =>
+    handlers.set(name, async (args, me, signal) => {
       if (!engine.seat(me)) throw unknown(name);
-      return run(args, me);
+      return run(args, me, signal);
     });
 
   for (const [name, run] of [
@@ -367,7 +378,7 @@ export function roomTools(room: RoomContext): ToolCall {
 
   add("seatwork_owner", (args, me) => ownerTool(room, me, args));
 
-  add("seatwork_open", async (args, me) => withTable(room, me, await openSeat(room, me, args)));
+  add("seatwork_open", async (args, me, signal) => withTable(room, me, await openOnce(room, me, args, signal)));
 
   add("seatwork_seats", async (_args, me) => {
     const reader = room.engine.seat(me)?.role ?? "";
@@ -513,10 +524,10 @@ export function roomTools(room: RoomContext): ToolCall {
   for (const name of TOOL_NAMES)
     if (!handlers.has(name))
       throw new Error(`seatwork: shared/tools.json defines ${name}, which the room does not serve`);
-  return async (name, args, me) => {
+  return async (name, args, me, signal) => {
     const run = handlers.get(name);
     if (!run) throw new Error(`seatwork: the room serves no tool ${name}`);
-    return run(leftOut(name, args), me);
+    return run(leftOut(name, args), me, signal);
   };
 }
 

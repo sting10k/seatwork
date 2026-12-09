@@ -97,6 +97,7 @@ import {
 } from "./launch";
 import { followsSwitchesOf, PromptReloads } from "./reloads";
 import { mailHealth, openSeatsText, roomTools, type ToolCall } from "./tools";
+import { CutOpens } from "./open-cut";
 import {
   endRounds,
   handOver,
@@ -816,6 +817,7 @@ async function seatArchived(room: RoomContext, gc: Collector, seat: SeatEvent): 
   const id = seat.id;
   engine.archived(id);
   room.owed.clear(id);
+  room.cutOpens.closed(id);
   try {
     engine.settleAsksOf(id);
   } catch (error) {
@@ -1149,6 +1151,7 @@ export function startRoom(input: {
     lastUsage: new Map(),
     briefs: new Map(),
     reloads,
+    cutOpens: new CutOpens(),
     addSeats: input.addSeats,
     // a start the app has not made within its own time is not on its way
     hasPendingSpawnUnder: (ancestor) => {
@@ -1365,9 +1368,9 @@ export function startRoom(input: {
       return { env, persist: Object.keys(env), mcpServers: serversAt(agentId, seat.role) };
     },
     /** A seat's tool call; once the room stops, none starts, and the seat is told to call again. */
-    callTool(name, args, me) {
+    callTool(name, args, me, signal) {
       if (stopping) return Promise.reject(new Error(`${name}: the room is restarting; call it again in a moment`));
-      return tracked(call(name, args, me).then((answer) => withToldNow(room, knowledge, me, name, answer)));
+      return tracked(call(name, args, me, signal).then((answer) => withToldNow(room, knowledge, me, name, answer)));
     },
     created(agent) {
       const own = asked.get(agent.id);

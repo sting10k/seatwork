@@ -116,7 +116,9 @@ export class Lifecycle {
   private readonly fileSweepEnd = new AbortController();
   private fileSweeping: Promise<unknown> = Promise.resolve();
   private readonly missing: string[];
-  private readonly tools = new AgentTools((name, input, agentId) => this.callTool(name, input, agentId));
+  private readonly tools = new AgentTools((name, input, agentId, signal) =>
+    this.callTool(name, input, agentId, signal),
+  );
 
   constructor(
     private readonly server: PluginServerContext,
@@ -219,8 +221,13 @@ export class Lifecycle {
     }
   }
 
-  /** A seat's call of a room tool, answered by the room running now, brought up first where it can be. */
-  private async callTool(name: string, input: Record<string, unknown>, agentId: string): Promise<string> {
+  /** A seat's call of a room tool, answered by the room running now, brought up first where it can be; `signal` aborts once Paseo gives up on the call. */
+  private async callTool(
+    name: string,
+    input: Record<string, unknown>,
+    agentId: string,
+    signal: AbortSignal,
+  ): Promise<string> {
     const room = await this.current(this.server.paseo);
     if (!room)
       throw new Error(
@@ -228,7 +235,7 @@ export class Lifecycle {
           this.missing.length ? forkLine(this.missing) : isSetUp(ROOM_HOME) ? this.whyRefused() : "no room is set up"
         }`,
       );
-    return room.callTool(name, input, agentId);
+    return room.callTool(name, input, agentId, signal);
   }
 
   /** The screen's clean-up: the room's own pass, then the file sweep; `running` when a pass was already under way. */
