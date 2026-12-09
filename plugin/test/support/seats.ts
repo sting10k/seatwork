@@ -21,6 +21,7 @@ export interface TestSeat {
   inbox: string[];
   prompt: string;
   call(name: string, args: Record<string, unknown>): Promise<string>;
+  cutCall(name: string, args: Record<string, unknown>): CutCall;
   listed(): Promise<string[]>;
   shown(): Promise<{ name: string; description: string; alwaysLoad?: boolean; inputSchema: any }[]>;
   mail(args: Record<string, unknown>): Promise<string>;
@@ -28,6 +29,13 @@ export interface TestSeat {
   adopt(agentId: string): Promise<string>;
   hook(tool: string, input: object, cwd?: string, cli?: string): Promise<string>;
   invocation(cli: string, invocationNum: number): Promise<string>;
+}
+
+/** A tool call Paseo gives up on at `cut`, as the fork's plugin tool call does when the seat's request to the daemon closes: its `answer` fails then with the reason, while the plugin's side runs on, its result dropped, until `ran`. */
+export interface CutCall {
+  answer: Promise<string>;
+  ran: Promise<void>;
+  cut(reason: unknown): void;
 }
 
 /** What the room asks the app to start a seat with, as `PaseoHost.create` asks it: no folder of its own in a workspace. */
@@ -306,15 +314,32 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify(body),
       });
-    // as the plugin's process runs a call: the tool attached to this seat, its input parsed by its schema, a throw its error text
-    const tool = async (name: string, args: Record<string, unknown>) => {
+    // as the plugin's process runs a call (the fork's `PluginAgentTools.call`): the tool attached to this seat, its input parsed by its schema, the call's signal handed over, a result after it aborted dropped for the abort, a throw its error text
+    const tool = async (name: string, args: Record<string, unknown>, signal = new AbortController().signal) => {
       const one = attached.find((each) => each.name === name);
       if (!one) throw new Error(`Agent tool not attached: ${name}`);
       const result = await one
-        .execute(await one.input.parseAsync(args), { agent, paseo: client, signal: new AbortController().signal })
+        .execute(await one.input.parseAsync(args), { agent, paseo: client, signal })
+        .then((answer) => (signal.throwIfAborted(), answer))
         .catch((error: Error) => ({ isError: true, text: error.message }));
       if (result.isError) throw new Error(result.text);
       return result.text ?? "";
+    };
+    // as the daemon's side of the call (the fork's `PluginRuntime.request`): it fails at the abort, and the plugin's process is told to cancel
+    const cutCall = (name: string, args: Record<string, unknown>): CutCall => {
+      const controller = new AbortController();
+      const cut = new Promise<never>((_, reject) =>
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true }),
+      );
+      const running = tool(name, args, controller.signal);
+      return {
+        answer: Promise.race([running, cut]),
+        ran: running.then(
+          () => {},
+          () => {},
+        ),
+        cut: (reason) => controller.abort(reason),
+      };
     };
     const gate = opened.env.SEATWORK_GATE_URL;
     return {
@@ -323,7 +348,8 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       get prompt() {
         return systemPrompt;
       },
-      call: tool,
+      call: (name, args) => tool(name, args),
+      cutCall,
       listed: async () => attached.map((one) => one.name),
       shown: async () => attached.map(serialized),
       mail: (args) => tool("seatwork_mail", args),

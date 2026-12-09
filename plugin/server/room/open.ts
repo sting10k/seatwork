@@ -62,8 +62,14 @@ async function placeOf(
   return { cwd: root, workspaceId: null, where: `the workspace on the project's root, ${root}` };
 }
 
-/** Opens a seat under `me`; its one-line answer, or a refusal: the tool's own for what it cannot resolve, before anything is opened or made, else the create hook's sentence. */
-export async function openSeat(room: RoomContext, me: string, args: Record<string, unknown>): Promise<string> {
+/** A seat a call opened: its id, and the one-line answer that says what it is and where. */
+export interface Opened {
+  id: string;
+  line: string;
+}
+
+/** Opens a seat under `me`; the seat and its one-line answer, or a refusal: the tool's own for what it cannot resolve, before anything is opened or made, else the create hook's sentence. */
+export async function openSeat(room: RoomContext, me: string, args: Record<string, unknown>): Promise<Opened> {
   const caller = room.engine.seat(me)!;
   const role = word(args.role);
   const title = word(args.title);
@@ -135,5 +141,5 @@ export async function openSeat(room: RoomContext, me: string, args: Record<strin
   const tier = row.tier ? ` (tier ${row.tier})` : "";
   const name = named(role) ? " The room names it: seatwork_seats and its mail show the name." : "";
   const report = routeOpen(role, caller.role) ? " Its report comes to you when it finishes." : "";
-  return `Opened ${role} ${id}, "${tagged}", on ${provider}${tier}, in ${place.where}.${name}${report}`;
+  return { id, line: `Opened ${role} ${id}, "${tagged}", on ${provider}${tier}, in ${place.where}.${name}${report}` };
 }

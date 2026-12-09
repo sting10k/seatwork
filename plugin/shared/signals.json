@@ -65,6 +65,7 @@
     { "name": "TIMELINE" },
     { "name": "ACCEPTANCE NEEDED" },
     { "name": "SPLIT SUGGESTED" },
-    { "name": "PROJECT CONFIG" }
+    { "name": "PROJECT CONFIG" },
+    { "name": "OPENED" }
   ]
 }
