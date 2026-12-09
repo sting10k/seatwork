@@ -755,11 +755,15 @@ export class MailEngine implements Directory {
   /** How a seat reads to a reader: `owner` for the seat the reader answers as its Owner, or one of the role it answers so, `room`, its id alone for a seat above that role, else its role, short id and title. */
   label(sender: string, reader: string): string {
     if (sender === "room" || sender === "human") return sender;
-    if (sender === this.ownerOf(reader)) return "owner";
     const seat = this.seats.get(sender);
-    if (!seat) return sender;
-    const as = shownAs(seat.role, this.seats.get(reader)?.role ?? "");
-    return as === "owner" ? "owner" : as === "unnamed" ? sender : seatLabel(seat);
+    const as = this.knownAs(sender, reader);
+    return as === "owner" ? "owner" : as === "unnamed" || !seat ? sender : seatLabel(seat);
+  }
+
+  /** How a reader knows a seat, the rule `label` names it by: `owner`, `unnamed` for its id alone, else by its `role`, the one the room holds of it unless given for a seat it no longer holds. */
+  knownAs(seat: string, reader: string, role = this.seats.get(seat)?.role): "owner" | "unnamed" | "role" {
+    if (seat === this.ownerOf(reader)) return "owner";
+    return role === undefined ? "role" : shownAs(role, this.seats.get(reader)?.role ?? "");
   }
 
   /** A handoff: `adopter` becomes `child`'s owner for mail, reports and permissions, once that owner is gone or `adopter` is the seat that replaced it. */

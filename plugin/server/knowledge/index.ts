@@ -43,7 +43,7 @@ interface KnowledgeDeps {
   projectsNamed(word: string): string[];
   mailAfter(root: string | null, id: number, limit: number): (Message & { to: string[] })[];
   seen(reader: string): readonly string[] | null;
-  seatNamed(word: string): SeatWord;
+  seatNamed(word: string, reader: string): SeatWord;
   isRoomSeat(agentId: string): boolean;
   roleOf(agentId: string): string | undefined;
   decides(agentId: string): readonly ("room" | "project")[];
@@ -772,7 +772,7 @@ export class Knowledge {
     seen: readonly string[] | null,
   ) {
     const reader = this.deps.roleOf(agent) ?? "";
-    const { phrases, filters, limit } = searchAsked(args, seen, reader, this.deps.seatNamed);
+    const { phrases, filters, limit } = searchAsked(args, seen, reader, (word) => this.deps.seatNamed(word, agent));
     const understood: { phrase: string; query: string | null; matched: "all" | "any" | "none"; newest?: true }[] = [];
     const lists: (Found & { snippet: string })[][] = [];
     for (const phrase of phrases) {

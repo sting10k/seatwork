@@ -219,8 +219,8 @@ function startKnowledge(
     mailAfter: (root, id, limit) => engine.mailAfter(root, id, limit),
     // the seats it replaced kept the record of its task
     seen: (reader) => engine.seenBy(reader)?.concat(room().taskKeys.before(reader)) ?? null,
-    seatNamed: (word) => {
-      const named = namedSeat(room(), word, () => true, "in the room");
+    seatNamed: (word, reader) => {
+      const named = namedSeat(room(), word, reader, () => true, "in the room");
       return "seat" in named ? named : named.wrong === "none" ? null : { refused: named.said };
     },
     isRoomSeat: (id) => inRoom(engine.seat(id)?.role),

@@ -63,6 +63,45 @@ test("a Lead's refused mail names its Owner as its owner, never by the role, lab
   assert.equal(revealsAbove(adopted), null, adopted);
 });
 
+test("a Lead's mail to its Owner that names its Peer's mail as `reply_to` is refused naming its Owner as its owner and its Peer as it knows it, never the seat above it, and nothing is sent", async () => {
+  const { owner, led, peer } = await lead("reply-to");
+  await turnEnds(peer, "The parser reads one more constant; npm test passes.");
+  const theirs = Number(/<mail id="(\d+)"/.exec(led.inbox.at(-1)!)![1]);
+  const before = owner.inbox.length;
+  const refused = await answerOf(led, "seatwork_mail", {
+    to: "owner",
+    reply_to: theirs,
+    subject: "status",
+    body: "The parser change is in review.",
+  });
+  assert.match(refused, /INVALID_ARGUMENT/);
+  assert.equal(revealsAbove(refused), null, refused);
+  assert.ok(!refused.includes(owner.agent.id), refused);
+  assert.ok(refused.includes(peer.agent.id.slice(0, 8)), refused);
+  assert.match(refused, /\bowner\b/i, refused);
+  assert.equal(owner.inbox.length, before, "the refused mail reached the Owner");
+});
+
+test("a word a Lead gives a tool that takes any seat of the room, naming several, is refused naming each as the Lead knows it, never a seat above it by its title or role", async () => {
+  registerProject(PROJECT, "lead-blind");
+  const hq = await seat("3c4d0001-a", "claude-hq", null, `[HQ] ${TITLES[1]}`, roomProjectDir());
+  const owner = await seat("3c4d0002-b", "claude-supervisor", hq.agent.id, `[Supervisor] ${TITLES[0]}`, PROJECT);
+  const led = await seat("4c4d0003-c", "claude-lead", owner.agent.id, "[Lead] Name the seats", PROJECT);
+  const peer = await seat("3c4d0004-d", "claude-peer", led.agent.id, "[Peer] Name the seats", PROJECT);
+  for (const [name, args] of [
+    ["seatwork_adopt", { agent_id: "3c4d" }],
+    ["seatwork_knowledge", { do: "search", q: "parser", agent: "3c4d" }],
+  ] as const) {
+    const refused = await answerOf(led, name, args);
+    assert.equal(revealsAbove(refused), null, refused);
+    // the seat above its Owner by its id alone, as every text of the room names it to a Lead
+    assert.ok(refused.includes(hq.agent.id), refused);
+    assert.ok(!refused.includes(owner.agent.id.slice(0, 8)), refused);
+    assert.ok(refused.includes(peer.agent.id.slice(0, 8)), refused);
+    assert.match(refused, /\bowner\b/, refused);
+  }
+});
+
 test("a Lead's search of the record shows its Owner's mail as its owner's, never by the role or title of the seat above it", async () => {
   const { owner, led } = await lead("record");
   await owner.mail({ to: led.agent.id, subject: "parser", body: "Build the parser in TypeScript." });
