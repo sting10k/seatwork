@@ -26,6 +26,7 @@ import {
   trustSeatFolder,
 } from "../server/orchestration/runtimes";
 import { gitShell } from "../server/programs";
+import { ROLES } from "../shared/workflow";
 import { acpGateScript, acpHookCommand, claudePlugin, codexHookHash, codexWindowsCommand } from "../server/hook/hooks";
 import { parseSeat } from "../server/orchestration/seats";
 import { laidGroups, selects } from "./support/harness-hooks";
@@ -318,6 +319,23 @@ test("a Codex seat's home forbids the commands its role is denied on Claude, as 
     );
   assert.deepEqual(readdirSync(userRules), ["default.rules"], "nothing is written into the user's folder");
   rmSync(userRules, { recursive: true, force: true });
+});
+
+test("a Codex seat told nothing of the room is refused the commands its role is denied for a reason that names no room and no role", () => {
+  writeFileSync(userConfig, "");
+  rmSync(runtimeDir(seat), { recursive: true, force: true });
+  ensureRuntime(seat, loadPolicy());
+  const room = readFileSync(join(runtimeDir(seat), "rules", "seatwork-room.rules"), "utf8");
+  const reasons = [...room.matchAll(/^prefix_rule\(pattern = \["([^"]+)"[^\n]*justification = "([^"]*)"\)$/gm)];
+  assert.deepEqual(
+    reasons.map(([, program]) => program).sort(),
+    ["claude", "codex", "opencode", "paseo", "pi"],
+    "a denied command is not forbidden",
+  );
+  for (const [, program, reason] of reasons) {
+    assert.ok(reason.trim(), `${program} is refused for no reason`);
+    assert.doesNotMatch(reason, new RegExp(`\\b(room|${ROLES.join("|")})\\b`, "i"), `${program}: ${reason}`);
+  }
 });
 
 test("a Codex, Pi or OpenCode seat is shown the room's skills only: the user's own, nested ones too, and Codex's bundled ones are off", () => {

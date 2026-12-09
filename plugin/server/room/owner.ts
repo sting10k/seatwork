@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import vocabulary from "../../shared/work.json";
-import { traits } from "../../shared/workflow";
+import { ROLES, traits } from "../../shared/workflow";
 import type { Decision } from "../knowledge/decisions-store";
 import { projectRootOf } from "../orchestration/registry";
 import { redact } from "../redact";
@@ -21,11 +21,20 @@ export function seatShown(
   return record ? { name: record.name ?? null, label: traits(record.role).label || record.role } : null;
 }
 
-/** The name a seat is shown by: the name it drew, else its role's label; a person as the word for one; null where the room no longer holds the seat. */
-export function shownName(room: Pick<RoomContext, "engine">, seat: string): string | null {
+/** The name a seat is shown to the seat `reader` by, as `MailEngine.knownAs` says it knows it: `owner`, its id alone, else the name it drew or its role's label, `kept` where given, the room's where not; a person as the word for one; null where neither the room nor `kept` names it, its name alone where no role of the room has the label kept. */
+export function shownName(
+  room: Pick<RoomContext, "engine">,
+  seat: string,
+  reader: string,
+  kept?: { name: string | null; label: string | null },
+): string | null {
   if (seat === vocabulary.person) return seat;
-  const shown = seatShown(room, seat);
-  return shown ? (shown.name ?? shown.label) : null;
+  const shown = kept?.name || kept?.label ? kept : seatShown(room, seat);
+  if (!shown) return null;
+  const role = room.engine.seat(seat)?.role ?? ROLES.find((one) => (traits(one).label || one) === shown.label);
+  if (role === undefined) return shown.name;
+  const as = room.engine.knownAs(seat, reader, role);
+  return as === "owner" ? "owner" : as === "unnamed" ? seat : (shown.name ?? shown.label);
 }
 
 /** A seat as the app's sentence names it: by its name, or as "the" seat of its role's label, an all-capital label as it is. */

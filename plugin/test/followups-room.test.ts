@@ -4,6 +4,7 @@ import { mock, test } from "node:test";
 import settings from "../shared/settings.json";
 import vocabulary from "../shared/work.json";
 import { WorkStore } from "../server/work/store";
+import { above, ROLES, traits } from "../shared/workflow";
 import { cardsOf } from "./support/cards";
 import { pluginRoom } from "./support/plugin";
 import { registerProject } from "./support/room";
@@ -15,6 +16,9 @@ const { seat, rotatable, turnEnds, endTurn, call, context, shownAs, agents } = p
   "claude-supervisor",
   "claude-lead",
 ]);
+
+/** The roles above a Lead and their labels, which no text the room hands a Lead names. */
+const ABOVE_LEAD = ROLES.filter((role) => above(role, "lead")).flatMap((role) => [role, traits(role).label]);
 
 const HANDOFF = "HANDOFF\nCURRENT TASK: the import\nPROGRESS: done 2ea3368\nBLOCKERS: none";
 const DAY_MS = 86_400_000;
@@ -235,6 +239,65 @@ test("a follow-up keeps the name of the seat it came from after the room has for
       from_label: string;
     };
     assert.deepEqual([row.from_name, row.from_label], [name, "Lead"]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a Lead's list names a Supervisor's follow-ups and closes as owner, never by its role, title or id, also once the room has forgotten that Supervisor's seat", async () => {
+  const dir = projectFolder("followups-owner");
+  const sup = await seat("sup-owner-words", "claude-supervisor", null, "[Supervisor] Quillmere", dir);
+  const lead = await seat("lead-owner-words", "claude-lead", sup.agent.id, "[Lead] owner words", dir);
+  const ours = await file(sup, "Pause the simulation", "owner");
+  const theirs = await file(lead, "The parser drops a trailing comma");
+  const filedFor = await file(sup, "Export to CSV", "next", lead.agent.id);
+  await sup.call("seatwork_followups", { do: "close", id: theirs.id, reason: "fixed in 4f2a91c, npm test passed" });
+  const listed = async (reader: TestSeat) => {
+    const answers = await Promise.all(
+      ["open", "closed"].map((state) => reader.call("seatwork_followups", { do: "list", state })),
+    );
+    for (const answer of answers)
+      for (const word of ["Quillmere", sup.agent.id])
+        assert.ok(!answer.includes(word), `the Lead's list names a Supervisor as ${word}: ${answer}`);
+    const [open, closed] = answers.map(
+      (answer) => (JSON.parse(answer) as { followups: Record<string, unknown>[] }).followups,
+    );
+    for (const one of [...open, ...closed])
+      for (const seat of [one.from, one.by])
+        assert.ok(
+          !ABOVE_LEAD.some((word) => new RegExp(`\\b${word}\\b`, "i").test(String(seat ?? ""))),
+          `the Lead's list names a seat by a role above it: ${JSON.stringify(one)}`,
+        );
+    return { open, closed };
+  };
+  const seen = await listed(lead);
+  assert.deepEqual(
+    [seen.open.find((one) => one.id === ours.id)?.from, seen.closed.find((one) => one.id === theirs.id)?.by],
+    ["owner", "owner"],
+  );
+  assert.deepEqual(
+    [seen.closed.find((one) => one.id === theirs.id)?.from, seen.open.find((one) => one.id === filedFor.id)?.from],
+    [nameOf(lead), nameOf(lead)],
+    "a follow-up from the Lead is not by its name",
+  );
+
+  // the first Supervisor and its Lead go, and the project goes on under a new pair
+  for (const gone of [sup, lead])
+    Object.assign(agents[gone.agent.id], {
+      current: () => ({ status: "closed", archivedAt: new Date().toISOString() }),
+    });
+  const next = await seat("sup-owner-words-2", "claude-supervisor", null, "[Supervisor] Quillmere again", dir);
+  const reader = await seat("lead-owner-words-2", "claude-lead", next.agent.id, "[Lead] owner words again", dir);
+  await call("rpc room.clean", {}, context);
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + 5 * DAY_MS });
+  try {
+    const lines = ((await call("rpc room.clean", {}, context)) as { lines: string[] }).lines;
+    assert.ok(
+      lines.some((line) => /seats gone more than \d+ days left the mail engine/.test(line)),
+      "the first Supervisor was not forgotten",
+    );
+    const after = await listed(reader);
+    assert.equal(after.open.find((one) => one.id === ours.id)?.from, "owner");
   } finally {
     mock.timers.reset();
   }

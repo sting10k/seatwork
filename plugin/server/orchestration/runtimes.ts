@@ -17,7 +17,7 @@ import path, { join } from "node:path";
 import PROJECT_CONFIG from "../../shared/project-config.json";
 import TOOLLESS from "../../shared/toolless.json";
 import { toollessRow } from "../../shared/toolless";
-import { toolless } from "../../shared/workflow";
+import { toolless, unaware } from "../../shared/workflow";
 import { answerTools } from "../room/tool-table";
 import {
   ACP_DIR,
@@ -153,13 +153,15 @@ function codexHookCommand(runtime: string): string | undefined {
   return codexWindowsCommand(sh, join(runtime, "room-guard.sh").replaceAll("\\", "/"));
 }
 
-/** The Codex rules that forbid what a role is denied on Claude: each `Bash(<prefix>:*)` of its sets as a prefix rule, so a seat runs no other agent CLI, as on Claude; empty when it is denied none. */
+/** The Codex rules that forbid what a role is denied on Claude: each `Bash(<prefix>:*)` of its sets as a prefix rule, so a seat runs no other agent CLI, as on Claude, its reason, which Codex shows the seat, in words that name no room or role to a seat told nothing of the room; empty when it is denied none. */
 export function codexRules(role: string, denied: RuntimePolicy["claude"]["disallowedTools"]): string {
   const rules = (denied?.roles[role] ?? []).flatMap((set) =>
     (denied?.sets[set] ?? []).flatMap((entry) => {
       const prefix = SHELL_PREFIX.exec(entry)?.[1].trim().split(/\s+/);
       if (!prefix) return [];
-      const justification = `the room denies a ${role} seat this command (${set}): it is the room's to run`;
+      const justification = unaware(role)
+        ? "this command is not yours to run here"
+        : `the room denies a ${role} seat this command (${set}): it is the room's to run`;
       return [
         `prefix_rule(pattern = ${JSON.stringify(prefix).replaceAll(",", ", ")}, decision = "forbidden", justification = ${JSON.stringify(justification)})`,
       ];

@@ -3,12 +3,12 @@ import { WorkError, type Followup, type FollowupKind, type WorkPolicy, type Work
 
 /** What a seat does with its project's follow-ups through seatwork_followups. */
 
-/** What the room knows of a call: the caller, its open run card, the task key, open run card, name and role label of the seat `from` names (the caller where none is named), which throws a WorkError to refuse a seat neither the caller nor under it, and the name a closer is shown by, null where the room no longer knows it. */
+/** What the room knows of a call: the caller, its open run card, the task key, open run card, name and role label of the seat `from` names (the caller where none is named), which throws a WorkError to refuse a seat neither the caller nor under it, and the name the caller knows a seat by, given the name and label a follow-up `kept` of it, null where neither the room nor those name it. */
 export interface FollowupCall {
   by: string;
   card: number | null;
   from(named: string | null): { task: string; card: number | null; name: string | null; label: string | null };
-  named(seat: string): string | null;
+  named(seat: string, kept?: { name: string | null; label: string | null }): string | null;
 }
 
 type Args = Record<string, unknown>;
@@ -33,9 +33,12 @@ function oneOf(args: Args, field: string, words: readonly string[]): string | un
   return value;
 }
 
-/** A follow-up as a list shows a seat at a glance: the id it passes to `show` and `close`, its title and kind, the seat it came from by the name kept with it, and the day; a closed one adds the day, its closer and why, if it was told. */
+/** A follow-up as a list shows a seat at a glance: the id it passes to `show` and `close`, its title and kind, the seat it came from by the name kept with it, as the caller knows that seat, and the day; a closed one adds the day, its closer and why, if it was told. */
 function brief(one: Followup, named: FollowupCall["named"]): Record<string, string> {
-  const from = one.from_name ?? one.from_label;
+  const from =
+    one.from_name || one.from_label
+      ? named(one.from_task ?? one.created_by, { name: one.from_name, label: one.from_label })
+      : null;
   const item: Record<string, string> = { id: one.id, title: one.title, kind: one.kind };
   if (from) item.from = from;
   item.day = one.created_at.slice(0, 10);
