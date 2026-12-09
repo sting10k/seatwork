@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { MailStore } from "../server/coordination/store";
 import { PROJECT_FILES, PROJECTS_DIR } from "../server/paths";
@@ -98,7 +98,7 @@ function openedNotices(who: TestSeat, waiting = false): number {
 }
 
 /** The name of the project a Lead of this file works in. */
-const projectOf = (who: TestSeat) => who.agent.cwd.split("/").at(-1)!;
+const projectOf = (who: TestSeat) => basename(who.agent.cwd);
 
 /** A call `who` makes that its agent CLI gives up on once the create is under way, the create then let go: the starts and the cut-off call. */
 async function cutOff(who: TestSeat, args: Record<string, unknown>, fail?: (start: number) => boolean) {
