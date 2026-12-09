@@ -5,7 +5,7 @@ import { samePath } from "../files";
 import settings from "../../shared/settings.json";
 import { errorText } from "./context";
 
-/** An open seat on a prompt the room has since changed is given the one in force through the app's reload, which keeps its session and history and reaches its model at its next request: each open seat is looked at once a start, and one the app refused as running, or failed, is tried again at its finish. What a seat reads of the decisions is the block of the last note given it, which outranks its prompt while it stays in its context, else the block of the prompt last laid for it: one that reads other than those in force is told the block in force where its next turn opens, and its prompt is laid again only where its provider's cache of it is cold or small: at rest past the cache's time, or at the finish of a turn its context was compacted in. */
+/** An open seat on a prompt the room has since changed is given the one in force through the app's reload, which keeps its session and history and reaches its model at its next request: each open seat is looked at once a start, and one the app refused as running, or failed, is tried again at its finish. What a seat reads of the decisions is the block of the last note given it, which outranks its prompt while it stays in its context, else the block of the prompt last laid for it: one that reads other than those in force is told the block in force where its next turn opens, and its prompt is laid again only where its provider's cache of it is cold or small: at rest past the cache's time, or at a finish that comes with the turn its context was compacted in, no turn of it begun since. */
 
 const COLD_MS = settings.cacheColdMinutes * 60_000;
 
@@ -20,7 +20,7 @@ export interface ReloadDeps {
   log(line: string): void;
 }
 
-/** A seat behind on the decisions it reads: `note` while it is owed the block in force, `opened` once a turn of it began after the last change, `reload` while the prompt last laid for it carries another block or is not the one in force, `rest` when its rest began (ms since the epoch; null in a turn, 0 until the app says), `compacted` once a turn of it was compacted while `reload`, `change` the change that last marked it. */
+/** A seat behind on the decisions it reads: `note` while it is owed the block in force, `opened` once a turn of it began after the last change, `reload` while the prompt last laid for it carries another block or is not the one in force, `rest` when its rest began (ms since the epoch; null in a turn, 0 until the app says), `compacted` once a turn of it was compacted while `reload`, until a turn of it begins, `change` the change that last marked it. */
 interface Behind {
   note: boolean;
   table: boolean;
@@ -175,10 +175,15 @@ export class PromptReloads {
     };
   }
 
-  /** A turn of a seat began: one behind can be told in it, and is not at rest. */
+  /** A turn of a seat began: one behind can be told in it, is not at rest, and one compacted before it is reloaded at no finish for that compaction, which the room's log says. */
   turnStarted(agentId: string): void {
     const behind = this.behind.get(agentId);
-    if (behind) behind.opened = true;
+    if (behind) {
+      behind.opened = true;
+      if (behind.compacted)
+        this.deps.log(`${agentId} was not reloaded after its compaction: a turn of it began before its finish`);
+      behind.compacted = false;
+    }
     this.atWork(agentId);
   }
 
@@ -188,11 +193,11 @@ export class PromptReloads {
     if (behind) behind.rest = null;
   }
 
-  /** A seat's context was compacted: one whose prompt carries other decisions than those in force is reloaded at its finish, its context small; one whose agent CLI keeps the page it began on may have lost the note it was told, so it reads that page's block again and is owed the block in force where that is not it. */
+  /** A seat's context was compacted: a note of the decisions it was told may be gone with what it held, so it reads its page's block again and is owed the block in force where that is not it, and one whose prompt carries other decisions than those in force is reloaded at a finish that comes with this turn, its context small. */
   compacted(agentId: string): void {
     const { engine } = this.deps;
     const record = engine.seat(agentId);
-    if (record?.decisions?.told !== undefined && !this.deps.takesPage(record)) {
+    if (record?.decisions?.told !== undefined) {
       const { told, ...decisions } = record.decisions;
       engine.rememberSeat({ ...record, decisions });
       this.mark(engine.seat(agentId) ?? record, this.behind.get(agentId)?.change ?? this.changes, false);
@@ -201,7 +206,7 @@ export class PromptReloads {
     if (behind) behind.compacted = behind.reload;
   }
 
-  /** A seat whose page the model table fills had its context compacted: a note of the table it was told may be gone with what it held, so it reads its page's part again, is owed the note where that part is not the one in force, and one whose prompt is not the one in force is reloaded at its finish. */
+  /** A seat whose page the model table fills had its context compacted: a note of the table it was told may be gone with what it held, so it reads its page's part again, is owed the note where that part is not the one in force, and one whose prompt is not the one in force is reloaded at a finish that comes with this turn. */
   tableCompacted(agentId: string): void {
     const { engine } = this.deps;
     const record = engine.seat(agentId);
@@ -237,7 +242,7 @@ export class PromptReloads {
     }
   }
 
-  /** A seat finished, at rest from now: one that waits for its reload since the start's look is reloaded now, else one behind whose turn was compacted; the room's log says so. */
+  /** A seat finished, at rest from now: one that waits for its reload since the start's look is reloaded now, else one behind whose turn was compacted with no turn of it begun since; the room's log says so. */
   async finished(agentId: string): Promise<void> {
     const behind = this.behind.get(agentId);
     if (behind) behind.rest = Date.now();

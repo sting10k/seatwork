@@ -10,7 +10,7 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
 /** An open seat learns of a change to the decisions it reads where its next turn opens, at the end of its context, and its system prompt is laid again only when its provider's cache of it is cold: past the cache's time at rest, or after its own compaction. */
 
-const { seat, endTurn, agents, call, context } = pluginRoom(
+const { seat, endTurn, agents, call, context, inBackground } = pluginRoom(
   ["claude-supervisor", "claude-lead", "codex-lead", "claude-peer"],
   {
     timers: "clock",
@@ -200,6 +200,58 @@ test("a Lead told a rule at its turn's opening, then compacted before any reload
   assert.equal(leads(), 1);
   assert.match(lead.prompt, /test-runner: Run the tests with node --test only\./);
   assert.equal(blocks(await mailed(supervisor, lead, "And the printer.")), 0);
+});
+
+/** A Claude Lead told a rule at its turn's opening, whose next turn is compacted while its background work runs on, so the app holds its run past that turn. */
+async function compactedHeld(name: string): Promise<{ supervisor: TestSeat; lead: TestSeat; leads: () => number }> {
+  const folder = projectFolder(name);
+  const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, `[Supervisor] ${name}`, folder);
+  const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, `[Lead] ${name}`, folder);
+  const leads = reloads(lead);
+  await records(supervisor, [{ topic: "test runner", statement: "Run the tests with node --test only." }]);
+  assert.equal(blocks(await mailed(supervisor, lead, "Fix the parser.")), 1);
+  inBackground(lead);
+  await endTurn(lead, [
+    { type: "compaction", status: "completed" },
+    { type: "assistant_message", text: "the parser's tests run in the background" },
+  ]);
+  await settle();
+  assert.equal(leads(), 0, "reloaded with its run held");
+  return { supervisor, lead, leads };
+}
+
+test("a Claude Lead compacted in a run its background work holds is not reloaded at that run's finish after a later turn, which tells it the block in force once, at its first shell call; a later compacted turn whose finish comes with it reloads it, and nothing is told after", async () => {
+  const { supervisor, lead, leads } = await compactedHeld("follow-held");
+  inBackground(lead, false);
+  const woken = await opens(lead);
+  const first = await lead.hook("Bash", { command: "cat parser.log" }, projectFolder("follow-held"));
+  const context = JSON.parse(first).hookSpecificOutput.additionalContext as string;
+  assert.equal(blocks(context), 1, "the note the compaction may have taken is not told again");
+  assert.match(context, /test-runner: Run the tests with node --test only\./);
+  assert.equal(await lead.hook("Bash", { command: "ls" }, projectFolder("follow-held")), "", "told twice");
+  await endTurn(lead, [{ type: "assistant_message", text: "the parser's tests passed" }], woken);
+  await settle();
+  assert.equal(leads(), 0, "reloaded at a finish after a turn that began since its compaction");
+  assert.equal(blocks(await mailed(supervisor, lead, "Fix the printer.")), 0, "told again at the next opening");
+  await endTurn(lead, [
+    { type: "compaction", status: "completed" },
+    { type: "assistant_message", text: "still on the printer" },
+  ]);
+  await settle();
+  assert.equal(leads(), 1, "not reloaded at the finish of its compacted turn");
+  assert.match(lead.prompt, /test-runner: Run the tests with node --test only\./);
+  assert.equal(blocks(await mailed(supervisor, lead, "And the docs.")), 0, "told after its reload");
+});
+
+test("a Claude Lead compacted in a held run and not reloaded at its finish is reloaded at rest past the cache's hour, once", async () => {
+  const { lead, leads } = await compactedHeld("follow-held-cold");
+  inBackground(lead, false);
+  await endTurn(lead, [{ type: "assistant_message", text: "the parser's tests passed" }]);
+  await settle();
+  assert.equal(leads(), 0, "reloaded at a finish after a turn that began since its compaction");
+  await passes(settings.cacheColdMinutes + 1);
+  assert.equal(leads(), 1, "not reloaded at rest past the cache's hour");
+  assert.match(lead.prompt, /test-runner: Run the tests with node --test only\./);
 });
 
 test("a Lead told a rule at its turn's opening while warm, then reloaded on it at rest past the cache's hour, is told it no second time, and a compaction after that reloads it no more", async () => {
