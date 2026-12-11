@@ -4,6 +4,7 @@
     "speak",
     "create_workspace",
     "list_workspaces",
+    "inspect_workspace",
     "archive_workspace",
     "rename_workspace",
     "update_workspace",
