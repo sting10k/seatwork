@@ -10,7 +10,7 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
 /** An open seat whose page lists part of its project's model table learns of a change to that part with no restart of the room where its next turn opens or in the answer of its next room tool that uses the table, once, and its page is laid again only when its provider's cache of it is cold. */
 
-const { seat, agents, client, call, context, endTurn, restart, startsSeats } = pluginRoom(
+const { seat, agents, client, call, context, endTurn, inBackground, restart, startsSeats } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "codex-lead", "codex-scribe", "claude-peer", "codex-peer"],
   {
     timers: "clock",
@@ -191,6 +191,37 @@ test("a Supervisor behind on its table is laid again at rest past the cache's ti
   await passes(3);
   assert.equal(colds(), 1, "not laid again once cold");
   assert.match(cold.prompt, LEAD_LINE);
+});
+
+test("a Supervisor behind on its table, compacted in a run its background work holds, is not laid again at that run's finish after a later turn, is told its table's part where its next turn opens, once, and is laid again at the finish of a later compacted turn that comes with it, told nothing after", async () => {
+  const folder = projectFolder("table-held");
+  const supervisor = await seat("sup-table-held", "claude-supervisor", null, "[Supervisor] held", folder);
+  const below = await seat("lead-table-held", "claude-lead", supervisor.agent.id, "[Lead] held", folder);
+  const laid = reloads(supervisor);
+  await saved("table-held", LEAD_ROW);
+  assert.equal(notes(await mailed(below, supervisor, "The parser is half done.")), 1);
+  inBackground(supervisor);
+  await endTurn(supervisor, [
+    { type: "compaction", status: "completed" },
+    { type: "assistant_message", text: "the review runs in the background" },
+  ]);
+  await settle();
+  inBackground(supervisor, false);
+  await endTurn(supervisor, [{ type: "assistant_message", text: "the review passed" }]);
+  await settle();
+  assert.equal(laid(), 0, "laid again at a finish after a turn that began since its compaction");
+  const opened = await mailed(below, supervisor, "The parser is done.");
+  assert.equal(notes(opened), 1, "the note the compaction may have taken is not told again");
+  assert.match(opened, LEAD_LINE);
+  assert.equal(notes(await mailed(below, supervisor, "The printer is half done.")), 0, "told twice");
+  await endTurn(supervisor, [
+    { type: "compaction", status: "completed" },
+    { type: "assistant_message", text: "still on it" },
+  ]);
+  await settle();
+  assert.equal(laid(), 1, "not laid again at the finish of its compacted turn");
+  assert.match(supervisor.prompt, LEAD_LINE);
+  assert.equal(notes(await mailed(below, supervisor, "The printer is done.")), 0, "told after it was laid again");
 });
 
 test("a Lead whose agent CLI keeps the page it began on is told its table's part once, across a start of the room again and past the cache's time, and again after a compaction its context shows, as the note may be gone with what it held", async () => {
