@@ -10,8 +10,13 @@ import type { PaseoApi } from "./api";
 
 /** Reads whether a seat's sign-in serves again: the app's usage report first, then, for a CLI whose row asks for one, one turn of that CLI outside every seat. */
 
-/** One of the app's usage reports as a plugin gets it, by the fork's own type. */
-type UsageReport = Awaited<ReturnType<PaseoApi["providers"]["listUsageReports"]>>["reports"][number];
+/** One of the app's usage reports as a plugin gets it, by the fork's own type; `refreshDeferred` the mark the app sets on an answer it gave from its earlier report, the vendor having refused the refresh. */
+type UsageReport = Awaited<ReturnType<PaseoApi["providers"]["listUsageReports"]>>["reports"][number] & {
+  refreshDeferred?: unknown;
+};
+
+/** Whom a usage read asks: one agent's session, or reports by their ids. */
+type UsageTarget = { agentId: string } | { reportIds: string[] };
 
 /** A probe's program as it is started: the file, its arguments, its environment, its folder, and how long it may run in seconds. */
 interface ProbeRun {
@@ -39,7 +44,7 @@ const PROBE_FOLDER = "quota-probe";
 const SETTLE_MS = 2_000;
 const OUTPUT_BYTES = 1_048_576;
 
-/** What a seat's usage reports say for its row's source: `stale` the one report was fetched before the failure, so nothing in it is believed; else the reading of exactly one report of the source whose status is available, with at least one window giving a number (`shut` when a window is full, its reset the latest among the full ones), and `dead` where its sign-in was refused. None of the source, or more than one, reads `unknown`. */
+/** What a seat's usage reports say for its row's source: `stale` the one report tells nothing past the failure, being a deferred answer or seen before it (seen at the earlier of its fetch and its last success), so nothing in it is believed; else the reading of exactly one report of the source whose status is available, with at least one window giving a number (`shut` when a window is full, its reset the latest among the full ones), and `dead` where its sign-in was refused. None of the source, or more than one, reads `unknown`. */
 function usageReading(
   reports: UsageReport[],
   source: string,
@@ -47,8 +52,9 @@ function usageReading(
 ): { reading: QuotaReading; stale: boolean; dead: boolean } {
   const mine = reports.filter((one) => one.sourceId === source);
   if (mine.length !== 1) return { reading: UNKNOWN, stale: false, dead: false };
-  const [{ fetchedAt, report }] = mine;
-  if (!(Date.parse(fetchedAt) > failedAt)) return { reading: UNKNOWN, stale: true, dead: false };
+  const [{ fetchedAt, successfulAt, refreshDeferred, report }] = mine;
+  const seen = Math.min(Date.parse(fetchedAt), Date.parse(successfulAt ?? fetchedAt));
+  if (refreshDeferred !== undefined || !(seen > failedAt)) return { reading: UNKNOWN, stale: true, dead: false };
   if (report.status !== "available")
     return {
       reading: UNKNOWN,
@@ -197,11 +203,12 @@ function answers(
   return seat.failedAt < kept.startedAt && now - kept.at < keptSeconds * 1000 && !outlived;
 }
 
-/** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage reports for that seat's own agent, believed as `usageReading` says, asked once more past the app's cache where the one that came was fetched before the failure, kept dead for the row from a refused sign-in while a seat of the row has waited since; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs and kept in memory for the row's `keptSeconds`, for each seat whose failure came before it began. Every failure reads `unknown`, and so does every usage read on an app whose client has no call for a seat's reports. */
+/** The room's reader of its seats' quotas on the app that runs them: by a seat's row, the app's usage reports for that seat's own agent, believed as `usageReading` says, asked once more past the app's cache where the one that came tells nothing past the failure, kept dead for the row from a refused sign-in while a seat of the row has waited since; where the app refuses the read by agent or answers no report of the source, as for an agent it no longer holds open, the same read by the id of the one report of the source its last read by agent answered, kept one for each seat until the room forgets the seat or the reader closes; else, where the row asks for one, one probe turn at a time for the row, its reading shared by the reads that come while it runs and kept in memory for the row's `keptSeconds`, for each seat whose failure came before it began. Every failure reads `unknown`, and so does every usage read on an app whose client has no call for a seat's reports. */
 export class PaseoQuota implements QuotaReader {
   private readonly dead = new Map<string, number>();
   private readonly probing = new Map<string, Promise<QuotaReading>>();
   private readonly kept = new Map<string, { reading: QuotaReading; startedAt: number; at: number }>();
+  private readonly reportId = new Map<string, string>();
   private readonly closing = new AbortController();
 
   private readonly reports: boolean;
@@ -221,20 +228,29 @@ export class PaseoQuota implements QuotaReader {
     if (row === null || !quota || this.closing.signal.aborted) return UNKNOWN;
     if (this.reports && (this.dead.get(row) ?? -Infinity) < seat.rowSince) {
       try {
-        const asked = async (forceRefresh: boolean) =>
-          usageReading(
-            (
-              await this.paseo.providers.listUsageReports({
-                agentId: seat.agentId,
-                ...(forceRefresh ? { forceRefresh } : {}),
-              })
-            ).reports,
-            quota.usage,
-            seat.failedAt,
-          );
-        let found = await asked(false);
-        // one report fetched before the failure is asked once more past the app's cache; one still older tells nothing
-        if (found.stale && !this.closing.signal.aborted) found = await asked(true);
+        const asked = async (target: UsageTarget, forceRefresh: boolean) => {
+          const { reports } = await this.paseo.providers.listUsageReports({
+            ...target,
+            ...(forceRefresh ? { forceRefresh } : {}),
+          });
+          const mine = reports.filter((one) => one.sourceId === quota.usage);
+          if ("agentId" in target && mine.length === 1) this.reportId.set(seat.agentId, mine[0].id);
+          return mine;
+        };
+        let target: UsageTarget = { agentId: seat.agentId };
+        let mine = await asked(target, false).catch((error: unknown) => {
+          this.log(`the usage report for ${seat.agentId} was not read: ${String(error)}`);
+          return [];
+        });
+        const id = this.reportId.get(seat.agentId);
+        if (mine.length === 0 && id !== undefined && !this.closing.signal.aborted) {
+          target = { reportIds: [id] };
+          mine = await asked(target, false);
+        }
+        let found = usageReading(mine, quota.usage, seat.failedAt);
+        // a report that tells nothing past the failure is asked once more, past the app's cache, of the same target; still so, it tells nothing
+        if (found.stale && !this.closing.signal.aborted)
+          found = usageReading(await asked(target, true), quota.usage, seat.failedAt);
         if (found.dead) this.dead.set(row, Date.now());
         if (found.reading.state !== "unknown") return found.reading;
       } catch (error) {
@@ -258,10 +274,16 @@ export class PaseoQuota implements QuotaReader {
     return probe;
   }
 
+  /** The seat is gone: the id of its report kept for a later read goes. */
+  forget(agentId: string): void {
+    this.reportId.delete(agentId);
+  }
+
   /** Every probe still running is stopped, and none starts again. */
   close(): void {
     this.closing.abort();
     this.kept.clear();
+    this.reportId.clear();
   }
 
   /** One probe turn of a row's CLI, as the app runs it for the seat's provider: its command and environment from the app's configuration (the seat's provider over its row's), else the row's own program; the reading of its printed lines. */
