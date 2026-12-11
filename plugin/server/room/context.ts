@@ -17,8 +17,8 @@ import type { Timeline } from "../timeline/index";
 import type { OwedList } from "./status";
 import type { WorkStores } from "../work/stores";
 import { ROOM_SENDER, seatsNamed, type SeatRecord } from "../coordination/address";
-import { seatLabel } from "../coordination/envelope";
 import type { PromptReloads } from "./reloads";
+import type { CutOpens } from "./open-cut";
 import { clip } from "../excerpt";
 
 /** What the parts of a running room share: the districts, the reloads of changed prompts, the app, the draws of seat names, each seat's turns since its last finish, per seat its mail up since then, last signal, last usage and brief, and whether a seat the room let start under a seat has yet to reach it. */
@@ -49,6 +49,7 @@ export interface RoomContext {
   lastUsage: Map<string, SeatUsage>;
   briefs: Map<string, string>;
   reloads: PromptReloads;
+  cutOpens: CutOpens;
   addSeats(providers: string[]): Promise<void>;
   hasPendingSpawnUnder(ancestor: string): boolean;
 }
@@ -66,10 +67,11 @@ export type SeatNamed = { seat: string } | { wrong: "none" | "not yours" | "seve
 const SEVERAL_SHOWN = 4;
 const WORD_SHOWN_CHARS = 80;
 
-/** The seat a tool argument names among the room's seats, as `seatsNamed` reads a word; `mine` the seats it may name there, which `mineAre` says in words; `byTask` names a seat by its task's key too, the seats of one rotation chain standing for one task, by its newest. */
+/** The seat a tool argument names among the room's seats, as `seatsNamed` reads a word, for the seat `reader`, which a refusal names each seat to as it knows it; `mine` the seats it may name there, which `mineAre` says in words; `byTask` names a seat by its task's key too, the seats of one rotation chain standing for one task, by its newest. */
 export function namedSeat(
   room: Pick<RoomContext, "engine" | "taskKeys">,
   word: string,
+  reader: string,
   mine: (seat: SeatRecord) => boolean,
   mineAre: string,
   byTask = false,
@@ -81,7 +83,10 @@ export function namedSeat(
   if (ours.length === 1 || chain) return { seat: ours.at(-1)!.agentId };
   const shown = JSON.stringify(clip(word.trim(), WORD_SHOWN_CHARS));
   if (ours.length > 1) {
-    const listed = ours.slice(0, SEVERAL_SHOWN).map(seatLabel).join("; ");
+    const listed = ours
+      .slice(0, SEVERAL_SHOWN)
+      .map((seat) => room.engine.label(seat.agentId, reader))
+      .join("; ");
     return {
       wrong: "several",
       said: `${shown} names ${ours.length} seats (${listed}${ours.length > SEVERAL_SHOWN ? "; …" : ""}): give more of the id`,
@@ -98,6 +103,7 @@ export function ownedSeat(room: Pick<RoomContext, "engine" | "taskKeys">, me: st
   return namedSeat(
     room,
     named,
+    me,
     (seat) => seat.agentId === me || engine.isAncestor(me, seat.agentId),
     "you or a seat under you",
     true,

@@ -29,11 +29,11 @@ import { TimelineRefused } from "../timeline/index";
 import { StoreError } from "../sqlite";
 import { errorText, fromRoom, namedSeat, ownedSeat, taskOf, type RoomContext } from "./context";
 import { readInbox, refused, sendMail } from "./mail-tools";
-import { seatShown, shownName } from "./owner";
+import { seatSeen, seatShown } from "./owner";
 import { clip } from "../excerpt";
 import { KEEP_LOG_DAYS } from "../gc";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
-import { openSeat } from "./open";
+import { openOnce } from "./open-cut";
 import { successorRefusal } from "./launch";
 import { OwnerAskRefused, projectGroups, seatTree, unlessUnwell } from "./status";
 import { notifyAsked } from "./notify";
@@ -46,15 +46,16 @@ const MOST_WHY_CHARS = 600;
 /** The code a refusal of a word that names no seat to take gives, by what is wrong with it. */
 const SEAT_REFUSED = { none: "UNKNOWN_SEAT", "not yours": "NOT_YOUR_SEAT", several: "AMBIGUOUS_SEAT" } as const;
 
-/** The seat a tool argument names, as `namedSeat` reads it; a word that names none to take is refused with what is wrong with it, under `tool`. */
+/** The seat a tool argument names, as `namedSeat` reads it for the caller `me`; a word that names none to take is refused with what is wrong with it, under `tool`. */
 function seatOf(
   room: RoomContext,
   tool: string,
   word: string,
+  me: string,
   mine: (seat: SeatRecord) => boolean,
   mineAre: string,
 ): string {
-  const named = namedSeat(room, word, mine, mineAre);
+  const named = namedSeat(room, word, me, mine, mineAre);
   if ("seat" in named) return named.seat;
   throw new Error(refusal({ code: SEAT_REFUSED[named.wrong], message: `${tool}: ${named.said}`, retryable: false }));
 }
@@ -130,7 +131,7 @@ async function acceptanceTool(room: RoomContext, me: string, args: Record<string
   };
   const writeUnder = "a writer under you, or beside you under one Owner";
   const word = said(args.seat);
-  const writer = word ? seatOf(room, "seatwork_acceptance", word, mine, writeUnder) : me;
+  const writer = word ? seatOf(room, "seatwork_acceptance", word, me, mine, writeUnder) : me;
   if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_acceptance: give the \`seat\` of ${writeUnder}`);
   return room.acceptance.copy(writer);
 }
@@ -265,18 +266,29 @@ async function ownerTool(room: RoomContext, me: string, args: Record<string, unk
   }
 }
 
-/** A call of one of the room's tools by the seat `me`, answered as text; a refusal throws, with what the seat can act on. */
-export type ToolCall = (name: string, args: Record<string, unknown>, me: string) => Promise<string>;
+/** A call of one of the room's tools by the seat `me`, answered as text; a refusal throws, with what the seat can act on; `signal` aborts once Paseo gives up on the call. */
+export type ToolCall = (
+  name: string,
+  args: Record<string, unknown>,
+  me: string,
+  signal: AbortSignal,
+) => Promise<string>;
 
 /** The room's tools, each run for the seat that called it, which must be one the room registered. */
 export function roomTools(room: RoomContext): ToolCall {
   const { engine } = room;
   const unknown = (tool: string) => new Error(`${tool}: this session is not a registered room seat (unknown caller)`);
-  const handlers = new Map<string, (args: Record<string, unknown>, me: string) => Promise<string>>();
-  const add = (name: string, run: (args: Record<string, unknown>, me: string) => Promise<string> | string) =>
-    handlers.set(name, async (args, me) => {
+  const handlers = new Map<
+    string,
+    (args: Record<string, unknown>, me: string, signal: AbortSignal) => Promise<string>
+  >();
+  const add = (
+    name: string,
+    run: (args: Record<string, unknown>, me: string, signal: AbortSignal) => Promise<string> | string,
+  ) =>
+    handlers.set(name, async (args, me, signal) => {
       if (!engine.seat(me)) throw unknown(name);
-      return run(args, me);
+      return run(args, me, signal);
     });
 
   for (const [name, run] of [
@@ -307,7 +319,7 @@ export function roomTools(room: RoomContext): ToolCall {
       by: me,
       card: room.operations.cards.cardOf(me),
       from: (named: string | null) => followupFrom(room, me, named),
-      named: (seat: string) => shownName(room, seat),
+      seen: (seat: string, kept?: { name: string | null; label: string | null }) => seatSeen(room, seat, me, kept),
     };
     return JSON.stringify(await answered(() => followups(store, rules, call, args)));
   });
@@ -367,7 +379,7 @@ export function roomTools(room: RoomContext): ToolCall {
 
   add("seatwork_owner", (args, me) => ownerTool(room, me, args));
 
-  add("seatwork_open", async (args, me) => withTable(room, me, await openSeat(room, me, args)));
+  add("seatwork_open", async (args, me, signal) => withTable(room, me, await openOnce(room, me, args, signal)));
 
   add("seatwork_seats", async (_args, me) => {
     const reader = room.engine.seat(me)?.role ?? "";
@@ -380,7 +392,7 @@ export function roomTools(room: RoomContext): ToolCall {
     const word = said(args.agent_id);
     if (!word)
       throw new Error("seatwork_rotate: give agent_id, the id of a seat under you (seatwork_seats lists them)");
-    const target = seatOf(room, "seatwork_rotate", word, (one) => engine.isAncestor(me, one.agentId), "under you");
+    const target = seatOf(room, "seatwork_rotate", word, me, (one) => engine.isAncestor(me, one.agentId), "under you");
     const seat = engine.seat(target)!;
     const status = await engine.recipientStatus(target);
     if (status === "gone") throw new Error(`seatwork_rotate refused: ${target} is archived or gone`);
@@ -416,7 +428,7 @@ export function roomTools(room: RoomContext): ToolCall {
   add("seatwork_adopt", async (args, me) => {
     const word = said(args.agent_id);
     if (!word) throw new Error("seatwork_adopt: give agent_id");
-    const child = seatOf(room, "seatwork_adopt", word, () => true, "in the room");
+    const child = seatOf(room, "seatwork_adopt", word, me, () => true, "in the room");
     const result = await engine.adopt(me, child);
     if (!result.ok) throw new Error(`seatwork_adopt refused: ${result.reason}`);
     room.acceptance.adopted(taskOf(room, child), taskOf(room, me));
@@ -513,10 +525,10 @@ export function roomTools(room: RoomContext): ToolCall {
   for (const name of TOOL_NAMES)
     if (!handlers.has(name))
       throw new Error(`seatwork: shared/tools.json defines ${name}, which the room does not serve`);
-  return async (name, args, me) => {
+  return async (name, args, me, signal) => {
     const run = handlers.get(name);
     if (!run) throw new Error(`seatwork: the room serves no tool ${name}`);
-    return run(leftOut(name, args), me);
+    return run(leftOut(name, args), me, signal);
   };
 }
 

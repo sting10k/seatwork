@@ -1,0 +1,5 @@
+{
+  "$comment": "What the room keeps of a seatwork_open call its caller's agent CLI gave up on while the seat's create went on, so that the same seat's call of the same words gets that seat and not a second one. cutKeepMinutes: how long after its create ended a cut-off call's seat is given to such a repeat, which comes within the caller's turn; later, a call of the same words may mean a new seat. cutMost: how many cut-off calls the room keeps at once, the oldest let go first, as a call is rarely cut off and each holds its brief.",
+  "cutKeepMinutes": 10,
+  "cutMost": 32
+}

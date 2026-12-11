@@ -150,10 +150,10 @@ async function addressed(
     if (given.length === 1 && (seat === to || room.taskKeys.before(seat).includes(to)))
       return { to: [seat], viaReply: true, team: false, thread };
     const owed = eng.owedHandIns(from, seat).map((id) => `#${id}`);
-    const name = (id: string) => eng.seat(id)?.title ?? id;
+    const name = (id: string) => (eng.label(id, from) === "owner" ? "your Owner" : eng.label(id, from));
     throw new MailError(
       "INVALID_ARGUMENT",
-      `\`reply_to\` #${replyTo} is a mail of ${name(to)}, not of ${name(seat)}'s work: ${owed.length ? `the hand-ins ${name(seat)} owes you are ${owed.join(", ")}` : `${name(seat)} owes you no hand-in`}; give \`reply_to\` one of its mails, or leave it out. Nothing was sent`,
+      `\`reply_to\` #${replyTo} is a mail of ${name(to)}, not of ${name(seat)}: ${owed.length ? `the hand-ins ${name(seat)} owes you are ${owed.join(", ")}: give \`reply_to\` one of them` : `leave \`to\` out to answer it`}, or leave \`reply_to\` out to write to ${name(seat)}. Nothing was sent`,
     );
   }
   const named = words("to", args.to);
