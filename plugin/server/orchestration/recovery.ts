@@ -30,9 +30,10 @@ export interface QuotaSeat {
   rowSince: number;
 }
 
-/** Reads whether a seat's sign-in serves again; implemented outside the room, by the app's own sources. */
+/** Reads whether a seat's sign-in serves again; implemented outside the room, by the app's own sources; `forget` lets go of what it keeps for a seat the room has forgotten. */
 export interface QuotaReader {
   read(seat: QuotaSeat, reportsOnly?: boolean): Promise<QuotaReading>;
+  forget(agentId: string): void;
 }
 
 /** The CLI row or ACP agent a seat runs on, which seats of one sign-in share; null for a provider that is no seat. */
@@ -706,7 +707,7 @@ export interface Resumes {
 
 /** What the room gives the marks of a quota: the reader of a seat's quota, the word to the seat above or the person when a seat is given up on it (`why` in words for them), and the note a planned mark now reads as. */
 export interface QuotaMarks {
-  quota: QuotaReader;
+  quota: Pick<QuotaReader, "read">;
   gaveUp(agentId: string, why: string, taskSince: number): Promise<void>;
   noted(retry: Retry): void;
 }

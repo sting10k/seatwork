@@ -1230,6 +1230,7 @@ export function startRoom(input: {
     if (task) room.rounds.forget(task);
     room.seatRounds.forget(agentId);
     room.lastUsage.delete(agentId);
+    room.quota.forget(agentId);
     room.briefs.delete(agentId);
     acceptance.forget(agentId);
     knowledge.forget(agentId);

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, mock, test } from "node:test";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import type { PaseoApi } from "../server/paseo/api";
+import { PaseoQuota } from "../server/paseo/quota";
 import { toolNamesOf } from "../server/room/tool-table";
 import { ROLES } from "../shared/workflow";
 import { roomProjectDir } from "../server/orchestration/registry";
@@ -47,7 +48,11 @@ const {
 /** What the app's usage report says of each source, read at each call: a window full, one with room, or the source's report missing. */
 const usage: Record<string, "full" | "room" | { full: number }> = {};
 let usageReads = 0;
-/** What the room asked of the app's usage reports that it must never ask: a call that names no agent, or names reports. */
+/** The report ids each read by report ids named. */
+const idReads: string[][] = [];
+/** The agents the app has closed while the room holds their seats: a read of their usage by agent is refused. */
+const closed = new Set<string>();
+/** What the room asked of the app's usage reports that it must never ask: a call that names neither an agent nor reports by their ids, or both. */
 const misused: string[] = [];
 /** The seats each test opened, its own to end. */
 const opened: Awaited<ReturnType<typeof openSeat>>[] = [];
@@ -60,30 +65,44 @@ const seat = async (...args: Parameters<typeof openSeat>) => {
 // what a test said of the usage reports, and a seat it left waiting on a quota, end with it, whether it passed or not
 afterEach(async () => {
   for (const source of Object.keys(usage)) delete usage[source];
+  closed.clear();
+  idReads.splice(0);
   const waiting = keptRetries();
   for (const one of opened.splice(0).filter((one) => waiting.includes(one.agent.id)))
     await call("agent.archive.after", { agent: one.agent, archivedAt: new Date().toISOString() }, context);
-  assert.deepEqual(misused.splice(0), [], "the room asked usage reports otherwise than by a seat's agent");
+  assert.deepEqual(
+    misused.splice(0),
+    [],
+    "the room asked usage reports otherwise than by a seat's agent or by report ids",
+  );
 });
 
-/** The app's usage reports for one agent's session, as the daemon answers them: the report of the source of the agent's own CLI, if any; an agent it does not hold refused. */
+/** The app's usage reports as the daemon answers them (the fork's usage-sources, listReports): by agent, the report of the source of the agent's own CLI, if any, an agent it does not hold or has closed refused; by report ids, the reports of those ids among the sources the test names, the seats here signing in as the host's default; a call by neither or both refused. */
 async function usageReports(ask?: {
   agentId?: string;
   reportIds?: string[];
 }): ReturnType<PaseoApi["providers"]["listUsageReports"]> {
   usageReads += 1;
-  if (ask?.agentId === undefined || ask.reportIds !== undefined) {
+  if ((ask?.agentId === undefined) === (ask?.reportIds === undefined)) {
     misused.push(JSON.stringify(ask ?? null));
-    throw new Error("a usage call by no agent, or by report ids");
+    throw new Error("a usage call by neither an agent nor report ids, or by both");
   }
-  const held = agents[ask.agentId] as { current(): { provider: string } } | undefined;
-  if (!held) throw new Error(`Unknown agent: ${ask.agentId}`);
-  const cli = held.current().provider.split("-")[0];
+  let wanted: (sourceId: string) => boolean;
+  if (ask?.reportIds !== undefined) {
+    const ids = ask.reportIds;
+    idReads.push(ids);
+    wanted = (sourceId) => ids.includes(`${sourceId}:made-up`);
+  } else {
+    const held = agents[ask!.agentId!] as { current(): { provider: string } } | undefined;
+    if (!held || closed.has(ask!.agentId!)) throw new Error(`Unknown agent: ${ask!.agentId}`);
+    const cli = held.current().provider.split("-")[0];
+    wanted = (sourceId) => sourceId === cli;
+  }
   const now = new Date().toISOString();
   return {
     requestId: "r",
     reports: Object.entries(usage)
-      .filter(([sourceId]) => sourceId === cli)
+      .filter(([sourceId]) => wanted(sourceId))
       .map(([sourceId, state]) => ({
         id: `${sourceId}:made-up`,
         account: {},
@@ -262,6 +281,31 @@ test("a seat whose failure names a reset days ahead, and whose report names one 
   await until("the resume", () => peer.inbox.length > 0);
   assert.equal(peer.inbox.length, 1);
   assert.ok(!lead.inbox.some((one) => /subject="FAILED/.test(one)), "the seat was given up");
+});
+
+test("a seat whose agent the app closed while it waits on its quota is read by the id of the report its last read by agent answered, and resumed once that says its sign-in serves; its archive lets the id go", async () => {
+  const lead = await seat("lead-quota-closed", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-quota-closed", "codex-peer", lead.agent.id, "[Peer] store");
+  usage.codex = "full";
+  await fails(peer, "You\u2019ve hit your usage limit. Try again later.");
+  minutes(3);
+  await until("the read at the first mark", async () => /usage report/.test(await lineOf(peer.agent.id)));
+  assert.deepEqual(idReads, []);
+  closed.add(peer.agent.id);
+  usage.codex = "room";
+  minutes(10);
+  await until("the resume", () => peer.inbox.length > 0);
+  assert.deepEqual(idReads, [["codex:made-up"]]);
+  const forget = mock.method(PaseoQuota.prototype, "forget");
+  try {
+    await call("agent.archive.after", { agent: peer.agent, archivedAt: new Date().toISOString() }, context);
+    assert.deepEqual(
+      forget.mock.calls.map((one) => one.arguments[0]),
+      [peer.agent.id],
+    );
+  } finally {
+    forget.mock.restore();
+  }
 });
 
 test("a seat whose quota is read as not back at every mark is given up at the outage's end: FAILED to the seat above, its line gone from the person's list, the person notified only as its wait began, the operator left to its digest", async () => {
