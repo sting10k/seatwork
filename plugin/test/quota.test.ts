@@ -16,7 +16,7 @@ type Windows = Extract<Report["report"], { status: "available" }>["windows"];
 type Runner = ConstructorParameters<typeof PaseoQuota>[1];
 type Run = Parameters<Runner>[0];
 
-/** What a test's fakes of the app were asked that the reader must never ask: a usage call that names another agent than the seat's, or that names neither an agent nor reports by their ids, or both, which the app refuses. */
+/** What a test's fakes of the app were asked that the reader must never ask: a usage call that names another agent than the seat's, or both an agent and reports by their ids, which the app refuses, or neither, which the app answers with the reports of the host's sign-ins. */
 const misuse: string[] = [];
 afterEach(() => {
   const seen = misuse.splice(0);
