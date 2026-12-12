@@ -89,25 +89,30 @@ forked; the official Paseo app is the client. A fork release is the tag
 on top. Its daemon is packed as upstream packs Paseo's, as npm packages,
 but not published on npm: the release `daemon-<upstream>-sw.<n>` of
 [github.com/sting10k/seatwork-paseo-fork](https://github.com/sting10k/seatwork-paseo-fork/releases)
-holds the packages' tarballs and a `SHA256SUMS` file. This version of the
-plugin runs on a fork release whose seams the Seatwork screen finds
-complete: the newest one, first on the releases page. Its screens run on
-the Paseo app 0.16 or later: an older app does not load them.
+holds the packages' tarballs and a `SHA256SUMS` file, and the same files
+in one archive, `daemon-<upstream>-sw.<n>.tar`, with its own SHA-256
+file. This version of the plugin runs on a fork release whose seams the
+Seatwork screen finds complete: the newest one, first on the releases
+page. Its screens run on the Paseo app 0.16 or later: an older app does
+not load them.
 
-1. Download the release's files into a new folder of their own (here
-   `~/paseo-fork-<version>`, `<version>` being the release's
-   `<upstream>-sw.<n>`; on Windows a folder such as
+1. Download the release's archive and its SHA-256 file into a new folder
+   of their own (here `~/paseo-fork-<version>`, `<version>` being the
+   release's `<upstream>-sw.<n>`; on Windows a folder such as
    `C:\Users\<you>\paseo-fork-<version>`) from its page, or with GitHub's
    CLI, and check them:
 
    ```
    mkdir ~/paseo-fork-<version> && cd ~/paseo-fork-<version>
-   gh release download daemon-<version> -R sting10k/seatwork-paseo-fork
+   gh release download daemon-<version> -R sting10k/seatwork-paseo-fork -p 'daemon-*'
+   sha256sum -c daemon-<version>.tar.sha256
+   tar -xf daemon-<version>.tar
    sha256sum -c SHA256SUMS
    ```
 
-   On Windows, compare `Get-FileHash -Algorithm SHA256 <file>` of each
-   tarball with its line in `SHA256SUMS`.
+   On Windows, unpack it with the same `tar -xf`, and compare
+   `Get-FileHash -Algorithm SHA256 <file>` of the archive, then of each
+   tarball, with its line in the `.sha256` file and in `SHA256SUMS`.
 
 2. Install the packages there, all of them in one command, with the Node
    that will run the daemon, leaving development packages out:
