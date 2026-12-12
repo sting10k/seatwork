@@ -86,52 +86,59 @@ plugin API gives the room what upstream Paseo's does not, and the
 Seatwork screen names what an upstream daemon lacks. Only the daemon is
 forked; the official Paseo app is the client. A fork release is the tag
 `v<upstream>-sw.<n>`, the upstream release it is built on and its number
-on top. This version of the plugin runs on a fork release whose seams
-the Seatwork screen finds complete: the newest tag, which
-`git tag -l 'v*-sw.*' --sort=-v:refname` in the fork's clone lists first.
-Its screens run on the Paseo app 0.16 or later: an older app does not load
-them.
+on top. Its daemon is packed as upstream packs Paseo's, as npm packages,
+but not published on npm: the release `daemon-<upstream>-sw.<n>` of
+[github.com/sting10k/seatwork-paseo-fork](https://github.com/sting10k/seatwork-paseo-fork/releases)
+holds the packages' tarballs and a `SHA256SUMS` file. This version of the
+plugin runs on a fork release whose seams the Seatwork screen finds
+complete: the newest one, first on the releases page. Its screens run on
+the Paseo app 0.16 or later: an older app does not load them.
 
-1. Clone the fork (here `~/projects/seatwork-paseo`; on Windows
-   a folder such as `C:\Users\<you>\seatwork-paseo`) and give the release a worktree of
-   its own, checked out at its tag (`<tag>` below, the first one the
-   third line lists):
-
-   ```
-   git clone https://github.com/nghiant0704/paseo ~/projects/seatwork-paseo
-   cd ~/projects/seatwork-paseo
-   git tag -l 'v*-sw.*' --sort=-v:refname
-   git worktree add ../paseo-<tag> <tag>
-   ```
-
-2. Build it there, installing only the daemon's packages (no app, desktop
-   or website is installed or built):
+1. Download the release's files into a new folder of their own (here
+   `~/paseo-fork-<version>`, `<version>` being the release's
+   `<upstream>-sw.<n>`; on Windows a folder such as
+   `C:\Users\<you>\paseo-fork-<version>`) from its page, or with GitHub's
+   CLI, and check them:
 
    ```
-   npm ci --include-workspace-root -w packages/protocol -w packages/relay -w packages/client -w packages/highlight -w packages/plugin -w packages/server -w packages/cli
-   npm run build:server
+   mkdir ~/paseo-fork-<version> && cd ~/paseo-fork-<version>
+   gh release download daemon-<version> -R sting10k/seatwork-paseo-fork
+   sha256sum -c SHA256SUMS
    ```
+
+   On Windows, compare `Get-FileHash -Algorithm SHA256 <file>` of each
+   tarball with its line in `SHA256SUMS`.
+
+2. Install the packages there, all of them in one command, with the Node
+   that will run the daemon, leaving development packages out:
+
+   ```
+   npm install --omit=dev ./getpaseo-*.tgz
+   ```
+
+   On Windows name each `getpaseo-*.tgz` file of the folder instead of the
+   pattern.
 
 3. Stop the running daemon with the `paseo` you have, point `paseo` at the
-   build's CLI, `<worktree>/packages/cli/bin/paseo`, and start the fork's
-   daemon. A restart would not do: it keeps the running supervisor, which
-   runs the daemon of the package it was started from. On macOS and Linux,
-   replace the link npm made for `paseo` on your PATH:
+   installed CLI, `<folder>/node_modules/@getpaseo/cli/bin/paseo`, and start
+   the fork's daemon. A restart would not do: it keeps the running
+   supervisor, which runs the daemon of the package it was started from. On
+   macOS and Linux, replace the link npm made for `paseo` on your PATH:
 
    ```
    paseo daemon stop
-   ln -sf <worktree>/packages/cli/bin/paseo "$(command -v paseo)"
+   ln -sf <folder>/node_modules/@getpaseo/cli/bin/paseo "$(command -v paseo)"
    paseo daemon start
    ```
 
    On Windows, after the stop, put a `paseo.cmd` that runs
-   `node <worktree>\packages\cli\bin\paseo %*` on PATH ahead of npm's, or run
-   `npm install -g <worktree>\packages\cli`; then `paseo daemon start`.
+   `node <folder>\node_modules\@getpaseo\cli\bin\paseo %*` on PATH ahead of
+   npm's; then `paseo daemon start`.
 
    The official Paseo app connects to the fork's daemon as to any daemon.
    The fork's daemon is not updated from npm: Paseo refuses to update a
-   daemon that does not run from npm's global install. A newer release is a new worktree at its tag, built the same way,
-   then the same stop, link and start.
+   daemon that does not run from npm's global install. A newer release is a
+   new folder installed the same way, then the same stop, link and start.
 
 The way back to upstream Paseo is the same three steps: `paseo daemon
 stop`, point `paseo` at the official package again (on macOS and Linux,
@@ -268,12 +275,11 @@ made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
 - The plugin builds against the fork: its `@getpaseo/plugin` and
   `@getpaseo/protocol` dev dependencies are `file:` links to the fork's
   `packages/plugin` and `packages/protocol`, at `../../seatwork-paseo` from
-  `plugin/`. Clone the fork beside this clone and build that clone itself,
-  not only the release worktree Install runs from (the daemon's packages
-  only, as in Install step 2, then `npm run build:server`), before `npm ci`
-  in `plugin/`. Without it `npm ci` still succeeds, silently, leaving links
-  to nothing; the type check and the tests then fail, and
-  `scripts/release.cjs` stops and says so.
+  `plugin/`. Clone the fork beside this clone, at the fork release Install
+  installed, and build that clone (`npm ci`, then `npm run build:server`)
+  before `npm ci` in `plugin/`. Without it `npm ci` still succeeds,
+  silently, leaving links to nothing; the type check and the tests then
+  fail, and `scripts/release.cjs` stops and says so.
 - To run the room from a `dev/main` clone, install its `plugin` folder as
   Install does a release's: `paseo plugin install <clone>/plugin`, then Init
   on the Seatwork screen. After an edit, when no seat is in a turn, run `paseo plugin reload seatwork`, then press
