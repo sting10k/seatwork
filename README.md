@@ -296,9 +296,9 @@ made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
   before `npm ci` in `plugin/`. Without it `npm ci` still succeeds,
   silently, leaving links to nothing; the type check and the tests then
   fail, and `scripts/release.cjs` stops and says so.
-- To run the room from a `dev/main` clone, install its `plugin` folder as
-  Install does a release's: `paseo plugin install <clone>/plugin`, then Init
-  on the Seatwork screen. After an edit, when no seat is in a turn, run `paseo plugin reload seatwork`, then press
+- To run the room from a `dev/main` clone instead of a packed release folder,
+  install its `plugin` folder directly: `paseo plugin install <clone>/plugin`,
+  then Init on the Seatwork screen. After an edit, when no seat is in a turn, run `paseo plugin reload seatwork`, then press
   **Apply**: it lays the room's files into `~/.config/seatwork` again. A reload
   stops the plugin before it builds the new source, so an edit that does not
   build leaves the room down until a reload of one that does.
