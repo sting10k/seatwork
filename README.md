@@ -154,21 +154,31 @@ neither runs nor can be removed.
 
 With the fork running:
 
-1. Clone the plugin's repository (here `~/seatwork`; on Windows a folder
-   such as `C:\Users\<you>\seatwork`). Its `main` branch holds releases
-   only, one commit each, and a clone starts on the newest. The 2.x
-   releases are not published in the public Seatwork repository, whose
-   releases end before 2.0: you need access to the repository you were
-   given.
+1. Pack a release archive (`seatwork-<id>.tar.gz` and `seatwork-<id>.tar.gz.sha256`,
+   where `<id>` is `<version>-<pluginTree8>`) from a development checkout with
+   `node scripts/release.cjs --pack <dir>` (or take the archive and `.sha256`
+   file provided for that release). Verify the archive checksum, unpack it into
+   `<root>/releases/<id>` (here `~/seatwork-plugin`; on Windows a folder such as
+   `C:\Users\<you>\seatwork-plugin`), check `SHA256SUMS` inside it, and point
+   `<root>/current` at `<root>/releases/<id>`:
 
    ```
-   git clone <the repository's address> ~/seatwork
+   sha256sum -c seatwork-<id>.tar.gz.sha256
+   mkdir -p ~/seatwork-plugin/releases/<id>
+   tar -xzf seatwork-<id>.tar.gz -C ~/seatwork-plugin/releases/<id>
+   (cd ~/seatwork-plugin/releases/<id> && sha256sum -c SHA256SUMS)
+   ln -sfn releases/<id> ~/seatwork-plugin/current
    ```
 
-2. In Paseo open **Settings → Plugins**. Paste the full path of the clone's
-   `plugin` folder into **Plugin source** (`/home/<you>/seatwork/plugin`; on
-   Windows `C:\Users\<you>\seatwork\plugin`) and press **Install plugin**,
-   or run `paseo plugin install ~/seatwork/plugin`. Paseo runs the plugin
+   On Windows, verify `Get-FileHash -Algorithm SHA256` against the `.sha256`
+   file and `SHA256SUMS`, unpack into `<root>\releases\<id>`, and create an
+   NTFS directory junction `<root>\current` pointing to `<root>\releases\<id>`
+   (or use `scripts/hotpatch/plugin-unpack.mjs` and `plugin-swap.mjs`).
+
+2. In Paseo open **Settings → Plugins**. Paste the full path of the stable
+   `current` pointer into **Plugin source** (`/home/<you>/seatwork-plugin/current`;
+   on Windows `C:\Users\<you>\seatwork-plugin\current`) and press **Install plugin**,
+   or run `paseo plugin install ~/seatwork-plugin/current`. Paseo runs the plugin
    from that folder in place, copying nothing, and nothing in it needs
    installing or building. Nothing of the room is created yet.
 
@@ -179,17 +189,18 @@ With the fork running:
    room's providers and four profiles in Paseo, and the `hq-seatwork`
    project.
 
-That is the whole setup. Past the fork and the clone, nothing is left to
-run in a terminal.
+That is the whole setup. Past the fork and the unpacked release, nothing is
+left to run in a terminal.
 
-To update, bring the clone to the newest release (`git pull --ff-only` in
-it), then, when no agent of the room is in a turn, run `paseo plugin reload
-seatwork`: the room brings its files to the new version as it starts. A
-reload stops the plugin first, and a seat in a turn would be left on the
-stopped plugin's tools until its next prompt. `paseo plugin update` does
-not apply: it updates only plugins Paseo fetched itself. Never remove the
-plugin to update it or to change its source: removing it takes the room
-out of Paseo, as below.
+To update, unpack and verify the new release archive into
+`<root>/releases/<new-id>`, swap `<root>/current` to `releases/<new-id>` (on
+Linux atomically via symlink rename; on Windows by replacing the NTFS junction),
+and when no agent of the room is in a turn, run `paseo plugin reload seatwork`:
+the room brings its files to the new version as it starts. A reload stops the
+plugin first, and a seat in a turn would be left on the stopped plugin's tools
+until its next prompt. `paseo plugin update` does not apply: it updates only
+plugins Paseo fetched itself. Never remove the plugin to update it or to change
+its source: removing it takes the room out of Paseo, as below.
 
 To change a choice later, change it on the same screen and press **Apply**:
 it reaches every project that has no models of its own, for the seats
@@ -285,9 +296,9 @@ made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
   before `npm ci` in `plugin/`. Without it `npm ci` still succeeds,
   silently, leaving links to nothing; the type check and the tests then
   fail, and `scripts/release.cjs` stops and says so.
-- To run the room from a `dev/main` clone, install its `plugin` folder as
-  Install does a release's: `paseo plugin install <clone>/plugin`, then Init
-  on the Seatwork screen. After an edit, when no seat is in a turn, run `paseo plugin reload seatwork`, then press
+- To run the room from a `dev/main` clone instead of a packed release folder,
+  install its `plugin` folder directly: `paseo plugin install <clone>/plugin`,
+  then Init on the Seatwork screen. After an edit, when no seat is in a turn, run `paseo plugin reload seatwork`, then press
   **Apply**: it lays the room's files into `~/.config/seatwork` again. A reload
   stops the plugin before it builds the new source, so an edit that does not
   build leaves the room down until a reload of one that does.
