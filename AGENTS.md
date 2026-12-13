@@ -40,10 +40,11 @@ From 2.0.0 the plugin runs only on the owner's fork of Paseo, where the plugin A
 | `plugin/paseo/` | A machine's policy, seats and profiles, written into `~/.config/seatwork` at setup |
 | `plugin/room/` | What seats read, among them `harness/`, `roles/`, `specs/`, `skills/`, `models.json`, and `sql/` migrations. Copied whole to `~/.config/seatwork/room/` |
 | `evals/` | Eval cases and runners: on `dev/main` only |
-| `scripts/release.cjs` | Makes a release on `main`: like every script, on `dev/main` only |
+| `scripts/release.cjs` | Makes a release on `main` (and with `--pack <dir>` emits a deterministic release `.tar.gz` + `.sha256`): like every script, on `dev/main` only |
 | `maintainer/` | The Maintainer's kit, start at `ROLE.md`: the owner's rules, playbooks, the fixed scenario and measure scripts, map and ledger: on `dev/main` only |
-| `scripts/hotpatch.cjs` | Puts a candidate on the running rooms (usage: its head comment; the machines: a private file shaped as `scripts/hotpatch/machines.example.json`) |
-| `scripts/switch.cjs` | Moves one machine's daemon to a fork tag's tree and its plugin to a release (usage: its head comment) |
+| `scripts/hotpatch.cjs` | Packs, verifies and installs a candidate or release under `<root>/releases/<id>` behind `<root>/current` on the running rooms, promotes byte-identical candidates to `main`, and rolls back (usage: its head comment; the machines: a private file shaped as `scripts/hotpatch/machines.example.json`) |
+| `scripts/switch.cjs` | Moves one machine's daemon to a fork tag's tree and its packed plugin pointer to a release (usage: its head comment) |
+| `scripts/cutover-plugin.cjs` | One-time cutover of a machine from a git-clone plugin path to a sibling `<root>/current` packed install, and `--back` reversal (usage: its head comment) |
 | `research/` | Notes, gitignored |
 
 ## Checks
