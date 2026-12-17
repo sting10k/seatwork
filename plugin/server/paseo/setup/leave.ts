@@ -166,7 +166,7 @@ export function moveSession(cwd: string, session: string, into: string): boolean
   return true;
 }
 
-/** Deletes Paseo's records of these seats by Paseo's own CLI, a process each, DELETES_AT_ONCE at a time; a seat its CLI did not answer as deleted is looked for once more in Paseo's list, which alone tells whether its record went; notes the records Paseo still lists. */
+/** Deletes Paseo's records of these seats by Paseo's own CLI, a process each, DELETES_AT_ONCE at a time; a seat its CLI did not answer as deleted is looked for once more in Paseo's list, which alone tells whether its record went; notes the records Paseo still lists, or, where its list could not be read, those not confirmed deleted. */
 async function deleteRecords(paseo: PaseoApi, seats: readonly { id: string }[]): Promise<string[]> {
   const cli = cliBeside(process.argv[1]);
   const unsure: string[] = [];
@@ -180,12 +180,13 @@ async function deleteRecords(paseo: PaseoApi, seats: readonly { id: string }[]):
     (left) => new Set(left.map((seat) => seat.id)),
     () => null,
   );
-  const failed = unsure.filter((id) => !listed || listed.has(id));
-  return failed.length
-    ? [
-        `Paseo still lists ${failed.length} archived seat${failed.length === 1 ? "" : "s"} of the room: Paseo could not delete them.`,
-      ]
-    : [];
+  const counted = (count: number) => `${count} archived seat${count === 1 ? "" : "s"} of the room`;
+  if (!listed)
+    return unsure.length
+      ? [`The records of ${counted(unsure.length)} were not confirmed deleted: Paseo's list could not be read.`]
+      : [];
+  const failed = unsure.filter((id) => listed.has(id));
+  return failed.length ? [`Paseo still lists ${counted(failed.length)}: Paseo could not delete them.`] : [];
 }
 
 /** Moves the room home aside and back, so a file some program still holds open in it stops a removal before Paseo is changed; the name it moves to is one no sweep deletes, should it fail to come back. */

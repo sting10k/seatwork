@@ -1614,7 +1614,7 @@ test("Remove deletes each archived seat's record by Paseo's CLI, four at a time;
   );
 });
 
-test("a removal whose list of Paseo's records fails after the deletes still moves the room aside, and tells as not deleted each record the CLI did not answer as deleted", async () => {
+test("a removal whose list of Paseo's records fails after the deletes still moves the room aside, and tells each record the CLI did not answer as deleted as not confirmed, since the list could not be read", async () => {
   daemon.open = [];
   await init();
   const seat = (id: string) => ({ id, provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" });
@@ -1627,9 +1627,34 @@ test("a removal whose list of Paseo's records fails after the deletes still move
     paseoCli.release();
     const { movedTo, notes } = await removing;
     assert.deepEqual([existsSync(ROOM_HOME), existsSync(movedTo)], [false, true]);
+    const told = notes.filter((note) => /archived seat/.test(note));
     assert.deepEqual(
-      notes.filter((note) => /archived seat/.test(note)).map((note) => note.match(/\d+ archived seats?\b/)?.[0]),
+      told.map((note) => note.match(/\d+ archived seats?\b/)?.[0]),
       ["1 archived seat"],
+    );
+    assert.ok(
+      told.every((note) => !/still lists/.test(note) && /list could not be read/.test(note)),
+      "a record was told as still listed though Paseo's list was not read",
+    );
+  } finally {
+    daemon.refusesList = false;
+  }
+});
+
+test("a removal whose every record the CLI answered as deleted tells nothing of its records, though Paseo's list after the deletes could not be read", async () => {
+  daemon.open = [];
+  await init();
+  daemon.archived = [{ id: "u1", provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" }];
+  paseoCli.plays({ u1: "deleted" }, true);
+  const removing = call("rpc setup.remove", {}, context) as Promise<{ notes: string[] }>;
+  await until("the delete started", () => paseoCli.calls().length === 1);
+  daemon.refusesList = true;
+  try {
+    paseoCli.release();
+    const { notes } = await removing;
+    assert.deepEqual(
+      notes.filter((note) => /archived seat/.test(note)),
+      [],
     );
   } finally {
     daemon.refusesList = false;
