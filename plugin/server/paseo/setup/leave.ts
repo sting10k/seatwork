@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { PaseoApi } from "../api";
+import { cliBeside, deleteAgent } from "../cli";
 import { ensureRoomProject, removeRoomProject } from "../room-project";
 import { holdsTools, removeWithSdk, type RoomSet } from "./paseo-config";
 import { isSetUp, moveRoomHomeAside } from "./room-home";
@@ -165,18 +166,21 @@ export function moveSession(cwd: string, session: string, into: string): boolean
   return true;
 }
 
-/** Deletes Paseo's records of these seats, a call each; notes what it could not do. */
+/** Deletes Paseo's records of these seats by Paseo's own CLI, a process each, DELETES_AT_ONCE at a time; a seat its CLI did not answer as deleted is looked for once more in Paseo's list, which alone tells whether its record went; notes the records Paseo still lists. */
 async function deleteRecords(paseo: PaseoApi, seats: readonly { id: string }[]): Promise<string[]> {
-  const failed: string[] = [];
+  const cli = cliBeside(process.argv[1]);
+  const unsure: string[] = [];
   for (let i = 0; i < seats.length; i += DELETES_AT_ONCE)
     await Promise.all(
-      seats.slice(i, i + DELETES_AT_ONCE).map((seat) =>
-        paseo.agents
-          .ref(seat.id)
-          .delete()
-          .catch(() => failed.push(seat.id)),
-      ),
+      seats.slice(i, i + DELETES_AT_ONCE).map(async (seat) => {
+        if (!cli || !(await deleteAgent(cli, seat.id, PASEO_HOME))) unsure.push(seat.id);
+      }),
     );
+  const listed = await archivedSeats(paseo).then(
+    (left) => new Set(left.map((seat) => seat.id)),
+    () => null,
+  );
+  const failed = unsure.filter((id) => !listed || listed.has(id));
   return failed.length
     ? [
         `Paseo still lists ${failed.length} archived seat${failed.length === 1 ? "" : "s"} of the room: Paseo could not delete them.`,
@@ -235,7 +239,7 @@ function heldIn(roomHome: string): string[] {
   return held;
 }
 
-/** Takes the room out of Paseo and moves its files aside with its archived seats' Claude sessions, as Remove does; `records` also deletes those seats' records, a call each. The room's project leaves Paseo as the home's move is tried, since Paseo's watch of it holds the home on Windows; a home that cannot move stops it with that project opened again and nothing else changed. The project's removal is waited on only once the home has moved, and `finish` ends with its answer. */
+/** Takes the room out of Paseo and moves its files aside with its archived seats' Claude sessions, as Remove does; `records` also deletes those seats' records, by Paseo's CLI. The room's project leaves Paseo as the home's move is tried, since Paseo's watch of it holds the home on Windows; a home that cannot move stops it with that project opened again and nothing else changed. The project's removal is waited on only once the home has moved, and `finish` ends with its answer. */
 async function leave(paseo: PaseoApi, records: boolean): Promise<Left & { finish: Promise<void> }> {
   // read before the room's project goes: deleting it drops the records of the seats it held
   const archived = await archivedSeats(paseo);

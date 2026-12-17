@@ -11,6 +11,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -34,9 +35,11 @@ import { AcceptanceStore } from "../server/acceptance/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
+import childProcess from "node:child_process";
 import { chooseSeat } from "../shared/model-choices";
 import { ACP_AGENTS } from "../shared/harness";
 import { parseSeat } from "../server/orchestration/seats";
+import { standInTree } from "./support/paseo-cli";
 
 /** The user's own login, as Antigravity keeps it in the user's home, which a room's link may point at and nothing of the room may reach through: its bytes, time and inode as the test laid it. */
 const ownLogin = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token");
@@ -50,6 +53,9 @@ let ownLoginWas: unknown[] = [];
 let linkable = true;
 
 const path = ownPath();
+/** The daemon tree the plugin's worker runs from, as a packed tree lays it: Paseo's CLI beside the worker deletes the room's records. */
+const paseoCli = standInTree(mkdtempSync(join(process.env.SEATWORK_TEST_BASE!, "tree-")), "packed");
+process.argv[1] = paseoCli.worker;
 const { call, names, restart, stop, client, subscribe } = pluginRoom(null, {
   before: () => {
     mkdirSync(dirname(ownLogin), { recursive: true });
@@ -93,6 +99,7 @@ const daemon = {
   patches: [] as object[],
   refuses: "",
   refusesPatch: 0,
+  refusesList: false,
   removing: null as Promise<void> | null,
   patching: null as Promise<void> | null,
   homeless: [] as string[],
@@ -155,6 +162,8 @@ const VERSION = JSON.parse(readFileSync(join(PLUGIN_DIR, "package.json"), "utf8"
 const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8")) as {
   peer: { tiers: Record<string, unknown> };
 };
+/** The archived agents Paseo still holds: those its CLI did not delete. */
+const stillArchived = () => daemon.archived.filter((agent) => !paseoCli.deleted().includes(agent.id as string));
 const paseo = {
   config: {
     get: async () => ({ config: structuredClone(daemon.config) }),
@@ -211,13 +220,16 @@ const paseo = {
   },
   agents: {
     // a background agent is listed only when asked, as the fork lists for a client that knows background agents
-    list: async ({ filter }: { filter?: { includeArchived?: boolean; includeBackground?: boolean } } = {}) => ({
-      entries: [...daemon.open, ...(filter?.includeArchived ? daemon.archived : [])]
-        .filter(
-          (agent) => filter?.includeBackground === true || (agent as { background?: boolean }).background !== true,
-        )
-        .map((agent) => ({ agent })),
-    }),
+    list: async ({ filter }: { filter?: { includeArchived?: boolean; includeBackground?: boolean } } = {}) => {
+      if (daemon.refusesList) throw new Error("the daemon stopped");
+      return {
+        entries: [...daemon.open, ...(filter?.includeArchived ? stillArchived() : [])]
+          .filter(
+            (agent) => filter?.includeBackground === true || (agent as { background?: boolean }).background !== true,
+          )
+          .map((agent) => ({ agent })),
+      };
+    },
     ref: (id: string) => ({
       refresh: async () => {},
       current: () => daemon.open.find((agent) => agent.id === id) ?? null,
@@ -229,7 +241,6 @@ const paseo = {
         daemon.archivedIds.push(id);
         return { archivedAt: new Date().toISOString() };
       },
-      delete: async () => void (daemon.archived = daemon.archived.filter((agent) => agent.id !== id)),
     }),
   },
 };
@@ -1485,6 +1496,7 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
     // a project's narrator, which the room starts as a background agent
     { id: "z3", provider: "codex-scribe", cwd: PROJECT, archivedAt: "2026-10-17", background: true },
   ];
+  paseoCli.plays({ z1: "deleted", z3: "deleted" });
   // a seat the app created a moment before: the room still notes where it starts as the room stops
   const late = { id: "late-1", provider: "claude-peer", cwd: PROJECT, title: "[Peer] late", parentAgentId: null };
   const creating = call("agent.create.after", { agent: late }, context);
@@ -1528,8 +1540,16 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   assert.deepEqual(readdirSync(sessions), ["own-session.jsonl"]);
   assert.ok(existsSync(join(movedTo, "claude-sessions", hqDir.replace(/[^A-Za-z0-9]/g, "-"), "hq-session.jsonl")));
   assert.deepEqual(
-    [daemon.archived.map((agent) => agent.id), notes.filter((note) => /archived seat/.test(note))],
+    [stillArchived().map((agent) => agent.id), notes.filter((note) => /archived seat/.test(note))],
     [["z2"], []],
+  );
+  assert.deepEqual(
+    paseoCli
+      .calls()
+      .map((call) => call.args[1])
+      .sort(),
+    ["z1", "z3"],
+    "Paseo's CLI was asked to delete an agent of the owner's",
   );
   assert.deepEqual(daemon.workspaces, [], "the HQ workspace is still listed in Paseo");
 
@@ -1544,6 +1564,97 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
     names().filter((name) => name.startsWith("agent.") && !["agent.create.before", "agent.open.before"].includes(name)),
     [],
   );
+});
+
+test("Remove deletes each archived seat's record by Paseo's CLI, four at a time; a record the CLI did not answer as deleted is looked for in Paseo's list, and only one still listed is told as not deleted", async () => {
+  daemon.open = [];
+  await init();
+  const seat = (id: string) => ({ id, provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" });
+  daemon.archived = [
+    seat("r1"),
+    { id: "own-1", provider: "claude", cwd: PROJECT, archivedAt: "2026-10-17" },
+    seat("r2"),
+    seat("r3"),
+    seat("r4"),
+    seat("r5"),
+  ];
+  // two the daemon is slow to answer, one it answers with nothing deleted, one it deletes and never answers
+  paseoCli.plays({ r1: "held", r2: "held", r3: "nothing", r4: "cut", r5: "deleted" });
+
+  const removing = call("rpc setup.remove", {}, context) as Promise<{ notes: string[] }>;
+  await until("four deletes started", () => paseoCli.calls().length >= 4);
+  paseoCli.release();
+  const { notes } = await removing;
+
+  const calls = paseoCli.calls();
+  assert.deepEqual(
+    calls.map((call) => [call.args[1], call.released]).sort(([a], [b]) => String(a).localeCompare(String(b))),
+    [
+      ["r1", false],
+      ["r2", false],
+      ["r3", false],
+      ["r4", false],
+      ["r5", true],
+    ],
+    "a fifth delete started before one of the four before it ended",
+  );
+  assert.deepEqual(
+    stillArchived().map((agent) => agent.id),
+    ["own-1", "r3"],
+  );
+  assert.deepEqual(
+    notes.filter((note) => /archived seat/.test(note)).map((note) => note.match(/\d+ archived seats?\b/)?.[0]),
+    ["1 archived seat"],
+  );
+});
+
+test("a removal whose list of Paseo's records fails after the deletes still moves the room aside, and tells as not deleted each record the CLI did not answer as deleted", async () => {
+  daemon.open = [];
+  await init();
+  const seat = (id: string) => ({ id, provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" });
+  daemon.archived = [seat("s1"), seat("s2")];
+  paseoCli.plays({ s1: "nothing", s2: "held" });
+  const removing = call("rpc setup.remove", {}, context) as Promise<{ movedTo: string; notes: string[] }>;
+  await until("both deletes started", () => paseoCli.calls().length === 2);
+  daemon.refusesList = true;
+  try {
+    paseoCli.release();
+    const { movedTo, notes } = await removing;
+    assert.deepEqual([existsSync(ROOM_HOME), existsSync(movedTo)], [false, true]);
+    assert.deepEqual(
+      notes.filter((note) => /archived seat/.test(note)).map((note) => note.match(/\d+ archived seats?\b/)?.[0]),
+      ["1 archived seat"],
+    );
+  } finally {
+    daemon.refusesList = false;
+  }
+});
+
+test("a worker that runs from no daemon tree it knows starts no CLI: the removal goes on and tells each record as not deleted", async (t) => {
+  daemon.open = [];
+  await init();
+  daemon.archived = [{ id: "t1", provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" }];
+  paseoCli.plays({ t1: "deleted" });
+  const started = t.mock.method(childProcess, "execFile");
+  process.argv[1] = join(dirname(paseoCli.worker), "elsewhere.js");
+  try {
+    const { notes } = (await call("rpc setup.remove", {}, context)) as { notes: string[] };
+    assert.deepEqual(
+      started.mock.calls.filter((one) => one.arguments[0] === process.execPath),
+      [],
+      "a process was started with the worker's Node",
+    );
+    assert.deepEqual(
+      stillArchived().map((agent) => agent.id),
+      ["t1"],
+    );
+    assert.deepEqual(
+      notes.filter((note) => /archived seat/.test(note)).map((note) => note.match(/\d+ archived seats?\b/)?.[0]),
+      ["1 archived seat"],
+    );
+  } finally {
+    process.argv[1] = paseoCli.worker;
+  }
 });
 
 test("what the room set and sets no more it gives back at that setup, and Remove the rest of what it last set, by an update too, whatever the room's policy says by then; what the owner changed since stays theirs", async () => {
