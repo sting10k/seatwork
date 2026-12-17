@@ -4,27 +4,21 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { roomProjectDir } from "../server/orchestration/registry";
 import { SEAT_TMP_DIR } from "../server/paths";
 import { GATE_ENV, SKILLS_ENV } from "../server/hook/hooks";
-import fork from "../shared/seams.json";
 import { SPAWN, SPEC_LABEL } from "../shared/workflow";
 import { knownSpecs } from "../server/orchestration/seats";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { agentCreate } from "./support/server";
 import { parserRepo, type TestSeat } from "./support/seats";
 
-/** Paseo's agent.create.before hook knows the new agent's id and creator: the room refuses there what a seat may not create, and takes over the finish notice where it reports the finish itself; its agent.open.before hook names the env Paseo keeps with a seat and gives it the room's tools. */
+/** Paseo's agent.create.before hook knows the new agent's id and creator: the room refuses there what a seat may not create; its agent.open.before hook names the env Paseo keeps with a seat and gives it the room's tools. */
 
 const { call, restart, seat, turnEnds } = pluginRoom(["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"]);
 
 /** What the room's create hook makes of an agent `parent` creates. */
-const created = async (provider: string, parent: TestSeat | null, title: string) =>
-  (await call("agent.create.before", agentCreate({ provider, cwd: PROJECT, title }, parent?.agent.id ?? null))) as {
-    notifyOnFinish: boolean;
-    finishReportedBy?: string;
-    promptSource?: "full" | "id";
-  };
+const created = (provider: string, parent: TestSeat | null, title: string) =>
+  call("agent.create.before", agentCreate({ provider, cwd: PROJECT, title }, parent?.agent.id ?? null));
 
 test("an agent a seat's role may not create is refused at its create, before it exists, and its creator reads what it may create; what a person creates is no seat's to refuse", async () => {
   const lead = await seat("lead-spawns", "claude-lead", null, "[Lead] spawns");
@@ -88,71 +82,6 @@ test("a seat's spec is the label its create names, refused there when the room h
   );
   await turnEnds(tagged, "Two findings.");
   assert.match(lead.inbox.at(-1)!, /subject="reply: peer/, "a title's tag makes no reviewer");
-});
-
-test("where the room sends a new seat's turns up to its creator, Paseo's finish notice is off and the room is named as who reports the finish; a creator the room sends nothing up to is told of no finish, and no one is named", async () => {
-  const hq = await seat("hq-finish", "claude-hq", null, "[HQ] room", roomProjectDir());
-  const supervisor = await seat("supervisor-finish", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
-  const lead = await seat("lead-finish", "claude-lead", supervisor.agent.id, "[Lead] finish");
-  const notice = ({ notifyOnFinish, finishReportedBy }: Awaited<ReturnType<typeof created>>) => ({
-    notifyOnFinish,
-    finishReportedBy,
-  });
-  const reported = { notifyOnFinish: false, finishReportedBy: fork.finishReportedBy };
-
-  assert.deepEqual(notice(await created("claude-peer", lead, "[Peer] task")), reported, "a Lead's Peer");
-  assert.deepEqual(notice(await created("claude-lead", supervisor, "[Lead] next")), reported, "a Supervisor's Lead");
-  assert.deepEqual(
-    notice(await created("claude-supervisor", hq, "[Supervisor] next")),
-    { notifyOnFinish: false, finishReportedBy: undefined },
-    "nothing a Supervisor writes travels up to HQ, its finish included",
-  );
-});
-
-test("a room seat an agent outside the room creates keeps Paseo's finish notice as that agent asked it, and no one else is named", async () => {
-  const made = (await call(
-    "agent.create.before",
-    agentCreate({ provider: "claude-supervisor", cwd: PROJECT, title: "[Supervisor] outside" }, "agent-outside-room"),
-  )) as { notifyOnFinish: boolean; finishReportedBy?: string };
-  assert.deepEqual(
-    { notifyOnFinish: made.notifyOnFinish, finishReportedBy: made.finishReportedBy },
-    {
-      notifyOnFinish: true,
-      finishReportedBy: undefined,
-    },
-  );
-});
-
-test("the create hook answers Paseo that a seat's creator is named by id alone, without the title that tags its role, where the seat knows its creator only as its Owner, and whole where it knows its creator's role", async () => {
-  const hq = await seat("hq-named", "claude-hq", null, "[HQ] room", roomProjectDir());
-  const supervisor = await seat("supervisor-named", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
-  const lead = await seat("lead-named", "claude-lead", supervisor.agent.id, "[Lead] named");
-  const named = async (made: ReturnType<typeof agentCreate>) =>
-    ((await call("agent.create.before", made)) as Awaited<ReturnType<typeof created>>).promptSource ?? "full";
-  const create = (provider: string, parent: TestSeat, title: string, labels: Record<string, string> = {}) =>
-    agentCreate({ provider, cwd: PROJECT, title }, parent.agent.id, undefined, labels);
-
-  assert.equal(await named(create("claude-lead", supervisor, "[Lead] next")), "id", "a Supervisor's Lead");
-  assert.equal(await named(create("claude-peer", lead, "[Peer] task")), "id", "a Lead's Peer");
-  assert.equal(
-    await named(create("claude-peer", supervisor, "[Peer] look it up", { [SPEC_LABEL]: "search" })),
-    "id",
-    "a Supervisor's searching Peer",
-  );
-  assert.equal(await named(create("claude-supervisor", hq, "[Supervisor] next")), "full", "HQ's Supervisor");
-});
-
-test("the create hook answers Paseo that a seat's creator is named by id alone where the creator is no seat above it, as when an agent creates it detached or no room seat creates it: the hook sees no parent", async () => {
-  const named = async (parentAgentId: string | null) =>
-    (
-      (await call(
-        "agent.create.before",
-        agentCreate({ provider: "claude-lead", cwd: PROJECT, title: "[Lead] loose" }, parentAgentId),
-      )) as Awaited<ReturnType<typeof created>>
-    ).promptSource ?? "full";
-
-  assert.equal(await named(null), "id", "created detached");
-  assert.equal(await named("an-agent-of-no-room-role"), "id", "created by an agent the room does not seat");
 });
 
 test("Paseo keeps a seat's own homes and the room's hook address with it, so one reopened while the room is down runs on its homes and, once the room is back, with its hook (hotpatch C)", async () => {

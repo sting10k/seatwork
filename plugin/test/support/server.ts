@@ -20,9 +20,6 @@ const BEFORE = {
       agentId: z.string(),
       parentAgentId: z.string().nullable(),
       labels: z.record(z.string(), z.string()),
-      notifyOnFinish: z.boolean(),
-      finishReportedBy: z.string().min(1).max(64).optional(),
-      promptSource: z.enum(["full", "id"]).optional(),
     })
     .strict(),
   "agent.open.before": z
@@ -75,7 +72,6 @@ function checked(name: Before, input: Request, output: unknown): Request {
             agentId: input.agentId,
             parentAgentId: input.parentAgentId,
             labels: input.labels,
-            notifyOnFinish: input.notifyOnFinish,
             ...output,
           }
         : { persistEnv: input.persistEnv, ...output };
@@ -100,7 +96,7 @@ function checked(name: Before, input: Request, output: unknown): Request {
 
 let creates = 0;
 
-/** An agent.create.before hook's input as the fork hands it: the id the agent will have, the agent creating it (null for a person or a plugin), the labels Paseo sets, and whether the creator hears of its finish. */
+/** An agent.create.before hook's input as the fork hands it: the id the agent will have, the agent creating it (null for a person or a plugin), and the labels Paseo sets. */
 export function agentCreate(
   config: object,
   parentAgentId: string | null = null,
@@ -112,7 +108,6 @@ export function agentCreate(
       agentId,
       parentAgentId,
       labels: { ...labels, ...(parentAgentId ? { "paseo.parent-agent-id": parentAgentId } : {}) },
-      notifyOnFinish: parentAgentId !== null,
       config,
       env: {},
     },
