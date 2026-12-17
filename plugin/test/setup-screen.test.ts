@@ -1546,7 +1546,7 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   assert.deepEqual(
     paseoCli
       .calls()
-      .map((call) => call.args[1])
+      .map((args) => args[1])
       .sort(),
     ["z1", "z3"],
     "Paseo's CLI was asked to delete an agent of the owner's",
@@ -1566,7 +1566,7 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   );
 });
 
-test("Remove deletes each archived seat's record by Paseo's CLI, four at a time; a record the CLI did not answer as deleted is looked for in Paseo's list, and only one still listed is told as not deleted", async () => {
+test("Remove deletes each archived seat's record by Paseo's CLI, four at a time; a record the CLI did not answer as deleted is looked for in Paseo's list, and only one still listed is told as not deleted", async (t) => {
   daemon.open = [];
   await init();
   const seat = (id: string) => ({ id, provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" });
@@ -1578,25 +1578,31 @@ test("Remove deletes each archived seat's record by Paseo's CLI, four at a time;
     seat("r4"),
     seat("r5"),
   ];
-  // two the daemon is slow to answer, one it answers with nothing deleted, one it deletes and never answers
-  paseoCli.plays({ r1: "held", r2: "held", r3: "nothing", r4: "cut", r5: "deleted" });
+  // every delete held until released; then one is answered with nothing deleted, one deleted and never answered
+  paseoCli.plays({ r1: "deleted", r2: "deleted", r3: "nothing", r4: "cut", r5: "deleted" }, true);
+  const execFile = t.mock.method(childProcess, "execFile");
+  const started = () => execFile.mock.calls.filter((one) => one.arguments[0] === process.execPath);
 
-  const removing = call("rpc setup.remove", {}, context) as Promise<{ notes: string[] }>;
-  await until("four deletes started", () => paseoCli.calls().length >= 4);
-  paseoCli.release();
+  let answered = false;
+  const removing = (call("rpc setup.remove", {}, context) as Promise<{ notes: string[] }>).finally(
+    () => (answered = true),
+  );
+  try {
+    await until("four deletes started", () => started().length >= 4);
+    assert.equal(started().length, 4, "more than four deletes run at once");
+    paseoCli.release();
+    await until("the removal's answer", () => answered);
+  } finally {
+    for (const one of started()) (one.result as { kill(): boolean } | undefined)?.kill();
+  }
   const { notes } = await removing;
 
-  const calls = paseoCli.calls();
   assert.deepEqual(
-    calls.map((call) => [call.args[1], call.released]).sort(([a], [b]) => String(a).localeCompare(String(b))),
-    [
-      ["r1", false],
-      ["r2", false],
-      ["r3", false],
-      ["r4", false],
-      ["r5", true],
-    ],
-    "a fifth delete started before one of the four before it ended",
+    paseoCli
+      .calls()
+      .map((args) => args[1])
+      .sort(),
+    ["r1", "r2", "r3", "r4", "r5"],
   );
   assert.deepEqual(
     stillArchived().map((agent) => agent.id),
@@ -1613,7 +1619,7 @@ test("a removal whose list of Paseo's records fails after the deletes still move
   await init();
   const seat = (id: string) => ({ id, provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" });
   daemon.archived = [seat("s1"), seat("s2")];
-  paseoCli.plays({ s1: "nothing", s2: "held" });
+  paseoCli.plays({ s1: "nothing", s2: "deleted" }, true);
   const removing = call("rpc setup.remove", {}, context) as Promise<{ movedTo: string; notes: string[] }>;
   await until("both deletes started", () => paseoCli.calls().length === 2);
   daemon.refusesList = true;

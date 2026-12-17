@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, renameSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { cliBeside, deleteAgent } from "../server/paseo/cli";
 import { PASEO_HOME } from "../server/paths";
@@ -20,14 +20,11 @@ for (const layout of ["clone", "packed"] as const)
     assert.equal(await deleteAgent(cli!, "agent-a1", PASEO_HOME), true);
     assert.equal(await deleteAgent(cli!, "agent-b2", PASEO_HOME), false, "exit 0 with nothing deleted");
     assert.equal(await deleteAgent(cli!, "agent-c3", PASEO_HOME), false, "an agent the daemon does not know");
-    assert.deepEqual(
-      tree.calls().map((call) => call.args),
-      [
-        ["delete", "agent-a1", "--json", "--home", PASEO_HOME],
-        ["delete", "agent-b2", "--json", "--home", PASEO_HOME],
-        ["delete", "agent-c3", "--json", "--home", PASEO_HOME],
-      ],
-    );
+    assert.deepEqual(tree.calls(), [
+      ["delete", "agent-a1", "--json", "--home", PASEO_HOME],
+      ["delete", "agent-b2", "--json", "--home", PASEO_HOME],
+      ["delete", "agent-c3", "--json", "--home", PASEO_HOME],
+    ]);
     assert.deepEqual(tree.deleted(), ["agent-a1"]);
   });
 
@@ -39,10 +36,19 @@ test("no CLI is found for a worker outside a daemon tree's layout or in a tree w
   assert.equal(cliBeside(tree.worker), null);
 });
 
+test("a worker one folder off the layout finds no CLI, though a CLI sits where the layout would put it", () => {
+  const tree = standInTree(treeDir(), "packed");
+  const root = join(tree.cli, "..", "..", "..");
+  const folders = relative(root, tree.worker).split(sep).slice(0, -1);
+  for (const [at, folder] of folders.entries()) {
+    const moved = folders.map((name, which) => (which === at ? `${folder}-other` : name));
+    assert.equal(cliBeside(join(root, ...moved, basename(tree.worker))), null, moved.join("/"));
+  }
+});
+
 test("an id the CLI would read as an option, or none, is never handed to it", async () => {
   const tree = standInTree(treeDir(), "packed");
-  tree.plays({ "--all": "deleted" });
-  assert.equal(await deleteAgent(tree.cli, "--all", PASEO_HOME), false);
-  assert.equal(await deleteAgent(tree.cli, "", PASEO_HOME), false);
+  await deleteAgent(tree.cli, "--all", PASEO_HOME);
+  await deleteAgent(tree.cli, "", PASEO_HOME);
   assert.deepEqual(tree.calls(), []);
 });

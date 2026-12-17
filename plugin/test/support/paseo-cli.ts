@@ -3,46 +3,40 @@ import { join } from "node:path";
 
 /** A daemon tree as the plugin's worker runs from, in either layout its packages sit in, whose `paseo delete` is a stand-in that plays only what upstream's CLI does (packages/cli/src/commands/agent/delete.ts and output/ of Paseo 0.21.6): an extensionless ESM entry in a module package, as bin/paseo is, run with the worker's Node. */
 
-/** What the stand-in does for an id: `deleted` deletes it and answers it (delete.ts 89-96, 104-106, 116-123; json renders result.data, output/json.ts 34; written to stdout, exit 0, output/with-output.ts 98-103); `held` does the same once the test releases it, as a daemon slow to answer deleteAgent (delete.ts 95); `nothing` deletes nothing, warns on stderr and answers no id with exit 0 (delete.ts 97-101, 107-123); `cut` deletes it and never answers, as a deleteAgent whose reply does not come back (delete.ts 95). An id it has no play for is not found: the error as JSON on stderr, exit 1 (delete.ts 77-85, output/with-output.ts 104-108, output/render-async.ts 100-101). */
-export type Play = "deleted" | "held" | "nothing" | "cut";
-
-/** One start of the stand-in: its arguments, and whether the test had released held deletes by then. */
-export interface Call {
-  args: string[];
-  released: boolean;
-}
+/** What the stand-in does for an id: `deleted` deletes it and answers it (delete.ts 89-96, 104-106, 116-123; json renders result.data, output/json.ts 34; written to stdout, exit 0, output/with-output.ts 98-103); `nothing` deletes nothing, warns on stderr and answers no id with exit 0 (delete.ts 97-101, 107-123); `cut` deletes it and never answers, as a deleteAgent whose reply does not come back (delete.ts 95). An id it has no play for is not found: the error as JSON on stderr, exit 1 (delete.ts 77-85, output/with-output.ts 104-108, output/render-async.ts 100-101). */
+export type Play = "deleted" | "nothing" | "cut";
 
 const ENTRY = `
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 const tree = TREE;
 const args = process.argv.slice(2);
-appendFileSync(join(tree, "calls"), JSON.stringify({ args, released: existsSync(join(tree, "released")) }) + "\\n");
+appendFileSync(join(tree, "calls"), JSON.stringify(args) + "\\n");
 const id = args[1];
-const plays = JSON.parse(readFileSync(join(tree, "plays.json"), "utf8"));
+const { plays, held } = JSON.parse(readFileSync(join(tree, "plays.json"), "utf8"));
 const play = Object.hasOwn(plays, id) ? plays[id] : undefined;
 const answer = (ids) => process.stdout.write(JSON.stringify({ deletedCount: ids.length, agentIds: ids }, null, 2) + "\\n");
-const deleted = () => {
+const run = () => {
+  if (play === undefined) {
+    const error = { code: "AGENT_NOT_FOUND", message: "No agent found matching: " + id, details: "Use \`paseo ls\` to list available agents" };
+    process.stderr.write(JSON.stringify({ error }, null, 2) + "\\n");
+    process.exit(1);
+  }
+  if (play === "nothing") {
+    console.error("Warning: Failed to delete agent " + id.slice(0, 7) + ": the provider is busy");
+    return answer([]);
+  }
   appendFileSync(join(tree, "deleted"), id + "\\n");
-  answer([id]);
+  if (play === "deleted") answer([id]);
+  else setInterval(() => {}, 1000);
 };
-if (play === undefined) {
-  const error = { code: "AGENT_NOT_FOUND", message: "No agent found matching: " + id, details: "Use \`paseo ls\` to list available agents" };
-  process.stderr.write(JSON.stringify({ error }, null, 2) + "\\n");
-  process.exit(1);
-} else if (play === "nothing") {
-  console.error("Warning: Failed to delete agent " + id.slice(0, 7) + ": the provider is busy");
-  answer([]);
-} else if (play === "deleted") deleted();
-else if (play === "held") {
+if (!held) run();
+else {
   const wait = setInterval(() => {
     if (!existsSync(join(tree, "released"))) return;
     clearInterval(wait);
-    deleted();
+    run();
   }, 20);
-} else {
-  appendFileSync(join(tree, "deleted"), id + "\\n");
-  setInterval(() => {}, 1000);
 }
 `;
 
@@ -62,15 +56,15 @@ export function standInTree(dir: string, layout: "clone" | "packed") {
   const tree = {
     worker: join(plugins, "plugin-process.js"),
     cli: join(root, "cli", "bin", "paseo"),
-    /** Sets what the stand-in does for each id from now on, with nothing asked, deleted or released so far. */
-    plays(plays: Record<string, Play>) {
+    /** Sets what the stand-in does for each id from now on, with nothing asked, deleted or released so far; `held`: each start waits until the test releases it, as a daemon slow to answer (delete.ts 77, 95). */
+    plays(plays: Record<string, Play>, held = false) {
       for (const name of ["calls", "deleted", "released"]) rmSync(join(dir, name), { force: true });
-      writeFileSync(join(dir, "plays.json"), JSON.stringify(plays));
+      writeFileSync(join(dir, "plays.json"), JSON.stringify({ plays, held }));
     },
-    /** Lets every held delete, and any started after, go on. */
+    /** Lets every held start, and any started after, go on. */
     release: () => writeFileSync(join(dir, "released"), ""),
     /** The stand-in's starts, in order. */
-    calls: () => lines("calls").map((line) => JSON.parse(line) as Call),
+    calls: () => lines("calls").map((line) => JSON.parse(line) as string[]),
     /** The ids it deleted. */
     deleted: () => lines("deleted"),
   };
