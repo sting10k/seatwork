@@ -34,6 +34,13 @@ test("an agent a seat's role may not create is refused at its create, before it 
   await created("claude-lead", null, "[Lead] the person's");
 });
 
+test("a room seat an agent the room does not seat creates is no seat's to refuse", async () => {
+  await call(
+    "agent.create.before",
+    agentCreate({ provider: "claude-supervisor", cwd: PROJECT, title: "[Supervisor] outside" }, "agent-outside-room"),
+  );
+});
+
 test("a Supervisor creates a Peer itself, of any spec the room has or none, as a Lead does", async (t) => {
   const dir = parserRepo("supervisor-peers");
   t.after(() => rmSync(join(ROOM_HOME, "projects.json"), { force: true }));
