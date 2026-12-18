@@ -244,8 +244,7 @@ archived.
 ## What it changes on your machine
 
 - Paseo's config: the room's providers and profiles, and the switch that
-  gives agents Paseo's tools. Paseo's own Antigravity provider, which an
-  earlier version turned off, stays off, and Remove does not give it back.
+  gives agents Paseo's tools.
 - Switches for every agent on the machine, not only the room's: Paseo's
   browser tools and terminal agent hooks off, as Paseo ships them, and
   dictation and voice mode off (from the daemon's next restart). Paseo's
