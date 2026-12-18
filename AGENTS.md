@@ -44,7 +44,6 @@ From 2.0.0 the plugin runs only on the owner's fork of Paseo, where the plugin A
 | `maintainer/` | The Maintainer's kit, start at `ROLE.md`: the owner's rules, playbooks, the fixed scenario and measure scripts, map and ledger: on `dev/main` only |
 | `scripts/hotpatch.cjs` | Packs, verifies and installs a candidate or release under `<root>/releases/<id>` behind `<root>/current` on the running rooms, promotes byte-identical candidates to `main`, and rolls back (usage: its head comment; the machines: a private file shaped as `scripts/hotpatch/machines.example.json`) |
 | `scripts/switch.cjs` | Moves one machine's daemon to a fork tag's tree and its packed plugin pointer to a release (usage: its head comment) |
-| `scripts/cutover-plugin.cjs` | One-time cutover of a machine from a git-clone plugin path to a sibling `<root>/current` packed install, and `--back` reversal (usage: its head comment) |
 | `research/` | Notes, gitignored |
 
 ## Checks
