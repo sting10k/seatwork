@@ -1085,7 +1085,7 @@ test("a running daemon is patched so that no seat keeps a key its new entry drop
   const config = {
     providers: {
       "my-own": { extends: "claude" },
-      "pi-lens": { extends: "pi" },
+      "pi-peer": { extends: "pi" },
       "claude-peer": { ...room.providers["claude-peer"], env: { ...room.providers["claude-peer"].env, OLD: "1" } },
       "claude-lead": room.providers["claude-lead"],
     },
@@ -1106,14 +1106,14 @@ test("a running daemon is patched so that no seat keeps a key its new entry drop
   const { removed } = await applyWithSdk(paseo as never, room, { daemonPolicy: false });
 
   // Paseo merges a patched provider into the one it holds, and drops one named in both lists of a patch
-  assert.deepEqual(patches[0], { removeProviders: ["pi-lens", "claude-peer"] });
+  assert.deepEqual(patches[0], { removeProviders: ["pi-peer", "claude-peer"] });
   assert.equal(patches[1].removeProviders, undefined);
   assert.deepEqual(patches[1].providers, room.providers);
   assert.deepEqual(
     patches[1].agentProfiles!.map((p) => p.id),
     ["mine", ...room.profiles.map((p) => p.id)],
   );
-  assert.deepEqual(removed, ["pi-lens"]);
+  assert.deepEqual(removed, ["pi-peer"]);
 });
 
 test("a running daemon is patched in place where a seat's entry only gains a key, as an installed room's Codex seats gain the hold at an update: no entry is removed first", async () => {
@@ -1261,9 +1261,9 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   const patches: unknown[] = [];
   const paseo = {
     config: {
-      // a seat of a role the room retired, on an ACP agent, which setup takes out of Paseo
+      // a seat on an ACP agent the owner did not choose for its role, which setup takes out of Paseo
       get: async () => ({
-        config: { providers: { claude: { enabled: true }, "agy-lens": { extends: "acp" } }, agentProfiles: [] },
+        config: { providers: { claude: { enabled: true }, "agy-peer": { extends: "acp" } }, agentProfiles: [] },
       }),
       patch: async (patch: unknown) => void patches.push(patch),
     },
@@ -1280,7 +1280,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
   const home = join(ROOM_HOME, "acp", "agy");
 
   const unsigned = await apply();
-  assert.ok(patches.some((patch) => (patch as { removeProviders?: string[] }).removeProviders?.includes("agy-lens")));
+  assert.ok(patches.some((patch) => (patch as { removeProviders?: string[] }).removeProviders?.includes("agy-peer")));
   assert.equal(writtenLast()["agy-lead"], undefined, "a provider was laid on a home with no sign-in");
   assert.ok(
     unsigned.warnings.some(

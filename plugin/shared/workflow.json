@@ -94,8 +94,6 @@
     "supervisor>supervisor": false,
     "hq>hq": false
   },
-  "$comment_retired": "Roles the room had and no longer has: their seats' providers are taken out of Paseo when the room is set up again.",
-  "retired": ["lens"],
   "$comment_spawn": "Who may create whom. A create outside it is refused before the agent exists, and its creator gets the error; the room starts a narrating role itself. A role that creates seats owns them.",
   "spawn": {
     "hq": ["supervisor"],

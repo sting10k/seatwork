@@ -4,7 +4,7 @@ import { ROOM_DIR, ROOM_HOME, SEATS_FILE } from "../paths";
 import { loadModels, promptVars, render, tableVars, type Models } from "./models";
 import { SIGNAL_VARS } from "../../shared/signal-words";
 import type { RoomParams } from "../policy";
-import { inRoom, isRole, RETIRED, REVIEWING_SPECS, unaware } from "../../shared/workflow";
+import { inRoom, isRole, REVIEWING_SPECS, unaware } from "../../shared/workflow";
 import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import { parseJson, readText } from "../persisted";
 import { acpAgent, capabilitiesOf } from "../../shared/harness";
@@ -49,11 +49,9 @@ export function parseSeat(provider: string | undefined): Seat | null {
   return { provider, ...cli, role };
 }
 
-/** Whether a provider is one the room sets up: a seat of a role it has, or of one it retired and takes out. */
+/** Whether a provider is one the room sets up: a seat of a role it has. */
 export function isRoomProvider(provider: string): boolean {
-  if (parseSeat(provider)) return true;
-  const dash = provider.indexOf("-");
-  return dash > 0 && harnessOf(provider.slice(0, dash)) !== null && RETIRED.includes(provider.slice(dash + 1));
+  return parseSeat(provider) !== null;
 }
 
 /** A file's plain text, or null where there is none. */
