@@ -634,7 +634,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     return endTurn(who, [{ type: "assistant_message", text }]);
   };
 
-  /** Ends `who`'s turn failed with `message`, as the fork hands such a turn over: its `code` the error's kind where its harness names one (Claude's, by S9), else the number after "code" in the words, where there is one. */
+  /** Ends `who`'s turn failed with `message`, as the fork hands such a turn over: its `code` the error's kind where its harness names one (Claude's, by S8), else the number after "code" in the words, where there is one. */
   const fails = (who: TestSeat, message: string, kind?: string) => {
     const code = kind ?? /\bcode\s+(\d+)\b/i.exec(message)?.[1];
     return endTurn(who, [], null, { kind: "failed", error: { message, ...(code ? { code } : {}) } });

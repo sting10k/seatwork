@@ -67,15 +67,6 @@ function missingInPaseo(config: Record<string, unknown>, seats: string[], plugin
   ];
 }
 
-/** The room's laid seats whose provider in Paseo's config does not disable in-chat provider switching. */
-function unlockedInPaseo(
-  providers: Record<string, { allowProviderSwitch?: boolean } | undefined> | undefined,
-  seats: string[],
-): string[] {
-  if (!providers) return [];
-  return seats.filter((seat) => seat in providers && providers[seat]?.allowProviderSwitch !== false);
-}
-
 /** What the Owner should know before trusting the room on this machine; `ok: null` is "cannot tell", and `applies` marks what Apply sets right. */
 export async function setupChecks(
   paseo: PaseoApi,
@@ -138,15 +129,6 @@ export async function setupChecks(
       ok: false,
       applies: true,
       detail: `Paseo's config has none of ${missing.slice(0, 6).join(", ")}${missing.length > 6 ? ", …" : ""}. Apply puts them back.`,
-    });
-  const unlocked = setup ? unlockedInPaseo(config.providers, seats) : [];
-  if (unlocked.length)
-    checks.push({
-      id: "paseo-switch-guard",
-      label: "Seats allow in-chat provider switching",
-      ok: false,
-      applies: true,
-      detail: `Paseo's config does not disable in-chat provider switching on ${unlocked.slice(0, 6).join(", ")}${unlocked.length > 6 ? ", …" : ""}. Apply puts it back.`,
     });
   if (olderSeats.length) {
     const many = olderSeats.length > 1;

@@ -11,20 +11,7 @@ interface UsageSource {
 }
 
 /** The seams the Paseo fork advertises, as its packages/server/src/server/plugins/seams.ts lists them. */
-export const FORK_SEAMS: readonly string[] = [
-  "S1",
-  "S2",
-  "S3",
-  "S4",
-  "S5",
-  "S6",
-  "S7",
-  "S8",
-  "S9",
-  "S10",
-  "S11",
-  "S12",
-];
+export const FORK_SEAMS: readonly string[] = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10"];
 
 /** A request hook's request as the fork checks it, by hook, the fork's own schemas over its protocol's (plugins/lifecycle/index.ts); an opening's tools as the plugin's process holds them, definitions whose input is zod. */
 const BEFORE = {
@@ -33,9 +20,6 @@ const BEFORE = {
       agentId: z.string(),
       parentAgentId: z.string().nullable(),
       labels: z.record(z.string(), z.string()),
-      notifyOnFinish: z.boolean(),
-      finishReportedBy: z.string().min(1).max(64).optional(),
-      promptSource: z.enum(["full", "id"]).optional(),
     })
     .strict(),
   "agent.open.before": z
@@ -88,7 +72,6 @@ function checked(name: Before, input: Request, output: unknown): Request {
             agentId: input.agentId,
             parentAgentId: input.parentAgentId,
             labels: input.labels,
-            notifyOnFinish: input.notifyOnFinish,
             ...output,
           }
         : { persistEnv: input.persistEnv, ...output };
@@ -113,7 +96,7 @@ function checked(name: Before, input: Request, output: unknown): Request {
 
 let creates = 0;
 
-/** An agent.create.before hook's input as the fork hands it: the id the agent will have, the agent creating it (null for a person or a plugin), the labels Paseo sets, and whether the creator hears of its finish. */
+/** An agent.create.before hook's input as the fork hands it: the id the agent will have, the agent creating it (null for a person or a plugin), and the labels Paseo sets. */
 export function agentCreate(
   config: object,
   parentAgentId: string | null = null,
@@ -125,7 +108,6 @@ export function agentCreate(
       agentId,
       parentAgentId,
       labels: { ...labels, ...(parentAgentId ? { "paseo.parent-agent-id": parentAgentId } : {}) },
-      notifyOnFinish: parentAgentId !== null,
       config,
       env: {},
     },
@@ -165,7 +147,6 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
   const served = new Set<AbortController>();
   const turns = new Map<string, { id: string; startedAt: string }>();
   const notified: unknown[] = [];
-  const startupTasks: (() => void | Promise<void>)[] = [];
   let usage: UsageSource | undefined;
   const add = (key: string, hook: Hook) => {
     registered.set(key, [...(registered.get(key) ?? []), hook]);
@@ -178,7 +159,6 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
   const server = {
     seams,
     paseo: client,
-    beforeReady: (task: () => void | Promise<void>) => void startupTasks.push(task),
     registerSettings: () => ({
       read: async () => ({ status: "ready", revision: "missing", values: {} }),
       subscribe: () => () => {},
@@ -203,10 +183,6 @@ export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
     turns,
     notified,
     usage: () => usage,
-    /** Runs every startup task the plugin registered via server.beforeReady, in order. */
-    async flushBeforeReady(): Promise<void> {
-      for (const task of startupTasks.splice(0)) await task();
-    },
     /** A screen subscribes as the daemon serves it (its plugins/subscription-handlers.ts): one handler call per subscriber with its input parsed, each event checked against the contract and sent only once the subscription is acknowledged and while it is held; a handler that throws refuses it, one whose promise settles closes it. */
     subscribe(name: string, input: unknown): { events: unknown[]; release(): void } {
       const entry = subscriptions.get(name);

@@ -44,7 +44,6 @@ import { registerProject } from "../server/orchestration/onboard";
 import { Collector, sweepRemoved } from "../server/gc";
 import { MailEngine, type NewMail } from "../server/coordination/engine";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
-import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { IDLE, seatRecord } from "./support/mail";
 import { FORK_SEAMS } from "./support/server";
@@ -252,7 +251,6 @@ test("a seat of a role that starts with no tool is set up with none on each harn
     "browser_use_external",
     "computer_use",
     "multi_agent",
-    "goals",
     "image_generation",
     "view_image",
     "plugins",
@@ -1239,54 +1237,6 @@ test("every Claude seat, one added to a running room too, is written to commit a
   assert.deepEqual(attribution("claude-scribe"), none);
 });
 
-test("every Codex seat, the toolless Scribe and one added to a running room too, starts with Codex's goals off, which Paseo turns on at launch unless its provider says so, and the owner's own Codex is left as it is", async () => {
-  const patches: unknown[] = [];
-  const paseo = {
-    config: {
-      get: async () => ({ config: { providers: { codex: { enabled: true } }, agentProfiles: [] } }),
-      patch: async (patch: unknown) => void patches.push(patch),
-    },
-  };
-  const written = () =>
-    patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).findLast((patch) => patch.providers)!
-      .providers as Record<string, { options?: Record<string, any> }>;
-
-  await setUpRoom(source, { seats: ["codex-supervisor", "codex-lead", "codex-peer"] }, (planned) =>
-    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
-  );
-  const codexSeats = Object.keys(written()).filter((id) => parseSeat(id)?.harness === "codex");
-  assert.ok(codexSeats.length >= 3, codexSeats.join(", "));
-  for (const id of codexSeats) assert.equal(written()[id].options?.features?.goals, false, id);
-  assert.equal(written().codex?.options, undefined, "the owner's own Codex");
-
-  await applyWithSdk(paseo as never, await addSeats(source, ["codex-scribe"]), { daemonPolicy: false });
-  assert.equal(written()["codex-scribe"].options?.features?.goals, false);
-  assert.equal(written()["codex-scribe"].options?.sandbox_mode, "read-only");
-});
-
-test("a Codex Scribe starts with Codex's goals off when the room's policy gives them back to the working seats: toolless holds it to its answer tools", async () => {
-  const patches: unknown[] = [];
-  const paseo = {
-    config: {
-      get: async () => ({ config: { providers: {}, agentProfiles: [] } }),
-      patch: async (patch: unknown) => void patches.push(patch),
-    },
-  };
-  const written = () =>
-    patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).findLast((patch) => patch.providers)!
-      .providers as Record<string, { options?: Record<string, any> }>;
-  await setUpRoom(source, {}, paseoAccepts);
-  const file = join(ROOM_HOME, "policy.json");
-  const changed = JSON.parse(readFileSync(file, "utf8"));
-  changed.codex.runtime.featuresOff = changed.codex.runtime.featuresOff.filter((name: string) => name !== "goals");
-  writeFileSync(file, JSON.stringify(changed));
-
-  await setUpRoom(source, { seats: ["codex-scribe"] }, (planned) =>
-    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
-  );
-  assert.equal(written()["codex-scribe"].options?.features?.goals, false);
-});
-
 /** Sets up the room, then writes, as its owner does in the room's policy.json, the program of an ACP agent. */
 async function withAcpProgram(agent: string, command: string): Promise<void> {
   await setUpRoom(source, {}, paseoAccepts);
@@ -1304,7 +1254,7 @@ test("a room has no seat on an ACP agent until its owner chooses one for a role"
   );
 });
 
-test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S10, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
+test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S9, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   await withAcpProgram("agy", "/opt/agy/agy");
@@ -1341,7 +1291,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
 
   mkdirSync(join(home, "antigravity-cli"), { recursive: true });
   writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
-  // the entry as the room gives it: the fork tree the tests link to takes it, though it has no S11 yet to keep its modes
+  // the entry as the room gives it: the fork tree the tests link to takes it
   const { providers } = await apply();
   assert.ok(writtenLast()["agy-lead"], "Paseo did not take the entry");
   const { description, ...entry } = providers["agy-lead"] as unknown as Record<string, unknown>;
@@ -1349,7 +1299,6 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
     extends: "acp",
     label: "Antigravity Lead",
     command: ["/opt/agy/agy", "acp", "--disable-telemetry", "--dangerously-skip-permissions", "--gemini_dir", home],
-    allowProviderSwitch: false,
     paseoTools: providers["claude-lead"].paseoTools,
     options: {
       systemPromptMeta: "antigravity.systemPrompt.append",
@@ -1515,40 +1464,4 @@ test("a room home whose policy has the safety block an earlier release shipped, 
   assert.deepEqual([laid.hook, laid.acceptance, "safety" in laid], [shipped.hook, shipped.acceptance, false]);
   assert.deepEqual(policyWarnings(warnings), []);
   assert.equal(loadPolicy().hook.mode, "on");
-});
-
-test("every seat setup writes, on each built-in harness and ACP agent, disables in-chat provider switching in Paseo's schema while leaving the owner's own CLIs unrestricted", async () => {
-  await withAcpProgram("agy", "/opt/agy/agy");
-  const home = join(ROOM_HOME, "acp", "agy");
-  mkdirSync(join(home, "antigravity-cli"), { recursive: true });
-  writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
-  editPolicy((policy) => {
-    policy.daemon.ownAgentTools = "roles";
-  });
-  const builtInSeats = HARNESSES.flatMap((harness) => Object.keys(workflow.roles).map((role) => `${harness}-${role}`));
-  const acpSeats = Object.keys(workflow.roles).map((role) => `agy-${role}`);
-  const seats = [...builtInSeats, ...acpSeats];
-  const planned = await plan({ seats });
-
-  const parsedPatch = MutableDaemonConfigPatchSchema.parse({ providers: planned.providers });
-  for (const id of seats) {
-    assert.ok(id in planned.providers, id);
-    const entry = planned.providers[id];
-    assert.equal(entry.allowProviderSwitch, false, `${id} should set allowProviderSwitch: false`);
-    assert.equal(
-      parsedPatch.providers?.[id]?.allowProviderSwitch,
-      false,
-      `${id} should keep allowProviderSwitch: false in MutableDaemonConfigPatchSchema`,
-    );
-    const parsed = ProviderOverrideSchema.strip().parse(entry);
-    assert.equal(parsed.allowProviderSwitch, false, `${id} should keep allowProviderSwitch: false after schema parse`);
-  }
-  assert.ok(Object.keys(planned.ownTools).length > 0, "expected ownTools entries when ownAgentTools is roles");
-  for (const [cli, entry] of Object.entries(planned.ownTools)) {
-    assert.equal(
-      "allowProviderSwitch" in (entry as Record<string, unknown>),
-      false,
-      `${cli} ownTools stays unrestricted`,
-    );
-  }
 });

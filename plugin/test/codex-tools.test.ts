@@ -13,11 +13,10 @@ import { ensureRuntime } from "../server/orchestration/runtimes";
 import { findProgram, launchOf } from "../server/programs";
 import { parseToml, type TomlTable } from "../server/toml";
 
-/** What a Codex seat is offered beside the room's tools: what the room holds (plans, asking a person, sub-agents, goals, waits) stays off whatever the user's own config turns on. FEATURES and TOOLS are Codex's switches for it, each turned on in the user's config; OFFERED_WHEN_ON the tools they bring, as Codex names them to its model. */
+/** What a Codex seat is offered beside the room's tools: what the room holds (plans, asking a person, sub-agents, waits) stays off whatever the user's own config turns on. FEATURES and TOOLS are Codex's switches for it, each turned on in the user's config; OFFERED_WHEN_ON the tools they bring, as Codex names them to its model. */
 
 const FEATURES = [
   "multi_agent",
-  "goals",
   "sleep_tool",
   "memories",
   "send_message_to_user_async",
@@ -34,13 +33,7 @@ const USER_ON = [
   ...FEATURES.map((name) => `${name} = true`),
   ...TOOLS.flatMap((name) => [`[tools.${name}]`, "enabled = true"]),
 ].join("\n");
-const OFFERED_WHEN_ON = [
-  "update_plan",
-  "request_user_input",
-  "send_message_to_user_async",
-  "request_permissions",
-  "create_goal",
-];
+const OFFERED_WHEN_ON = ["update_plan", "request_user_input", "send_message_to_user_async", "request_permissions"];
 const WORKING_ROLES = ["hq", "supervisor", "lead", "peer"];
 
 /** The home a Codex seat of `role` gets from the shipped policy when the user's own config is `user`. */

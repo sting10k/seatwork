@@ -50,13 +50,12 @@ export type Catalog = (harness: Harness) => Promise<Record<string, CatalogModel>
 /** The Paseo tools a provider gives its agents: all of them but `disabledTools`, or none when not `enabled`. */
 type PaseoTools = { enabled: boolean; disabledTools?: string[] };
 
-/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S10 session options and whose `modes` the fork's S11 takes; `holdBackgroundCommands` and `holdRunningTools`, the fork's S6 hold on a Codex and on an ACP agent's seat; `allowProviderSwitch`, the fork's S12 guard keeping seats out of in-chat provider switching. */
+/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S9 session options and whose `modes` the fork's S10 takes; `holdBackgroundCommands` and `holdRunningTools`, the fork's S6 hold on a Codex and on an ACP agent's seat. */
 interface ProviderEntry {
   extends: string;
   label: string;
   description: string;
   command?: string[];
-  allowProviderSwitch: boolean;
   paseoTools: PaseoTools;
   env?: Record<string, string>;
   options?: {
@@ -65,7 +64,6 @@ interface ProviderEntry {
     permission?: Record<string, unknown>;
     sandbox_mode?: string;
     web_search?: string;
-    features?: { goals?: boolean };
     holdBackgroundCommands?: boolean;
     holdRunningTools?: boolean;
   };
@@ -340,7 +338,7 @@ function paseoToolsOf(role: string, tools: Tools): PaseoTools {
     : { enabled: false };
 }
 
-/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S10 and S6's hold; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S9 and S6's hold; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 export function acpLaunch(
   agent: string,
   policy: Record<string, any>,
@@ -364,7 +362,7 @@ export function acpLaunch(
   };
 }
 
-/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's launch on this machine (acpLaunch), the Paseo tools of its role, and its lists, for the fork's S11, so that no session of it is opened to learn them: the models the tables give it where they restrict it, else this machine's (acpModels), each with the label the agent gave it where this machine read one, and the mode its seats are created in, none where the profile names none; null, with a warning, where it cannot be started (acpLaunch). */
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's launch on this machine (acpLaunch), the Paseo tools of its role, and its lists, for the fork's S10, so that no session of it is opened to learn them: the models the tables give it where they restrict it, else this machine's (acpModels), each with the label the agent gave it where this machine read one, and the mode its seats are created in, none where the profile names none; null, with a warning, where it cannot be started (acpLaunch). */
 function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
   const { policy, tools, restrictModels, used, warnings, seams } = context;
   const agent = seat.agent!;
@@ -380,7 +378,6 @@ function acpProvider(id: string, seat: Seat, context: ProviderContext): Provider
     label: `${profile.label} ${traits(seat.role).profile}`,
     description: `${traits(seat.role).profile} seat on ${profile.label}, through Paseo's ACP provider, in the home its seats share (${acpHome(agent)}); Paseo tools: ${allow.join(", ") || "none"}`,
     command: launch.command,
-    allowProviderSwitch: false,
     paseoTools: paseoToolsOf(seat.role, tools),
     ...(launch.env ? { env: launch.env } : {}),
     ...(launch.options ? { options: launch.options } : {}),
@@ -417,7 +414,6 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
     extends: harness,
     label: `${shown.label} ${traits(role).profile}`,
     description: `${traits(role).profile} seat ${shown.isolation}; Paseo tools: ${allow.join(", ") || "none"}`,
-    allowProviderSwitch: false,
     paseoTools: paseoToolsOf(role, tools),
     // the seat's isolation is part of its provider: it holds for a session the plugin did not open
     env: Object.fromEntries(
@@ -446,10 +442,6 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
   // Paseo lays a provider's sandbox over its mode's at each turn; Codex's own tools are off in the seat's home
   const sandbox = toolless(role) ? toollessRow(harness)?.providerOptions : undefined;
   if (sandbox) entry.options = { ...entry.options, ...sandbox };
-  // Paseo starts Codex with goals on over the seat's home unless the provider keeps them off
-  const featuresOff = [...policy.codex.runtime.featuresOff, ...(toolless(role) ? TOOLLESS.codex.featuresOff : [])];
-  if (harness === "codex" && featuresOff.includes("goals"))
-    entry.options = { ...entry.options, features: { goals: false } };
   if (capabilitiesOf(harness)?.holdBackgroundCommands)
     entry.options = { ...entry.options, holdBackgroundCommands: true };
   const assigned = used.get(id);
