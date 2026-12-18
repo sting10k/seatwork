@@ -93,7 +93,7 @@ holds the packages' tarballs and a `SHA256SUMS` file, and the same files
 in one archive, `daemon-<upstream>-sw.<n>.tar`, with its own SHA-256
 file. This version of the plugin runs on a fork release whose seams the
 Seatwork screen finds complete: the newest one, first on the releases
-page. Its screens run on the Paseo app 0.16 or later: an older app does
+page. Its screens run on the Paseo app 0.20 or later: an older app does
 not load them.
 
 1. Download the release's archive and its SHA-256 file into a new folder

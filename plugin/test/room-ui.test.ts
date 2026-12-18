@@ -55,16 +55,10 @@ registerHooks({
 (globalThis as { __seatworkClientHost?: Record<string, unknown> }).__seatworkClientHost = VIRTUAL;
 
 /** Minimal Paseo client boundary recording registrations, subscriptions, RPCs, screen navigation, and agent API calls. */
-function fakeClient(options: { modern?: boolean; agents?: Array<{ id: string; workspaceId: string }> } = {}) {
-  const modern = options.modern ?? true;
-  uiHost.ComposerPill = modern ? () => null : undefined;
-  uiHost.Shortcut = modern ? () => null : undefined;
-
+function fakeClient() {
   let nextAnswer: Waiting = { waiting: [], seats: [] };
   let deferWaiting = false;
   let waitingResolver: ((answer: Waiting) => void) | null = null;
-  let deferList = false;
-  let listResolver: ((entries: Array<{ agent: { id: string; workspaceId: string } }>) => void) | null = null;
 
   const subscriptions: Array<{ name: string; input: unknown; onEvent: () => void; active: boolean }> = [];
   const pillItems: Array<{ item: PluginComposerPillItemContribution; active: boolean }> = [];
@@ -153,19 +147,34 @@ function fakeClient(options: { modern?: boolean; agents?: Array<{ id: string; wo
         },
       };
     },
+    addComposerPillItem(contribution: PluginComposerPillItemContribution) {
+      const entry = { item: contribution, active: true };
+      pillItems.push(entry);
+      return () => {
+        entry.active = false;
+      };
+    },
+    addAction(contribution: PluginActionContribution) {
+      const entry = { action: contribution, active: true };
+      actions.push(entry);
+      return () => {
+        entry.active = false;
+      };
+    },
+    addKeybinding(contribution: PluginKeybindingContribution) {
+      const exists = actions.some((entry) => entry.active && entry.action.id === contribution.action);
+      if (!exists) throw new Error(`Unknown action "${contribution.action}"`);
+      const entry = { binding: contribution, active: true };
+      keybindings.push(entry);
+      return () => {
+        entry.active = false;
+      };
+    },
     paseo: {
       agents: {
         async list() {
           agentCalls.push("agents.list");
-          if (deferList) {
-            deferList = false;
-            return {
-              entries: await new Promise<Array<{ agent: { id: string; workspaceId: string } }>>((resolve) => {
-                listResolver = resolve;
-              }),
-            };
-          }
-          return { entries: (options.agents ?? []).map((agent) => ({ agent })) };
+          return { entries: [] };
         },
         async create() {
           agentCalls.push("agents.create");
@@ -178,32 +187,6 @@ function fakeClient(options: { modern?: boolean; agents?: Array<{ id: string; wo
       },
     },
   };
-
-  if (modern) {
-    client.addComposerPillItem = (contribution: PluginComposerPillItemContribution) => {
-      const entry = { item: contribution, active: true };
-      pillItems.push(entry);
-      return () => {
-        entry.active = false;
-      };
-    };
-    client.addAction = (contribution: PluginActionContribution) => {
-      const entry = { action: contribution, active: true };
-      actions.push(entry);
-      return () => {
-        entry.active = false;
-      };
-    };
-    client.addKeybinding = (contribution: PluginKeybindingContribution) => {
-      const exists = actions.some((entry) => entry.active && entry.action.id === contribution.action);
-      if (!exists) throw new Error(`Unknown action "${contribution.action}"`);
-      const entry = { binding: contribution, active: true };
-      keybindings.push(entry);
-      return () => {
-        entry.active = false;
-      };
-    };
-  }
 
   return {
     client: client as unknown as PluginClientContext,
@@ -245,26 +228,13 @@ function fakeClient(options: { modern?: boolean; agents?: Array<{ id: string; wo
         },
       };
     },
-    deferNextList() {
-      deferList = true;
-      return {
-        async started() {
-          await until("deferred agents.list started", () => listResolver !== null);
-        },
-        resolve(agents: Array<{ id: string; workspaceId: string }>) {
-          const resolve = listResolver;
-          listResolver = null;
-          resolve?.(agents.map((agent) => ({ agent })));
-        },
-      };
-    },
   };
 }
 
 const { default: contribute } = require("../index.client") as typeof import("../index.client");
 
 test("on Paseo 0.20+, registers one declarative Room pill item and handles >200 seats without listing agents", async () => {
-  const host = fakeClient({ modern: true });
+  const host = fakeClient();
   const dispose = contribute(host.client);
   try {
     assert.equal(host.pillItems.length, 1);
@@ -286,7 +256,7 @@ test("on Paseo 0.20+, registers one declarative Room pill item and handles >200 
 });
 
 test("exposes a global Room action, configurable shortcut, and Command Center entry without starting a model turn", async () => {
-  const host = fakeClient({ modern: true });
+  const host = fakeClient();
   const dispose = contribute(host.client);
   try {
     assert.equal(host.actions.length, 1);
@@ -318,7 +288,7 @@ test("exposes a global Room action, configurable shortcut, and Command Center en
 });
 
 test("disposal cleans up every registration during an in-flight RPC, and reconnect re-fetches on one shared subscription", async () => {
-  const host = fakeClient({ modern: true });
+  const host = fakeClient();
   const disposeFirst = contribute(host.client);
 
   await host.pushWaiting({ waiting: [], seats: ["seat-a"] });
@@ -383,53 +353,4 @@ test("disposal cleans up every registration during an in-flight RPC, and reconne
   } finally {
     await disposeSecond();
   }
-});
-
-test("older Paseo apps (< 0.20) keep imperative composer pills, Command Center Room entry, and clean async disposal", async () => {
-  const host = fakeClient({
-    modern: false,
-    agents: [
-      { id: "seat-a", workspaceId: "ws-1" },
-      { id: "seat-b", workspaceId: "ws-2" },
-    ],
-  });
-  const dispose = contribute(host.client);
-  try {
-    const roomCmd = host.commands.find((entry) => entry.item.id === "room");
-    assert.ok(roomCmd && "onSelect" in roomCmd.item, "older app should get a legacy onSelect Room Command Center item");
-    const cmdScreens: PluginOpenScreenInput[] = [];
-    (roomCmd.item.onSelect as (ctx: { context: "global"; openScreen(input: PluginOpenScreenInput): void }) => unknown)({
-      context: "global",
-      openScreen: (input) => cmdScreens.push(input),
-    });
-    assert.deepEqual(cmdScreens, [{ screenId: "room" }]);
-
-    await host.pushWaiting({
-      waiting: [
-        { key: "ask:seat-a", agentId: "seat-a", title: "[Supervisor] alpha", what: "asks", at: "2026-12-07T10:15:00Z" },
-      ],
-      seats: ["seat-a", "seat-b"],
-    });
-    assert.equal(host.imperativePills.get("room-seat-a")?.active, true);
-    assert.equal(host.imperativePills.get("room-seat-a")?.button.label, "Room · 1 waiting");
-    assert.equal(host.imperativePills.get("room-seat-b")?.active, true);
-
-    await host.pushWaiting({ waiting: [], seats: ["seat-a"] });
-    assert.equal(host.imperativePills.get("room-seat-a")?.button.label, "Room");
-    assert.equal(host.imperativePills.get("room-seat-b")?.active, false, "departed seat pill should be removed");
-  } finally {
-    await dispose();
-  }
-  assert.equal(host.imperativePills.get("room-seat-a")?.active, false);
-
-  // Stop while an imperative agents.list lookup is still pending must not add pills after disposal.
-  const lateHost = fakeClient({ modern: false });
-  const disposeLate = contribute(lateHost.client);
-  const pendingList = lateHost.deferNextList();
-  void lateHost.pushWaiting({ waiting: [], seats: ["seat-late"] });
-  await pendingList.started();
-  await disposeLate();
-  pendingList.resolve([{ id: "seat-late", workspaceId: "ws-late" }]);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(lateHost.imperativePills.size, 0, "disposed fallback controller must ignore late agents.list results");
 });
