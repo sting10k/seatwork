@@ -1254,7 +1254,7 @@ test("a room has no seat on an ACP agent until its owner chooses one for a role"
   );
 });
 
-test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S10, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
+test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S9, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   await withAcpProgram("agy", "/opt/agy/agy");
@@ -1291,7 +1291,7 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
 
   mkdirSync(join(home, "antigravity-cli"), { recursive: true });
   writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
-  // the entry as the room gives it: the fork tree the tests link to takes it, though it has no S11 yet to keep its modes
+  // the entry as the room gives it: the fork tree the tests link to takes it
   const { providers } = await apply();
   assert.ok(writtenLast()["agy-lead"], "Paseo did not take the entry");
   const { description, ...entry } = providers["agy-lead"] as unknown as Record<string, unknown>;

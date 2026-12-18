@@ -181,7 +181,7 @@ function failureWords(provider: string): FailureWords | undefined {
   return agent ? acpAgent(agent)?.failures : undefined;
 }
 
-/** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; for an ACP agent's seat by its profile's `words`; else told by the kind of error its harness names (Claude Code's, by the fork's S9) where it is one the room knows, else by the message's words, as with a code of upstream's own. */
+/** What a failure is: a quota (with the time its message says it lifts), a refused account or prompt, or a passing fault; for an ACP agent's seat by its profile's `words`; else told by the kind of error its harness names (Claude Code's, by the fork's S8) where it is one the room knows, else by the message's words, as with a code of upstream's own. */
 function classify(
   message: string,
   now: number,

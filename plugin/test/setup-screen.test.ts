@@ -997,16 +997,16 @@ test("on a Paseo without a seam the room calls, the set-up room does not start: 
   }
 });
 
-test("on a Paseo whose failed Claude turns carry no kind of error, one without S9, the room does not start, and the screen names S9", async () => {
-  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S9"));
+test("on a Paseo whose failed Claude turns carry no kind of error, one without S8, the room does not start, and the screen names S8", async () => {
+  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S8"));
   const output = { log: console.log, error: console.error };
   console.log = console.error = () => {};
   const dispose = contribute(lacking.server);
   try {
     const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
-    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS9\b/);
+    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS8\b/);
     const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
-    assert.ok(screen.checks.some((check) => check.id === "paseo-fork" && /\bS9\b/.test(check.detail ?? "")));
+    assert.ok(screen.checks.some((check) => check.id === "paseo-fork" && /\bS8\b/.test(check.detail ?? "")));
   } finally {
     await dispose();
     Object.assign(console, output);
