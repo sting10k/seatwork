@@ -7,7 +7,6 @@ import { holdsTools, removeWithSdk, type RoomSet } from "./paseo-config";
 import { isSetUp, moveRoomHomeAside } from "./room-home";
 import { toTrash } from "./trash";
 import { HARNESSES, parseSeat } from "../../orchestration/seats";
-import { PASEO_BACKUP } from "../../gc";
 import { ACCEPTANCE_DIR, CLAUDE_HOME, PASEO_HOME, ROOM_HOME } from "../../paths";
 import { HELD, parseJson, renameRetrying, renameWaiting, writeJson } from "../../persisted";
 import { readControls, unlinkShared } from "../../acceptance/copy";
@@ -324,14 +323,9 @@ export async function leaveAtUninstall(paseo: PaseoApi): Promise<string[]> {
     said.push(`the room left Paseo as the plugin was removed: ${left.removed.length} seats`);
     ({ finish, notes } = left);
   }
-  const aside = [
-    ...readdirSync(dirname(ROOM_HOME))
-      .filter((name) => name.startsWith(`${basename(ROOM_HOME)}.removed-`))
-      .map((name) => join(dirname(ROOM_HOME), name)),
-    ...(existsSync(PASEO_HOME) ? readdirSync(PASEO_HOME) : [])
-      .filter((name) => name.startsWith(PASEO_BACKUP))
-      .map((name) => join(PASEO_HOME, name)),
-  ];
+  const aside = readdirSync(dirname(ROOM_HOME))
+    .filter((name) => name.startsWith(`${basename(ROOM_HOME)}.removed-`))
+    .map((name) => join(dirname(ROOM_HOME), name));
   for (const path of aside) said.push(toTrash(path) ? `moved ${path} to the Trash` : `${path} stays: no Trash took it`);
   await finish;
   return [...said, ...notes];

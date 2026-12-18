@@ -30,7 +30,7 @@ import { until } from "./support/until";
 import { agentCreate, FORK_SEAMS, fakeServer } from "./support/server";
 import contribute from "../index.server";
 import settings from "../shared/settings.json";
-import { ACCEPTANCE_DIR, PASEO_HOME } from "../server/paths";
+import { ACCEPTANCE_DIR } from "../server/paths";
 import { AcceptanceStore } from "../server/acceptance/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
@@ -1994,7 +1994,7 @@ test("a room set up on this version leaves the owner's own agents their Paseo to
   daemon.config.providers.claude = { enabled: true };
 });
 
-test("removing the plugin takes the room out of Paseo by itself, and puts its home, what was set aside and an earlier version's backups of Paseo's config in the Trash", async () => {
+test("removing the plugin takes the room out of Paseo by itself, and puts its home and what was set aside in the Trash", async () => {
   const trash =
     process.platform === "darwin"
       ? join(process.env.HOME!, ".Trash")
@@ -2003,9 +2003,6 @@ test("removing the plugin takes the room out of Paseo by itself, and puts its ho
   daemon.archived = [];
   await init();
   assert.ok("claude-hq" in daemon.config.providers);
-  mkdirSync(PASEO_HOME, { recursive: true });
-  const backup = "config.json.bak-20260901-120000";
-  writeFileSync(join(PASEO_HOME, backup), "{}");
   const setAside = readdirSync(dirname(ROOM_HOME)).filter((name) =>
     name.startsWith(`${basename(ROOM_HOME)}.removed-`),
   ).length;
@@ -2037,6 +2034,5 @@ test("removing the plugin takes the room out of Paseo by itself, and puts its ho
     readdirSync(dirname(ROOM_HOME)).filter((name) => name.startsWith(`${basename(ROOM_HOME)}.removed-`)),
     [],
   );
-  assert.deepEqual([existsSync(join(PASEO_HOME, backup)), readdirSync(trash).includes(backup)], [false, true]);
   assert.deepEqual(ownLoginNow(), ownLoginWas, "the Trash took the user's own login through the room's link");
 });

@@ -31,7 +31,7 @@ import {
 } from "../server/gc";
 import { MailEngine } from "../server/coordination/engine";
 import { MailStore } from "../server/coordination/store";
-import { PASEO_HOME, PROJECT_FILES, RUNTIMES_DIR, SEAT_TMP_DIR } from "../server/paths";
+import { PROJECT_FILES, RUNTIMES_DIR, SEAT_TMP_DIR } from "../server/paths";
 
 shipSql();
 
@@ -145,14 +145,7 @@ const lines = (file: string) =>
         .map((line) => JSON.parse(line) as { subject?: string; kind: string })
     : [];
 
-test("GC's file sweep clears what the room left longer ago than it keeps it, and what an earlier version left that this one never writes", async () => {
-  mkdirSync(PASEO_HOME, { recursive: true });
-  const backups = ["20260901-120000", "20261001-120000", "20261019-120000"].map((at) => `config.json.bak-${at}`);
-  for (const name of [...backups, "config.json.bak-mine"]) writeFileSync(join(PASEO_HOME, name), "{}");
-  const prompts = join(ROOM_HOME, "prompts");
-  mkdirSync(prompts, { recursive: true });
-  writeFileSync(join(prompts, "aaaa.md"), "a prompt");
-
+test("GC's file sweep clears what the room left longer ago than it keeps it", async () => {
   // local skills taken out: kept as long as a folder set aside by Remove
   const removed = join(ROOM_HOME, "skills-local", "removed");
   for (const at of ["20260901-120000", "20261015-120000"])
@@ -161,24 +154,8 @@ test("GC's file sweep clears what the room left longer ago than it keeps it, and
   const done = await collectFiles(ROOM_HOME, NOW, undefined, SWEEP);
 
   assert.deepEqual(readdirSync(removed), ["20261015-120000"]);
-  // the oldest backup is the owner's config.json from before the room, and stays with the newest
-  assert.deepEqual(
-    readdirSync(PASEO_HOME)
-      .filter((name) => name.startsWith("config.json.bak-"))
-      .sort(),
-    [backups[0], backups[2], "config.json.bak-mine"],
-  );
-  assert.equal(existsSync(prompts), false);
-  assert.equal(done.length, 3);
+  assert.equal(done.length, 1);
   assert.deepEqual(await collectFiles(ROOM_HOME, NOW, undefined, SWEEP), [], "a second sweep found something to clear");
-  assert.deepEqual(
-    (await collectFiles(ROOM_HOME, new Date(2027, 0, 1), undefined, SWEEP)).filter((line) =>
-      line.includes("config.json.bak-"),
-    ),
-    [],
-    "the newest backup stays, however old",
-  );
-  for (const name of [backups[0], backups[2], "config.json.bak-mine"]) rmSync(join(PASEO_HOME, name));
 });
 
 test("GC deletes a closed seat's temporary directory once its keep has passed, and leaves an open seat's", async () => {

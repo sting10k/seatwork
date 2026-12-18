@@ -18,7 +18,7 @@ import { HELD } from "./persisted";
 import type { Host, LiveSeat } from "./host";
 import type { MailEngine } from "./coordination/engine";
 import { timed } from "./operations/vitals";
-import { ACP_DIR, PASEO_HOME, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
+import { ACP_DIR, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
 import { ACP_AGENTS } from "../shared/harness";
 import { loggedBrief } from "./orchestration/brief";
 import { parseSeat } from "./orchestration/seats";
@@ -33,10 +33,6 @@ export const KEEP_CLOSED_FOLLOWUPS_DAYS: number = settings.keepClosedFollowupsDa
 const KEEP_REMOVED_DAYS: number = settings.keepRemovedDays;
 const DAY_MS = 86_400_000;
 export const REVIEWS_SWEPT_MOST = 200;
-export const PASEO_BACKUP = "config.json.bak-";
-const EARLIER_LEFT: Readonly<Record<string, string>> = {
-  prompts: "the prompt texts an earlier version kept",
-};
 
 /** How long a seat has been at rest, in ms; 0 while it works, starts, or waits on someone. */
 function restMs(seat: LiveSeat): number {
@@ -340,7 +336,7 @@ export async function seatsListed(
   return { open: new Set(live.keys()), configured: new Set([...before].filter((provider) => after.has(provider))) };
 }
 
-/** Clears old log lines, retired files, set-aside folders and taken-out local skills, and what an earlier version left: its prompt texts and its backups of Paseo's config but the oldest, the owner's file from before the room, and the newest; the seat records too once `seats` names the open seats and the providers in the app's config. A folder is deleted off the event loop and one that cannot be is named; nothing more once `signal` is aborted. */
+/** Clears old log lines, retired files, set-aside folders and taken-out local skills; the seat records too once `seats` names the open seats and the providers in the app's config. A folder is deleted off the event loop and one that cannot be is named; nothing more once `signal` is aborted. */
 export async function collectFiles(
   roomHome: string,
   now: Date,
@@ -365,26 +361,6 @@ export async function collectFiles(
       signal,
     )),
   );
-  done.push(
-    ...(await dropStamped(
-      PASEO_HOME,
-      PASEO_BACKUP,
-      KEEP_LOG_DAYS,
-      now,
-      `a backup older than ${KEEP_LOG_DAYS} days`,
-      signal,
-      Infinity,
-      true,
-    )),
-  );
-  for (const [name, what] of Object.entries(EARLIER_LEFT)) {
-    if (signal.aborted) break;
-    const left = join(roomHome, name);
-    if (!existsSync(left)) continue;
-    const line = await deleted(left, what, signal);
-    if (line === null) break;
-    done.push(line);
-  }
   return done;
 }
 
@@ -396,7 +372,7 @@ export function stamp(now = new Date()): string {
   return `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
 }
 
-/** Deletes entries named `<prefix><stamp>` older than `days` or past the `most` newest, `what` naming them in its lines; with `ends`, never the newest or the oldest. */
+/** Deletes entries named `<prefix><stamp>` older than `days`, `what` naming them in its lines. */
 async function dropStamped(
   dir: string,
   prefix: string,
@@ -404,8 +380,6 @@ async function dropStamped(
   now: Date,
   what: string,
   signal: AbortSignal,
-  most = Infinity,
-  ends = false,
 ): Promise<string[]> {
   if (signal.aborted || !existsSync(dir)) return [];
   const dated: { path: string; at: number }[] = [];
@@ -418,10 +392,7 @@ async function dropStamped(
       });
   }
   dated.sort((a, b) => b.at - a.at);
-  const gone = dated
-    .filter((entry, index) => !ends || (index > 0 && index < dated.length - 1))
-    .filter((entry, index) => index >= most || now.getTime() - entry.at >= days * DAY_MS)
-    .map((entry) => entry.path);
+  const gone = dated.filter((entry) => now.getTime() - entry.at >= days * DAY_MS).map((entry) => entry.path);
   const done: string[] = [];
   for (const path of gone) {
     const line = await deleted(path, what, signal);
