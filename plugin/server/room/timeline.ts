@@ -168,7 +168,6 @@ function scribeHost(room: TimelineRoom): ScribeHost {
       const live = await host.seat(seat);
       if (!live) return null;
       const folder = folderOf(root);
-      // one in a workspace the person's lists show, as an earlier release started it, is let go for one in the room's own
       return folder !== null && live.workspaceId !== null && (await hiddenIn(root, folder)).includes(live.workspaceId);
     },
     narrators: (root) =>

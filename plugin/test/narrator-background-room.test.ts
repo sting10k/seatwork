@@ -132,7 +132,7 @@ test("the room starts a project's narrator as a background agent at its first st
   );
 });
 
-test("a narrator standing in a workspace the person's lists show, as a release before started it, is let go at the room's first look after a restart, and the next prompt starts one in the room's background workspace", async () => {
+test("a narrator standing outside the room's background workspace, in a workspace the person's lists show, is let go at the room's first look after a restart, and the next prompt starts one in the room's background workspace", async () => {
   const starts = startsOnce();
   const hq = await seat("hq-shown", "claude-hq", null, "[HQ] room", roomProjectDir());
   const supervisor = await seat("sup-shown", "claude-supervisor", hq.agent.id, "[Supervisor] demo");
