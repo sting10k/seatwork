@@ -497,7 +497,8 @@ test("what the CLI makes again, set aside by a sweep cut short, goes at the next
 
 test("a file sweep started with an already aborted signal rewrites no registry-log and deletes nothing", async () => {
   const home = join(ROOM_HOME, "pre-aborted-file-sweep");
-  mkdirSync(join(home, "prompts"), { recursive: true });
+  const takenOut = join(home, "skills-local", "removed", "20200101-120000", "peer", "flaky");
+  mkdirSync(takenOut, { recursive: true });
   const regFile = join(home, "registry-log.jsonl");
   const before =
     JSON.stringify({
@@ -519,7 +520,6 @@ test("a file sweep started with an already aborted signal rewrites no registry-l
     }) +
     "\n";
   writeFileSync(regFile, before);
-  writeFileSync(join(home, "prompts", "old.txt"), "keep");
   const end = new AbortController();
   end.abort();
   const done = await collectFiles(
@@ -530,11 +530,7 @@ test("a file sweep started with an already aborted signal rewrites no registry-l
   );
   assert.deepEqual(done, []);
   assert.equal(readFileSync(regFile, "utf8"), before, "pre-aborted collectFiles rewrote registry-log.jsonl");
-  assert.equal(
-    existsSync(join(home, "prompts", "old.txt")),
-    true,
-    "pre-aborted collectFiles deleted earlier leftovers",
-  );
+  assert.equal(existsSync(takenOut), true, "pre-aborted collectFiles deleted a local skill taken out long ago");
 });
 
 /** Makes a directory link of `kind`, skipping only a Windows directory symlink refused without Developer Mode. */

@@ -133,7 +133,7 @@ test("after a restart, a narrator the app holds outside its project's narrator f
   const old = scribe()!;
   const handle = agents[old.agent.id] as { current(): object; archive?: () => Promise<void> };
   const shown = handle.current.bind(handle);
-  // where a release before started it: a workspace the person's lists show, on the folder the timeline's store now lies in
+  // a narrator in a workspace the person's lists show, on the folder the timeline's store lies in
   const { id: workspaceId } = await client.workspaces.open({ cwd: join(home, "timeline") });
   const elsewhere = { cwd: join(home, "timeline"), workspaceId };
   handle.current = () => ({ ...shown(), ...elsewhere });

@@ -195,7 +195,7 @@ export class ScribeSeat {
     }
   }
 
-  /** The narrator seat that stands: the one in use, or after a restart the newest the room knows in the project, if the app still has it; at its first look, a narrator that stands outside the room's own workspace on the project's narrator folder, as one a release before started where the timeline's store now is or in a workspace the person's lists show, is archived, never taken up. */
+  /** The narrator seat that stands: the one in use, or after a restart the newest the room knows in the project, if the app still has it; at its first look, a narrator that stands outside the room's own hidden workspace on the project's narrator folder is archived, never taken up. */
   private async standing(): Promise<string | null> {
     if (this.looked) return this.seat;
     this.looked = true;

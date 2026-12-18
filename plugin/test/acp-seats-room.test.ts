@@ -179,22 +179,13 @@ const noLineShell = WINDOWS
     : "/bin/sh is absent";
 
 test(
-  "a seat on Antigravity, signed in, is created with its role in its prompt in the mode its profile names, with no thinking level whatever its creator passed, its seat named on its process, and the room's two hooks laid once in its home's own config, what an earlier release laid in a folder handed to its sessions cleared and nothing else of that folder; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
+  "a seat on Antigravity, signed in, is created with its role in its prompt in the mode its profile names, with no thinking level whatever its creator passed, its seat named on its process, and the room's two hooks laid once in its home's own config; each line, run by the shell its platform's agent runs it in, answers for the room, or lets the agent go on when the room gives no answer",
   { skip: noLineShell ?? false },
   async () => {
     signInAgy();
     signInKite();
-    const earlier = join(home("agy"), "room");
-    mkdirSync(join(earlier, ".agents"), { recursive: true });
-    for (const file of [join(".agents", "hooks.json"), "room-guard.sh", "mine.txt"])
-      writeFileSync(join(earlier, file), "{}");
     assert.equal((await screen()).find((one) => one.id === "acp-agy")?.ok, true);
     const lead = await created("agy-lead", "agy-lead-made");
-    assert.deepEqual(
-      readdirSync(earlier),
-      ["mine.txt"],
-      "the room's earlier hook folder was not cleared to what is not the room's",
-    );
     assert.equal(lead.config.modeId, "default");
     const leveled = (await call(
       "agent.create.before",

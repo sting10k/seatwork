@@ -93,8 +93,9 @@ holds the packages' tarballs and a `SHA256SUMS` file, and the same files
 in one archive, `daemon-<upstream>-sw.<n>.tar`, with its own SHA-256
 file. This version of the plugin runs on a fork release whose seams the
 Seatwork screen finds complete: the newest one, first on the releases
-page. Its screens run on the Paseo app 0.16 or later: an older app does
-not load them.
+page. Its screens run on the Paseo app 0.20 or later: an older app
+refuses them with a message of its own, or, older still, loads them and
+they fail.
 
 1. Download the release's archive and its SHA-256 file into a new folder
    of their own (here `~/paseo-fork-<version>`, `<version>` being the
@@ -244,8 +245,7 @@ archived.
 ## What it changes on your machine
 
 - Paseo's config: the room's providers and profiles, and the switch that
-  gives agents Paseo's tools. Paseo's own Antigravity provider, which an
-  earlier version turned off, stays off, and Remove does not give it back.
+  gives agents Paseo's tools.
 - Switches for every agent on the machine, not only the room's: Paseo's
   browser tools and terminal agent hooks off, as Paseo ships them, and
   dictation and voice mode off (from the daemon's next restart). Paseo's

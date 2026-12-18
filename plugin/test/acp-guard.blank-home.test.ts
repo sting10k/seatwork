@@ -24,7 +24,7 @@ const { seat } = pluginRoom(["claude-supervisor", "agy-lead"], {
 });
 
 const home = join(ROOM_HOME, "acp", "agy");
-const hooks = join(home, "room", ".agents", "hooks.json");
+const hooks = join(home, "config", "hooks.json");
 const escaped = (path: string, escape: string) => path.replaceAll(" ", `${escape} `);
 
 test("in a room home whose path holds a blank, a command that names the home in any quoting its shell reads is refused, and one that names another folder with a blank is allowed: a POSIX shell's and PowerShell's", async () => {
@@ -52,7 +52,7 @@ test("in a room home whose path holds a blank, a command that names the home in 
     await refused(`echo x >"${hooks}"`);
     await refused(`rm '${hooks}'`);
     if (process.platform !== "win32") await refused(`rm ${escaped(hooks, "\\")}`);
-    await refused(`cat "${home}"/room/.agents/hooks.json`);
+    await refused(`cat "${home}"/config/hooks.json`);
     await refused(`echo "$(cat '${hooks}')"`);
     await allowed(`ls "${join(PROJECT, "a b")}" && echo "it's done" 'here'`);
 

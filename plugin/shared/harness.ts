@@ -25,7 +25,6 @@ export interface Hook {
   toolName: string;
   noteChars?: number;
   file?: string;
-  laidBefore?: string[];
   laid?: unknown;
   args?: string;
   writes?: Readonly<Record<string, readonly string[]>>;

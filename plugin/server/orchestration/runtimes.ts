@@ -6,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
-  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -700,14 +699,13 @@ export function acpRefusal(agent: string, policy: Pick<RuntimePolicy, "acp">): s
   return null;
 }
 
-/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, written empty while the hook is off, with what an earlier release laid in its place cleared, its folders too once empty; nothing of its sign-in is touched. */
+/** Lays an ACP agent's shared home: its logs folder, and the room's hook where its profile runs one, written empty while the hook is off; nothing of its sign-in is touched. */
 function layAcpHome(agent: string, policy: RuntimePolicy): string {
   const home = acpHome(agent);
   const { hook, logs } = profileOf(agent);
   ensureDir(home);
   if (logs) ensureDir(join(home, logs));
   if (!hook?.file) return home;
-  for (const file of hook.laidBefore ?? []) clearLaid(home, file);
   const folder = path.dirname(join(home, hook.file));
   ensureDir(folder);
   if (policy.hook.mode === "off") {
@@ -730,19 +728,6 @@ function layAcpHome(agent: string, policy: RuntimePolicy): string {
     acpHooks(hook.laid, (event) => acpHookCommand(agent, silent(event), windows)),
   );
   return home;
-}
-
-/** Removes the file `file` of `home` the room laid there, and each folder of it up to `home` left empty. */
-function clearLaid(home: string, file: string): void {
-  const laid = join(home, file);
-  if (!existsSync(laid)) return;
-  rmSync(laid, { force: true });
-  for (
-    let folder = path.dirname(laid);
-    folder.startsWith(home + path.sep) && !readdirSync(folder).length;
-    folder = path.dirname(folder)
-  )
-    rmdirSync(folder);
 }
 
 /** The room's plugins a Claude seat loads from its role's folder, by the name Claude Code's enabledPlugins gives a plugin loaded with --plugin-dir: the room's, and its hook's while the hook is on, kept on in the seat's flag settings over a project's that turn them off. */
