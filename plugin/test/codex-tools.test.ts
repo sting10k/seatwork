@@ -33,12 +33,7 @@ const USER_ON = [
   ...FEATURES.map((name) => `${name} = true`),
   ...TOOLS.flatMap((name) => [`[tools.${name}]`, "enabled = true"]),
 ].join("\n");
-const OFFERED_WHEN_ON = [
-  "update_plan",
-  "request_user_input",
-  "send_message_to_user_async",
-  "request_permissions",
-];
+const OFFERED_WHEN_ON = ["update_plan", "request_user_input", "send_message_to_user_async", "request_permissions"];
 const WORKING_ROLES = ["hq", "supervisor", "lead", "peer"];
 
 /** The home a Codex seat of `role` gets from the shipped policy when the user's own config is `user`. */

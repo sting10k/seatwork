@@ -1058,7 +1058,11 @@ test("an update over a room whose Codex seat providers Paseo holds with Codex's 
   await until("the room's files brought to this version", () => stamp() === VERSION);
 
   for (const id of codex)
-    assert.equal((daemon.config.providers[id] as { options?: { features?: { goals?: boolean } } }).options?.features?.goals, undefined, id);
+    assert.equal(
+      (daemon.config.providers[id] as { options?: { features?: { goals?: boolean } } }).options?.features?.goals,
+      undefined,
+      id,
+    );
   assert.deepEqual(daemon.config, laid);
 });
 
