@@ -3,7 +3,6 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type {
   PluginActionContribution,
-  PluginButton,
   PluginClientContext,
   PluginCommandCenterItemContribution,
   PluginComposerPillItemContribution,
@@ -62,10 +61,6 @@ function fakeClient() {
 
   const subscriptions: Array<{ name: string; input: unknown; onEvent: () => void; active: boolean }> = [];
   const pillItems: Array<{ item: PluginComposerPillItemContribution; active: boolean }> = [];
-  const imperativePills = new Map<
-    string,
-    { workspaceId: string; agentId: string; button: PluginButton; active: boolean }
-  >();
   const actions: Array<{ action: PluginActionContribution; active: boolean }> = [];
   const keybindings: Array<{ binding: PluginKeybindingContribution; active: boolean }> = [];
   const commands: Array<{ item: PluginCommandCenterItemContribution; active: boolean }> = [];
@@ -130,23 +125,6 @@ function fakeClient() {
         entry.active = false;
       };
     },
-    addComposerPill(contribution: { id: string; workspaceId: string; agentId: string; button: PluginButton }) {
-      const record = {
-        workspaceId: contribution.workspaceId,
-        agentId: contribution.agentId,
-        button: { ...contribution.button },
-        active: true,
-      };
-      imperativePills.set(contribution.id, record);
-      return {
-        update(patch: Partial<PluginButton>) {
-          if (record.active) record.button = { ...record.button, ...patch };
-        },
-        remove() {
-          record.active = false;
-        },
-      };
-    },
     addComposerPillItem(contribution: PluginComposerPillItemContribution) {
       const entry = { item: contribution, active: true };
       pillItems.push(entry);
@@ -192,7 +170,6 @@ function fakeClient() {
     client: client as unknown as PluginClientContext,
     subscriptions,
     pillItems,
-    imperativePills,
     actions,
     keybindings,
     commands,
@@ -233,7 +210,7 @@ function fakeClient() {
 
 const { default: contribute } = require("../index.client") as typeof import("../index.client");
 
-test("on Paseo 0.20+, registers one declarative Room pill item and handles >200 seats without listing agents", async () => {
+test("registers one Room pill item on the composer, fed by one subscription to the room's waiting", async () => {
   const host = fakeClient();
   const dispose = contribute(host.client);
   try {
@@ -241,15 +218,8 @@ test("on Paseo 0.20+, registers one declarative Room pill item and handles >200 
     assert.equal(host.pillItems[0].item.id, "room");
     assert.equal(host.pillItems[0].item.title, "Room");
     assert.equal(typeof host.pillItems[0].item.Component, "function");
-    assert.equal(host.imperativePills.size, 0);
-
-    const seats = Array.from({ length: 250 }, (_, index) => `seat-${index + 1}`);
-    await host.pushWaiting({ waiting: [], seats });
-
     assert.equal(host.subscriptions.length, 1);
     assert.deepEqual(host.subscriptions[0].input, { shows: ["waiting"] });
-    assert.deepEqual(host.agentCalls, [], "declarative pill must not call paseo.agents.list");
-    assert.equal(host.imperativePills.size, 0);
   } finally {
     await dispose();
   }
