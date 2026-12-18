@@ -29,7 +29,6 @@ import HARNESS_TABLE from "../shared/harnesses.json";
 import workflow from "../shared/workflow.json";
 import { maySpawn, rolesWhere, ROOM_ROLE, toolless, traits } from "../shared/workflow";
 import { ACP_AGENTS, type AcpAgent } from "../shared/harness";
-import moved from "../shared/policy-moved.json";
 import { addSeats, setUpRoom } from "../server/paseo/setup/init";
 import { applyWithSdk } from "../server/paseo/setup/paseo-config";
 import {
@@ -944,34 +943,6 @@ test("a change kept in the room's policy to a key a new version dropped is named
   assert.deepEqual(policyWarnings(warnings), [
     "policy.json: mail.expireUnreadDays was changed here, and this version has no such key; left out",
   ]);
-});
-
-test("an owner's change to a key this version holds elsewhere is left out, and its warning says where it is set now", async () => {
-  await setUpRoom(source, {}, paseoAccepts);
-  const elsewhere = Object.entries(moved).filter(([path]) => !path.startsWith("$comment"));
-  // a room home laid by an earlier version that had each such key, which its owner changed
-  for (const [name, value] of [
-    ["policy.shipped.json", "shipped"],
-    ["policy.json", "changed"],
-  ]) {
-    const file = join(ROOM_HOME, name);
-    const older = JSON.parse(readFileSync(file, "utf8"));
-    for (const [path] of elsewhere) {
-      const keys = path.split(".");
-      const parent = keys.slice(0, -1).reduce((node, key) => (node[key] ??= {}), older);
-      parent[keys.at(-1)!] = value;
-    }
-    writeFileSync(file, JSON.stringify(older));
-  }
-
-  const { warnings } = await setUpRoom(source, {}, paseoAccepts);
-
-  const said = policyWarnings(warnings);
-  assert.equal(said.length, elsewhere.length, said.join("\n"));
-  for (const [path, where] of elsewhere) {
-    const line = said.find((one) => one.startsWith(`policy.json: ${path} `)) ?? "";
-    assert.ok(line.includes(where), `${path}: ${line}`);
-  }
 });
 
 test("the screen's room switches are laid in the policy; one left at the shipped value takes back what an earlier Apply or the owner's hand set, and a setup that gives no switches keeps the hand's change", async () => {

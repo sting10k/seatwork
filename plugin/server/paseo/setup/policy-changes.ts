@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { isObject } from "../../../shared/json";
 import { REQUIRED_KEYS, valueAt } from "../../policy";
 import { parseJson } from "../../persisted";
-import MOVED from "../../../shared/policy-moved.json";
 
 /** Changes made to a room home's policy, kept across setups. */
 
@@ -33,13 +32,7 @@ function changesSince(shipped: Json, now: Json, path: string[] = []): PolicyChan
   return changes;
 }
 
-/** What a warning of a left-out change adds where this version sets that key elsewhere. */
-const setNow = (path: string[]) => {
-  const where = (MOVED as Record<string, string>)[path.join(".")];
-  return where ? `: set it now in ${where}` : "";
-};
-
-/** Lays changes over a policy; warns of each one whose place it no longer has, or whose shipped key it dropped, with where it is set now if elsewhere. */
+/** Lays changes over a policy; warns of each one whose place it no longer has, or whose shipped key it dropped. */
 export function layOver(policy: Json, changes: PolicyChange[]): string[] {
   const left: string[] = [];
   for (const change of changes) {
@@ -48,15 +41,13 @@ export function layOver(policy: Json, changes: PolicyChange[]): string[] {
     if (!isObject(at)) {
       if ("value" in change)
         left.push(
-          `policy.json: ${change.path.join(".")} was changed here, and this version has no ${parent.join(".")}; left out${setNow(change.path)}`,
+          `policy.json: ${change.path.join(".")} was changed here, and this version has no ${parent.join(".")}; left out`,
         );
       continue;
     }
     const key = change.path.at(-1)!;
     if ("value" in change && change.shipped && !Object.hasOwn(at, key)) {
-      left.push(
-        `policy.json: ${change.path.join(".")} was changed here, and this version has no such key; left out${setNow(change.path)}`,
-      );
+      left.push(`policy.json: ${change.path.join(".")} was changed here, and this version has no such key; left out`);
       continue;
     }
     if ("value" in change) at[key] = change.value;
