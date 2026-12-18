@@ -13,11 +13,10 @@ import { ensureRuntime } from "../server/orchestration/runtimes";
 import { findProgram, launchOf } from "../server/programs";
 import { parseToml, type TomlTable } from "../server/toml";
 
-/** What a Codex seat is offered beside the room's tools: what the room holds (plans, asking a person, sub-agents, goals, waits) stays off whatever the user's own config turns on. FEATURES and TOOLS are Codex's switches for it, each turned on in the user's config; OFFERED_WHEN_ON the tools they bring, as Codex names them to its model. */
+/** What a Codex seat is offered beside the room's tools: what the room holds (plans, asking a person, sub-agents, waits) stays off whatever the user's own config turns on. FEATURES and TOOLS are Codex's switches for it, each turned on in the user's config; OFFERED_WHEN_ON the tools they bring, as Codex names them to its model. */
 
 const FEATURES = [
   "multi_agent",
-  "goals",
   "sleep_tool",
   "memories",
   "send_message_to_user_async",
@@ -39,7 +38,6 @@ const OFFERED_WHEN_ON = [
   "request_user_input",
   "send_message_to_user_async",
   "request_permissions",
-  "create_goal",
 ];
 const WORKING_ROLES = ["hq", "supervisor", "lead", "peer"];
 

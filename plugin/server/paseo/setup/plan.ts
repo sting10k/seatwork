@@ -64,7 +64,6 @@ interface ProviderEntry {
     permission?: Record<string, unknown>;
     sandbox_mode?: string;
     web_search?: string;
-    features?: { goals?: boolean };
     holdBackgroundCommands?: boolean;
     holdRunningTools?: boolean;
   };
@@ -443,10 +442,6 @@ async function providerFor(id: string, context: ProviderContext): Promise<Provid
   // Paseo lays a provider's sandbox over its mode's at each turn; Codex's own tools are off in the seat's home
   const sandbox = toolless(role) ? toollessRow(harness)?.providerOptions : undefined;
   if (sandbox) entry.options = { ...entry.options, ...sandbox };
-  // Paseo starts Codex with goals on over the seat's home unless the provider keeps them off
-  const featuresOff = [...policy.codex.runtime.featuresOff, ...(toolless(role) ? TOOLLESS.codex.featuresOff : [])];
-  if (harness === "codex" && featuresOff.includes("goals"))
-    entry.options = { ...entry.options, features: { goals: false } };
   if (capabilitiesOf(harness)?.holdBackgroundCommands)
     entry.options = { ...entry.options, holdBackgroundCommands: true };
   const assigned = used.get(id);

@@ -1,5 +1,5 @@
 {
-  "$comment": "How a seat of a toolless role (shared/workflow.json) starts with no tool but the room's tools it answers through on each harness, as it reads words others wrote and must not be talked into acting on them; Paseo's server comes with exactly those tools, every Paseo tool turned off for its role. claude: Claude Code's own tools denied to it. pi: an extension in its home refuses each call, as Pi lists its tools whatever the settings say, so a role that answers through a tool does not start there. codex: mode, the Paseo mode it starts in, whose sandbox providerOptions holds read-only at each turn; config, the top-level keys of its home's config.toml; featuresOff, the [features] that bring a shell, apps, a browser, images, plugins and sub-agents. Read-only still lists apply_patch and Codex's sub-agent spawn, both stopped by the sandbox. A harness missing here cannot be held to it, and the room starts no such seat there: OpenCode among them, as Paseo's provider options take no permission for every tool or for one MCP tool, which would deny all but the answer tools.",
+  "$comment": "How a seat of a toolless role (shared/workflow.json) starts with no tool but the room's tools it answers through on each harness, and on Codex Codex's goal tools, which Paseo turns on at every Codex start, as it reads words others wrote and must not be talked into acting on them; Paseo's server comes with exactly those tools, every Paseo tool turned off for its role. claude: Claude Code's own tools denied to it. pi: an extension in its home refuses each call, as Pi lists its tools whatever the settings say, so a role that answers through a tool does not start there. codex: mode, the Paseo mode it starts in, whose sandbox providerOptions holds read-only at each turn; config, the top-level keys of its home's config.toml; featuresOff, the [features] that bring a shell, apps, a browser, images, plugins and sub-agents. Read-only still lists apply_patch and Codex's sub-agent spawn, both stopped by the sandbox. A harness missing here cannot be held to it, and the room starts no such seat there: OpenCode among them, as Paseo's provider options take no permission for every tool or for one MCP tool, which would deny all but the answer tools.",
   "claude": {
     "disallowedTools": ["Bash", "Edit", "Glob", "Grep", "Monitor", "Read", "Skill", "Write", "WebFetch", "WebSearch"]
   },
@@ -18,7 +18,6 @@
       "browser_use_external",
       "computer_use",
       "multi_agent",
-      "goals",
       "image_generation",
       "view_image",
       "plugins",

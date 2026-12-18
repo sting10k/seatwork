@@ -1044,6 +1044,24 @@ test("an update over a room whose seat providers Paseo holds with a key this ver
   assert.deepEqual(daemon.config, laid);
 });
 
+test("an update over a room whose Codex seat providers Paseo holds with Codex's goals kept off inside their options lays each again with no goals key, which Paseo's Codex options do not take, and leaves Paseo's config as this version lays it", async () => {
+  const laid = structuredClone(daemon.config);
+  const codex = Object.keys(daemon.config.providers).filter((id) => parseSeat(id)?.harness === "codex");
+  assert.ok(codex.length, "no Codex seat provider is laid");
+  // each Codex seat's provider as an earlier version laid it: goals off, a key inside its options
+  for (const id of codex) {
+    const provider = daemon.config.providers[id] as { options?: Record<string, unknown> };
+    daemon.config.providers[id] = { ...provider, options: { ...provider.options, features: { goals: false } } };
+  }
+
+  await updated();
+  await until("the room's files brought to this version", () => stamp() === VERSION);
+
+  for (const id of codex)
+    assert.equal((daemon.config.providers[id] as { options?: { features?: { goals?: boolean } } }).options?.features?.goals, undefined, id);
+  assert.deepEqual(daemon.config, laid);
+});
+
 test("a project's own models are written into its home from the screen and taken out again; a table the room cannot run on changes nothing", async () => {
   writeFileSync(join(ROOM_HOME, "projects.json"), JSON.stringify({ projects: [{ name: "shop", cwd: PROJECT }] }));
   const file = join(ROOM_HOME, "projects", "shop", "project.json");

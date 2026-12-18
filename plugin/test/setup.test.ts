@@ -251,7 +251,6 @@ test("a seat of a role that starts with no tool is set up with none on each harn
     "browser_use_external",
     "computer_use",
     "multi_agent",
-    "goals",
     "image_generation",
     "view_image",
     "plugins",
@@ -1236,54 +1235,6 @@ test("every Claude seat, one added to a running room too, is written to commit a
 
   await applyWithSdk(paseo as never, await addSeats(source, ["claude-scribe"]), { daemonPolicy: false });
   assert.deepEqual(attribution("claude-scribe"), none);
-});
-
-test("every Codex seat, the toolless Scribe and one added to a running room too, starts with Codex's goals off, which Paseo turns on at launch unless its provider says so, and the owner's own Codex is left as it is", async () => {
-  const patches: unknown[] = [];
-  const paseo = {
-    config: {
-      get: async () => ({ config: { providers: { codex: { enabled: true } }, agentProfiles: [] } }),
-      patch: async (patch: unknown) => void patches.push(patch),
-    },
-  };
-  const written = () =>
-    patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).findLast((patch) => patch.providers)!
-      .providers as Record<string, { options?: Record<string, any> }>;
-
-  await setUpRoom(source, { seats: ["codex-supervisor", "codex-lead", "codex-peer"] }, (planned) =>
-    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
-  );
-  const codexSeats = Object.keys(written()).filter((id) => parseSeat(id)?.harness === "codex");
-  assert.ok(codexSeats.length >= 3, codexSeats.join(", "));
-  for (const id of codexSeats) assert.equal(written()[id].options?.features?.goals, false, id);
-  assert.equal(written().codex?.options, undefined, "the owner's own Codex");
-
-  await applyWithSdk(paseo as never, await addSeats(source, ["codex-scribe"]), { daemonPolicy: false });
-  assert.equal(written()["codex-scribe"].options?.features?.goals, false);
-  assert.equal(written()["codex-scribe"].options?.sandbox_mode, "read-only");
-});
-
-test("a Codex Scribe starts with Codex's goals off when the room's policy gives them back to the working seats: toolless holds it to its answer tools", async () => {
-  const patches: unknown[] = [];
-  const paseo = {
-    config: {
-      get: async () => ({ config: { providers: {}, agentProfiles: [] } }),
-      patch: async (patch: unknown) => void patches.push(patch),
-    },
-  };
-  const written = () =>
-    patches.map((patch) => MutableDaemonConfigPatchSchema.parse(patch)).findLast((patch) => patch.providers)!
-      .providers as Record<string, { options?: Record<string, any> }>;
-  await setUpRoom(source, {}, paseoAccepts);
-  const file = join(ROOM_HOME, "policy.json");
-  const changed = JSON.parse(readFileSync(file, "utf8"));
-  changed.codex.runtime.featuresOff = changed.codex.runtime.featuresOff.filter((name: string) => name !== "goals");
-  writeFileSync(file, JSON.stringify(changed));
-
-  await setUpRoom(source, { seats: ["codex-scribe"] }, (planned) =>
-    applyWithSdk(paseo as never, planned, { daemonPolicy: true }),
-  );
-  assert.equal(written()["codex-scribe"].options?.features?.goals, false);
 });
 
 /** Sets up the room, then writes, as its owner does in the room's policy.json, the program of an ACP agent. */
