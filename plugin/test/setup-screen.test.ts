@@ -1030,39 +1030,22 @@ test("the screen names the room's seats and profiles Paseo lacks, as an uninstal
   assert.ok(!(await state()).checks.some((check) => check.id === "paseo-seats"));
 });
 
-test("an update over a room whose seat providers Paseo holds with a key this version no longer lays lays each again without it, and leaves the rest of Paseo's config as this version lays it", async () => {
+test("an update over a room whose seat providers Paseo holds with a key this version no longer lays, at a provider's top or inside its options, lays each again without it, and leaves the rest of Paseo's config as this version lays it", async () => {
   const laid = structuredClone(daemon.config);
   const seats = Object.keys(daemon.config.providers).filter((id) => parseSeat(id));
-  assert.ok(seats.length > 1, "no seat provider is laid");
-  // each seat's provider as an earlier version laid it: this version's entry and one key it no longer lays
-  for (const id of seats)
-    daemon.config.providers[id] = { ...(daemon.config.providers[id] as object), laidByAnEarlierVersion: false };
-
-  await updated();
-  await until("the room's files brought to this version", () => stamp() === VERSION);
-
-  assert.deepEqual(daemon.config, laid);
-});
-
-test("an update over a room whose Codex seat providers Paseo holds with Codex's goals kept off inside their options lays each again with no goals key, which Paseo's Codex options do not take, and leaves Paseo's config as this version lays it", async () => {
-  const laid = structuredClone(daemon.config);
-  const codex = Object.keys(daemon.config.providers).filter((id) => parseSeat(id)?.harness === "codex");
-  assert.ok(codex.length, "no Codex seat provider is laid");
-  // each Codex seat's provider as an earlier version laid it: goals off, a key inside its options
-  for (const id of codex) {
-    const provider = daemon.config.providers[id] as { options?: Record<string, unknown> };
-    daemon.config.providers[id] = { ...provider, options: { ...provider.options, features: { goals: false } } };
+  // each seat's provider as an earlier version laid it: this version's entry and one key it no longer lays, inside the options of every other seat that has them, else at the top
+  const inside = seats.filter((id, i) => i % 2 === 1 && (daemon.config.providers[id] as { options?: object }).options);
+  assert.ok(inside.length && inside.length < seats.length, "no seat provider holds the key at each place");
+  for (const id of seats) {
+    const provider = daemon.config.providers[id] as { options?: object };
+    daemon.config.providers[id] = inside.includes(id)
+      ? { ...provider, options: { ...provider.options, laidByAnEarlierVersion: { kept: false } } }
+      : { ...provider, laidByAnEarlierVersion: false };
   }
 
   await updated();
   await until("the room's files brought to this version", () => stamp() === VERSION);
 
-  for (const id of codex)
-    assert.equal(
-      (daemon.config.providers[id] as { options?: { features?: { goals?: boolean } } }).options?.features?.goals,
-      undefined,
-      id,
-    );
   assert.deepEqual(daemon.config, laid);
 });
 
