@@ -1710,7 +1710,11 @@ test("read gives one decision in force whole, of the scopes a seat lists: a Lead
     detail,
   });
   await decide(knowledge, "hq-rd", { scope: "room", topic: "push", statement: "Push through a pull request only." });
-  await supSays(knowledge, "sup-rd", { topic: "review", statement: "Every change of the parser gets two reviews." });
+  await supSays(knowledge, "sup-rd", {
+    topic: "review",
+    statement: "Every change of the parser gets two reviews.",
+    detail: "From two families.",
+  });
   const read = (agent: string, args: Record<string, unknown>) =>
     knowledge.actDecisions(agent, { do: "read", kind: bounds.decide.ruleKind, ...args }) as Record<string, unknown>;
   const refused = (agent: string, args: Record<string, unknown>) =>
@@ -1735,7 +1739,14 @@ test("read gives one decision in force whole, of the scopes a seat lists: a Lead
   assert.equal(read("hq-rd", { topic: "review" }).detail, detail);
   refused("hq-rd", { scope: "project", topic: "review" });
   const named = read("hq-rd", { scope: "project", project: "project", topic: "review" });
-  assert.match(String(named.line), new RegExp(`^- \\[project:${project}\\] review: `));
+  const listed = ask(knowledge, "hq-rd", { do: "list", project: "project" }).inForce as string[];
+  assert.deepEqual(listed, [named.line]);
+  assert.ok(String(named.line).startsWith("- [project] review: "), String(named.line));
+  assert.ok(
+    String(named.line).endsWith(`do=read scope=project project=${project} kind=rule topic=review)`),
+    String(named.line),
+  );
+  assert.equal(named.detail, "From two families.");
   knowledge.close();
 });
 

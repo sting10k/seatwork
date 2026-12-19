@@ -77,12 +77,11 @@ function readArgs(decision: Decision, named: boolean): string {
 const nameOf = (decision: Decision): string =>
   kindOf(decision) === bounds.decide.ruleKind ? decision.topic : kindOf(decision);
 
-/** A decision as one line of a prompt or a list, by its name; one with a detail marked with its size and the call that reads it; its project named where `named`, for a seat at home in the room. */
+/** A decision as one line of a prompt or a list, by its name; one with a detail marked with its size and the call that reads it, which names its project where `named`, for a seat at home in the room. */
 function lineOf(decision: Decision, named = false): string {
   const name = nameOf(decision);
-  const scope = named ? decision.scopeKey : scopeLabel(decision.scopeKey);
   const mark = decision.detailSize > 0 ? `; detail ${decision.detailSize} chars: ${readArgs(decision, named)}` : "";
-  return `- [${scope}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${mark})`;
+  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${mark})`;
 }
 
 /** A detail as a prompt lays it under its decision's line: a line end, then each of its lines behind a fixed prefix, so nothing in it reads as a heading, another decision's line or the room's own marks; "" for none. */
