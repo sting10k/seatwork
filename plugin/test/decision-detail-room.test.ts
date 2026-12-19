@@ -488,3 +488,31 @@ test("a Supervisor owed a room rule it was not told, that records a rule of its 
   const told = [...answers, await noted(supervisor, folder)].join("\n");
   assert.match(told, /push-rule: Push through a pull request only\./);
 });
+
+test("a Supervisor handed the block in force on a tool's answer, whose very next call records a rule, is credited with it: owed nothing of what it recorded at its next turn", async () => {
+  const folder = projectFolder("detail-told-recorder");
+  const other = await seat("sup-detail-told-other", "claude-supervisor", null, "[Supervisor] other", folder);
+  const supervisor = await seat("sup-detail-told", "claude-supervisor", null, "[Supervisor] told", folder);
+  await records(other, [{ topic: "merge rule", statement: "Merge only what the checks passed." }]);
+  const turn = await opens(supervisor);
+  const read = JSON.parse(
+    await supervisor.call("seatwork_decisions", {
+      do: "read",
+      kind: bounds.decide.ruleKind,
+      scope: "project",
+      topic: "merge-rule",
+    }),
+  ) as {
+    notices?: string[];
+  };
+  assert.match(read.notices?.join("\n") ?? "", /merge-rule: Merge only what the checks passed\./);
+  await supervisor.call("seatwork_decisions", {
+    do: "decide",
+    kind: bounds.decide.ruleKind,
+    topic: "branch rule",
+    statement: "Every branch is named for its task.",
+  });
+  await ends(supervisor, turn);
+  await opens(supervisor);
+  assert.equal(await noted(supervisor, folder), "", "owed the block it had just recorded");
+});
