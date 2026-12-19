@@ -1,7 +1,6 @@
 import { ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -21,6 +20,7 @@ import { SQL_DIR } from "../server/paths";
 import { Sqlite, storeStats } from "../server/sqlite";
 import { BRIEF } from "./support/timeline";
 import { ROLES, ROOM_ROLE, rolesWhere, traits } from "../shared/workflow";
+import { decisionsMark } from "../server/room/launch";
 import { toolNamesOf, toolsOf } from "../server/room/tool-table";
 import settings from "../shared/settings.json";
 import bounds from "../shared/knowledge.json";
@@ -1898,5 +1898,15 @@ test("a block of decisions none of which has a detail is the block the released 
     ],
     () => new Map(),
   )!;
-  assert.equal(createHash("sha256").update(block.text).digest("hex").slice(0, 16), "9d4e4fa531dc2b11");
+  assert.equal(
+    block.text,
+    [
+      "## Decisions in force",
+      "These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. seatwork_decisions do=list shows them all.",
+      "- [project] purpose: The parser reads every dialect. (since 2026-12-01; v1)",
+      "- [project] review: Every change gets a review. (since 2026-12-01; v2)",
+      "- [room] push: Push through a pull request only. (since 2026-12-01; v1)",
+    ].join("\n"),
+  );
+  assert.equal(decisionsMark(block.text), "9d4e4fa531dc2b11");
 });
