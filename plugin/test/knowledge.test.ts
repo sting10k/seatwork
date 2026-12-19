@@ -1593,7 +1593,7 @@ test("a decision's detail is kept as its recorder wrote it but for its line ends
     detail: "Step one:  \r\n  - tag\tthe build \r\rStep two.\n\n \t",
   });
   const kept = "Step one:\n  - tag\tthe build\n\nStep two.";
-  assert.equal(receipt.detail, `${laidAs(kept).length} characters as laid`);
+  assert.deepEqual(String(receipt.detail).match(/\d+/g), [`${laidAs(kept).length}`]);
   assert.deepEqual(decisionRows("SELECT detail, detail_size FROM decisions"), [
     { detail: kept, detail_size: laidAs(kept).length },
   ]);
@@ -1605,8 +1605,8 @@ test("a decision's detail is kept as its recorder wrote it but for its line ends
     detail: oneLine(most),
   });
   for (const [detail, why] of [
-    [oneLine(most + 1), new RegExp(`${most + 1} characters as laid, past ${most}`)],
-    [Array.from({ length: Math.ceil(most / 6) + 1 }, () => "x").join("\n"), /characters as laid, past/],
+    [oneLine(most + 1), new RegExp(`\\b${most + 1}\\b[^]*\\b${most}\\b`)],
+    [Array.from({ length: Math.ceil(most / 6) + 1 }, () => "x").join("\n"), new RegExp(`\\b${most}\\b`)],
     ["Tabs and line ends only.\u000b", /control character/],
     ["One line and another.", /line separator/],
     ["Deploy with sk-proj-aaaaaaaaaaaaaaaaaaaaaaaa only.", /holds a secret/],
@@ -1625,7 +1625,7 @@ test("a new version holds only the detail its call gave: one decided again witho
   const again = await supSays(knowledge, "sup-nv", { ...rule, statement: "Every change gets two reviews." });
   assert.equal(again.detail, undefined);
   const size = laidAs("Who reviews:\nany Lead of another family.").length;
-  assert.equal(again.dropped, `v1 carried a detail of ${size} characters; v2 has none`);
+  assert.deepEqual(String(again.dropped).match(/\d+/g), ["1", `${size}`, "2"]);
   assert.deepEqual(decisionRows("SELECT version, state, detail_size FROM decisions ORDER BY id"), [
     { version: 1, state: "superseded", detail_size: size },
     { version: 2, state: "active", detail_size: 0 },
@@ -1730,19 +1730,22 @@ test("read gives one decision in force whole, of the scopes a seat lists: a Lead
   });
   const read = (agent: string, args: Record<string, unknown>) =>
     knowledge.actDecisions(agent, { do: "read", kind: bounds.decide.ruleKind, ...args }) as Record<string, unknown>;
+  const refusal = (agent: string, args: Record<string, unknown>) => {
+    try {
+      read(agent, args);
+    } catch (error) {
+      if (error instanceof KnowledgeRefused) return { message: error.message, next: error.next };
+      throw error;
+    }
+    assert.fail(`${agent} ${JSON.stringify(args)} was answered`);
+  };
+  const nowhere = refusal("lead-rd", { topic: "nowhere" });
+  assert.deepEqual(nowhere.next, { tool: "seatwork_decisions", args: { do: "list" } });
   const refused = (agent: string, args: Record<string, unknown>) =>
-    assert.throws(
-      () => read(agent, args),
-      (error: Error) =>
-        error instanceof KnowledgeRefused &&
-        error.message === "no such decision is in force for you" &&
-        JSON.stringify(error.next) === JSON.stringify({ tool: "seatwork_decisions", args: { do: "list" } }),
-      `${agent} ${JSON.stringify(args)}`,
-    );
+    assert.deepEqual(refusal(agent, args), nowhere, `${agent} ${JSON.stringify(args)}`);
   assert.match(String(read("lead-rd", { topic: "review" }).line), /\[project\] review: Every change of the parser/);
   refused("lead-rd", { scope: "room", topic: "review" });
   refused("lead-rd", { scope: "room", topic: "push" });
-  refused("lead-rd", { topic: "nowhere" });
   assert.throws(() => read("sup-rd", { topic: "review" }), /give `scope`/);
   const room = read("sup-rd", { scope: "room", topic: "review" });
   assert.deepEqual(

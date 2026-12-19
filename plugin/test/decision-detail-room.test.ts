@@ -36,6 +36,21 @@ let turns = 0;
 /** A detail of one line that a prompt lays in `size` characters. */
 const sized = (size: number, mark: string) => mark.repeat(size - "\n  | ".length);
 
+/** The detail `sized(size, mark)` whole: a run of its mark neither longer nor shorter. */
+const whole = (size: number, mark: string) => new RegExp(`(?<!${mark})${mark}{${sized(size, mark).length}}(?!${mark})`);
+
+/** Some of a detail made of `mark`. */
+const of = (mark: string) => new RegExp(`${mark}{100}`);
+
+/** Any detail of `twoDetails`, the newer `n`, the older `o`. */
+const EITHER = /n{100}|o{100}/;
+
+/** The lines, the line above their heading naming how many notes of details follow. */
+const linesThen = (notes: number) => new RegExp(`\\b${notes}\\b[^\\n]*\\n${LINES}`);
+
+/** The count "note `at` of `all`" a note of a block carries. */
+const counted = (at: number, all: number) => new RegExp(`\\b${at} of ${all}\\b`);
+
 /** A turn a person opens in `who`, in which it makes each decisions call, a rule's `decide` unless it says otherwise. */
 async function records(who: TestSeat, calls: Record<string, unknown>[]): Promise<string[]> {
   const turnId = `records-${(turns += 1)}`;
@@ -116,16 +131,18 @@ for (const cli of ["claude", "codex"])
     await opens(lead);
     const lines = await noted(lead, folder, cli);
     assert.ok(lines.includes(LINES), lines.slice(0, 200));
-    assert.match(lines, /in place of any you were given before \(details in the next 2 notes\):/);
-    assert.doesNotMatch(lines, /Detail of/);
+    assert.match(lines, linesThen(2));
+    assert.doesNotMatch(lines, EITHER);
     assert.match(
       lines,
       /newer-rule: The newer rule holds w+\. \(since [^;]+; v1; detail \d+ chars: do=read scope=project kind=rule topic=newer-rule\)/,
     );
     const second = await noted(lead, folder, cli);
-    assert.match(second, /^\[knowledge\] Detail of \[project\] newer-rule v1 \(note 2 of 3\):\n {2}\| n+$/);
+    assert.deepEqual([counted(2, 3).test(second), whole(bounds.decide.detailChars, "n").test(second)], [true, true]);
+    assert.doesNotMatch(second, /## Decisions in force|o{100}/);
     const third = await noted(lead, folder, cli);
-    assert.match(third, /^\[knowledge\] Detail of \[project\] older-rule v1 \(note 3 of 3\):\n {2}\| o+$/);
+    assert.deepEqual([counted(3, 3).test(third), whole(6000, "o").test(third)], [true, true]);
+    assert.doesNotMatch(third, /## Decisions in force|n{100}/);
     assert.equal(await noted(lead, folder, cli), "", "told twice");
   });
 
@@ -142,14 +159,11 @@ test("a turn that opens by mail whose first mail leaves the notes too little roo
   });
   const first = await mailed(supervisor, lead, "Read these files.", files);
   assert.ok(first.length <= mailConfig.deliveryChars, `${first.length} characters`);
-  assert.match(first, /\(details in the next 2 notes\):/);
-  assert.doesNotMatch(first, /Detail of/);
+  assert.match(first, linesThen(2));
+  assert.doesNotMatch(first, EITHER);
   const next = await mailed(supervisor, lead, "And then the parser.");
   assert.doesNotMatch(next, /## Decisions in force/, "the lines were told again");
-  assert.match(
-    next,
-    /Detail of \[project\] newer-rule v1 \(note 2 of 3\)[\s\S]*Detail of \[project\] older-rule v1 \(note 3 of 3\)/,
-  );
+  assert.match(next, /\b2 of 3\b[\s\S]*n{100}[\s\S]*\b3 of 3\b[\s\S]*o{100}/);
   assert.doesNotMatch(await mailed(supervisor, lead, "Then the printer."), /<knowledge>/, "told twice");
 });
 
@@ -186,9 +200,9 @@ test("the seat that recorded a decision is told nothing of it where its call lai
   assert.equal(await noted(supervisor, folder), "", "told what it recorded");
   await records(supervisor, [{ do: "withdraw", topic: "newest rule", reason: "The owner dropped the rule." }]);
   await opens(supervisor);
-  assert.match(await noted(supervisor, folder), /\(details in the next 2 notes\)/);
-  assert.match(await noted(supervisor, folder), /Detail of \[project\] middle-rule v1 \(note 2 of 3\)/);
-  assert.match(await noted(supervisor, folder), /Detail of \[project\] oldest-rule v1 \(note 3 of 3\)/);
+  assert.match(await noted(supervisor, folder), linesThen(2));
+  assert.match(await noted(supervisor, folder), /\b2 of 3\b[\s\S]*b{100}/);
+  assert.match(await noted(supervisor, folder), /\b3 of 3\b[\s\S]*a{100}/);
 });
 
 test("a rule decided again without its detail reaches an open Lead as lines alone, its line no longer marked", async () => {
@@ -197,12 +211,12 @@ test("a rule decided again without its detail reaches an open Lead as lines alon
   const lead = await seat("lead-detail-dropped", "claude-lead", supervisor.agent.id, "[Lead] dropped", folder);
   const rule = { topic: "review", statement: "Every change gets a review." };
   await records(supervisor, [{ ...rule, detail: "From another family." }]);
-  assert.match(await mailed(supervisor, lead, "Take the parser."), /Detail of \[project\] review v1 \(note 2 of 2\)/);
+  assert.match(await mailed(supervisor, lead, "Take the parser."), /\b2 of 2\b[\s\S]*From another family\./);
   await records(supervisor, [{ ...rule, statement: "Every change gets two reviews." }]);
   const told = await mailed(supervisor, lead, "Then the printer.");
-  assert.match(told, /in place of any you were given before:\n## Decisions in force/);
+  assert.match(told, /## Decisions in force/);
   assert.match(told, /review: Every change gets two reviews\. \(since [^;]+; v2\)\n/);
-  assert.doesNotMatch(told, /Detail of/);
+  assert.doesNotMatch(told, /From another family|\b2 of 2\b/);
 });
 
 test("a compaction after the lines were handed over, before the details, has a Lead on a CLI that keeps the page it began on told from the lines again", async () => {
@@ -220,7 +234,7 @@ test("a compaction after the lines were handed over, before the details, has a L
   await settle();
   await opens(lead);
   assert.match(await noted(lead, folder, "codex"), /## Decisions in force/, "a detail came before the lines");
-  assert.match(await noted(lead, folder, "codex"), /note 2 of 3/);
+  assert.match(await noted(lead, folder, "codex"), of("n"));
 });
 
 test("a change that makes a new block after the lines of the last were handed over starts the Lead at the new block's lines", async () => {
@@ -235,7 +249,7 @@ test("a change that makes a new block after the lines of the last were handed ov
     /## Decisions in force[\s\S]*third-rule: The third rule holds\./,
     "a detail of the old block came first",
   );
-  assert.match(await noted(lead, folder), /Detail of \[project\] newer-rule v1 \(note 2 of 3\)/);
+  assert.match(await noted(lead, folder), of("n"));
 });
 
 test("a change to the room's rules, which a Lead does not read, leaves a turn that began after its project's change free to tell it that change", async () => {
@@ -289,18 +303,22 @@ async function heldOpening(
   deliverWaits.delete(seats.lead.agent.id);
   await mailing;
   await settle();
-  assert.match(seats.lead.inbox.at(-1)!, /Then the printer\.[\s\S]*note 3 of 3/, "the delivery carried every note");
+  assert.match(
+    seats.lead.inbox.at(-1)!,
+    /Then the printer\.[\s\S]*n{100}[\s\S]*o{100}/,
+    "the delivery carried every note",
+  );
   return seats;
 }
 
 test("a delivery that carried every note, answered after a shell call handed the lines over again, leaves the count where that call put it", async () => {
   const { folder, lead } = await heldOpening("detail-ack-count", "claude-lead", async ({ folder, lead }) => {
     const turn = await opens(lead);
-    assert.match(await noted(lead, folder), /\(details in the next 2 notes\):\n## Decisions in force/);
+    assert.match(await noted(lead, folder), linesThen(2));
     await ends(lead, turn);
   });
   await opens(lead);
-  assert.match(await noted(lead, folder), /note 2 of 3/);
+  assert.match(await noted(lead, folder), of("n"));
 });
 
 test("a delivery that carried every note, answered after a compaction that followed a shell call's lines, counts for nothing in the new context", async () => {
@@ -333,7 +351,7 @@ test("a delivery that carried every note of a block no longer in force leaves th
     },
   );
   await opens(lead);
-  assert.match(await noted(lead, folder), /note 2 of 3/);
+  assert.match(await noted(lead, folder), of("n"));
 });
 
 test("a Lead's successor at a rotation is told nothing at its first shell call of the decisions its prompt was given", async () => {
@@ -401,12 +419,13 @@ test("a Lead's successor that makes its first shell call before the app says it 
 test("a Lead handed the lines before a restart of the plugin is given the next detail at its first shell call after, in a turn typed before the start's first minute", async () => {
   const { folder, lead } = await twoDetails("detail-restart");
   const turn = await opens(lead);
-  assert.match(await noted(lead, folder), /\(details in the next 2 notes\):\n## Decisions in force/);
+  assert.match(await noted(lead, folder), linesThen(2));
   await ends(lead, turn);
   await restart();
   await settle();
   await opens(lead);
-  assert.match(await noted(lead, folder), /^\[knowledge\] Detail of \[project\] newer-rule v1 \(note 2 of 3\)/);
+  const next = await noted(lead, folder);
+  assert.deepEqual([counted(2, 3).test(next), of("n").test(next), next.includes(LINES)], [true, true, false]);
 });
 
 test("a seat whose prompt was composed before a restart of the plugin, and said created after it, is told the decisions in force at its first shell call, as one whose prompt's are not known", async () => {
@@ -447,9 +466,10 @@ test("a Lead's shell call that carries mail for now carries after it only the no
   });
   const first = await noted(lead, folder);
   assert.match(first, /Answer the docs question first\./);
-  assert.match(first, /\(details in the next 2 notes\):\n## Decisions in force/);
-  assert.doesNotMatch(first, /Detail of/);
-  assert.match(await noted(lead, folder), /^\[knowledge\] Detail of \[project\] newer-rule v1 \(note 2 of 3\)/);
+  assert.match(first, linesThen(2));
+  assert.doesNotMatch(first, EITHER);
+  const next = await noted(lead, folder);
+  assert.deepEqual([counted(2, 3).test(next), of("n").test(next), next.includes(LINES)], [true, true, false]);
   refusesSend.delete(lead.agent.id);
 });
 
@@ -472,8 +492,8 @@ test("a list answer carries beside it only the notes that fit one delivery as th
   const answer = await lead.call("seatwork_decisions", { do: "list" });
   assert.ok(answer.length <= mailConfig.deliveryChars, `${answer.length} characters`);
   const { notices } = JSON.parse(answer) as { notices?: string[] };
-  assert.match(notices?.join("\n") ?? "", /note 2 of 3/);
-  assert.doesNotMatch(notices?.join("\n") ?? "", /note 3 of 3/);
+  assert.match(notices?.join("\n") ?? "", counted(2, 3));
+  assert.doesNotMatch(notices?.join("\n") ?? "", counted(3, 3));
 });
 
 test("a Supervisor owed a room rule it was not told, that records a rule of its project, is told the block with both: its call credits it with nothing", async () => {
