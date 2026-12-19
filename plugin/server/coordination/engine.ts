@@ -581,6 +581,7 @@ export class MailEngine implements Directory {
           ...(rec.cwd ? { cwd: rec.cwd } : {}),
           project: typeof rec.project === "string" ? rec.project : null,
           ...(rec.prompt ? { prompt: rec.prompt } : {}),
+          ...(typeof rec.base === "string" ? { base: rec.base } : {}),
           ...(rec.decisions && typeof rec.decisions === "object"
             ? { decisions: decisionsOf(rec.decisions as Record<string, unknown>) }
             : {}),

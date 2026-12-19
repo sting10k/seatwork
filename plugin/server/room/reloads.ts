@@ -5,7 +5,7 @@ import { samePath } from "../files";
 import settings from "../../shared/settings.json";
 import { errorText } from "./context";
 
-/** An open seat on a prompt the room has since changed is given the one in force through the app's reload, which keeps its session and history and reaches its model at its next request: each open seat is looked at once a start, and one the app refused as running, or failed, is tried again at its finish. What a seat reads of the decisions is the block of the last note given it, which outranks its prompt while it stays in its context, else the block of the prompt last laid for it: one that reads other than those in force is told the block in force where its next turn opens, and its prompt is laid again only where its provider's cache of it is cold or small: at rest past the cache's time, or at a finish that comes with the turn its context was compacted in, no turn of it begun since. */
+/** An open seat on a prompt the room has since changed is given the one in force through the app's reload, which keeps its session and history and reaches its model at its next request: each open seat is looked at once a start, but for one whose prompt changed in its decisions alone, and one the app refused as running, or failed, is tried again at its finish. What a seat reads of the decisions is the block of the last note given it, which outranks its prompt while it stays in its context, else the block of the prompt last laid for it: one that reads other than those in force is told the block in force where its next turn opens, and its prompt is laid again only where its provider's cache of it is cold or small: at rest past the cache's time, or at a finish that comes with the turn its context was compacted in, no turn of it begun since. */
 
 const COLD_MS = settings.cacheColdMinutes * 60_000;
 
@@ -17,13 +17,13 @@ export interface Snapshot {
 }
 
 /** What a seat's record keeps of the prompt it starts on. */
-export type StartMarks = Pick<SeatRecord, "prompt" | "decisions" | "table">;
+export type StartMarks = Pick<SeatRecord, "prompt" | "base" | "decisions" | "table">;
 
-/** What reloading the open seats needs: the app, the seats' records, the prompt in force for a seat (undefined where it cannot be worked out now): its mark, the mark of the decisions block it carries for a role told decisions, and its text; the decisions in force for a seat as a snapshot (that of none where decisions are off at its project; undefined for a role told none, or where they cannot be read now); and the room's log. */
+/** What reloading the open seats needs: the app, the seats' records, the prompt in force for a seat (undefined where it cannot be worked out now): its mark, the mark of it without the decisions block (`base`), the mark of the decisions block it carries for a role told decisions, and its text; the decisions in force for a seat as a snapshot (that of none where decisions are off at its project; undefined for a role told none, or where they cannot be read now); and the room's log. */
 export interface ReloadDeps {
   host: Pick<Host, "live" | "reload">;
   engine: Pick<MailEngine, "seat" | "rememberSeat" | "allSeats">;
-  prompt(seat: SeatRecord): { mark: string; laid?: string; table?: string; text(): string } | undefined;
+  prompt(seat: SeatRecord): { mark: string; base: string; laid?: string; table?: string; text(): string } | undefined;
   decisions(seat: SeatRecord): Snapshot | undefined;
   table(seat: SeatRecord): { text: string; mark: string } | undefined;
   takesPage(seat: SeatRecord): boolean;
@@ -79,11 +79,11 @@ export class PromptReloads {
 
   constructor(private readonly deps: ReloadDeps) {}
 
-  /** Reloads every open seat whose prompt changed, and marks each that reads decisions other than those in force; the seats reloaded now. */
+  /** Reloads every open seat whose prompt changed but in its decisions alone, and marks each that reads decisions other than those in force, laid again when cold or compacted; the seats reloaded now. */
   async look(): Promise<string[]> {
     const reloaded: string[] = [];
     for (const id of (await this.deps.host.live()).keys()) {
-      if (await this.reload(id)) reloaded.push(id);
+      if (await this.reload(id, true, true)) reloaded.push(id);
       const record = this.deps.engine.seat(id);
       if (record) this.mark(record, this.changes, false);
     }
@@ -376,16 +376,17 @@ export class PromptReloads {
     if (behind && !behind.note && !behind.table && !behind.reload) this.behind.delete(agentId);
   }
 
-  /** Gives a seat the prompt in force where it changed, and records its new marks; whether the app reloaded it now. One the app refused or failed is tried again at its finish where `retry`; else one in a turn is no longer at rest. */
-  private async reload(agentId: string, retry = true): Promise<boolean> {
+  /** Gives a seat the prompt in force where it changed, and records its new marks; whether the app reloaded it now. One the app refused or failed is tried again at its finish where `retry`; else one in a turn is no longer at rest. `look`: the start's look, which leaves one whose prompt without its decisions is the one in force as it is. */
+  private async reload(agentId: string, retry = true, look = false): Promise<boolean> {
     const { engine, log } = this.deps;
     const record = engine.seat(agentId);
     const now = record?.prompt ? this.deps.prompt(record) : undefined;
     if (!record || !now || now.mark === record.prompt) {
       this.waiting.delete(agentId);
-      if (record && now) this.laid(record, now.mark, now.laid, now.table);
+      if (record && now) this.laid(record, now.mark, now.base, now.laid, now.table);
       return false;
     }
+    if (look && record.base === now.base) return false;
     try {
       if ((await this.deps.host.reload(agentId, now.text())) === "running") {
         if (retry) this.waiting.set(agentId, "running");
@@ -398,12 +399,18 @@ export class PromptReloads {
       return false;
     }
     this.waiting.delete(agentId);
-    this.laid(engine.seat(agentId) ?? record, now.mark, now.laid, now.table);
+    this.laid(engine.seat(agentId) ?? record, now.mark, now.base, now.laid, now.table);
     return true;
   }
 
-  /** The prompt in force is the one last laid for a seat, with the decisions block `laid` and the table's part `part`: its record says so, the block and the part only where its agent CLI takes a page laid again, as another keeps reading the block and the part it began on; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
-  private laid(record: SeatRecord, mark: string, laid: string | undefined, part: string | undefined): void {
+  /** The prompt in force is the one last laid for a seat, `base` its mark without the decisions block, with the decisions block `laid` and the table's part `part`: its record says so, the block and the part only where its agent CLI takes a page laid again, as another keeps reading the block and the part it began on; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
+  private laid(
+    record: SeatRecord,
+    mark: string,
+    base: string,
+    laid: string | undefined,
+    part: string | undefined,
+  ): void {
     const decisions =
       laid === undefined || laid === record.decisions?.laid || (record.decisions && !this.deps.takesPage(record))
         ? record.decisions
@@ -412,9 +419,10 @@ export class PromptReloads {
       part === undefined || part === record.table?.laid || (record.table && !this.deps.takesPage(record))
         ? record.table
         : { ...record.table, laid: part };
-    const now = { ...record, prompt: mark, ...(decisions ? { decisions } : {}), ...(table ? { table } : {}) };
+    const now = { ...record, prompt: mark, base, ...(decisions ? { decisions } : {}), ...(table ? { table } : {}) };
     if (
       mark !== record.prompt ||
+      base !== record.base ||
       JSON.stringify(decisions) !== JSON.stringify(record.decisions) ||
       JSON.stringify(table) !== JSON.stringify(record.table)
     )

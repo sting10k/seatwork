@@ -222,7 +222,7 @@ interface RotateDeps extends TableInForce {
   mark(
     id: string,
     seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
-  ): Pick<SeatRecord, "prompt" | "decisions" | "table">;
+  ): Pick<SeatRecord, "prompt" | "base" | "decisions" | "table">;
   stands(id: string): void;
   handOver(from: string, to: string): void;
 }

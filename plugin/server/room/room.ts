@@ -1031,7 +1031,15 @@ export function startRoom(input: {
       const now = promptInForce(seat, policy, () => block?.text ?? null);
       const laid = toldOf(seat.role).length > 0 ? { laid: decisionsMark(block?.text ?? null) } : {};
       const table = tableInForce(seat, policy);
-      return now && { mark: now.mark, ...laid, ...(table ? { table: table.mark } : {}), text: () => now.text };
+      return (
+        now && {
+          mark: now.mark,
+          base: now.base,
+          ...laid,
+          ...(table ? { table: table.mark } : {}),
+          text: () => now.text,
+        }
+      );
     },
     table: (seat) => tableInForce(seat, policy),
     takesPage: (seat) => {
