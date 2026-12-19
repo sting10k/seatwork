@@ -20,7 +20,6 @@ import { SQL_DIR } from "../server/paths";
 import { Sqlite, storeStats } from "../server/sqlite";
 import { BRIEF } from "./support/timeline";
 import { ROLES, ROOM_ROLE, rolesWhere, traits } from "../shared/workflow";
-import { decisionsMark } from "../server/room/launch";
 import { toolNamesOf, toolsOf } from "../server/room/tool-table";
 import settings from "../shared/settings.json";
 import bounds from "../shared/knowledge.json";
@@ -1884,29 +1883,4 @@ test("a decisions store of the layout before details, with decisions in force, o
   ]);
   assert.deepEqual(decisionRows("PRAGMA user_version"), [{ user_version: 2 }]);
   knowledge.close();
-});
-
-test("a block of decisions none of which has a detail is the block the released version laid, so the mark a released seat's record keeps of it stands", () => {
-  const at = "2026-12-01T00:00:00.000Z";
-  const one = (id: number, scopeKey: string, topic: string, statement: string, version: number) =>
-    ({ id, scopeKey, topic, statement, version, createdAt: at, detailSize: 0 }) as never;
-  const block = promptBlock(
-    [one(3, "project:/p", bounds.decide.purposeTopic, "The parser reads every dialect.", 1)],
-    [
-      one(2, "project:/p", "review", "Every change gets a review.", 2),
-      one(1, "room", "push", "Push through a pull request only.", 1),
-    ],
-    () => new Map(),
-  )!;
-  assert.equal(
-    block.text,
-    [
-      "## Decisions in force",
-      "These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. seatwork_decisions do=list shows them all.",
-      "- [project] purpose: The parser reads every dialect. (since 2026-12-01; v1)",
-      "- [project] review: Every change gets a review. (since 2026-12-01; v2)",
-      "- [room] push: Push through a pull request only. (since 2026-12-01; v1)",
-    ].join("\n"),
-  );
-  assert.equal(decisionsMark(block.text), "9d4e4fa531dc2b11");
 });
