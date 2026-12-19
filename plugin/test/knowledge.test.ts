@@ -1763,6 +1763,34 @@ test("read gives one decision in force whole, of the scopes a seat lists: a Lead
   knowledge.close();
 });
 
+test("a seat of a project that passes `project` or `all` to list or read is answered from its own scopes alone, as where it passes neither: the room's scope stays a room seat's to name", async () => {
+  const roleOf = (agent: string) => (agent.startsWith("lead") ? BRIEFS : agent.startsWith("hq") ? ROOM_ROLE : TOLD);
+  const { knowledge } = district({ roleOf });
+  await decide(knowledge, "hq-own", { scope: "room", topic: "push", statement: "Push through a pull request only." });
+  await supSays(knowledge, "sup-own", { topic: "review", statement: "Every change of the parser gets two reviews." });
+  const answer = (agent: string, args: Record<string, unknown>) => {
+    try {
+      const { now: _now, ...rest } = knowledge.actDecisions(agent, args) as Record<string, unknown>;
+      return rest;
+    } catch (error) {
+      return error instanceof KnowledgeRefused ? { refused: error.message, next: error.next } : error;
+    }
+  };
+  const read = { do: "read", kind: bounds.decide.ruleKind, topic: "push", scope: "room" };
+  for (const agent of ["lead-own", "sup-own"])
+    for (const passed of [{ project: "room" }, { project: "project" }, { all: true }]) {
+      const said = `${agent} ${JSON.stringify(passed)}`;
+      assert.deepEqual(answer(agent, { do: "list", ...passed }), answer(agent, { do: "list" }), said);
+      assert.deepEqual(answer(agent, { ...read, ...passed }), answer(agent, read), said);
+    }
+  assert.deepEqual(
+    (answer("lead-own", { do: "list" }) as { inForce: string[] }).inForce.map((line) => /^- \[(\w+)\]/.exec(line)?.[1]),
+    ["project"],
+  );
+  assert.equal((answer("sup-own", { ...read, project: "room" }) as { refused?: string }).refused, undefined);
+  knowledge.close();
+});
+
 test("a rule is read by the topic its line prints, as it is stored, even where the topic as a seat would write it again reads otherwise", async () => {
   const { knowledge } = district();
   const words = `${"a".repeat(bounds.decide.topicChars - 1)} b`;

@@ -672,8 +672,7 @@ export class Knowledge {
       return this.withNotices(agent, recorded.receipt);
     }
     if (action !== "list" && action !== "read") throw new KnowledgeRefused("`do` is list, read, decide or withdraw");
-    const room = this.deps.isRoomSeat(agent);
-    const named = room && typeof args.project === "string" && args.project.trim() !== "";
+    const named = typeof args.project === "string" && args.project.trim() !== "";
     if (action === "read")
       return this.withNotices(
         agent,
@@ -683,7 +682,7 @@ export class Knowledge {
       agent,
       this.decisions.list(agent, {
         ...(named ? { project: this.rootFor(agent, args.project) } : {}),
-        all: room && args.all === true,
+        all: args.all === true,
       }),
     );
   }

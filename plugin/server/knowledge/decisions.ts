@@ -392,7 +392,7 @@ export class DecisionBook {
     return block;
   }
 
-  /** The scopes whose decisions a seat may read, by `list` and `read` alike: those its role is told, of the room's and its project's, a room seat's named project's (`project`, the room's for null) or every scope's (`all`) instead; of them those whose decisions are on; refused where decisions are off for every scope asked, and for a seat of a project where they are off there. */
+  /** The scopes whose decisions a seat may read, by `list` and `read` alike: those its role is told, of the room's and its project's, a room seat's named project's (`project`, the room's for null) or every scope's (`all`) instead, as only a room seat's `project` and `all` count, whatever a seat of a project passes; of them those whose decisions are on; refused where decisions are off for every scope asked, and for a seat of a project where they are off there. */
   private readable(agent: string, ask: { project?: string | null; all: boolean }): string[] {
     const room = this.deps.isRoomSeat(agent);
     if (!room) this.deps.open(this.deps.projectOf(agent));
