@@ -433,7 +433,7 @@ export class DecisionBook {
     const scope = args.scope === undefined ? null : String(args.scope);
     const book = this.deps.existing();
     const found = scopes
-      .filter((key) => (scope === null ? true : scopeLabel(key) === scope) && (kind === null || key !== "room"))
+      .filter((key) => scope === null || scopeLabel(key) === scope)
       .flatMap((key) => {
         for (const topic of topics) {
           const one = book?.inForce(key, topic, true);

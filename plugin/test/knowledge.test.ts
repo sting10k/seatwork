@@ -1653,7 +1653,7 @@ test("details are laid in the block's order, the project's purpose and done firs
   const rule = (topic: string, size: number) =>
     supSays(knowledge, "sup-px", { topic, statement: `The ${topic} rule holds.`, detail: sized(size, topic[0]) });
   const budget = settings.decisionDetailsChars;
-  await rule("oldest", 500);
+  await rule("oldest", 60);
   await rule("small", budget / 8);
   await rule("long", bounds.decide.detailChars);
   await rule("newest", budget - bounds.decide.detailChars - 1000);

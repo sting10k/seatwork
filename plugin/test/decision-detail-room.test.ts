@@ -13,7 +13,7 @@ import { BRIEF, prompt } from "./support/timeline";
 
 /** An open seat is told the decisions in force with their details as notes in order, the lines first, each whole on a carrier that has room for it and the rest owed to the next, counted on its record. */
 
-const { seat, endTurn, turnEnds, history, call, context, startsSeats, deliverWaits, restart } = pluginRoom(
+const { seat, endTurn, turnEnds, history, call, context, startsSeats, deliverWaits, restart, refusesSend } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "codex-lead"],
   {
     timers: "clock",
@@ -427,4 +427,64 @@ test("a seat whose prompt was composed before a restart of the plugin, and said 
   assert.match(lead.prompt, /early-rule: The early rule holds\./);
   await opens(lead);
   assert.match(await noted(lead, folder), /early-rule: The early rule holds\./);
+});
+
+test("a Lead's shell call that carries mail for now carries after it only the notes that fit what the mail leaves of the hook's note, the next at its next call", async () => {
+  const folder = projectFolder("detail-after-mail");
+  const supervisor = await seat("sup-detail-mail", "claude-supervisor", null, "[Supervisor] mail", folder);
+  const lead = await seat("lead-detail-mail", "claude-lead", supervisor.agent.id, "[Lead] mail", folder);
+  await records(supervisor, [
+    { topic: "older rule", statement: "The older rule holds.", detail: sized(6000, "o") },
+    { topic: "newer rule", statement: "The newer rule holds.", detail: sized(bounds.decide.detailChars, "n") },
+  ]);
+  refusesSend.add(lead.agent.id);
+  await opens(lead);
+  await supervisor.mail({
+    to: lead.agent.id,
+    now: true,
+    subject: "order",
+    body: "Answer the docs question first. ".repeat(30),
+  });
+  const first = await noted(lead, folder);
+  assert.match(first, /Answer the docs question first\./);
+  assert.match(first, /\(details in the next 2 notes\):\n## Decisions in force/);
+  assert.doesNotMatch(first, /Detail of/);
+  assert.match(await noted(lead, folder), /^\[knowledge\] Detail of \[project\] newer-rule v1 \(note 2 of 3\)/);
+  refusesSend.delete(lead.agent.id);
+});
+
+test("a list answer carries beside it only the notes that fit one delivery as the answer is returned, each counted with what returning it escapes", async () => {
+  const folder = projectFolder("detail-escaped");
+  const supervisor = await seat("sup-detail-escaped", "claude-supervisor", null, "[Supervisor] escaped", folder);
+  const lead = await seat("lead-detail-escaped", "claude-lead", supervisor.agent.id, "[Lead] escaped", folder);
+  await records(
+    supervisor,
+    Array.from({ length: 42 }, (_, at) => ({
+      topic: `filler ${at}`,
+      statement: `${at} ${"f".repeat(bounds.decide.statementChars - 3)}`,
+    })),
+  );
+  await records(supervisor, [
+    { topic: "older quotes", statement: "The older quotes hold.", detail: sized(bounds.decide.detailChars, '"') },
+    { topic: "newer quotes", statement: "The newer quotes hold.", detail: sized(bounds.decide.detailChars, '"') },
+  ]);
+  await opens(lead);
+  const answer = await lead.call("seatwork_decisions", { do: "list" });
+  assert.ok(answer.length <= mailConfig.deliveryChars, `${answer.length} characters`);
+  const { notices } = JSON.parse(answer) as { notices?: string[] };
+  assert.match(notices?.join("\n") ?? "", /note 2 of 3/);
+  assert.doesNotMatch(notices?.join("\n") ?? "", /note 3 of 3/);
+});
+
+test("a Supervisor owed a room rule it was not told, that records a rule of its project, is told the block with both: its call credits it with nothing", async () => {
+  const folder = projectFolder("detail-owed-recorder");
+  const hq = await seat("hq-detail-owed", "claude-hq", null, "[HQ] owed", roomProjectDir());
+  const supervisor = await seat("sup-detail-owed", "claude-supervisor", null, "[Supervisor] owed", folder);
+  await records(hq, [{ scope: "room", topic: "push rule", statement: "Push through a pull request only." }]);
+  const answers = await records(supervisor, [
+    { topic: "branch rule", statement: "Every branch is named for its task." },
+  ]);
+  await opens(supervisor);
+  const told = [...answers, await noted(supervisor, folder)].join("\n");
+  assert.match(told, /push-rule: Push through a pull request only\./);
 });
