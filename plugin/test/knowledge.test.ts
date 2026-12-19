@@ -24,6 +24,7 @@ import { ROLES, ROOM_ROLE, rolesWhere, traits } from "../shared/workflow";
 import { toolNamesOf, toolsOf } from "../server/room/tool-table";
 import settings from "../shared/settings.json";
 import bounds from "../shared/knowledge.json";
+import mailConfig from "../shared/mail.json";
 import { pagesWritten, plansOf } from "./support/plans";
 
 shipSql();
@@ -796,9 +797,12 @@ test("a store that cannot open costs the room's hook, a new seat and the mail no
   mkdirSync(join(roomDir, ".."), { recursive: true });
   writeFileSync(roomDir, "not a folder");
   mkdirSync(join(home, "decisions", "decisions.db"), { recursive: true });
-  assert.equal(knowledge.noticesFor("peer-n2"), null);
+  assert.equal(
+    knowledge.noticesFor("peer-n2", false, () => true),
+    null,
+  );
   assert.equal(knowledge.promptFor(join(roomDir, "..", "project"), TOLD), null);
-  assert.equal(knowledge.appendix("peer-n2"), null);
+  assert.equal(knowledge.appendix("peer-n2", mailConfig.deliveryChars), null);
   assert.ok(
     lines.some((line) => /knowledge: /.test(line)),
     "the failure is said",
@@ -1245,15 +1249,22 @@ test("a seat is told its brief and its threads again after every compaction, the
   const { knowledge, record } = await compactable();
   const told: string[] = [];
   for (const [round, id] of ["c2", "c3", "c4"].entries()) {
-    assert.equal(knowledge.noticesFor("peer-c"), null, `nothing to tell before compaction ${round + 1}`);
+    assert.equal(
+      knowledge.noticesFor("peer-c", false, () => true),
+      null,
+      `nothing to tell before compaction ${round + 1}`,
+    );
     compactionTurn(knowledge, id);
-    const again = knowledge.noticesFor("peer-c")!;
+    const again = knowledge.noticesFor("peer-c", false, () => true)!;
     told.push(again.text);
     again.told();
   }
   assert.equal(told[0], TOLD_AGAIN);
   assert.deepEqual(told.slice(1), [told[0], told[0]]);
-  assert.equal(knowledge.noticesFor("peer-c"), null);
+  assert.equal(
+    knowledge.noticesFor("peer-c", false, () => true),
+    null,
+  );
   const room = record(null);
   assert.equal(room.tallies("2000-01-01")["seat-compacted"], 3);
   room.close();
@@ -1263,43 +1274,53 @@ test("a seat is told its brief and its threads again after every compaction, the
 test("a compaction while a notice is on its way: that notice proves nothing about the new context, so everything is told again", async () => {
   const { knowledge } = await compactable();
   compactionTurn(knowledge, "c2");
-  const onItsWay = knowledge.noticesFor("peer-c")!;
+  const onItsWay = knowledge.noticesFor("peer-c", false, () => true)!;
   compactionTurn(knowledge, "c3");
   onItsWay.told();
-  const again = knowledge.noticesFor("peer-c")!;
+  const again = knowledge.noticesFor("peer-c", false, () => true)!;
   assert.ok(again, "a notice made before a compaction marked the seat told after it");
   assert.equal(again.text, onItsWay.text);
   again.told();
-  assert.equal(knowledge.noticesFor("peer-c"), null);
+  assert.equal(
+    knowledge.noticesFor("peer-c", false, () => true),
+    null,
+  );
   knowledge.close();
 });
 
 test("a notice that arrives after a compaction does not stop the next one from being made, and one made after it is marked told as usual", async () => {
   const { knowledge } = await compactable();
   compactionTurn(knowledge, "c2");
-  const first = knowledge.noticesFor("peer-c")!;
+  const first = knowledge.noticesFor("peer-c", false, () => true)!;
   compactionTurn(knowledge, "c3");
   // the compaction frees the seat to be told: the notice on its way is not waited for
-  const second = knowledge.noticesFor("peer-c")!;
+  const second = knowledge.noticesFor("peer-c", false, () => true)!;
   assert.equal(second.text, first.text);
   first.told();
-  assert.equal(knowledge.noticesFor("peer-c"), null, "the second notice is still on its way");
+  assert.equal(
+    knowledge.noticesFor("peer-c", false, () => true),
+    null,
+    "the second notice is still on its way",
+  );
   second.told();
-  assert.equal(knowledge.noticesFor("peer-c"), null);
+  assert.equal(
+    knowledge.noticesFor("peer-c", false, () => true),
+    null,
+  );
   knowledge.close();
 });
 
 test("a notice the mail it was to ride with left out is made again at once, whole, and is told only once it goes", async () => {
   const { knowledge } = await compactable();
   compactionTurn(knowledge, "c2");
-  const left = knowledge.appendix("peer-c")!;
-  assert.equal(knowledge.appendix("peer-c"), null, "a notice on its way was made twice");
+  const left = knowledge.appendix("peer-c", mailConfig.deliveryChars)!;
+  assert.equal(knowledge.appendix("peer-c", mailConfig.deliveryChars), null, "a notice on its way was made twice");
   left.unsent();
-  const again = knowledge.appendix("peer-c")!;
+  const again = knowledge.appendix("peer-c", mailConfig.deliveryChars)!;
   assert.ok(again, "a notice that did not go waits for the next delivery");
   assert.equal(again.text, left.text);
   again.told();
-  assert.equal(knowledge.appendix("peer-c"), null);
+  assert.equal(knowledge.appendix("peer-c", mailConfig.deliveryChars), null);
   knowledge.close();
 });
 
@@ -1352,7 +1373,7 @@ test("an entry that alone is past the size is still answered whole when it is th
   knowledge.close();
 });
 
-test("with the record off, a compaction is still followed where the seat's decisions are on, and only there; nothing is kept or told again", () => {
+test("with the record off, a compaction is still followed, whatever the seat's decisions switch says, as what a note gave it went with its context; nothing is kept or told again, and nothing is followed for a seat that knows nothing of the room", () => {
   const off: KnowledgePolicy = { ...POLICY, mode: "off" };
   const decisions: DecisionsPolicy = { ...DECISIONS };
   let role = TOLD;
@@ -1365,13 +1386,21 @@ test("with the record off, a compaction is still followed where the seat's decis
     );
   assert.equal(compacting("sup-c"), false, "the turn is not kept");
   assert.deepEqual(followed, ["sup-c"]);
-  assert.equal(knowledge.noticesFor("sup-c"), null, "nothing of the record is told again");
+  assert.equal(
+    knowledge.noticesFor("sup-c", false, () => true),
+    null,
+    "nothing of the record is told again",
+  );
   decisions.mode = "off";
   compacting("sup-d");
   decisions.mode = "on";
   role = UNAWARE;
   compacting("peer-u");
-  assert.deepEqual(followed, ["sup-c"], "not with the decisions off, nor for a seat that knows nothing of the room");
+  assert.deepEqual(
+    followed,
+    ["sup-c", "sup-d"],
+    "with the decisions off too, not for a seat that knows nothing of the room",
+  );
   knowledge.close();
 });
 

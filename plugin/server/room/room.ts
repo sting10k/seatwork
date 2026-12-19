@@ -72,6 +72,7 @@ import { OwedList, roomStatus } from "./status";
 import { folderDecisions, folderFollowups, personClose, seatShown } from "./owner";
 import type { Changed } from "../screens";
 import { Knowledge } from "../knowledge/index";
+import { notesOf, type DecisionsBlock } from "../knowledge/decisions";
 import { Acceptance } from "../acceptance/index";
 import { RoomHook } from "../hook/index";
 import { render, SKILLS_ENV, type Cli } from "../hook/hooks";
@@ -304,7 +305,7 @@ function waitingFor(room: RoomContext, seat: string, tool: string | undefined, b
   return note && beside.length + (beside ? NOTE_GAP.length : 0) + note.text.length <= most ? note : null;
 }
 
-/** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first, then what else it should be told, then that mail waits for it, within what its CLI's hook carries. */
+/** The room's hook route on its server: a seat's hook asks here at a tool call, and the room's lines for the seat ride on the answer, mail its sender marked for now first, then what else it should be told as far as what its CLI's hook carries leaves room beside that mail, then that mail waits for it, within what that hook carries. */
 function gateRoute(hook: RoomHook, knowledge: Knowledge, room: RoomContext): Route {
   const { engine, log } = room;
   return async (body, request) => {
@@ -321,7 +322,8 @@ function gateRoute(hook: RoomHook, knowledge: Knowledge, room: RoomContext): Rou
         if (!seat) return undefined;
         const most = hookNoteChars(capabilitiesOf(cli));
         taken.mail = engine.nowFor(seat, most);
-        taken.notices = knowledge.noticesFor(seat);
+        const mail = taken.mail ? taken.mail.text.length + NOTE_GAP.length : 0;
+        taken.notices = knowledge.noticesFor(seat, false, (text) => mail + text.length <= most);
         const beside = [taken.mail?.text, taken.notices?.text].filter(Boolean).join(NOTE_GAP);
         taken.waiting = waitingFor(room, seat, tool, beside, most);
         return [beside, taken.waiting?.text].filter(Boolean).join(NOTE_GAP) || undefined;
@@ -339,13 +341,14 @@ function gateRoute(hook: RoomHook, knowledge: Knowledge, room: RoomContext): Rou
   };
 }
 
-/** A room tool's answer to a seat whose CLI takes mail for now on it (shared/harnesses.json, `roomToolResult`), with that mail, then what else the seat should be told, then that mail waits for it, after it, each marked told: once, whichever carrier comes first; a refusal carries none, as its words are the call's error. */
+/** A room tool's answer to a seat whose CLI takes mail for now on it (shared/harnesses.json, `roomToolResult`), with that mail, then what else the seat should be told as far as one delivery holds it beside the answer as returned and that mail, then that mail waits for it, after it, each marked told: once, whichever carrier comes first; a refusal carries none, as its words are the call's error. */
 function withToldNow(room: RoomContext, knowledge: Knowledge, agentId: string, tool: string, answer: string): string {
   const { engine } = room;
   const seat = parseSeat(engine.seat(agentId)?.provider);
   if (!seat || !capabilitiesOf(cliOf(seat))?.carriers.includes("roomToolResult")) return answer;
   const mail = engine.nowFor(agentId);
-  const notices = knowledge.noticesFor(agentId);
+  const held = answer.length + NOTE_GAP.length + (mail ? mail.text.length + NOTE_GAP.length : 0);
+  const notices = knowledge.noticesFor(agentId, false, (text) => held + text.length <= mailConfig.deliveryChars);
   const beside = [mail?.text, notices?.text].filter(Boolean).join(NOTE_GAP);
   const waiting = waitingFor(room, agentId, tool, beside, mailConfig.deliveryChars);
   const note = [beside, waiting?.text].filter(Boolean).join(NOTE_GAP);
@@ -354,21 +357,6 @@ function withToldNow(room: RoomContext, knowledge: Knowledge, agentId: string, t
   notices?.told();
   waiting?.told();
   return `${answer}\n\n${note}`;
-}
-
-/** Two lines told where a turn opens, as one, each marked told when it is. */
-function bothLines(
-  one: { line: string; told(): void } | null,
-  other: { line: string; told(): void } | null,
-): { line: string; told(): void } | null {
-  if (!one || !other) return one ?? other;
-  return {
-    line: `${one.line}\n${other.line}`,
-    told: () => {
-      one.told();
-      other.told();
-    },
-  };
 }
 
 /** Refuses an agent a seat of the room may not create: a seat of a role its creator's role does not list, or an agent that is no seat of the room (`role` undefined). */
@@ -720,7 +708,7 @@ function checkPlaced(provider: string, placed: ReturnType<MailEngine["placement"
   );
 }
 
-/** A new seat of the room, its start held to the spawn rules and its project at its create: the room remembers it with its spec, what its creator asked for and the MCP servers the app saved with it, a worktree the room made where it starts is bound to it, the room notes where it starts, and a seat of a named role is named. A project refused here means projects.json changed since its start was held to it. */
+/** A new seat of the room, its start held to the spawn rules and its project at its create: the room remembers it with its spec, what its creator asked for, the marks of the prompt composed for it, measured then against the decisions in force, and the MCP servers the app saved with it, a worktree the room made where it starts is bound to it, the room notes where it starts, and a seat of a named role is named. A project refused here means projects.json changed since its start was held to it. */
 async function seatCreated(
   room: RoomContext,
   agent: SeatEvent,
@@ -740,8 +728,10 @@ async function seatCreated(
     title: agent.title,
     cwd: agent.cwd,
     project: "refused" in placed ? null : placed.project,
-    ...promptMarks({ provider: seat.provider, title: agent.title, cwd: agent.cwd, spec }, room.policy, (cwd, role) =>
-      room.knowledge.promptFor(cwd, role),
+    ...room.reloads.startMarks(agent.id, () =>
+      promptMarks({ provider: seat.provider, title: agent.title, cwd: agent.cwd, spec }, room.policy, (cwd, role) =>
+        room.knowledge.promptFor(cwd, role),
+      ),
     ),
     ...(spec ? { spec } : {}),
     ...(asked ? { asked } : {}),
@@ -752,6 +742,7 @@ async function seatCreated(
     ...(agent.parentId !== null ? { opener: agent.parentId } : {}),
   };
   room.engine.rememberSeat(record);
+  room.reloads.standing(agent.id);
   // a worktree the room made belongs to the seat that starts in it
   try {
     const works = room.works.existing(record.project);
@@ -1024,11 +1015,11 @@ export function startRoom(input: {
   // rounds are kept in memory: what one held before this start goes before any mail is handed
   const released = engine.releaseRounds();
   const knowledge = startKnowledge(engine, policy, () => room, log, input.changed);
-  engine.appendix = (agentId) => knowledge.appendix(agentId);
+  engine.appendix = (agentId, most) => knowledge.appendix(agentId, most);
   /** The decisions in force for a seat, null for a role told none; undefined where they cannot be read now. */
-  const inForce = (seat: SeatRecord): string | null | undefined => {
+  const inForce = (seat: SeatRecord): DecisionsBlock | null | undefined => {
     if (toldOf(seat.role).length === 0) return null;
-    return seat.cwd ? knowledge.inForceFor(seat.cwd, seat.role) : undefined;
+    return seat.cwd ? knowledge.blockFor(seat.cwd, seat.role) : undefined;
   };
   const reloads = new PromptReloads({
     host,
@@ -1037,8 +1028,8 @@ export function startRoom(input: {
     prompt: (seat) => {
       const block = inForce(seat);
       if (block === undefined) return undefined;
-      const now = promptInForce(seat, policy, () => block);
-      const laid = toldOf(seat.role).length > 0 ? { laid: decisionsMark(block) } : {};
+      const now = promptInForce(seat, policy, () => block?.text ?? null);
+      const laid = toldOf(seat.role).length > 0 ? { laid: decisionsMark(block?.text ?? null) } : {};
       const table = tableInForce(seat, policy);
       return now && { mark: now.mark, ...laid, ...(table ? { table: table.mark } : {}), text: () => now.text };
     },
@@ -1051,7 +1042,13 @@ export function startRoom(input: {
     decisions: (seat) => {
       if (toldOf(seat.role).length === 0) return undefined;
       const block = inForce(seat);
-      return block === undefined ? undefined : { block, mark: decisionsMark(block) };
+      return block === undefined
+        ? undefined
+        : {
+            mark: decisionsMark(block?.text ?? null),
+            laid: block?.details.map((one) => one.decision.id) ?? [],
+            parts: () => notesOf(block),
+          };
     },
     log,
   });
@@ -1199,13 +1196,15 @@ export function startRoom(input: {
     return servers;
   };
   knowledge.follow = {
-    decided: (agentId) => reloads.changed(agentId),
+    decided: (agentId, before, recorded) => reloads.changed(agentId, before, recorded),
     compacted: (agentId) => reloads.compacted(agentId),
+    laidOf: (agentId) => reloads.laidOf(agentId),
     owed: (agentId, opening) => reloads.owed(agentId, opening),
   };
   // the table's note rides only the text that opens a turn, never a call inside one
   knowledge.alsoTells = (agentId, opening) =>
-    bothLines(timeline.ridingAt(agentId, opening), opening ? reloads.tableOwed(agentId) : null);
+    [timeline.ridingAt(agentId, opening), opening ? reloads.tableOwed(agentId) : null].filter((one) => one !== null);
+  reloads.reckon();
   /** The seats the room holds open. */
   const openSeatIds = () =>
     engine
@@ -1314,6 +1313,10 @@ export function startRoom(input: {
       // the decisions in force its role's prompt carries reach a seat at its start, whoever opens it
       const decisions = narrates(seat?.role) ? null : knowledge.promptFor(request.cwd, seat?.role);
       if (decisions) launched.systemPrompt = `${launched.systemPrompt}\n\n${decisions}`;
+      reloads.composedFor(
+        request.agentId,
+        promptMarks({ ...request, title: request.title ?? null }, policy, () => decisions),
+      );
       // a seat told nothing of the room keeps none of its creator's servers: one, under any name, could carry the creator's own authority
       const role = seat ? roleMcp(policy.mcp, seat.role, log) : {};
       const saves = unaware(seat?.role) ? [] : request.mcpServers.filter((name) => !Object.hasOwn(role, name));

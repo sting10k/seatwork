@@ -73,10 +73,11 @@ export interface SeatStart {
   created: Promise<void>;
 }
 
-/** A test's say in the app's starts: `before` runs first at each new start, and may hold it or fail it by throwing; `heard`, where given, holds the app's word that the seat was created (`agent.create.after`) past the start's answer until it ends, as the fork may give its answer first. */
+/** A test's say in the app's starts: `before` runs first at each new start, and may hold it or fail it by throwing; `heard`, where given, holds the app's word that the seat was created (`agent.create.after`) past the start's answer until it ends, as the fork may give its answer first; `answers`, where given, holds the start's answer past the seat's opening until it ends, as the answer crosses to the room after the seat was made. */
 export interface StartSteps {
   before?(request: StartRequest): unknown;
   heard?(request: StartRequest): Promise<unknown>;
+  answers?(request: StartRequest): Promise<unknown>;
 }
 
 const MESSAGE_RULE = "\n\n---\n\n";
@@ -145,7 +146,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const openers = new Map<string, object[]>();
   const answered = new Map<string, Map<string, "queued" | "dispatched">>();
   const plugins = new Map<string, string>();
-  /** Each text the room sent a seat by Paseo's own send, as asked; the seats whose send the app refuses; the seats whose send fails once its text reached the agent; the seats whose send the app answers only once what is set settles; the rows a send into a running turn left in it, as the app records a steer it took; the app's receipt of each send under an id, by seat and id, and the send under each still going. */
+  /** Each text the room sent a seat by Paseo's own send, as asked; the seats whose send the app refuses; the seats whose send fails once its text reached the agent; the seats whose send, or whose delivery, the app answers only once what is set settles; the rows a send into a running turn left in it, as the app records a steer it took; the app's receipt of each send under an id, by seat and id, and the send under each still going. */
   const sends: {
     agentId: string;
     text: string;
@@ -154,6 +155,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const refusesSend = new Set<string>();
   const losesSend = new Set<string>();
   const sendWaits = new Map<string, Promise<void>>();
+  const deliverWaits = new Map<string, Promise<void>>();
   const steeredRows = new Map<string, object[]>();
   const receipts = new Map<string, "pending" | "completed">();
   const sendsGoing = new Map<string, Promise<void>>();
@@ -243,6 +245,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         ...looks.get(id),
       }),
       deliver: async (text: string, options: { when?: string; messageId?: string }) => {
+        await deliverWaits.get(id);
         const messageId = options.messageId ?? randomUUID();
         const ids = answered.get(id) ?? new Map<string, "queued" | "dispatched">();
         answered.set(id, ids);
@@ -649,7 +652,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const workspacesMade: { id: string; title: string | null; background: boolean; projectId: string }[] = [];
 
   /** The app starts the seats the room asks for, as the fork's agent create starts an agent: kept by its key (`StartsByKey`), a seat of the room made and opened through the plugin's hooks before the start answers, under the id, provider, title and labels asked, its parent the one Paseo's parent label names, in the folder asked or its workspace's, with the test's `steps`. A start's prompt is kept on the start, not run: a test runs the seat's turns. The starts this call answers, in order, until a later call takes over. */
-  const startsSeats = ({ before = () => {}, heard }: StartSteps = {}): SeatStart[] => {
+  const startsSeats = ({ before = () => {}, heard, answers }: StartSteps = {}): SeatStart[] => {
     const starts: SeatStart[] = [];
     const start = (request: StartRequest, workspaceId: string | null): Promise<{ id: string }> => {
       const { idempotencyKey: key, ...asked } = request;
@@ -684,6 +687,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
           one.created = heard ? heard(request).then(() => created(made)) : created(made);
           if (!heard) await one.created;
           one.seat = made;
+          await answers?.(request);
           return { id: made.agent.id };
         } catch (error) {
           one.error = error as Error;
@@ -789,6 +793,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     refusesSend,
     losesSend,
     sendWaits,
+    deliverWaits,
     shows,
     reconnect,
     streaming,

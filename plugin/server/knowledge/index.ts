@@ -96,8 +96,6 @@ const DECISIONS_SHOWN = 100;
 
 const DECISIONS_OFF = "decisions are off in this room";
 const RECORD_ACTIONS: readonly string[] = ["search", "view", "expand", "pack"];
-const DECISIONS_NOW = "The decisions in force now, in place of any you were given before:";
-const DECISIONS_NONE = "No decisions are in force now: any you were given before no longer stand.";
 const OWNER_WORDS = new Set<string>(mailConfig.owner);
 
 /** Whose an entry is, as a seat of role `reader` knows it: a seat of its Owner's role as `owner`, one above that role by its id alone, else by its id and role. */
@@ -244,15 +242,22 @@ function searchAsked(
   return { phrases, filters, limit: bounded(args.limit, SEARCH.limit, SEARCH.most) };
 }
 
-/** What the room does as the decisions change: it hears of each `decide` or `withdraw` that took effect, by the seat that made it, and of each seat's compaction, and says what block of the decisions in force a seat is owed where a turn of it opens (`opening`: the text that opens it; else the turn under way, if it began after the change), null for none in force, with the call that marks it told; null when it is owed none. */
+/** What the room does as the decisions change: it hears of each `decide` or `withdraw` that took effect, by the seat that made it, with the decisions whose details that seat's block laid before the call (`before`, undefined where unknown) and the decision the call recorded (null for none), and of each seat's compaction; it says which decisions' details a seat's block lays now (undefined where unknown), and the notes of the block in force a seat is still owed where a turn of it opens (`opening`: the text that opens it; else the turn under way, if it began after the change), with the call that marks the first `count` of them told; null when it is owed none. */
 export interface DecisionsFollow {
-  decided(agent: string): void;
+  decided(agent: string, before?: readonly number[], recorded?: number | null): void;
   compacted(agent: string): void;
-  owed(agent: string, opening: boolean): { block: string | null; told(): void } | null;
+  laidOf(agent: string): readonly number[] | undefined;
+  owed(agent: string, opening: boolean): { parts: readonly string[]; told(count: number): void } | null;
 }
 
-/** A line another district tells a seat where a turn of it opens (`opening`: in the text that opens it; else at a call inside its turn), marked as that district's own, with the call that marks it told; null for none. */
-export type OpeningLine = (agent: string, opening: boolean) => { line: string; told(): void } | null;
+/** A line another district tells a seat where a turn of it opens (`opening`: in the text that opens it; else at a call inside its turn), marked as that district's own, with the call that marks it told. */
+export interface Told {
+  line: string;
+  told(): void;
+}
+
+/** The lines other districts tell a seat where a turn of it opens, or at a call inside it, in their order; none for nothing. */
+export type OpeningLine = (agent: string, opening: boolean) => Told[];
 
 /** The district: turns and mail kept as a record seats search, decisions kept for the prompts and lists of the seats they bind. */
 export class Knowledge {
@@ -267,8 +272,8 @@ export class Knowledge {
   private readonly telling = new Map<string, { at: number; lost: boolean }>();
   private readonly searched = new Map<string, { store: KnowledgeStore; id: number; hits: string[]; left: number }>();
   private readonly decisions: DecisionBook;
-  follow: DecisionsFollow = { decided: () => {}, compacted: () => {}, owed: () => null };
-  alsoTells: OpeningLine = () => null;
+  follow: DecisionsFollow = { decided: () => {}, compacted: () => {}, laidOf: () => undefined, owed: () => null };
+  alsoTells: OpeningLine = () => [];
 
   constructor(private readonly deps: KnowledgeDeps) {
     this.decisions = new DecisionBook({
@@ -493,14 +498,13 @@ export class Knowledge {
     }
   }
 
-  /** A seat's context was compacted, as its timeline or its reported context size shows: a notice on its way is held lost, the room hears of it where its decisions are on, as a seat whose prompt holds other decisions than those in force is laid the one in force while its context is small, and where the record runs for it, where its brief is kept, the mail threads it is in and its project's open follow-ups are told it again. */
+  /** A seat's context was compacted, as its timeline or its reported context size shows: a notice on its way is held lost, the room hears of it, as what a note of the decisions gave it may be gone and a seat whose prompt holds other decisions than those in force is laid the one in force while its context is small, and where the record runs for it, where its brief is kept, the mail threads it is in and its project's open follow-ups are told it again. */
   compacted(agent: string): void {
     if (unaware(this.deps.roleOf(agent))) return;
     // a notice on its way may have reached the seat before the compaction, so it says nothing of the new context
     const flight = this.telling.get(agent);
     if (flight) flight.lost = true;
-    if (this.decisionsOnAt(this.deps.projectOf(agent)))
-      this.attempt(`the compaction of ${agent} was not followed`, () => this.follow.compacted(agent));
+    this.attempt(`the compaction of ${agent} was not followed`, () => this.follow.compacted(agent));
     if (!this.onFor(agent)) return;
     this.attempt(`${agent} is not told again after its compaction`, () => {
       const store = this.existing(this.deps.projectOf(agent));
@@ -545,8 +549,12 @@ export class Knowledge {
     return this.attempt("the decisions in force were not read", () => this.decisions.promptFor(cwd, toldOf(role)));
   }
 
-  /** What a seat should be told now, the call that marks it told, and the one that says it did not go, so it waits for the next; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */
-  noticesFor(agent: string, opening = false): { text: string; told(): void; unsent(): void } | null {
+  /** What a seat should be told now that `fits` its carrier, the call that marks it told, and the one that says it did not go, so it waits for the next; the knowledge notes, the notes of the decisions in force and what other districts tell, in that order, each whole while the text fits, the first that does not fit and all after it waiting for the next carrier, each marked told alone; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */
+  noticesFor(
+    agent: string,
+    opening: boolean,
+    fits: (text: string) => boolean,
+  ): { text: string; told(): void; unsent(): void } | null {
     if (unaware(this.deps.roleOf(agent))) return null;
     const now = this.now().getTime();
     const flight = this.telling.get(agent);
@@ -557,22 +565,39 @@ export class Knowledge {
       const notes = this.onAt(root) ? [...(this.notes.get(agent) ?? [])] : [];
       const owed = this.follow.owed(agent, opening);
       const also = this.alsoTells(agent, opening);
-      if (notes.length === 0 && !owed && !also) return null;
-      const lines = notes.map((note) => note.line);
-      if (owed) lines.push(owed.block ? `${DECISIONS_NOW}\n${owed.block}` : DECISIONS_NONE);
+      const items = [
+        ...notes.map((note) => ({ line: `[knowledge] ${note.line}`, note, part: false, also: null })),
+        ...(owed?.parts ?? []).map((part) => ({ line: `[knowledge] ${part}`, note: null, part: true, also: null })),
+        ...also.map((one) => ({ line: one.line, note: null, part: false, also: one })),
+      ];
+      let count = 0;
+      while (
+        count < items.length &&
+        fits(
+          items
+            .slice(0, count + 1)
+            .map((item) => item.line)
+            .join("\n"),
+        )
+      )
+        count += 1;
+      if (count === 0) return null;
+      const taken = items.slice(0, count);
       const sent = { at: now, lost: false };
       this.telling.set(agent, sent);
       return {
-        text: [...lines.map((line) => `[knowledge] ${line}`), ...(also ? [also.line] : [])].join("\n"),
+        text: taken.map((item) => item.line).join("\n"),
         told: () => {
           if (this.telling.get(agent) === sent) this.telling.delete(agent);
           // a compaction came while it was on its way: what it held may be gone, so nothing is marked told
           if (sent.lost) return;
-          if (owed) this.attempt(`the decisions told to ${agent} were not marked`, () => owed.told());
-          also?.told();
+          const parts = taken.filter((item) => item.part).length;
+          if (owed && parts > 0) this.attempt(`the decisions told to ${agent} were not marked`, () => owed.told(parts));
+          for (const item of taken) item.also?.told();
           this.attempt(`what ${agent} was told was not marked`, () => {
             // only what this notice held is told: a note made while it was on its way waits for the next
-            const left = (this.notes.get(agent) ?? []).filter((note) => !notes.includes(note));
+            const held = taken.flatMap((item) => (item.note ? [item.note] : []));
+            const left = (this.notes.get(agent) ?? []).filter((note) => !held.includes(note));
             if (left.length) this.notes.set(agent, left);
             else this.notes.delete(agent);
           });
@@ -614,12 +639,13 @@ export class Knowledge {
     this.notes.set(agent, notes.slice(-NOTES_HELD));
   }
 
-  /** What goes out with a seat's mail: what it should be told, marked as the room's own words. */
-  appendix(agent: string): { text: string; told(): void; unsent(): void } | null {
-    const notices = this.noticesFor(agent, true);
+  /** What goes out with a seat's mail within `most` characters: what it should be told, marked as the room's own words. */
+  appendix(agent: string, most: number): { text: string; told(): void; unsent(): void } | null {
     // the room's own words are marked, so the record never reads them as a person's
+    const wrapped = (text: string) => `<knowledge>\n${text}\n</knowledge>`;
+    const notices = this.noticesFor(agent, true, (text) => wrapped(text).length <= most);
     if (!notices) return null;
-    return { text: `<knowledge>\n${notices.text}\n</knowledge>`, told: notices.told, unsent: notices.unsent };
+    return { text: wrapped(notices.text), told: notices.told, unsent: notices.unsent };
   }
 
   /** The minute's pass: mail read into the record. */
@@ -640,8 +666,9 @@ export class Knowledge {
   actDecisions(agent: string, args: Record<string, unknown>): unknown {
     const action = String(args.do ?? "");
     if (action === "decide" || action === "withdraw") {
+      const before = this.attempt(`the decisions ${agent} reads were not read`, () => this.follow.laidOf(agent));
       const recorded = this.decisions.record(agent, args, action);
-      this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent));
+      this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent, before, recorded.id));
       return this.withNotices(agent, recorded.receipt);
     }
     if (action !== "list" && action !== "read") throw new KnowledgeRefused("`do` is list, read, decide or withdraw");
@@ -739,9 +766,13 @@ export class Knowledge {
     return this.existing(this.rootFor(agent, project));
   }
 
-  /** An answer with what the seat should be told added, marked told. */
+  /** An answer with what the seat should be told added, as far as one delivery holds it beside the answer, marked told. */
   private withNotices(agent: string, answer: Record<string, unknown>): Record<string, unknown> {
-    const notices = this.noticesFor(agent);
+    const notices = this.noticesFor(
+      agent,
+      false,
+      (text) => JSON.stringify({ ...answer, notices: text.split("\n") }).length <= mailConfig.deliveryChars,
+    );
     if (!notices) return answer;
     notices.told();
     return { ...answer, notices: notices.text.split("\n") };

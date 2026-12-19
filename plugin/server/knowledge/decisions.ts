@@ -20,6 +20,8 @@ const DECISION_LIMITS = {
 } as const;
 
 const DETAIL_PREFIX = "  | ";
+const DECISIONS_NOW = "The decisions in force now, in place of any you were given before:";
+const DECISIONS_NONE = "No decisions are in force now: any you were given before no longer stand.";
 
 /** The topics of a project's decisions that lead every prompt's block whole, in their order. */
 const PINNED: readonly string[] = [bounds.decide.purposeTopic, bounds.decide.doneTopic];
@@ -71,9 +73,13 @@ function readArgs(decision: Decision, named: boolean): string {
   ].join(" ");
 }
 
-/** A decision as one line of a prompt or a list: a purpose or a done by its kind, a rule by its topic; one with a detail marked with its size and the call that reads it; its project named where `named`, for a seat at home in the room. */
+/** What a seat calls a decision: a purpose or a done by its kind, a rule by its topic. */
+const nameOf = (decision: Decision): string =>
+  kindOf(decision) === bounds.decide.ruleKind ? decision.topic : kindOf(decision);
+
+/** A decision as one line of a prompt or a list, by its name; one with a detail marked with its size and the call that reads it; its project named where `named`, for a seat at home in the room. */
 function lineOf(decision: Decision, named = false): string {
-  const name = kindOf(decision) === bounds.decide.ruleKind ? decision.topic : kindOf(decision);
+  const name = nameOf(decision);
   const scope = named ? decision.scopeKey : scopeLabel(decision.scopeKey);
   const mark = decision.detailSize > 0 ? `; detail ${decision.detailSize} chars: ${readArgs(decision, named)}` : "";
   return `- [${scope}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${mark})`;
@@ -111,6 +117,23 @@ const oneLine = (raw: unknown): string =>
     .normalize("NFC")
     .replace(/\s+/g, " ")
     .trim();
+
+/** The notes that tell a seat the block in force, in the order a carrier hands them over: the lines under the line that says they stand in place of any it was given before and how many notes bring the details, then each detail under a line that names its decision and its place; one note that none is in force, for none. */
+export function notesOf(block: DecisionsBlock | null): string[] {
+  if (!block) return [DECISIONS_NONE];
+  const count = block.details.length;
+  const head =
+    count === 0
+      ? DECISIONS_NOW
+      : `${DECISIONS_NOW.slice(0, -1)} (details in the next ${count === 1 ? "note" : `${count} notes`}):`;
+  return [
+    `${head}\n${block.lines}`,
+    ...block.details.map(
+      ({ decision, laid }, at) =>
+        `Detail of [${scopeLabel(decision.scopeKey)}] ${nameOf(decision)} v${decision.version} (note ${at + 2} of ${count + 1}):${laid}`,
+    ),
+  ];
+}
 
 /** A detail laid in a block: its decision and its text as laid. */
 export interface LaidDetail {
