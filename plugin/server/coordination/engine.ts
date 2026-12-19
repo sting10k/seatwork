@@ -196,6 +196,14 @@ const marksOf = (held: Record<string, unknown>): NonNullable<SeatRecord["decisio
   Object.fromEntries(
     (["laid", "told"] as const).flatMap((key) => (typeof held[key] === "string" ? [[key, held[key]]] : [])),
   );
+
+/** What a seat's logged record holds of the decisions it reads: its marks, and the block being told it with how many of its notes were handed over, kept where each is of its kind. */
+const decisionsOf = (held: Record<string, unknown>): NonNullable<SeatRecord["decisions"]> => ({
+  ...marksOf(held),
+  ...(typeof held.telling === "string" && Number.isInteger(held.handed) && (held.handed as number) > 0
+    ? { telling: held.telling, handed: held.handed as number }
+    : {}),
+});
 const HAND_INS_KEPT = 8;
 const WAKES_KEPT = 32;
 const JOINED_BY = "\n\n";
@@ -209,7 +217,7 @@ const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 
 /** The room's mail: its seats, its stores and delivery to a seat at rest; `appendix`, `opensWith`, `holds`, `runs`, `steers`, `waits`, `stored`, `expired` and `refused` are hooks other districts set, `opensWith` the text the room puts last in a delivery that opens a seat's turn, read before the pass decides anything, null for none, `runs` naming a seat in a turn, whose kept report the sweep leaves, `steers` one whose app takes a text into its running turn now, `waits` one that takes only urgent mail, and whose kept report the sweep leaves, until a turn of it works, `stored` hearing each mail as it is stored, before it is handed to anyone, `expired` that unread mail was withdrawn as expired, and `refused` each text the app refused for a seat, by its code. */
 export class MailEngine implements Directory {
-  appendix: ((agentId: string) => Addition | null) | null = null;
+  appendix: ((agentId: string, most: number) => Addition | null) | null = null;
   opensWith: ((agentId: string) => Promise<string | null>) | null = null;
   holds: ((agentId: string) => string | null) | null = null;
   runs: ((agentId: string) => boolean) | null = null;
@@ -573,8 +581,9 @@ export class MailEngine implements Directory {
           ...(rec.cwd ? { cwd: rec.cwd } : {}),
           project: typeof rec.project === "string" ? rec.project : null,
           ...(rec.prompt ? { prompt: rec.prompt } : {}),
+          ...(typeof rec.base === "string" ? { base: rec.base } : {}),
           ...(rec.decisions && typeof rec.decisions === "object"
-            ? { decisions: marksOf(rec.decisions as Record<string, unknown>) }
+            ? { decisions: decisionsOf(rec.decisions as Record<string, unknown>) }
             : {}),
           ...(rec.table && typeof rec.table === "object"
             ? { table: marksOf(rec.table as Record<string, unknown>) }
@@ -1674,7 +1683,7 @@ export class MailEngine implements Directory {
     return this.waitingFor(agentId).length > 0;
   }
 
-  /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it, or the seat is in a turn that takes no text now, as one waiting on a permission; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. What another district adds is left out, and told so, wherever it does not go; the text a turn opens with, `opening`, goes last where the mail taken opens the seat's turn with no stop order, only where it fits beside all else as it would go without it. */
+  /** One delivery pass: the mail the seat can take now chosen, as far as the room knows whether it is in a turn, and handed over. A text the app may have taken goes first, again as it was and under its id, so the app keeps it once, unless a stop order for a held or waiting seat would wait behind it, or the seat is in a turn that takes no text now, as one waiting on a permission; a text past the length the app takes goes again with its most urgent mail alone and nothing another district adds, and that mail too long alone goes back to its sender. What another district adds is left out, and told so, wherever it does not go, and where the first mail, cut as far as it goes, leaves it too little room, what of it fits beside that mail goes and the rest waits for a later text; the text a turn opens with, `opening`, goes last where the mail taken opens the seat's turn with no stop order, only where it fits beside all else as it would go without it. */
   private async pass(
     store: MailStore,
     agentId: string,
@@ -1750,14 +1759,18 @@ export class MailEngine implements Directory {
     const taken =
       waits && !held ? ready.filter((mail) => mail.urgent) : this.takes(agentId, running, held, stops, ready);
     if (taken.length === 0) return;
-    const extra = this.appendix?.(agentId) ?? null;
+    const extra = this.appendix?.(agentId, config.deliveryChars) ?? null;
     let send = this.fitted(agentId, taken, (extra?.text.length ?? 0) + MORE_CHARS);
     let first = this.attemptOf(agentId, send, stops, taken.length - send.length, extra);
-    // what another district adds waits for a later text where the first mail, cut as far as it goes, leaves it no room
     if (first.extra && first.text.length > config.deliveryChars) {
       first.extra.unsent();
       send = this.fitted(agentId, taken, MORE_CHARS);
       first = this.attemptOf(agentId, send, stops, taken.length - send.length, null);
+      const left = config.deliveryChars - first.text.length - BETWEEN.length;
+      const less = left > 0 ? (this.appendix?.(agentId, left) ?? null) : null;
+      const fuller = less && this.attemptOf(agentId, send, stops, taken.length - send.length, less);
+      if (fuller && fuller.text.length <= config.deliveryChars) first = fuller;
+      else less?.unsent();
     }
     const opens = opening && !running && !taken.some((mail) => mail.urgent) ? opening : null;
     if (opens && first.text.length + BETWEEN.length + opens.length <= config.deliveryChars)

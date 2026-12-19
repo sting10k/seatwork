@@ -340,14 +340,15 @@ export function promptMarks(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
   policy: RuntimePolicy,
   decisions: DecisionsAt,
-): Pick<SeatRecord, "prompt" | "decisions" | "table"> {
+): Pick<SeatRecord, "prompt" | "base" | "decisions" | "table"> {
   const role = parseSeat(seat.provider)?.role;
   const block = seat.cwd ? decisions(seat.cwd, role) : null;
-  const prompt = promptMark(seat, policy, () => block);
-  if (prompt === undefined) return {};
+  const text = promptText(seat, policy);
+  if (text === undefined || !seat.cwd) return {};
   const table = tableInForce(seat, policy);
   return {
-    prompt,
+    prompt: markOf(withDecisions(text, block)),
+    base: markOf(text),
     ...(toldOf(role).length > 0 ? { decisions: { laid: decisionsMark(block) } } : {}),
     ...(table ? { table: { laid: table.mark } } : {}),
   };
@@ -400,7 +401,7 @@ export function promptInForce(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec" | "asked">,
   policy: RuntimePolicy,
   decisions: DecisionsAt,
-): { text: string; mark: string } | undefined {
+): { text: string; mark: string; base: string } | undefined {
   const parsed = parseSeat(seat.provider);
   const own = promptText(seat, policy);
   if (!parsed || !seat.cwd || own === undefined) return undefined;
@@ -408,7 +409,7 @@ export function promptInForce(
   try {
     const project = projectAt(seat.cwd, parsed.role, parsed.provider);
     const text = seatPrompt(parsed, seat.cwd, project, tableOf(project).models, seat.spec, seat.asked, policy);
-    return { text: withDecisions(text, block), mark: markOf(withDecisions(own, block)) };
+    return { text: withDecisions(text, block), mark: markOf(withDecisions(own, block)), base: markOf(own) };
   } catch {
     return undefined;
   }

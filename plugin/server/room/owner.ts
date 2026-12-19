@@ -44,7 +44,7 @@ function seatWords(shown: { name: string | null; label: string | null } | null):
   return /^[A-Z]+$/.test(shown.label) ? shown.label : `the ${shown.label}`;
 }
 
-/** A decision as the app shows it: whom it was told to by the role of the seat that recorded it. */
+/** A decision as the app shows it: whom it was told to by the role of the seat that recorded it, its detail where it was read, and its detail's size. */
 function decisionView(room: RoomContext, decision: Decision) {
   const role = room.engine.seat(decision.recordedBy)?.role;
   return {
@@ -52,6 +52,8 @@ function decisionView(room: RoomContext, decision: Decision) {
     scope: decision.scopeKey === "room" ? ("room" as const) : ("project" as const),
     topic: decision.topic,
     statement: decision.statement,
+    detail: decision.detail ?? "",
+    detailSize: decision.detailSize,
     version: decision.version,
     since: decision.createdAt,
     toldTo: role ? traits(role).label || role : null,

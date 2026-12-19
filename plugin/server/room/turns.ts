@@ -329,7 +329,11 @@ async function answerRotation(
         {
           host: room.host,
           engine: eng,
-          mark: (seat) => promptMarks(seat, room.policy, (cwd, role) => room.knowledge.promptFor(cwd, role)),
+          mark: (id, seat) =>
+            room.reloads.startMarks(id, () =>
+              promptMarks(seat, room.policy, (cwd, role) => room.knowledge.promptFor(cwd, role)),
+            ),
+          stands: (id) => room.reloads.standing(id),
           ...TABLE_IN_FORCE,
           handOver: (from, to) => {
             // the successor starts its task's rounds afresh, and its own count at none; the review rounds the old seat opened end, their held mail moved to the successor

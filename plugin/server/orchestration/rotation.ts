@@ -215,13 +215,15 @@ export function successorSeat(
   return { provider: old.provider, model: higher ?? same, thinking, raised: higher !== undefined };
 }
 
-/** What starting a successor needs: the app, the mail engine, what a seat's record keeps of the prompt it starts on (`mark`), the table in force at a folder, and moving what the room keeps for the old seat (`handOver`). */
+/** What starting a successor needs: the app, the mail engine, what a seat's record keeps of the prompt it starts on (`mark`, by its id), that a seat stands in the room once recorded (`stands`), the table in force at a folder, and moving what the room keeps for the old seat (`handOver`). */
 interface RotateDeps extends TableInForce {
   host: Host;
   engine: MailEngine;
   mark(
+    id: string,
     seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
-  ): Pick<SeatRecord, "prompt" | "decisions" | "table">;
+  ): Pick<SeatRecord, "prompt" | "base" | "decisions" | "table">;
+  stands(id: string): void;
   handOver(from: string, to: string): void;
 }
 
@@ -279,8 +281,9 @@ export async function rotate(
     provider,
     title,
     cwd: now.cwd,
-    ...deps.mark({ provider, title, cwd: now.cwd, spec: old.spec }),
+    ...deps.mark(id, { provider, title, cwd: now.cwd, spec: old.spec }),
   });
+  deps.stands(id);
   // the successor stands: failures are said; the old seat goes only when nothing is left on it
   const left = await moveOver(deps, old, id);
   if (left.length === 0) await host.archive(old.agentId).catch(failedTo(left, "the old seat's archive"));

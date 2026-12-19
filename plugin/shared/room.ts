@@ -27,6 +27,8 @@ const decision = z.object({
   scope: z.enum(["room", "project"]),
   topic: z.string(),
   statement: z.string(),
+  detail: z.string(),
+  detailSize: z.number(),
   version: z.number(),
   since: z.string(),
   toldTo: z.string().nullable(),

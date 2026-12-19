@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import { roomProjectDir } from "../server/orchestration/registry";
 import bounds from "../shared/knowledge.json";
+import settings from "../shared/settings.json";
+import { REGISTRY_LOG } from "../server/paths";
 import { decisionsOn, pluginRoom } from "./support/plugin";
 import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 
@@ -13,7 +15,7 @@ import { projectFolder, turnOf, type TestSeat } from "./support/seats";
 const { seat, restart, turnEnds, agents, call, context } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "claude-peer"],
   {
-    timers: "minute",
+    timers: "clock",
     policy: decisionsOn,
   },
 );
@@ -121,17 +123,102 @@ async function mailed(from: TestSeat, to: TestSeat, body: string): Promise<strin
   return to.inbox.at(-1)!;
 }
 
-const HEADER = "## Decisions in force";
+/** Minutes pass on the room's clock, its minute's pass running each. */
+async function passes(minutes: number): Promise<void> {
+  for (let minute = 0; minute < minutes; minute += 1) {
+    mock.timers.tick(60_000);
+    for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+  for (let waited = 0; waited < 10; waited += 1) await settle();
+}
 
-test("a rule recorded before a restart of the plugin reaches the prompt of the open Lead of its project at the start's look, and the Lead's next turn opens with no note of it, as the reloaded prompt reaches its model at its next request", async () => {
-  const folder = projectFolder("reload-rules");
-  const supervisor = await seat("sup-rules", "claude-supervisor", null, "[Supervisor] rules", folder);
-  const lead = await seat("lead-rules", "claude-lead", supervisor.agent.id, "[Lead] rules", folder);
-  await records(supervisor, "review depth", "Every change gets one review from another family.", "rules");
+/** A Lead of a new project and its Supervisor, the Lead at rest. */
+async function pair(name: string): Promise<{ folder: string; supervisor: TestSeat; lead: TestSeat }> {
+  const folder = projectFolder(name);
+  const supervisor = await seat(`sup-${name}`, "claude-supervisor", null, `[Supervisor] ${name}`, folder);
+  const lead = await seat(`lead-${name}`, "claude-lead", supervisor.agent.id, `[Lead] ${name}`, folder);
+  return { folder, supervisor, lead };
+}
+
+/** The Supervisor records a rule in a turn of its own that ends. */
+async function rules(supervisor: TestSeat, topic: string, statement: string): Promise<void> {
+  await records(supervisor, topic, statement, `rules-${topic}`);
   await turnEnds(supervisor, "Recorded.");
   await settle();
-  assert.doesNotMatch(lead.prompt, /review-depth/, "a warm seat is not reloaded");
+}
+
+/** The room's log of seats as the released version wrote it for `who`: without the mark of its prompt less its decisions, and without its prompt's mark too where `unmarked`. */
+function released(who: TestSeat, unmarked = false): void {
+  const lines = readFileSync(REGISTRY_LOG, "utf8").trim().split("\n");
+  const kept = lines.map((line) => {
+    const record = JSON.parse(line) as Record<string, unknown>;
+    if (record.agentId !== who.agent.id) return line;
+    const { base: _base, prompt, ...rest } = record;
+    return JSON.stringify(unmarked ? rest : { ...rest, prompt });
+  });
+  writeFileSync(REGISTRY_LOG, `${kept.join("\n")}\n`);
+}
+
+test("a rule recorded before a restart of the plugin reaches the open Lead of its project: by no reload at the start's look while its cache may be warm, by a note where its next turn opens, and by its prompt laid again once it rested past the cache's time", async () => {
+  const { supervisor, lead } = await pair("reload-rules");
+  const leads = reloads(lead);
+  await rules(supervisor, "review depth", "Every change gets one review from another family.");
   await movedOn(() => {});
+  assert.equal(leads(), 0, "a warm seat was reloaded for its decisions alone");
+  assert.doesNotMatch(lead.prompt, /review-depth/);
+  assert.match(
+    await mailed(supervisor, lead, "Review the parser."),
+    /review-depth: Every change gets one review from another family\./,
+  );
+  await turnEnds(lead, "On it.");
+  await passes(settings.cacheColdMinutes + 1);
+  assert.equal(leads(), 1);
   assert.match(lead.prompt, /review-depth: Every change gets one review from another family\./);
-  assert.ok(!(await mailed(supervisor, lead, "Review the parser.")).includes(HEADER));
+});
+
+test("an open Lead whose record the released version wrote, on the prompt in force, gains the mark of its prompt less its decisions at the start's look, so a rule recorded after and another restart reload it not while warm", async () => {
+  const { supervisor, lead } = await pair("released-same");
+  const leads = reloads(lead);
+  await movedOn(() => released(lead));
+  assert.equal(leads(), 0);
+  await rules(supervisor, "branch names", "Every branch is named for its task.");
+  await movedOn(() => {});
+  assert.equal(leads(), 0, "reloaded for its decisions alone");
+});
+
+test("an open Lead whose record the released version wrote, on a prompt that differs, is reloaded once at the start's look though warm, and a rule recorded after and another restart reload it not while warm", async () => {
+  const { supervisor, lead } = await pair("released-moved");
+  const leads = reloads(lead);
+  await rules(supervisor, "push", "Push through a pull request only.");
+  await movedOn(() => released(lead));
+  assert.equal(leads(), 1);
+  assert.match(lead.prompt, /push: Push through a pull request only\./);
+  await rules(supervisor, "tags", "Every release carries a tag.");
+  await movedOn(() => {});
+  assert.equal(leads(), 1, "reloaded for its decisions alone");
+});
+
+test("an open Lead whose record the released version wrote with no mark of its prompt is not reloaded at the start's look", async () => {
+  const { supervisor, lead } = await pair("released-unmarked");
+  const leads = reloads(lead);
+  await rules(supervisor, "logs", "Every failure is logged once.");
+  await movedOn(() => released(lead, true));
+  assert.equal(leads(), 0);
+});
+
+test("an open Lead whose record the released version wrote with no mark of its prompt, holding the mark of the block in force as laid or as told, is owed no note of it after a restart: its next turn opens on no decisions", async () => {
+  const folder = projectFolder("released-told");
+  const supervisor = await seat("sup-released-told", "claude-supervisor", null, "[Supervisor] released-told", folder);
+  const told = await seat("lead-released-told", "claude-lead", supervisor.agent.id, "[Lead] released-told", folder);
+  await rules(supervisor, "naming", "Every branch is named for its task.");
+  assert.match(await mailed(supervisor, told, "Take the lexer."), /naming: Every branch is named for its task\./);
+  await turnEnds(told, "On it.");
+  const laid = await seat("lead-released-laid", "claude-lead", supervisor.agent.id, "[Lead] released-laid", folder);
+  assert.match(laid.prompt, /naming: Every branch is named for its task\./);
+  await movedOn(() => {
+    released(told, true);
+    released(laid, true);
+  });
+  assert.doesNotMatch(await mailed(supervisor, told, "Review the parser."), /## Decisions in force/, "as told");
+  assert.doesNotMatch(await mailed(supervisor, laid, "Review the printer."), /## Decisions in force/, "as laid");
 });

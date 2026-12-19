@@ -556,13 +556,27 @@
     },
     "seatwork_decisions": {
       "callers": "any",
-      "description": "The decisions in force for you: what people with the authority set that later work follows; `do` is the action. list: the decisions in force for you.",
+      "description": "The decisions in force for you: what people with the authority set that later work follows; `do` is the action. list: the decisions in force for you. read: one of them whole, its detail with it, by the arguments its line's mark gives.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "do": {
             "type": "string",
-            "enum": ["list"]
+            "enum": ["list", "read"]
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["{{decide_purpose_kind}}", "{{decide_done_kind}}", "{{decide_rule_kind}}"],
+            "description": "read: as the line's mark gives it."
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["room", "project"],
+            "description": "read: as the line's mark gives it."
+          },
+          "topic": {
+            "type": "string",
+            "description": "read: a rule's, as the line's mark gives it."
           }
         },
         "required": ["do"]
@@ -580,20 +594,24 @@
             "kind": {
               "type": "string",
               "enum": ["{{decide_purpose_kind}}", "{{decide_done_kind}}", "{{decide_rule_kind}}"],
-              "description": "decide, withdraw: what it is. {{decide_purpose_kind}}: what the project is for; {{decide_done_kind}}: what done looks like; a project has one of each, a new one replaces it, and neither takes a topic. {{decide_rule_kind}}: how the work is done (for example what a change must carry before it is merged, who reviews, which branch), never what the product is or does, which lives in the project's files."
+              "description": "decide, withdraw, read: what it is. {{decide_purpose_kind}}: what the project is for; {{decide_done_kind}}: what done looks like; a project has one of each, a new one replaces it, and neither takes a topic. {{decide_rule_kind}}: how the work is done (for example what a change must carry before it is merged, who reviews, which branch), never what the product is or does, which lives in the project's files."
             },
             "scope": {
               "type": "string",
               "enum": ["room", "project"],
-              "description": "decide, withdraw: what it binds; the room holds rules only."
+              "description": "decide, withdraw, read: what it binds; the room holds rules only."
             },
             "topic": {
               "type": "string",
-              "description": "decide, withdraw: a rule's few English words, {{decide_topic_chars}} characters at most, the rest cut; one rule per topic."
+              "description": "decide, withdraw, read: a rule's few English words, {{decide_topic_chars}} characters at most, the rest cut; one rule per topic."
             },
             "statement": {
               "type": "string",
-              "description": "decide: the whole decision, one English sentence, {{decide_statement_chars}} characters at most."
+              "description": "decide: the decision itself, one English sentence that stands without its detail, {{decide_statement_chars}} characters at most."
+            },
+            "detail": {
+              "type": "string",
+              "description": "decide: what a seat needs to apply the statement (its cases, steps or list), lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it; a new version holds only what its call gives."
             },
             "reason": {
               "type": "string",
@@ -606,7 +624,7 @@
           "properties": {
             "project": {
               "type": "string",
-              "description": "list: one project's decisions, by folder or name, or room; decide, withdraw: the bound project."
+              "description": "list, read: one project's decisions, by folder or name, or room; decide, withdraw: the bound project."
             },
             "all": {
               "type": "boolean",

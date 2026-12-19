@@ -1329,15 +1329,14 @@ test("a mail withdrawn while it waits for its seat never reaches it and says why
   engine.close();
 });
 
-/** A Lead at rest whose turn opens with the room's text `opening` after its mail, beside a note another district adds of `noteChars` characters; what it got and what the note was told. */
+/** A Lead at rest whose turn opens with the room's text `opening` after its mail, beside a note another district adds of `noteChars` characters where it is asked for one that long or less; what it got and what the note was told. */
 function opensWithNote(opening: string, noteChars: number) {
   const room = takesUpTo(DAEMON_CHARS);
   const note = { told: 0, unsent: 0, text: `<knowledge>\n${"k".repeat(noteChars)}\n</knowledge>` };
-  room.engine.appendix = () => ({
-    text: note.text,
-    told: () => void (note.told += 1),
-    unsent: () => void (note.unsent += 1),
-  });
+  room.engine.appendix = (_agent, most) =>
+    note.text.length > most
+      ? null
+      : { text: note.text, told: () => void (note.told += 1), unsent: () => void (note.unsent += 1) };
   room.engine.opensWith = async () => opening;
   return { ...room, note };
 }
@@ -1362,10 +1361,13 @@ test("where the text a turn opens with does not fit beside the mail and the note
   assert.deepEqual([told.told, told.unsent], [1, 0]);
   engine.close();
 
-  const big = opensWithNote("[room] 2 open seats under you, 1 at work.", config.deliveryChars);
+  const big = opensWithNote(
+    "[room] 2 open seats under you, 1 at work.",
+    config.deliveryChars - "<knowledge>\n\n</knowledge>".length,
+  );
   await big.engine.post(mail(big.id.lead, "the plan"));
   assert.equal(big.got.length, 1);
-  assert.doesNotMatch(big.got[0], /<knowledge>/, "a note past one delivery went");
+  assert.doesNotMatch(big.got[0], /<knowledge>/, "a note that fits no room beside the mail went");
   assert.deepEqual([big.note.told, big.note.unsent], [0, 1], "the note left out was not told it did not go");
   big.engine.close();
 });

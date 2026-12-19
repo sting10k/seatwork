@@ -27,7 +27,7 @@ function Mark(props: { state: string; colors: Colors }) {
   );
 }
 
-/** One decision: its topic and state, what it says, since when and whom it was told to. */
+/** One decision: its topic and state, what it says, its detail in force or the size of an ended one's, since when and whom it was told to. */
 function Item(props: { decision: Shown; mixed: boolean; colors: Colors; key?: number }) {
   const { decision: d, mixed, colors: c } = props;
   const told = d.toldTo ? ` · told to ${/^[A-Z]+$/.test(d.toldTo) ? d.toldTo : `the ${d.toldTo}`}` : "";
@@ -55,6 +55,13 @@ function Item(props: { decision: Shown; mixed: boolean; colors: Colors; key?: nu
         <Mark state={d.state} colors={c} />
       </View>
       <Text style={{ color: c.foreground, fontSize: 12.5, lineHeight: 18 }}>{d.statement}</Text>
+      {d.detail ? (
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{d.detail}</Text>
+      ) : d.detailSize > 0 ? (
+        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
+          detail of {d.detailSize} characters
+        </Text>
+      ) : null}
       <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>{meta}</Text>
     </View>
   );

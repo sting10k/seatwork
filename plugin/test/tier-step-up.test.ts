@@ -82,6 +82,7 @@ test("a successor raised for its work sent back starts a tier up where the table
       threadsFor: () => [],
     } as never,
     mark: () => ({}),
+    stands: () => {},
     ...TABLE_IN_FORCE,
     handOver: () => {},
   });

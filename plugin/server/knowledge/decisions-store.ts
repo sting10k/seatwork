@@ -7,13 +7,15 @@ import { keptOutOfGit, Sqlite, type Param } from "../sqlite";
 /** A decision's state: an active one ends superseded or withdrawn, the call that withdrew it kept as applied; dropped and expired ones ended before a decision took effect at its call. */
 type DecisionState = "active" | "applied" | "dropped" | "superseded" | "expired" | "withdrawn";
 
-/** A decision of a scope and topic, with its version; `createdAt` is when it was recorded. */
+/** A decision of a scope and topic, with its version; `createdAt` is when it was recorded; `detailSize` its detail's size as a prompt lays it, 0 for none, and `detail` its text, read only where it is laid or shown. */
 export interface Decision {
   id: number;
   action: "decide" | "withdraw";
   scopeKey: string;
   topic: string;
   statement: string;
+  detailSize: number;
+  detail?: string;
   version: number;
   state: DecisionState;
   recordedBy: string;
@@ -24,8 +26,10 @@ export interface Decision {
   closedAt: string | null;
 }
 
-/** A decision as a seat records it, before the store gives it a version and a time. */
-type NewDecision = Pick<Decision, "scopeKey" | "topic" | "statement" | "recordedBy">;
+/** A decision as a seat records it, before the store gives it a version and a time: its detail "" for none. */
+type NewDecision = Pick<Decision, "scopeKey" | "topic" | "statement" | "recordedBy" | "detailSize"> & {
+  detail: string;
+};
 
 /** A decision's columns under a table alias, named as `Decision` names them. */
 const decisionColumns = (alias: string) =>
@@ -35,6 +39,7 @@ const decisionColumns = (alias: string) =>
     "scope_key AS scopeKey",
     "topic",
     "statement",
+    "detail_size AS detailSize",
     "version",
     "state",
     "recorded_by AS recordedBy",
@@ -47,6 +52,7 @@ const decisionColumns = (alias: string) =>
     .map((column) => `${alias}.${column}`)
     .join(", ");
 const DECISION = decisionColumns("decisions");
+const WHOLE = `${DECISION}, decisions.detail`;
 
 const SLICE = 2000;
 const PASS_SLICES = 20;
@@ -77,24 +83,35 @@ export class DecisionStore extends Sqlite {
     return this.decisions(`SELECT ${DECISION} FROM decisions WHERE id = ?`, id)[0] ?? null;
   }
 
-  /** The decision in force on a topic of a scope. */
-  inForce(scopeKey: string, topic: string): Decision | null {
+  /** The decision in force on a topic of a scope, with its detail's text where `whole`. */
+  inForce(scopeKey: string, topic: string, whole = false): Decision | null {
     return (
       this.decisions(
-        `SELECT ${DECISION} FROM decisions WHERE scope_key = ? AND topic = ? AND state = 'active'`,
+        `SELECT ${whole ? WHOLE : DECISION} FROM decisions WHERE scope_key = ? AND topic = ? AND state = 'active'`,
         scopeKey,
         topic,
       )[0] ?? null
     );
   }
 
-  /** The decisions in force in any of these scopes, newest first, at most `limit`. */
-  activeIn(scopeKeys: readonly string[], limit: number): Decision[] {
+  /** The decisions in force in any of these scopes, newest first, at most `limit`, with their details' text where `whole`. */
+  activeIn(scopeKeys: readonly string[], limit: number, whole = false): Decision[] {
     return this.decisions(
-      `SELECT ${DECISION} FROM decisions WHERE state = 'active' AND scope_key IN (SELECT value FROM json_each(?))
+      `SELECT ${whole ? WHOLE : DECISION} FROM decisions WHERE state = 'active' AND scope_key IN (SELECT value FROM json_each(?))
          ORDER BY created_at DESC, id DESC LIMIT ?`,
       JSON.stringify(scopeKeys),
       limit,
+    );
+  }
+
+  /** The details' text of these decisions, by id. */
+  detailsOf(ids: readonly number[]): Map<number, string> {
+    if (ids.length === 0) return new Map();
+    return new Map(
+      this.rows<{ id: number; detail: string }>(
+        "SELECT id, detail FROM decisions WHERE id IN (SELECT value FROM json_each(?))",
+        JSON.stringify(ids),
+      ).map((row) => [row.id, row.detail]),
     );
   }
 
@@ -132,11 +149,13 @@ export class DecisionStore extends Sqlite {
       const current = this.inForce(decision.scopeKey, decision.topic);
       if (current) this.run("UPDATE decisions SET state = 'superseded', closed_at = ? WHERE id = ?", at, current.id);
       const { lastInsertRowid } = this.run(
-        `INSERT INTO decisions (action, scope_key, topic, statement, version, state, recorded_by, supersedes, reason,
-           created_at) VALUES ('decide', ?, ?, ?, ?, 'active', ?, ?, '', ?)`,
+        `INSERT INTO decisions (action, scope_key, topic, statement, detail, detail_size, version, state, recorded_by,
+           supersedes, reason, created_at) VALUES ('decide', ?, ?, ?, ?, ?, ?, 'active', ?, ?, '', ?)`,
         decision.scopeKey,
         decision.topic,
         decision.statement,
+        decision.detail,
+        decision.detailSize,
         (current?.version ?? 0) + 1,
         decision.recordedBy,
         current?.id ?? null,
