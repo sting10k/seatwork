@@ -1271,6 +1271,19 @@ test("a seat is told its brief and its threads again after every compaction, the
   knowledge.close();
 });
 
+test("of the knowledge notes a seat is owed, those its carrier had no room for are owed after it: a note left out is not marked told", async () => {
+  const { knowledge } = await compactable();
+  compactionTurn(knowledge, "c2");
+  const whole = knowledge.noticesFor("peer-c", false, () => true)!;
+  whole.unsent();
+  const first = knowledge.noticesFor("peer-c", false, (text) => text.length < whole.text.length)!;
+  first.told();
+  const rest = knowledge.noticesFor("peer-c", false, () => true);
+  assert.ok(rest, "a note its carrier left out was marked told");
+  assert.equal(`${first.text}\n${rest.text}`, whole.text);
+  knowledge.close();
+});
+
 test("a compaction while a notice is on its way: that notice proves nothing about the new context, so everything is told again", async () => {
   const { knowledge } = await compactable();
   compactionTurn(knowledge, "c2");
