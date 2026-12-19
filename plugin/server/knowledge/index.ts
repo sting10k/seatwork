@@ -4,7 +4,7 @@ import type { Message } from "../coordination/store";
 import type { TurnEvent } from "../host";
 import { redact } from "../redact";
 import { addressOf, ENTRY_KINDS, entriesOf, parseAddress, turnRef, type EntryKind } from "./record";
-import { DecisionBook } from "./decisions";
+import { DecisionBook, type DecisionsBlock } from "./decisions";
 import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
 import { ftsQueries, fuse, pack, QUERY_CHARS } from "./search";
@@ -437,7 +437,7 @@ export class Knowledge {
     if (!book) return { project, inForce: [], ended: 0, endedList: [] };
     return {
       project,
-      inForce: book.activeIn(scopes, DECISIONS_SHOWN),
+      inForce: book.activeIn(scopes, DECISIONS_SHOWN, true),
       ended: book.countEnded(scopes),
       endedList: ended ? book.endedIn(scopes, DECISIONS_SHOWN) : [],
     };
@@ -535,6 +535,12 @@ export class Knowledge {
 
   /** The block of decisions in force for a seat of `role` in `cwd`, null for none or while decisions are off; undefined where the store cannot be read now. */
   inForceFor(cwd: string, role: string | undefined): string | null | undefined {
+    const block = this.blockFor(cwd, role);
+    return block === undefined ? undefined : (block?.text ?? null);
+  }
+
+  /** The block of decisions in force for a seat of `role` in `cwd` with its parts, null for none or while decisions are off; undefined where the store cannot be read now. */
+  blockFor(cwd: string, role: string | undefined): DecisionsBlock | null | undefined {
     if (!this.decisionsOnAt(this.deps.rootOf(cwd))) return null;
     return this.attempt("the decisions in force were not read", () => this.decisions.promptFor(cwd, toldOf(role)));
   }
@@ -630,17 +636,22 @@ export class Knowledge {
     return this.withNotices(agent, this.answer(agent, args) as Record<string, unknown>);
   }
 
-  /** One call of the decisions tool: `decide` and `withdraw` checked and kept, `list` answered, each with what the seat should be told added; a room seat lists one project's (`project`) or every scope's in force (`all`). */
+  /** One call of the decisions tool: `decide` and `withdraw` checked and kept, `list` and `read` answered, each with what the seat should be told added; a room seat lists or reads one project's (`project`) or lists every scope's in force (`all`). */
   actDecisions(agent: string, args: Record<string, unknown>): unknown {
     const action = String(args.do ?? "");
     if (action === "decide" || action === "withdraw") {
       const recorded = this.decisions.record(agent, args, action);
       this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent));
-      return this.withNotices(agent, recorded);
+      return this.withNotices(agent, recorded.receipt);
     }
-    if (action !== "list") throw new KnowledgeRefused("`do` is list, decide or withdraw");
+    if (action !== "list" && action !== "read") throw new KnowledgeRefused("`do` is list, read, decide or withdraw");
     const room = this.deps.isRoomSeat(agent);
     const named = room && typeof args.project === "string" && args.project.trim() !== "";
+    if (action === "read")
+      return this.withNotices(
+        agent,
+        this.decisions.read(agent, args, named ? this.rootFor(agent, args.project) : undefined),
+      );
     return this.withNotices(
       agent,
       this.decisions.list(agent, {

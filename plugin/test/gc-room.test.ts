@@ -48,7 +48,7 @@ function seedLongAgo(home: string): void {
     knowledge.close();
     // a room rule replaced long ago: the one it replaced is closed, the one in force stays
     const decisions = new DecisionStore(DECISIONS_DIR, 5000);
-    const rule = { scopeKey: "room", topic: "push", recordedBy: "gone-hq" };
+    const rule = { scopeKey: "room", topic: "push", recordedBy: "gone-hq", detail: "", detailSize: 0 };
     decisions.decide({ ...rule, statement: "Push through a pull request only." });
     decisions.decide({ ...rule, statement: "Push through a pull request, reviewed." });
     decisions.close();

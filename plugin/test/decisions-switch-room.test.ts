@@ -87,7 +87,7 @@ test("decisions kept while the key is off are in force again, in the open seats'
   await restartedWith(off);
 });
 
-test("with the room's decisions on, a seat whose role records none is offered `list` alone, a seat whose role records them all three, and the room's own seat lists any project's or every one", async () => {
+test("with the room's decisions on, a seat whose role records none is offered `list` and `read` alone, a seat whose role records them all four, and the room's own seat lists any project's or every one", async () => {
   const folder = projectFolder("switch-offer");
   await restartedWith(decisionsOn);
   const hq = await seat("hq-offer", "claude-hq", null, "[HQ] room", roomProjectDir());
@@ -106,17 +106,18 @@ test("with the room's decisions on, a seat whose role records none is offered `l
     const shown = decisions?.inputSchema.properties.do ?? {};
     const actions: string[] = shown.enum ?? (shown.const ? [shown.const] : []);
     assert.deepEqual(
-      ["decide", "withdraw", "list"].map((action) => actions.includes(action)),
-      [recorder, recorder, true],
+      ["decide", "withdraw", "list", "read"].map((action) => actions.includes(action)),
+      [recorder, recorder, true, true],
       role,
     );
     const fields = Object.keys(decisions?.inputSchema.properties ?? {});
     assert.deepEqual(
-      [fields.includes("all"), fields.includes("statement")],
-      [who === hq, recorder],
+      [fields.includes("all"), fields.includes("statement"), fields.includes("detail")],
+      [who === hq, recorder, recorder],
       `${role} fields: ${fields.join(", ")}`,
     );
-    if (!recorder) assert.deepEqual(fields, ["do"], `${role} is shown list alone`);
+    if (!recorder)
+      assert.deepEqual(fields.sort(), ["do", "kind", "scope", "topic"], `${role} is shown list and read alone`);
   }
   assert.deepEqual([...records].sort(), [false, true], "a seat of each kind was opened");
   await restartedWith(off);

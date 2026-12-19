@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { lintSentence } from "./lint";
+import { hasSecret } from "../redact";
 import { KnowledgeRefused } from "./refused";
 import type { NextCall } from "../refusal";
 import type { Decision, DecisionStore } from "./decisions-store";
@@ -12,9 +13,13 @@ const TOOL = "seatwork_decisions";
 
 const DECISION_LIMITS = {
   statement: bounds.decide.statementChars,
+  detail: bounds.decide.detailChars,
   topic: bounds.decide.topicChars,
   inForce: 100,
+  blocksHeld: 64,
 } as const;
+
+const DETAIL_PREFIX = "  | ";
 
 /** The topics of a project's decisions that lead every prompt's block whole, in their order. */
 const PINNED: readonly string[] = [bounds.decide.purposeTopic, bounds.decide.doneTopic];
@@ -49,10 +54,55 @@ export function lintStatement(statement: string): string | null {
 /** A scope as a seat reads it: room or project. */
 const scopeLabel = (scopeKey: string): string => scopeKey.split(":")[0];
 
-/** A decision as one line of a prompt: a purpose or a done by its kind, a rule by its topic. */
-function lineOf(decision: Decision): string {
-  const name = (decision.scopeKey.startsWith("project:") && KIND_OF_TOPIC.get(decision.topic)) || decision.topic;
-  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version})`;
+/** The kind word of a decision: a project's purpose or done by its topic, else a rule. */
+const kindOf = (decision: Pick<Decision, "scopeKey" | "topic">): string =>
+  (decision.scopeKey.startsWith("project:") && KIND_OF_TOPIC.get(decision.topic)) || bounds.decide.ruleKind;
+
+/** The arguments of `read` that name a decision: its scope, its project where `named`, its kind, and a rule's topic. */
+function readArgs(decision: Decision, named: boolean): string {
+  const kind = kindOf(decision);
+  const project = projectOfScope(decision.scopeKey);
+  return [
+    "do=read",
+    `scope=${scopeLabel(decision.scopeKey)}`,
+    ...(named && project !== null ? [`project=${project}`] : []),
+    `kind=${kind}`,
+    ...(kind === bounds.decide.ruleKind ? [`topic=${decision.topic}`] : []),
+  ].join(" ");
+}
+
+/** A decision as one line of a prompt or a list: a purpose or a done by its kind, a rule by its topic; one with a detail marked with its size and the call that reads it; its project named where `named`, for a seat at home in the room. */
+function lineOf(decision: Decision, named = false): string {
+  const name = kindOf(decision) === bounds.decide.ruleKind ? decision.topic : kindOf(decision);
+  const scope = named ? decision.scopeKey : scopeLabel(decision.scopeKey);
+  const mark = decision.detailSize > 0 ? `; detail ${decision.detailSize} chars: ${readArgs(decision, named)}` : "";
+  return `- [${scope}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${mark})`;
+}
+
+/** A detail as a prompt lays it under its decision's line: a line end, then each of its lines behind a fixed prefix, so nothing in it reads as a heading, another decision's line or the room's own marks; "" for none. */
+export const laidDetail = (detail: string): string =>
+  detail
+    ? `\n${detail
+        .split("\n")
+        .map((line) => `${DETAIL_PREFIX}${line}`)
+        .join("\n")}`
+    : "";
+
+/** A detail as kept, or why it cannot be: NFC, its line ends as one, the white space at the end of each line and of the whole removed, refused with a control character, another line separator or a secret, or past its bound as laid. */
+export function detailOf(raw: unknown): { detail: string; size: number } | { refused: string } {
+  const text = String(raw ?? "")
+    .normalize("NFC")
+    .replace(/\r\n?/g, "\n");
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) return { refused: "it holds a control character" };
+  if (/[\u0085\u2028\u2029]/.test(text)) return { refused: "it holds a line separator other than a line end" };
+  const detail = text.replace(/[^\S\n]+$/gm, "").replace(/\s+$/, "");
+  if (hasSecret(detail)) return { refused: "it holds a secret" };
+  const size = laidDetail(detail).length;
+  if (size > DECISION_LIMITS.detail)
+    return {
+      refused: `it is ${size} characters as laid, past ${DECISION_LIMITS.detail}: keep what a seat needs to apply the statement`,
+    };
+  return { detail, size };
 }
 
 /** What a seat wrote as one line: runs of spaces and line breaks laid as one space. */
@@ -62,17 +112,32 @@ const oneLine = (raw: unknown): string =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** The decisions for a seat's start: `pinned` first and whole, then the rest whole while they fit three quarters of `chars`, then by topic while they fit `chars`, then counted. */
+/** A detail laid in a block: its decision and its text as laid. */
+export interface LaidDetail {
+  decision: Decision;
+  laid: string;
+}
+
+/** The decisions block of a seat's prompt: its text, the lines part alone, and the details laid under their lines, in the block's order. */
+export interface DecisionsBlock {
+  text: string;
+  lines: string;
+  details: LaidDetail[];
+}
+
+/** The decisions for a seat's start: the lines (`pinned` first and whole, then the rest whole while they fit three quarters of `chars`, then by topic while they fit `chars`, then counted), and under the whole lines, in their order, each detail whole while it fits what is left of `detailChars`, the first that does not fit ending them; `texts` reads the details' text by id. */
 export function promptBlock(
   pinned: readonly Decision[],
   rest: readonly Decision[],
+  texts: (ids: readonly number[]) => ReadonlyMap<number, string>,
   chars: number = settings.decisionsChars,
-): string | null {
+  detailChars: number = settings.decisionDetailsChars,
+): DecisionsBlock | null {
   if (pinned.length + rest.length === 0) return null;
   const lines = [
     "## Decisions in force",
     `These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. ${TOOL} do=list shows them all.`,
-    ...pinned.map(lineOf),
+    ...pinned.map((decision) => lineOf(decision)),
   ];
   let used = lines.join("\n").length;
   let index = 0;
@@ -82,6 +147,7 @@ export function promptBlock(
     lines.push(line);
     used += line.length + 1;
   }
+  const whole = [...pinned, ...rest.slice(0, index)];
   // the line of names and the count after it are held to `chars` too
   const tail = `\n${rest.length} more: ${TOOL} do=list.`.length;
   const topics: string[] = [];
@@ -94,11 +160,33 @@ export function promptBlock(
     named = grown;
   }
   const left = rest.length - index;
-  return [
-    ...lines,
+  const tailLines = [
     ...(topics.length ? [`Also in force, by topic: ${topics.join(", ")}.`] : []),
     ...(left > 0 ? [`${left} more: ${TOOL} do=list.`] : []),
-  ].join("\n");
+  ];
+  const laid: Decision[] = [];
+  let room = detailChars;
+  for (const decision of whole) {
+    if (decision.detailSize === 0) continue;
+    if (decision.detailSize > room) break;
+    laid.push(decision);
+    room -= decision.detailSize;
+  }
+  const read = texts(laid.map((decision) => decision.id));
+  const details = laid.flatMap((decision) => {
+    const text = read.get(decision.id);
+    return text ? [{ decision, laid: laidDetail(text) }] : [];
+  });
+  const under = new Map(details.map((one) => [one.decision.id, one.laid]));
+  const heads = lines.length - whole.length;
+  return {
+    text: [
+      ...lines.map((line, at) => (at < heads ? line : `${line}${under.get(whole[at - heads].id) ?? ""}`)),
+      ...tailLines,
+    ].join("\n"),
+    lines: [...lines, ...tailLines].join("\n"),
+    details,
+  };
 }
 
 /** The project root a scope's key names; null for the room's own, which binds every project. */
@@ -127,6 +215,9 @@ interface DecisionDeps {
 
 /** The decisions of the room: recorded by the seat a person speaks to, in force from that call, and read by the seats they bind in their prompts and lists. */
 export class DecisionBook {
+  private readonly blocks = new Map<string, DecisionsBlock | null>();
+  private blocksOf: DecisionStore | null = null;
+
   constructor(private readonly deps: DecisionDeps) {}
 
   private now(): string {
@@ -183,8 +274,12 @@ export class DecisionBook {
     return `project:${roots[0]}`;
   }
 
-  /** One `decide` or `withdraw` call, in force when it returns: what is recorded, what it replaced, or what ended. */
-  record(agent: string, args: Record<string, unknown>, action: "decide" | "withdraw"): Record<string, unknown> {
+  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, and the id of the decision it recorded (null for a withdrawal). */
+  record(
+    agent: string,
+    args: Record<string, unknown>,
+    action: "decide" | "withdraw",
+  ): { receipt: Record<string, unknown>; id: number | null } {
     const kind = KINDS.get(String(args.kind ?? ""));
     const key = this.scopeFor(agent, args, kind);
     this.deps.open(projectOfScope(key));
@@ -202,68 +297,139 @@ export class DecisionBook {
       const ended = this.deps.existing()?.withdraw(key, topic, agent, reason);
       if (!ended)
         throw new KnowledgeRefused(`nothing is in force on ${name} to withdraw`, this.inForceCall(agent, key));
+      this.blocks.clear();
       this.deps.decided(projectOfScope(key));
       this.deps.book().tally("decision-applied");
-      return { state: "withdrawn", ...named, line: `Withdrawn: ${name} v${ended.version}: ${ended.statement}` };
+      return {
+        receipt: { state: "withdrawn", ...named, line: `Withdrawn: ${name} v${ended.version}: ${ended.statement}` },
+        id: null,
+      };
     }
     const statement = oneLine(args.statement);
     const why = lintStatement(statement);
     if (why) throw new KnowledgeRefused(`statement: ${why}`);
+    const kept = args.detail === undefined ? { detail: "", size: 0 } : detailOf(args.detail);
+    if ("refused" in kept) throw new KnowledgeRefused(`detail: ${kept.refused}`);
     const book = this.deps.book();
     if (!book.inForce(key, topic) && book.countActive(key) >= DECISION_LIMITS.inForce)
       throw new KnowledgeRefused(
         `${DECISION_LIMITS.inForce} decisions are in force for the ${scopeLabel(key)}, the most one scope holds: replace or withdraw one first`,
         this.inForceCall(agent, key),
       );
-    const { decision, replaced } = book.decide({ scopeKey: key, topic, statement, recordedBy: agent });
+    const { decision, replaced } = book.decide({
+      scopeKey: key,
+      topic,
+      statement,
+      detail: kept.detail,
+      detailSize: kept.size,
+      recordedBy: agent,
+    });
+    this.blocks.clear();
     this.deps.decided(projectOfScope(key));
     book.tally("decision-active");
     return {
-      state: "active",
-      ...named,
-      version: decision.version,
-      line: `Recorded: ${statement}`,
-      ...(replaced ? { replaced: `v${replaced.version}: ${replaced.statement}` } : {}),
+      receipt: {
+        state: "active",
+        ...named,
+        version: decision.version,
+        line: `Recorded: ${statement}`,
+        ...(kept.size > 0 ? { detail: `${kept.size} characters as laid` } : {}),
+        ...(replaced ? { replaced: `v${replaced.version}: ${replaced.statement}` } : {}),
+        ...(replaced && replaced.detailSize > 0 && kept.size === 0
+          ? {
+              dropped: `v${replaced.version} carried a detail of ${replaced.detailSize} characters; v${decision.version} has none`,
+            }
+          : {}),
+      },
+      id: decision.id,
     };
   }
 
-  /** The block a seat starting in `cwd` is given in its system prompt: the decisions in force of the scopes its role is `told` whose decisions are on, its project's purpose and what done looks like first and whole, then the newest within the room's bound; null when none is in force. */
-  promptFor(cwd: string, told: readonly string[]): string | null {
+  /** The block a seat starting in `cwd` is given in its system prompt: the decisions in force of the scopes its role is `told` whose decisions are on, its project's purpose and what done looks like first and whole, then the newest within the room's bounds, with the details that fit; null when none is in force. One block of a set of scopes is built once for one state of the store. */
+  promptFor(cwd: string, told: readonly string[]): DecisionsBlock | null {
     const root = this.deps.rootOf(cwd);
     const scopes = this.onOf(
       ["room", ...(root ? [`project:${root}`] : [])].filter((key) => told.includes(scopeLabel(key))),
     );
     const book = scopes.length === 0 ? null : this.deps.existing();
     if (!book) return null;
+    if (this.blocksOf !== book || this.blocks.size >= DECISION_LIMITS.blocksHeld) this.blocks.clear();
+    this.blocksOf = book;
+    const key = JSON.stringify(scopes);
+    if (this.blocks.has(key)) return this.blocks.get(key)!;
     const active = book.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length);
     const pinnedOf = (decision: Decision) =>
       decision.scopeKey.startsWith("project:") ? PINNED.indexOf(decision.topic) : -1;
     const pinned = active.filter((one) => pinnedOf(one) >= 0).sort((a, b) => pinnedOf(a) - pinnedOf(b));
-    return promptBlock(
+    const block = promptBlock(
       pinned,
       active.filter((one) => pinnedOf(one) < 0),
+      (ids) => book.detailsOf(ids),
     );
+    this.blocks.set(key, block);
+    return block;
   }
 
-  /** The decisions in force binding a seat, of the scopes whose decisions are on; a room seat may ask for one project's (`project`, the room's for null) or every scope's (`all`); refused where decisions are off for every scope asked, and for a seat of a project where they are off there. */
-  list(agent: string, ask: { project?: string | null; all: boolean }): Record<string, unknown> {
+  /** The scopes whose decisions a seat may read, by `list` and `read` alike: those its role is told, of the room's and its project's, a room seat's named project's (`project`, the room's for null) or every scope's (`all`) instead; of them those whose decisions are on; refused where decisions are off for every scope asked, and for a seat of a project where they are off there. */
+  private readable(agent: string, ask: { project?: string | null; all: boolean }): string[] {
     const room = this.deps.isRoomSeat(agent);
     if (!room) this.deps.open(this.deps.projectOf(agent));
     const asked =
-      ask.project !== undefined
+      room && ask.project !== undefined
         ? [ask.project === null ? "room" : `project:${ask.project}`]
-        : ask.all
+        : room && ask.all
           ? ["room", ...this.deps.projects().map((root) => `project:${root}`)]
           : this.scopesOf(agent);
     const scopes = this.onOf(asked);
     if (room && scopes.length === 0) this.deps.open(ask.project ?? null);
+    return scopes;
+  }
+
+  /** The decisions in force binding a seat, of the scopes it may read; a room seat reads each project's named. */
+  list(agent: string, ask: { project?: string | null; all: boolean }): Record<string, unknown> {
+    const scopes = this.readable(agent, ask);
+    const named = this.deps.isRoomSeat(agent);
     return {
       now: this.now(),
       inForce:
         this.deps
           .existing()
           ?.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length)
-          .map(lineOf) ?? [],
+          .map((decision) => lineOf(decision, named)) ?? [],
+    };
+  }
+
+  /** One decision in force of the scopes a seat may read, whole: its line and its detail; by its kind, a rule by its topic as its line prints it, and its scope where two scopes hold one topic; refused, with `list` next, where none of those scopes holds it. */
+  read(agent: string, args: Record<string, unknown>, project: string | null | undefined): Record<string, unknown> {
+    const scopes = this.readable(agent, { ...(project !== undefined ? { project } : {}), all: false });
+    const kind = KINDS.get(String(args.kind ?? ""));
+    if (kind === undefined) throw new KnowledgeRefused(`give \`kind\`: ${[...KINDS.keys()].join(", ")}`);
+    const raw = String(args.topic ?? "").trim();
+    const topics = kind ? [kind] : [...new Set([raw, topicOf(raw) ?? ""])].filter(Boolean);
+    if (topics.length === 0) throw new KnowledgeRefused("give the rule's `topic` as its line prints it");
+    const scope = args.scope === undefined ? null : String(args.scope);
+    const book = this.deps.existing();
+    const found = scopes
+      .filter((key) => (scope === null ? true : scopeLabel(key) === scope) && (kind === null || key !== "room"))
+      .flatMap((key) => {
+        for (const topic of topics) {
+          const one = book?.inForce(key, topic, true);
+          if (one) return [one];
+        }
+        return [];
+      });
+    const named = this.deps.isRoomSeat(agent);
+    const next: NextCall = {
+      tool: TOOL,
+      args: { do: "list", ...(named && project ? { project } : {}) },
+    };
+    if (found.length === 0) throw new KnowledgeRefused("no such decision is in force for you", next);
+    if (found.length > 1) throw new KnowledgeRefused("the room's and your project's each hold it: give `scope`", next);
+    const [decision] = found;
+    return {
+      now: this.now(),
+      line: lineOf(decision, named),
+      ...(decision.detail ? { detail: decision.detail } : {}),
     };
   }
 }
