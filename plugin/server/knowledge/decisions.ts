@@ -85,7 +85,7 @@ function lineOf(decision: Decision, named = false): string {
 }
 
 /** A detail as a prompt lays it under its decision's line: a line end, then each of its lines behind a fixed prefix, so nothing in it reads as a heading, another decision's line or the room's own marks; "" for none. */
-export const laidDetail = (detail: string): string =>
+const laidDetail = (detail: string): string =>
   detail
     ? `\n${detail
         .split("\n")
@@ -94,7 +94,7 @@ export const laidDetail = (detail: string): string =>
     : "";
 
 /** A detail as kept, or why it cannot be: NFC, its line ends as one, the white space at the end of each line and of the whole removed, refused with a control character, another line separator or a secret, or past its bound as laid. */
-export function detailOf(raw: unknown): { detail: string; size: number } | { refused: string } {
+function detailOf(raw: unknown): { detail: string; size: number } | { refused: string } {
   const text = String(raw ?? "")
     .normalize("NFC")
     .replace(/\r\n?/g, "\n");
@@ -135,7 +135,7 @@ export function notesOf(block: DecisionsBlock | null): string[] {
 }
 
 /** A detail laid in a block: its decision and its text as laid. */
-export interface LaidDetail {
+interface LaidDetail {
   decision: Decision;
   laid: string;
 }
@@ -147,15 +147,15 @@ export interface DecisionsBlock {
   details: LaidDetail[];
 }
 
-/** The decisions for a seat's start: the lines (`pinned` first and whole, then the rest whole while they fit three quarters of `chars`, then by topic while they fit `chars`, then counted), and under the whole lines, in their order, each detail whole while it fits what is left of `detailChars`, the first that does not fit ending them; `texts` reads the details' text by id. */
+/** The decisions for a seat's start: the lines (`pinned` first and whole, then the rest whole while they fit three quarters of `decisionsChars`, then by topic while they fit it, then counted), and under the whole lines, in their order, each detail whole while it fits what is left of `decisionDetailsChars`, the first that does not fit ending them; `texts` reads the details' text by id. */
 export function promptBlock(
   pinned: readonly Decision[],
   rest: readonly Decision[],
   texts: (ids: readonly number[]) => ReadonlyMap<number, string>,
-  chars: number = settings.decisionsChars,
-  detailChars: number = settings.decisionDetailsChars,
 ): DecisionsBlock | null {
   if (pinned.length + rest.length === 0) return null;
+  const chars = settings.decisionsChars;
+  const detailChars = settings.decisionDetailsChars;
   const lines = [
     "## Decisions in force",
     `These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. ${TOOL} do=list shows them all.`,
