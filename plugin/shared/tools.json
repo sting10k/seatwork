@@ -611,7 +611,7 @@
             },
             "detail": {
               "type": "string",
-              "description": "decide: what a seat needs to apply the statement (its cases, steps or list), lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it, four more a line; a new version holds only what its call gives."
+              "description": "decide: what a seat needs to apply the statement (its cases, steps or list), lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it; a new version holds only what its call gives."
             },
             "reason": {
               "type": "string",
