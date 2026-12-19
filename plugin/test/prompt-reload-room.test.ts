@@ -205,3 +205,20 @@ test("an open Lead whose record the released version wrote with no mark of its p
   await movedOn(() => released(lead, true));
   assert.equal(leads(), 0);
 });
+
+test("an open Lead whose record the released version wrote with no mark of its prompt, holding the mark of the block in force as laid or as told, is owed no note of it after a restart: its next turn opens on no decisions", async () => {
+  const folder = projectFolder("released-told");
+  const supervisor = await seat("sup-released-told", "claude-supervisor", null, "[Supervisor] released-told", folder);
+  const told = await seat("lead-released-told", "claude-lead", supervisor.agent.id, "[Lead] released-told", folder);
+  await rules(supervisor, "naming", "Every branch is named for its task.");
+  assert.match(await mailed(supervisor, told, "Take the lexer."), /naming: Every branch is named for its task\./);
+  await turnEnds(told, "On it.");
+  const laid = await seat("lead-released-laid", "claude-lead", supervisor.agent.id, "[Lead] released-laid", folder);
+  assert.match(laid.prompt, /naming: Every branch is named for its task\./);
+  await movedOn(() => {
+    released(told, true);
+    released(laid, true);
+  });
+  assert.doesNotMatch(await mailed(supervisor, told, "Review the parser."), /## Decisions in force/, "as told");
+  assert.doesNotMatch(await mailed(supervisor, laid, "Review the printer."), /## Decisions in force/, "as laid");
+});
