@@ -3094,11 +3094,11 @@ test("a worktree emptied by hand, its folder left behind as Windows does while a
   );
 });
 
-/** A project, which leaves untracked the files its programs write, and a Lead in it whose worktrees the app makes in `parent`, by default a folder named as Paseo 0.13 names a project's in its worktrees root, and archives as upstream does: refused where its own check of the folder warns (upstreamRefusal), else removed before it answers, logging only what it could not remove, which `remove` does. */
+/** A project, which leaves untracked the files its programs write, and a Lead in it whose worktrees the app makes in `parent`, by default a folder named as Paseo 0.13 names a project's in its worktrees root, and archives as upstream does: refused where its own check of the folder warns (upstreamRefusal), else removed before it answers, logging only what it could not remove, which `remove` does, given the folder and the project. */
 async function worktreesRemovedBy(
   t: TestContext,
   name: string,
-  remove: (tree: string) => void,
+  remove: (tree: string, project: string) => void,
   parent = join(PASEO_HOME, "worktrees", name.padEnd(8, "0").slice(0, 8)),
 ) {
   const project = gitRepo(`${name}-project`, {
@@ -3121,7 +3121,7 @@ async function worktreesRemovedBy(
         archived.push(id);
         const refused = upstreamRefusal(id, trees.get(id)!);
         if (refused) return refused;
-        remove(trees.get(id)!);
+        remove(trees.get(id)!, project);
         git(project, "worktree", "prune");
         return { requestId: "r", workspaceId: id, archivedAt: "now", error: null };
       },
@@ -3172,11 +3172,12 @@ test(
   "on Windows a worktree folder a program runs from stays when the app archives it: the seat is told the program and its file, and once the program ends the room's pass asks the app again, once, which refuses what it left",
   { skip: process.platform !== "win32" && "only Windows keeps a folder a program holds" },
   async (t) => {
-    const { tree, archived, done } = await worktreesRemovedBy(t, "running", (tree) => {
+    const { tree, archived, done } = await worktreesRemovedBy(t, "running", (tree, project) => {
       try {
-        rmSync(tree, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        // as upstream removes a worktree it archives without force: git's own removal (utils/worktree.ts removeCleanWorktree)
+        git(project, "worktree", "remove", tree);
       } catch {
-        // Paseo tries a held folder for a few seconds, then logs it and answers all the same
+        // git takes what it can and lets the worktree go; upstream then tries only an rmdir, which a folder still holding files refuses, logs it and answers all the same
       }
     });
     // a program run from the worktree, as esbuild's service runs from a project's node_modules
@@ -3193,7 +3194,7 @@ test(
     running.kill();
     await ended;
     await call("rpc room.clean", {}, context);
-    // what the app's removal left fails its own check: changes not committed where git's link stayed, else no link to check by
+    // what git's removal left, its link (.git) gone, fails the app's own check
     assert.equal(archived.length, 2, "the room's pass did not ask the app again");
     assert.ok(existsSync(tree), "a folder the app refused was removed");
     await call("rpc room.clean", {}, context);
