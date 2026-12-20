@@ -136,6 +136,11 @@ export class StandInApp {
   readonly hang = new Set<Call>();
   readonly refuse = new Set<Call>();
   readonly late = new Map<Call, number[]>();
+  /** The warnings by which the app refuses to archive a workspace, by its id: as upstream's archive answers a check or a plugin that warns (server session.ts, handleArchiveWorkspaceRequest, its blocked outcome), before it changes anything. */
+  readonly archiveWarnings = new Map<
+    string,
+    { message: string; code?: string; plugin?: { id: string; name: string } }[]
+  >();
   /** Each prompt the app reloaded a seat on, in order. */
   readonly reloads: { agentId: string; systemPrompt: string }[] = [];
   /** Every text a plugin asked to deliver, as asked, also those the app refused or kept as one it holds. */
@@ -605,6 +610,16 @@ export class StandInApp {
       archive: (workspace) =>
         this.answer("workspace", () => {
           const id = typeof workspace === "string" ? workspace : workspace.id;
+          const warnings = this.archiveWarnings.get(id);
+          if (warnings?.length)
+            return {
+              requestId: "r",
+              workspaceId: id,
+              archivedAt: null,
+              // upstream's formatArchiveWarningsSummary (workspace-archive/internal/checks.ts)
+              error: `${warnings[0].plugin ? `${warnings[0].plugin.name}: ` : ""}${warnings[0].message}${warnings.length > 1 ? ` (+${warnings.length - 1} more warning${warnings.length === 2 ? "" : "s"})` : ""}`,
+              warnings,
+            };
           const one = this.workspaces.get(id);
           if (one) one.archived = true;
           // Paseo removes a worktree it made before it answers, and keeps its folder for the project

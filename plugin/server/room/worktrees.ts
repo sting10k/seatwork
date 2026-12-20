@@ -4,7 +4,7 @@ import { join, relative, sep } from "node:path";
 import { clip } from "../excerpt";
 import { isInside } from "../files";
 import { runGit } from "../git";
-import type { Dropped } from "../host";
+import type { ArchiveBlock, Dropped } from "../host";
 import { changeOf, landedAt } from "../landed";
 import { WorkError, type WorkStore } from "../work/store";
 import { ownedSeat, type RoomContext } from "./context";
@@ -26,6 +26,8 @@ const HELD_SHOWN = 5;
 const HELD_LOOKED_AT = 500;
 const PROGRAMS_MS = 15_000;
 const FINISHED_EACH = 5;
+const WALKED_EACH = 50;
+const REFUSED_KEPT = 500;
 const CHANGE_READ = 200;
 const BRANCH_STAYS = "the worktree's branch stays; delete it with git branch -d once you no longer need it";
 
@@ -38,7 +40,7 @@ export interface Placed {
   next: string;
 }
 
-/** A worktree let go: its name, the folder the app removed or the one it left on disk for the room to remove, and what to do next. */
+/** A worktree let go: its name, the folder the app removed or the one it left on disk, which the room asks the app for again, and what to do next. */
 export type Released = { name: string; next: string } & ({ removed: string } | { left: string });
 
 const PLACED_NEXT =
@@ -80,7 +82,7 @@ export async function placeInWorktree(
     throw new WorkError(
       "VALIDATION_FAILED",
       held.made_by === null
-        ? `the room is still removing ${clip(held.folder, SHOWN_CHARS)}, the worktree named ${name}: ask again once it is gone, or give another name`
+        ? `the worktree named ${name} was let go and its folder ${clip(held.folder, SHOWN_CHARS)} is still on disk: give another name, or ask again once it is gone`
         : `${name} names the worktree ${clip(held.folder, SHOWN_CHARS)} already: give another name`,
     );
   const branch = `seatwork/${name}`;
@@ -123,7 +125,7 @@ export function listWorktrees(store: WorkStore, args: Record<string, unknown>): 
   };
 }
 
-/** Lets the worktree a name, a folder or its seat names go: the app archives its workspace and removes the folder, keeping the branch; a folder the app leaves on disk the room removes once nothing holds it, and asked again has the app try at once. Refused while a seat of the room still works in it, and, unless `discard` is true, while it holds work not committed or not in the project's checked-out branch. */
+/** Lets the worktree a name, a folder or its seat names go: the app archives its workspace and removes the folder, keeping the branch; a folder the app leaves on disk the room asks the app for again, and asked again has the app try at once. Refused while a seat of the room still works in it, and, unless `discard` is true, while it holds work not committed or not in the project's checked-out branch; refused too where the app refuses it or does not answer in time, the worktree then kept as it was. */
 export async function releaseWorktree(
   room: Pick<RoomContext, "host" | "engine" | "taskKeys">,
   store: WorkStore,
@@ -149,6 +151,8 @@ export async function releaseWorktree(
   if (found.workspace && found.made_by === null) {
     const dropped = await room.host.dropWorktree(found.workspace, tree, root);
     if (dropped === "gone") store.forgetWorktree(tree);
+    refusedOf(store).delete(tree);
+    if (typeof dropped === "object") refuse(store, tree, found.workspace);
     return answer(name, tree, dropped);
   }
   if (!found.workspace)
@@ -168,7 +172,7 @@ export async function releaseWorktree(
     if (status.out.trim())
       throw new WorkError(
         "VALIDATION_FAILED",
-        `${shown} has changes not committed: commit and merge them, or pass discard: true to drop them`,
+        `${shown} has changes not committed, which the app does not delete: commit them, then merge them, or pass discard: true to leave them on the worktree's branch`,
       );
     const merged = await mergedIn(tree, root);
     if (merged !== 0)
@@ -181,7 +185,7 @@ export async function releaseWorktree(
   }
   const dropped = await room.host.dropWorktree(found.workspace, tree, root);
   if (dropped === "gone") store.releaseWorktree(tree);
-  else store.leaveWorktree(tree);
+  else if (dropped === "left") store.leaveWorktree(tree);
   return answer(name, tree, dropped);
 }
 
@@ -198,18 +202,37 @@ async function mergedIn(tree: string, root: string): Promise<number> {
   return landed === undefined ? -1 : landed ? 0 : 1;
 }
 
-/** What a seat is told of a worktree let go: removed, or left on disk with what holds it and that the room removes it. */
+/** What a seat is told of a worktree it lets go: removed, or left on disk with what holds it and that the room asks the app again; refused where the app refused it, with what blocks it, or did not say in time what it did. */
 async function answer(name: string, tree: string, dropped: Dropped): Promise<Released> {
+  const shown = clip(tree, SHOWN_CHARS);
+  if (dropped === "unknown")
+    throw new WorkError(
+      "VALIDATION_FAILED",
+      `the app did not say in time whether it let ${shown} go, so the room keeps the worktree as it was: ask again in a moment, which reads it as it then is`,
+    );
+  if (typeof dropped === "object")
+    throw new WorkError(
+      "VALIDATION_FAILED",
+      `the app refused to let ${shown} go and changed nothing: ${blockedBy(dropped.blocked)}; ask again once that is settled`,
+    );
   if (dropped === "gone") return { name, removed: tree, next: BRANCH_STAYS };
-  const why =
-    dropped === "late"
-      ? "the app is still removing this folder"
-      : `the app archived the workspace but could not remove this folder; ${await heldBy(tree)}`;
   return {
     name,
     left: tree,
-    next: `${why}; the room removes it once nothing holds it, so nothing more is needed from you. ${BRANCH_STAYS}`,
+    next: `the app archived the workspace but could not remove this folder; ${await heldBy(tree)}; the room asks the app again later, and its log says so where the app still refuses, so nothing more is needed from you. ${BRANCH_STAYS}`,
   };
+}
+
+/** What blocks an archive, in the room's words where the app named changes not committed or agents running, else in the app's or the plugin's own. */
+function blockedBy(block: ArchiveBlock): string {
+  return [
+    ...(block.uncommitted
+      ? ["it holds changes not committed, which the app does not delete: commit them, so they stay on its branch"]
+      : []),
+    ...(block.running ? ["an agent still runs in its workspace: archive it first"] : []),
+    ...block.other,
+    ...(block.more ? [`and ${block.more} more the app named`] : []),
+  ].join("; ");
 }
 
 /** What keeps a folder the app could not remove: on Windows the programs that run from it or name it, and the first files still in it, which a program has open; a folder with none left is some program's working folder. */
@@ -286,25 +309,82 @@ function programsAt(tree: string): Promise<string[]> {
   );
 }
 
-/** The room's pass over worktrees let go whose folder the app left on disk: the app is asked again for each, at most FINISHED_EACH a project, and one whose folder is gone is forgotten; how many went. */
+/** What the pass over a project's worktrees let go keeps while its store is open: by folder, the workspace whose archive the app refused, at most REFUSED_KEPT, so it is neither asked again nor told twice; and the folder its last walk ended at. */
+interface Unfinished {
+  refused: Map<string, string>;
+  after: string;
+}
+
+const unfinished = new WeakMap<WorkStore, Unfinished>();
+
+/** The pass's memory of a project's worktrees, kept with its store, so the room's next start begins it empty. */
+function unfinishedOf(store: WorkStore): Unfinished {
+  let kept = unfinished.get(store);
+  if (!kept) unfinished.set(store, (kept = { refused: new Map(), after: "" }));
+  return kept;
+}
+
+const refusedOf = (store: WorkStore) => unfinishedOf(store).refused;
+
+/** Notes the app's refusal to let `folder`'s workspace go, the oldest note dropped past REFUSED_KEPT. */
+function refuse(store: WorkStore, folder: string, workspace: string): void {
+  const refused = refusedOf(store);
+  refused.delete(folder);
+  if (refused.size >= REFUSED_KEPT) refused.delete(refused.keys().next().value!);
+  refused.set(folder, workspace);
+}
+
+/** The room's pass over worktrees let go whose folder the app left on disk, each project's walked on from where its last pass ended, looking at no more than WALKED_EACH: the app is asked again for each, at most FINISHED_EACH a project, one it refused is told once in the log and not asked again until the room starts again or a seat lets it go, and one whose folder is gone is forgotten; how many went. */
 export async function finishWorktrees(room: Pick<RoomContext, "host" | "works" | "engine" | "log">): Promise<number> {
   let gone = 0;
   for (const root of room.engine.swept()) {
     const store = room.works.existing(root);
-    for (const left of store?.worktreesOnDisk(FINISHED_EACH) ?? []) {
-      if (!left.workspace) continue;
-      const dropped = await room.host.dropWorktree(left.workspace, left.folder, root).catch((error: Error) => {
-        // a folder gone by other hands leaves nothing to wait for; one the app refused it is asked for again next pass
-        if (!existsSync(left.folder)) return "gone";
-        room.log(`work: ${left.folder}, the worktree ${left.name}, is still on disk: ${error.message}`);
-        return "left";
-      });
+    if (!store) continue;
+    const kept = unfinishedOf(store);
+    const walked = store.worktreesOnDisk(kept.after, WALKED_EACH);
+    let asked = 0;
+    let ended = walked.length < WALKED_EACH;
+    for (const left of walked) {
+      const refused = kept.refused.get(left.folder) === left.workspace;
+      if (!refused && asked === FINISHED_EACH) {
+        ended = false;
+        break;
+      }
+      if (!refused) asked += 1;
+      kept.after = left.folder;
+      const dropped = await finishOne(room, store, kept, root, left);
       if (dropped !== "gone") continue;
-      store!.forgetWorktree(left.folder);
+      store.forgetWorktree(left.folder);
+      kept.refused.delete(left.folder);
       gone += 1;
     }
+    if (ended) kept.after = "";
   }
   return gone;
+}
+
+/** One worktree of the pass: one the app refused before stays unasked while its folder stands; any other is asked of the app, a refusal noted and logged once, an error logged. */
+async function finishOne(
+  room: Pick<RoomContext, "host" | "log">,
+  store: WorkStore,
+  kept: Unfinished,
+  root: string,
+  left: { folder: string; name: string; workspace: string },
+): Promise<Dropped | "kept"> {
+  // a folder gone by other hands leaves nothing to wait for
+  if (kept.refused.get(left.folder) === left.workspace) return existsSync(left.folder) ? "kept" : "gone";
+  const dropped = await room.host.dropWorktree(left.workspace, left.folder, root).catch((error: Error) => {
+    // one the app could not archive is asked for again next pass
+    if (!existsSync(left.folder)) return "gone" as const;
+    room.log(`work: ${left.folder}, the worktree ${left.name}, is still on disk: ${error.message}`);
+    return "left" as const;
+  });
+  if (typeof dropped !== "object") return dropped;
+  refuse(store, left.folder, left.workspace);
+  room.log(
+    `work: ${left.folder}, the worktree ${left.name}, stays on disk: the app refused to remove it: ${blockedBy(dropped.blocked)}; the room asks again at its next start, or when a seat lets it go with seatwork_worktree done`,
+  );
+  return dropped;
 }
 
 /** The line under a seat's DONE naming the worktrees its task (`task`, its chain's key) made that still stand, and saying so where some were not looked at; null when none does. */

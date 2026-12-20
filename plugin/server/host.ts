@@ -75,8 +75,16 @@ export type TurnCut = "closed" | "restarted" | "reloaded" | "superseded";
 export type TurnOutcome =
   { kind: "completed" } | { kind: "canceled"; cut?: TurnCut } | { kind: "failed"; error: string; code?: string };
 
-/** What became of a worktree's folder as the app let it go: gone; left on disk, held by a program; or late, the app still at it past the room's wait. */
-export type Dropped = "gone" | "left" | "late";
+/** What blocked an archive the app refused before it changed anything: changes not committed in the folder, agents still running in the workspace, and the app's other warnings or another plugin's, each on one line and cut short, the first few, with how many more. */
+export interface ArchiveBlock {
+  uncommitted: boolean;
+  running: boolean;
+  other: string[];
+  more: number;
+}
+
+/** What became of a worktree as the app was asked to let it go: its folder gone; its workspace archived and its folder left on disk, held by a program; `unknown`, the app not answering within the room's wait, so it may yet let it go or refuse; or `blocked`, refused by the app with nothing changed. */
+export type Dropped = "gone" | "left" | "unknown" | { blocked: ArchiveBlock };
 
 /** When a text handed to a seat lands: `idle` at the end of the turn it runs, or at once on a seat at rest, never steering; `now` ends the running turn first, as a stop order does. */
 export type Landing = "idle" | "now";
@@ -135,8 +143,10 @@ export interface Host {
   makeBackgroundWorkspace(project: string, directory: string, title: string): Promise<string>;
   /** Makes a git worktree of the project at `project` on a new branch `branch`, where the app keeps its worktrees, with a workspace on it named `title`; the workspace's id and the worktree's folder. */
   makeWorktree(project: string, branch: string, title: string): Promise<{ workspaceId: string; directory: string }>;
-  /** Archives the app's workspace on a worktree it made of `project` at `directory`, and with it the folder, keeping the branch; asked again, the app tries the folder again. Once the folder is gone, so is the app's folder for the project's worktrees if nothing else is in it and it is provably the app's. */
+  /** Archives the app's workspace on a worktree it made of `project` at `directory`, and with it the folder, keeping the branch, unless the app's checks or a plugin's warn, which blocks it; asked again, the app tries the folder again. Once the folder is gone, so is the app's folder for the project's worktrees if nothing else is in it and it is provably the app's. */
   dropWorktree(workspaceId: string, directory: string, project: string): Promise<Dropped>;
+  /** Whether the room's own call to let a workspace go is under way, from the call to its answer, whatever the answer. */
+  archiving(workspaceId: string): boolean;
   /** Every open seat, by id. */
   live(): Promise<Map<string, LiveSeat>>;
   /** The providers the app's config holds; null when the app does not answer. The app lists no closed seat of a provider out of its config. */

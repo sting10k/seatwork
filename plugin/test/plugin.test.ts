@@ -2945,6 +2945,24 @@ test("a Lead's thread view names no file of its project's mail: it reads the thr
   );
 });
 
+/** Upstream's answer to an archive of the workspace `id` on a worktree folder its own check warns about, before it changes anything; null where the check lets it go (workspace-archive/internal/worktree-inspection.ts, inspectWorktreeUncommittedChanges: a folder gone passes, one with no `.git` fails the check, which checks.ts runCheckGroup turns into check_failed with its words, and one with changes not committed warns of them; session.ts handleArchiveWorkspaceRequest answers the warnings). */
+function upstreamRefusal(id: string, folder: string) {
+  if (!existsSync(folder)) return null;
+  const files = existsSync(join(folder, ".git"))
+    ? git(folder, "status", "--porcelain", "--untracked-files=all").split("\n").filter(Boolean).length
+    : -1;
+  const warning =
+    files < 0
+      ? { code: "check_failed", message: "Git could not check the worktree for uncommitted changes." }
+      : files > 0
+        ? {
+            code: "worktree.uncommitted_changes",
+            message: `${files} files have uncommitted changes that will be deleted.`,
+          }
+        : null;
+  return warning && { requestId: "r", workspaceId: id, archivedAt: null, error: warning.message, warnings: [warning] };
+}
+
 test("a Lead has the app make a Peer's worktree where it keeps its own, and the worktree is let go once merged", async (t) => {
   const project = gitRepo("placed-project", { "src/store.js": "export const store = 1;\n" });
   const home = registeredFor(t, project, "placed-project", { "law.md": "Keep the store fast." });
@@ -2964,6 +2982,8 @@ test("a Lead has the app make a Peer's worktree where it keeps its own, and the 
       },
       archive: async (id: string) => {
         archived.push(id);
+        const refused = upstreamRefusal(id, trees.get(id)!);
+        if (refused) return refused;
         git(project, "worktree", "remove", "--force", trees.get(id)!);
         return { requestId: "r", workspaceId: id, archivedAt: "now", error: null };
       },
@@ -3008,15 +3028,21 @@ test("a Lead has the app make a Peer's worktree where it keeps its own, and the 
   assert.deepEqual(archived, [mine.workspaceId]);
   const parent = join(PASEO_HOME, "worktrees", "placed01");
   assert.ok(existsSync(parent), "the app's folder for the project's worktrees stays while one is still in it");
-  writeFileSync(join(sibling.worktree, "dropped.txt"), "x\n");
+  writeFileSync(join(sibling.worktree, "kept.txt"), "x\n");
+  await assert.rejects(
+    lead.call("seatwork_worktree", { do: "done", name: "cache", discard: true }),
+    /refused to let .* go and changed nothing: it holds changes not committed, which the app does not delete/,
+  );
+  git(sibling.worktree, "add", "kept.txt");
+  git(sibling.worktree, "commit", "-qm", "kept");
   await lead.call("seatwork_worktree", { do: "done", name: "cache", discard: true });
-  assert.deepEqual(archived, [mine.workspaceId, sibling.workspaceId]);
+  assert.deepEqual(archived, [mine.workspaceId, sibling.workspaceId, sibling.workspaceId]);
   assert.ok(!existsSync(parent), "the last worktree let go takes the app's emptied folder for the project along");
   await reportsUp(lead, "DONE", "the store is accepted");
   assert.doesNotMatch(supervisor.inbox.at(-1)!, /worktrees still there/);
 });
 
-test("a worktree emptied by hand, its folder left behind as Windows does while a seat holds it, is no worktree: asked again it is not handed back, and letting it go reads no git there", async (t) => {
+test("a worktree emptied by hand, its folder left behind as Windows does while a seat holds it, is no worktree: asked again it is not handed back, and letting it go reads no git there and passes on the app's refusal, keeping it as it was", async (t) => {
   const project = gitRepo("emptied-project", { "src/store.js": "export const store = 1;\n" });
   registeredFor(t, project, "emptied-project");
   const made: string[] = [];
@@ -3031,7 +3057,14 @@ test("a worktree emptied by hand, its folder left behind as Windows does while a
       },
       archive: async (id: string) => {
         archived.push(id);
-        return { requestId: "r", workspaceId: id, archivedAt: "now", error: null };
+        return (
+          upstreamRefusal(id, made[Number(id.slice("ws-e".length)) - 1]) ?? {
+            requestId: "r",
+            workspaceId: id,
+            archivedAt: "now",
+            error: null,
+          }
+        );
       },
     },
   });
@@ -3046,23 +3079,32 @@ test("a worktree emptied by hand, its folder left behind as Windows does while a
   assert.notEqual(second.worktree, first.worktree);
   git(project, "worktree", "remove", second.worktree);
   mkdirSync(second.worktree);
-  const done = JSON.parse(await lead.call("seatwork_worktree", { do: "done", name: "store-again" })) as Record<
-    string,
-    unknown
-  >;
+  await assert.rejects(
+    lead.call("seatwork_worktree", { do: "done", name: "store-again" }),
+    /the app refused to let .* go and changed nothing: Git could not check the worktree for uncommitted changes\./,
+  );
   assert.deepEqual(archived, ["ws-e2"]);
-  assert.equal(done.removed, undefined, "a folder the app left is not said to be removed");
-  assert.equal(done.left, second.worktree);
+  const listed = JSON.parse(await lead.call("seatwork_worktree", { do: "list" })) as {
+    worktrees: { name: string; leaving?: true }[];
+  };
+  assert.equal(
+    listed.worktrees.find((one) => one.name === "store-again")?.leaving,
+    undefined,
+    "a worktree the app refused to let go was taken from its maker",
+  );
 });
 
-/** A project and a Lead in it whose worktrees the app makes in `parent`, by default a folder named as Paseo 0.13 names a project's in its worktrees root, and removes as Paseo does: before it answers an archive, logging only what it could not remove, which `remove` does. */
+/** A project, which leaves untracked the files its programs write, and a Lead in it whose worktrees the app makes in `parent`, by default a folder named as Paseo 0.13 names a project's in its worktrees root, and archives as upstream does: refused where its own check of the folder warns (upstreamRefusal), else removed before it answers, logging only what it could not remove, which `remove` does. */
 async function worktreesRemovedBy(
   t: TestContext,
   name: string,
   remove: (tree: string) => void,
   parent = join(PASEO_HOME, "worktrees", name.padEnd(8, "0").slice(0, 8)),
 ) {
-  const project = gitRepo(`${name}-project`, { "src/store.js": "export const store = 1;\n" });
+  const project = gitRepo(`${name}-project`, {
+    "src/store.js": "export const store = 1;\n",
+    ".gitignore": "server.log\nPING.EXE\n",
+  });
   registeredFor(t, project, `${name}-project`);
   const archived: string[] = [];
   const trees = new Map<string, string>();
@@ -3077,6 +3119,8 @@ async function worktreesRemovedBy(
       },
       archive: async (id: string) => {
         archived.push(id);
+        const refused = upstreamRefusal(id, trees.get(id)!);
+        if (refused) return refused;
         remove(trees.get(id)!);
         git(project, "worktree", "prune");
         return { requestId: "r", workspaceId: id, archivedAt: "now", error: null };
@@ -3094,27 +3138,25 @@ async function worktreesRemovedBy(
   return { make, tree, archived, done };
 }
 
-test("a worktree folder the app archives but cannot remove is the room's to finish: the seat is told what is still in it, a second call asks the app again, and the room's pass removes it with the app's emptied folder", async (t) => {
-  let holding = true;
+test("a worktree folder the app archives but cannot remove is the room's to finish: the seat is told what is still in it and that the room asks the app again; asked again, the app's check refuses what it left, the room's pass then does not ask again, and the folder gone by other hands is forgotten", async (t) => {
   const { make, tree, archived, done } = await worktreesRemovedBy(t, "held", (tree) => {
-    // all but the file a program holds open, as Windows lets the app remove
+    // all but the file a program holds open, as Windows lets the app remove, git's link with it or not
     for (const name of readdirSync(tree))
-      if (!holding || name !== "server.log") rmSync(join(tree, name), { recursive: true, force: true });
-    if (!holding) rmSync(tree, { recursive: true, force: true });
+      if (name !== "server.log") rmSync(join(tree, name), { recursive: true, force: true });
   });
   writeFileSync(join(tree, "server.log"), "listening\n");
   const first = await done();
   assert.equal(first.left, tree);
   assert.match(first.next, /still in it: server\.log/);
-  assert.match(first.next, /the room removes it once nothing holds it/);
-  await assert.rejects(make(), /the room is still removing .*, the worktree named store/);
-  assert.equal((await done()).left, tree, "asked again, the app tries again");
-  assert.equal(archived.length, 2);
-  holding = false;
+  assert.match(first.next, /the room asks the app again later/);
+  await assert.rejects(make(), /the worktree named store was let go and its folder .* is still on disk/);
+  await assert.rejects(done(), /the app refused to let .* go and changed nothing: Git could not check the worktree/);
+  assert.equal(archived.length, 2, "asked again, the app is asked again");
   await call("rpc room.clean", {}, context);
-  assert.equal(archived.length, 3, "the room's pass asks the app once more");
-  assert.ok(!existsSync(tree), "the folder is removed once nothing holds it");
-  assert.ok(!existsSync(join(tree, "..")), "the app's emptied folder for the project goes with it");
+  assert.equal(archived.length, 2, "the room's pass asked again for a folder the app refused its seat");
+  rmSync(tree, { recursive: true });
+  await call("rpc room.clean", {}, context);
+  assert.equal(archived.length, 2);
   await assert.rejects(done(), /no worktree the room made is named by store/);
 });
 
@@ -3127,10 +3169,10 @@ test("a worktree the app reports in a folder that is not its own for the project
 });
 
 test(
-  "on Windows a worktree folder a program runs from stays when the app archives it: the seat is told the program and its file, and the room removes the folder once the program ends",
+  "on Windows a worktree folder a program runs from stays when the app archives it: the seat is told the program and its file, and once the program ends the room's pass asks the app again, once, which refuses what it left",
   { skip: process.platform !== "win32" && "only Windows keeps a folder a program holds" },
   async (t) => {
-    const { tree, done } = await worktreesRemovedBy(t, "running", (tree) => {
+    const { tree, archived, done } = await worktreesRemovedBy(t, "running", (tree) => {
       try {
         rmSync(tree, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       } catch {
@@ -3151,8 +3193,11 @@ test(
     running.kill();
     await ended;
     await call("rpc room.clean", {}, context);
-    assert.ok(!existsSync(tree), "the folder is removed once the program ended");
-    assert.ok(!existsSync(join(tree, "..")), "the app's emptied folder for the project goes with it");
+    // what the app's removal left fails its own check: changes not committed where git's link stayed, else no link to check by
+    assert.equal(archived.length, 2, "the room's pass did not ask the app again");
+    assert.ok(existsSync(tree), "a folder the app refused was removed");
+    await call("rpc room.clean", {}, context);
+    assert.equal(archived.length, 2, "the room's pass asked again for a folder the app refused");
   },
 );
 

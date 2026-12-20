@@ -292,7 +292,7 @@ test("a worktree the app removed is gone; one it left on disk waits under no mak
   assert.equal(store.worktreeOf("removed"), null);
   store.leaveWorktree("/trees/left");
   assert.deepEqual(
-    store.worktreesOnDisk(5).map((one) => [one.folder, one.workspace, one.made_by]),
+    store.worktreesOnDisk("", 5).map((one) => [one.folder, one.workspace, one.made_by]),
     [["/trees/left", "ws-left", null]],
   );
   assert.deepEqual(
@@ -301,7 +301,7 @@ test("a worktree the app removed is gone; one it left on disk waits under no mak
   );
   refuses("VALIDATION_FAILED", () => place("left"));
   store.forgetWorktree("/trees/left");
-  assert.deepEqual(store.worktreesOnDisk(5), []);
+  assert.deepEqual(store.worktreesOnDisk("", 5), []);
   assert.equal(place("left").name, "left", "the name is free once its folder is gone");
 });
 
@@ -338,7 +338,7 @@ test("every query the store runs is served by an index", () => {
   store.listWorktrees(5);
   store.worktreesLeft("l", () => true, 4, 8);
   store.leaveWorktree("/t");
-  store.worktreesOnDisk(4);
+  store.worktreesOnDisk("", 4);
   store.forgetWorktree("/t");
   store.placeWorktree({ folder: "/u", name: "u", branch: "b", workspace: "w", madeBy: "l" });
   store.releaseWorktree("/u");
@@ -480,7 +480,7 @@ test("a store from 2.2.0 opens with each issue not closed as an open follow-up o
     seat: null,
   });
   assert.deepEqual(
-    store.worktreesOnDisk(5).map((one) => one.name),
+    store.worktreesOnDisk("", 5).map((one) => one.name),
     ["sw-done"],
   );
   store.close();
