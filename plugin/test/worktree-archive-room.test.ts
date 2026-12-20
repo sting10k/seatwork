@@ -220,7 +220,10 @@ test("the room's pass asks the app once for each worktree let go it refused, say
   let round = 0;
   for (; rowOf(folders[MANY + 1]) && round < MANY; round += 1) await clean();
   assert.ok(!rowOf(folders[MANY + 1]), "the pass never came round to the worktree let go behind those refused");
-  assert.ok(round * 2 < marking, `walking past those refused took ${round} passes, as many as asking them (${marking})`);
+  assert.ok(
+    round * 2 < marking,
+    `walking past those refused took ${round} passes, as many as asking them (${marking})`,
+  );
   const asked = new Map<string, number>();
   for (const id of asks) asked.set(id, (asked.get(id) ?? 0) + 1);
   assert.deepEqual(

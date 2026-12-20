@@ -586,7 +586,8 @@ export class StandInApp {
             });
             return this.workspace(id);
           }
-          if (source.kind === "managed_directory") throw new Error("the stand-in makes no managed directory: the room asks for none");
+          if (source.kind === "managed_directory")
+            throw new Error("the stand-in makes no managed directory: the room asks for none");
           if (!source.cwd) throw new Error("cwd or projectId is required for a worktree-backed workspace");
           const id = `ws-${this.workspaces.size + 1}`;
           const branch = source.branchName ?? `worktree-${id}`;
