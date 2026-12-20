@@ -40,7 +40,6 @@ export type Call =
   | "projects"
   | "workspace"
   | "reload"
-  | "delete"
   | "config"
   | "notify";
 
@@ -335,15 +334,6 @@ export class StandInApp {
           this.dispatched.delete(id);
           return { archivedAt: this.agent(id)!.archivedAt! };
         }),
-      delete: () =>
-        this.answer("delete", () => {
-          rmSync(this.fileOf(id), { force: true });
-          this.ids.delete(id);
-          this.history.delete(id);
-          this.waiting.delete(id);
-          this.dispatched.delete(id);
-          seen = null;
-        }),
       timeline: timeline as Handle["timeline"],
     });
   }
@@ -596,6 +586,7 @@ export class StandInApp {
             });
             return this.workspace(id);
           }
+          if (source.kind === "managed_directory") throw new Error("the stand-in makes no managed directory: the room asks for none");
           if (!source.cwd) throw new Error("cwd or projectId is required for a worktree-backed workspace");
           const id = `ws-${this.workspaces.size + 1}`;
           const branch = source.branchName ?? `worktree-${id}`;
