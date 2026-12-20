@@ -50,7 +50,7 @@ export type Catalog = (harness: Harness) => Promise<Record<string, CatalogModel>
 /** The Paseo tools a provider gives its agents: all of them but `disabledTools`, or none when not `enabled`. */
 type PaseoTools = { enabled: boolean; disabledTools?: string[] };
 
-/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S9 session options and whose `modes` the fork's S10 takes; `holdBackgroundCommands` and `holdRunningTools`, the fork's S6 hold on a Codex and on an ACP agent's seat. */
+/** A seat's provider as Paseo's config holds it; `command` and `modes` only for an ACP agent's, whose `options` carry the fork's S8 session options and whose `modes` the fork's S9 takes; `holdBackgroundCommands` and `holdRunningTools`, the fork's S6 hold on a Codex and on an ACP agent's seat. */
 interface ProviderEntry {
   extends: string;
   label: string;
@@ -338,7 +338,7 @@ function paseoToolsOf(role: string, tools: Tools): PaseoTools {
     : { enabled: false };
 }
 
-/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S9 and S6's hold; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
+/** How an ACP agent's seats are started on this machine, as its seats' providers and a reading of its models carry it: its program on the home all its seats share, and its profile's session options for the fork's S8 and S6's hold; or why none starts: this Paseo lacks a seam the profile names, its program is not here, or the home is not signed in, so that nothing of Paseo's starts the program on a home with no login. */
 export function acpLaunch(
   agent: string,
   policy: Record<string, any>,
@@ -362,7 +362,7 @@ export function acpLaunch(
   };
 }
 
-/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's launch on this machine (acpLaunch), the Paseo tools of its role, and its lists, for the fork's S10, so that no session of it is opened to learn them: the models the tables give it where they restrict it, else this machine's (acpModels), each with the label the agent gave it where this machine read one, and the mode its seats are created in, none where the profile names none; null, with a warning, where it cannot be started (acpLaunch). */
+/** An ACP agent's seat as a provider of Paseo's generic ACP one: its agent's launch on this machine (acpLaunch), the Paseo tools of its role, and its lists, for the fork's S9, so that no session of it is opened to learn them: the models the tables give it where they restrict it, else this machine's (acpModels), each with the label the agent gave it where this machine read one, and the mode its seats are created in, none where the profile names none; null, with a warning, where it cannot be started (acpLaunch). */
 function acpProvider(id: string, seat: Seat, context: ProviderContext): ProviderEntry | null {
   const { policy, tools, restrictModels, used, warnings, seams } = context;
   const agent = seat.agent!;
