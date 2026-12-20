@@ -158,6 +158,12 @@ export class Lifecycle {
     return this.room;
   }
 
+  /** The warnings a person reads before archiving a workspace, from the room as it stands, which this never starts or brings up: none while no room runs, and none where the room fails to tell. */
+  async archiveWarnings(workspaceId: string, signal: AbortSignal): Promise<{ message: string }[]> {
+    const lines = (await this.room?.archiveWarnings(workspaceId, signal).catch(() => [])) ?? [];
+    return lines.map((message) => ({ message }));
+  }
+
   /** An agent the app creates: a room seat is set up by the room, which must be set up and running on this version's files; any other agent waits for the room to come up, then passes unless a room seat creates it, in the room's mode for its harness where the policy says so. */
   async seatCreated(paseo: PaseoApi, request: CreateRequest): Promise<CreateRequest | undefined> {
     const provider = request.config.provider;

@@ -16,8 +16,11 @@ import { roomSettings, setupAcpModels, setupInit, setupProject, setupRemove, set
 
 const VERSION = "2.18.0";
 
-/** Seatwork on Paseo: the setup screen first; the room once it is set up, hooked to Paseo's events only while it runs; a seat's create and its sessions' openings are hooked from the start, so a session Paseo opens again after a reload gets the room's tools. */
+/** Seatwork on Paseo: the setup screen first; the room once it is set up, hooked to Paseo's events only while it runs; a seat's create and its sessions' openings are hooked from the start, so a session Paseo opens again after a reload gets the room's tools; the check before a workspace is archived is hooked before anything else, so a daemon that has no such hook refuses the plugin before the room writes a file. */
 export default function contribute(server: PluginServerContext) {
+  const offArchive = server.addHook("workspace.archive.before", async ({ workspace }, { signal }) => ({
+    warnings: await life.archiveWarnings(workspace.id, signal),
+  }));
   server.registerSettings(roomSettings);
   const screens = new Screens(projectRootOf, new PaseoHost(server.paseo));
   const life = new Lifecycle(server, VERSION, screens.changed);
@@ -60,6 +63,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(setupAcpModels, ({ agent }, { paseo }) => life.acpModels(paseo, agent));
 
   return async () => {
+    offArchive();
     offCreate();
     offOpen();
     await life.close();
