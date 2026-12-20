@@ -131,7 +131,7 @@ test("the provider written for a seat starts it as the plugin does: the same env
     assert.deepEqual(flags, policy.launch[seat.harness as BuiltIn].extraArgs ?? {}, id);
     assert.equal(settings !== undefined, seat.harness === "claude", id);
     if (seat.harness === "claude")
-      for (const denied of [...claudeReadRules(posix.join(PASEO_HOME, "local-credential")), "Skill(skill:design)"])
+      for (const denied of [...claudeReadRules(posix.join(PASEO_HOME, "config.json")), "Skill(skill:design)"])
         assert.ok(provider.disallowedTools?.includes(denied), `${id} denies ${denied}`);
     if (seat.harness === "opencode")
       assert.deepEqual(

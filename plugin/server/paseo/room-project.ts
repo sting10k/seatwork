@@ -5,8 +5,11 @@ import { isInside, realOrSelf, samePath } from "../files";
 import { ROOM_HOME } from "../paths";
 import { ROOM_PROJECT, ROOM_ROLE, traits } from "../../shared/workflow";
 
-const dirOf = (workspace: { workspaceDirectory?: string; projectRootPath: string }) =>
-  realOrSelf(workspace.workspaceDirectory ?? workspace.projectRootPath);
+/** A listed workspace's folder, its real path: its directory, else its project's root; null where it names neither, as a workspace with no project can. */
+const dirOf = (workspace: { workspaceDirectory?: string | null; projectRootPath?: string | null }): string | null => {
+  const named = workspace.workspaceDirectory || workspace.projectRootPath;
+  return named ? realOrSelf(named) : null;
+};
 let opening: Promise<void> = Promise.resolve();
 
 /** Makes the room's own project in Paseo (its directory, project and workspace); safe to repeat. */
@@ -15,7 +18,13 @@ export function ensureRoomProject(paseo: PaseoApi, log: (message: string) => voi
     mkdirSync(roomProjectDir(), { recursive: true });
     const dir = roomProjectDir(); // read again: a symlinked path resolves only once the directory exists
     const { entries } = await paseo.workspaces.list();
-    if (entries.some((workspace) => samePath(dirOf(workspace), dir))) return;
+    if (
+      entries.some((workspace) => {
+        const folder = dirOf(workspace);
+        return folder !== null && samePath(folder, dir);
+      })
+    )
+      return;
     const workspace = await paseo.workspaces.open({ cwd: dir });
     // named for the seat that opens there, so the person sees where to open it
     const title = ROOM_ROLE ? traits(ROOM_ROLE).label || ROOM_ROLE : null;

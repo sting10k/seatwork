@@ -324,3 +324,64 @@ test("disposal cleans up every registration during an in-flight RPC, and reconne
     await disposeSecond();
   }
 });
+
+/** Renders `hook` as React does for one component: its state kept from render to render, its effect run again when its dependencies change and the one before cleaned up; `value` the state as it stands. */
+function oneComponent<P, T>(hook: (props: P) => T) {
+  let state: unknown;
+  let started = false;
+  let deps: unknown[] | null = null;
+  let cleanup: (() => void) | void;
+  Object.assign(VIRTUAL.react as Record<string, unknown>, {
+    useState: (initial: unknown) => {
+      if (!started) [state, started] = [initial, true];
+      return [state, (next: unknown) => void (state = next)];
+    },
+    useEffect: (effect: () => (() => void) | void, now: unknown[]) => {
+      if (deps && now.every((dep, at) => Object.is(dep, deps![at]))) return;
+      cleanup?.();
+      deps = now;
+      cleanup = effect();
+    },
+  });
+  return { render: (props: P) => hook(props), value: () => state };
+}
+
+test("a panel's folder is its workspace's directory, else its project's root; none for a workspace that names neither, one the list does not hold, or a list that fails, and never the folder of the workspace shown before", async () => {
+  const { useWorkspaceFolder } = require("../client/kit") as typeof import("../client/kit");
+  const entries = [
+    { id: "ws-tree", workspaceDirectory: "/made-up/tree", projectRootPath: "/made-up" },
+    { id: "ws-root", workspaceDirectory: "", projectRootPath: "/made-up" },
+    { id: "ws-none", workspaceDirectory: "", projectRootPath: null },
+  ];
+  let failing = false;
+  let read: Promise<unknown> = Promise.resolve();
+  const client = {
+    paseo: {
+      workspaces: {
+        // the hook's own handling of the answer is what `read` settles on
+        list: () => ({
+          then: (ok: (answer: unknown) => unknown, bad?: (error: unknown) => unknown) =>
+            (read = (failing ? Promise.reject(new Error("the list failed")) : Promise.resolve({ entries })).then(
+              ok,
+              bad,
+            )),
+        }),
+      },
+    },
+  } as unknown as PluginClientContext;
+  const panel = oneComponent((workspaceId: string) => useWorkspaceFolder(client, workspaceId));
+  const shown = async (workspaceId: string) => {
+    panel.render(workspaceId);
+    assert.equal(panel.value(), null, `${workspaceId}: the folder of the workspace shown before was kept`);
+    await read.catch(() => undefined);
+    return panel.value();
+  };
+  assert.equal(await shown("ws-tree"), "/made-up/tree");
+  assert.equal(await shown("ws-root"), "/made-up");
+  assert.equal(await shown("ws-none"), null);
+  assert.equal(await shown("ws-tree"), "/made-up/tree");
+  assert.equal(await shown("ws-gone"), null);
+  assert.equal(await shown("ws-tree"), "/made-up/tree");
+  failing = true;
+  assert.equal(await shown("ws-root"), null);
+});
