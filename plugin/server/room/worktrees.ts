@@ -172,7 +172,7 @@ export async function releaseWorktree(
     if (status.out.trim())
       throw new WorkError(
         "VALIDATION_FAILED",
-        `${shown} has changes not committed, which the app does not delete: commit them, then merge them, or pass discard: true to leave them on the worktree's branch`,
+        `${shown} has changes not committed, which the app does not delete: commit them, then merge them or pass discard: true to leave them on the worktree's branch`,
       );
     const merged = await mergedIn(tree, root);
     if (merged !== 0)
