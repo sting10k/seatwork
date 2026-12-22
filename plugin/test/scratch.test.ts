@@ -16,7 +16,7 @@ import fs, {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, test, type TestContext } from "node:test";
+import { afterEach, beforeEach, mock, test, type TestContext } from "node:test";
 import { MailEngine } from "../server/coordination/engine";
 import { collectFiles, Collector, KEEP_LOG_DAYS, stamp } from "../server/gc";
 import { incidentOf } from "../server/operations/lines";
@@ -33,8 +33,9 @@ const MINUTE = 60_000;
 const GIB = 2 ** 30;
 const OLD = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
 
-/** An app that holds these seats open, those archived at these times, and what an answer on one seat does first. */
+/** An app that holds these seats open, those archived at these times, what an answer on one seat does first, and the id it answers under where not the one asked for. */
 interface App {
+  answersAs?: string;
   open: Set<string>;
   archives: Map<string, string>;
   asked: string[];
@@ -55,7 +56,10 @@ function roomOn(app: App, over: Partial<ScratchDeps> = {}) {
           app.asked.push(id);
           await app.before?.(id);
         },
-        current: () => (app.open.has(id) || app.archives.has(id) ? { id, archivedAt: app.archives.get(id) } : null),
+        current: () =>
+          app.open.has(id) || app.archives.has(id)
+            ? { id: app.answersAs ?? id, archivedAt: app.archives.get(id) }
+            : null,
       }),
     },
     config: { get: async () => ({ config: { providers: {} } }) },
@@ -216,6 +220,44 @@ test("another directory at the name of a recorded folder stays, and what the rec
   assert.equal(incidentOf(room.stays()[0]), null);
 });
 
+test("a folder on record goes only while its device, its number and its birth are each the recorded ones", async () => {
+  const app = appOf();
+  const first = roomOn(app);
+  first.opens("aaaaaaaa-1");
+  first.closes("aaaaaaaa-1");
+  const [whole] = recorded();
+  for (const part of ["dev", "ino", "born"]) {
+    editRecord(([row]) => Object.assign(row, whole, { [part]: `${BigInt(whole[part]) + 1n}` }));
+    await roomOn(app).gc.run();
+    assert.deepEqual(left(), ["aaaaaaaa"], part);
+  }
+  editRecord(([row]) => Object.assign(row, whole));
+  await roomOn(app).gc.run();
+  assert.deepEqual(left(), []);
+});
+
+test("nothing is set aside onto what already stands at that name", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  const aside = asideOf(recorded()[0]);
+  mkdirSync(aside);
+  await room.gc.run();
+  assert.deepEqual(left(), [basename(aside), "aaaaaaaa"].sort());
+});
+
+test("a seat that opens again after its folder was taken away has one entry, of the folder it opened with", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  rmSync(room.opens("aaaaaaaa-1"), { recursive: true });
+  room.opens("aaaaaaaa-1");
+  assert.equal(recorded().length, 1);
+  room.closes("aaaaaaaa-1");
+  await room.gc.run();
+  assert.deepEqual(left(), []);
+});
+
 test("a link at the name of a recorded folder stays with what it leads to, though the record names the link itself", async () => {
   const app = appOf();
   const target = join(ROOM_HOME, "linked-to");
@@ -243,6 +285,43 @@ test("a folder whose name two seats share stays once both are closed, said once 
   await next.gc.run();
   assert.deepEqual(left(), ["aaaaaaaa"]);
   assert.deepEqual([...room.stays(), ...next.stays()].map(incidentOf), [null]);
+});
+
+test("a folder a second seat of the name made anew, the first's taken away while it was open, stays too", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  rmSync(room.opens("aaaaaaaa-1"), { recursive: true });
+  room.opens("aaaaaaaa-2");
+  room.closes("aaaaaaaa-1", MINUTE);
+  room.closes("aaaaaaaa-2");
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"]);
+});
+
+test("another seat of the name that opens while the app is asked about a folder keeps it", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  const dir = room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  app.before = () => {
+    app.before = undefined;
+    room.opens("aaaaaaaa-2", 3);
+  };
+  await room.gc.run();
+  assert.equal(readdirSync(join(dir, "part0")).length, 3);
+});
+
+test("a seat that opens on a folder whose removal was put on record but not begun, its name another's too, shares it: it stays", async () => {
+  const app = appOf();
+  const first = roomOn(app);
+  first.opens("aaaaaaaa-1");
+  first.closes("aaaaaaaa-1");
+  editRecord(([row]) => (row.state = "removing"));
+  const room = roomOn(app);
+  room.opens("aaaaaaaa-2");
+  room.closes("aaaaaaaa-2", MINUTE);
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"]);
 });
 
 test("a closed seat's folder stays while an open seat uses its name, though the room never heard that one open", async () => {
@@ -287,8 +366,8 @@ test("a row of the record that names a place outside the scratch root, or holds 
   const own = { dev: `${dev}`, ino: `${ino}`, born: `${birthtimeNs}` };
   editRecord((rows) => {
     const [row] = rows;
-    rows.push({ ...row, ...own, id: "0".repeat(16), seat: "../outsi" });
-    rows.push({ ...row, ...own, id: "/../../outsi", seat: "eeeeeeee-1", state: "removing" });
+    rows.push({ ...structuredClone(row), ...own, id: "0".repeat(16), seat: "../outsi" });
+    rows.push({ ...structuredClone(row), ...own, id: "/../../outsi", seat: "eeeeeeee-1", state: "removing" });
     row.closed.seen = null;
   });
   app.archives.set("../outsi", app.archives.get("aaaaaaaa-1")!);
@@ -296,6 +375,7 @@ test("a row of the record that names a place outside the scratch root, or holds 
   await room.gc.run();
   assert.equal(existsSync(join(outside, "part0", "file0")), true);
   assert.deepEqual(left(), ["aaaaaaaa"]);
+  assert.deepEqual(room.said, [], "a row that names no folder of the room's stopped the pass");
 });
 
 test("a record that cannot be read for a while is not begun anew: its folders go once it can be; one that holds no JSON leaves its folders and takes new ones", async () => {
@@ -349,6 +429,19 @@ test("a seat opened and archived again while the room was down has its hours ane
   assert.deepEqual(left(), []);
 });
 
+test("a close the app dates anew just before an early removal puts it off to the next pass", async (t) => {
+  volume(t, () => 0);
+  const app = appOf();
+  const room = roomOn(app, { floorGiB: 30 });
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1", MINUTE);
+  archive(app, "aaaaaaaa-1");
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"]);
+  await room.gc.run();
+  assert.deepEqual(left(), []);
+});
+
 test("a seat the app no longer says is archived, does not know, dates ahead of the clock or answers nothing about keeps its folder, however short the volume; a restore ends its close", async (t) => {
   volume(t, () => 0);
   const answers: Record<string, (app: App, seat: string) => void> = {
@@ -357,6 +450,7 @@ test("a seat the app no longer says is archived, does not know, dates ahead of t
     unknown: (app, seat) => void app.archives.delete(seat),
     ahead: (app, seat) => void app.archives.set(seat, new Date(Date.now() + 60 * MINUTE).toISOString()),
     undated: (app, seat) => void app.archives.set(seat, "soon"),
+    another: (app) => void (app.answersAs = "another-1"),
     silent: (app) => void (app.before = () => Promise.reject(new Error("no answer"))),
   };
   for (const [name, answer] of Object.entries(answers)) {
@@ -372,7 +466,7 @@ test("a seat the app no longer says is archived, does not know, dates ahead of t
     const stays = room.stays().filter((line) => line.includes(seat));
     assert.deepEqual(stays.map(incidentOf), name === "silent" ? [null] : [], room.said.join("\n"));
     // the same archive again: only the one whose answer did not come still has its close
-    app.before = undefined;
+    app.before = app.answersAs = undefined;
     app.archives.set(seat, at);
     await roomOn(app).gc.run();
     assert.equal(existsSync(dir), name !== "silent", `${name}: its close`);
@@ -415,6 +509,100 @@ test("a seat that opens while the app is asked about it, its answer already old,
   await room.gc.run();
   assert.equal(readdirSync(join(dir, "part0")).length, 4);
   assert.equal(recorded()[0].state, "kept");
+});
+
+test("an opening that came to nothing gives a closed seat its hours anew", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  const at = app.archives.get("aaaaaaaa-1")!;
+  room.opens("aaaaaaaa-1");
+  app.open.delete("aaaaaaaa-1");
+  app.archives.set("aaaaaaaa-1", at);
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"]);
+  await ahead(KEEP_MS + MINUTE, () => room.gc.run());
+  assert.deepEqual(left(), []);
+});
+
+test("a clock set back while the app is asked keeps a folder whose hours are then not over", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1", MINUTE);
+  await ahead(KEEP_MS, async () => {
+    const now = Date.now();
+    app.before = () => mock.timers.setTime(now - 2 * MINUTE);
+    await room.gc.run();
+  });
+  assert.deepEqual(left(), ["aaaaaaaa"]);
+});
+
+test("a room that stops while the app is asked about a folder leaves it at its name", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  let stopped: Promise<unknown> | undefined;
+  app.before = () => void (stopped = room.gc.stop());
+  await room.gc.run();
+  await stopped;
+  assert.deepEqual(left(), ["aaaaaaaa"]);
+  assert.equal(recorded()[0].state, "kept");
+  assert.deepEqual(room.said, []);
+});
+
+test("a folder Windows holds for a moment is asked about again before the next try: one its app restored meanwhile stays", async (t) => {
+  const app = appOf();
+  const room = roomOn(app);
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  const { platform } = process;
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const rename = fs.renameSync;
+  let held = 0;
+  t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (!basename(to).startsWith(".seatwork-gone-") || (held += 1) > 1) return rename(from, to);
+    app.archives.delete("aaaaaaaa-1");
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  });
+  await room.gc.run();
+  assert.equal(held, 1, "the folder was tried again");
+  assert.deepEqual(left(), ["aaaaaaaa"]);
+  archive(app, "aaaaaaaa-1");
+  await room.gc.run();
+  await ahead(KEEP_MS + MINUTE, () => room.gc.run());
+  assert.deepEqual(left(), [], "the next pass does not take it once it can");
+});
+
+test("a folder a program has a file open in is whole or set aside after a pass, and gone after one once the program lets go", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  const dir = room.opens("aaaaaaaa-1", 120);
+  room.closes("aaaaaaaa-1");
+  const file = fs.openSync(join(dir, "part1", "file60"), "r");
+  try {
+    await room.gc.run();
+    if (existsSync(dir)) assert.equal(readdirSync(dir, { recursive: true }).length, 123, "part of it went");
+  } finally {
+    fs.closeSync(file);
+  }
+  await room.gc.run();
+  assert.deepEqual(left(), [], room.said.join("\n"));
+});
+
+test("a deep tree of read-only files goes", async () => {
+  const app = appOf();
+  const room = roomOn(app);
+  const deep = join(room.opens("aaaaaaaa-1"), ...Array.from({ length: 12 }, () => "a-folder-of-a-long-name"));
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, "file"), "x");
+  chmodSync(join(deep, "file"), 0o444);
+  room.closes("aaaaaaaa-1");
+  await room.gc.run();
+  assert.deepEqual(left(), [], room.said.join("\n"));
 });
 
 test("a hand-in without a verdict keeps its writer's folder, however short the volume, also one that comes while the app is asked; a record of hand-ins that does not answer puts it off, said once", async (t) => {
@@ -524,6 +712,7 @@ test("a removal cut short that what stands there does not settle is left, said o
   const next = roomOn(app);
   await next.gc.run();
   assert.deepEqual(left(), names);
+  assert.equal(recorded().length, 2, "a folder left went off the record, which alone tells whose it is");
   assert.deepEqual([...room.stays(), ...next.stays()].map(incidentOf), [null, null], room.said.join("\n"));
 });
 
@@ -651,6 +840,10 @@ test("an early removal stops where the volume has enough again just before the r
     }
     await room.gc.run();
     assert.deepEqual(left(), ["aaaaaaaa", "bbbbbbbb"], name);
+    if (name === "no reading") {
+      await room.gc.run();
+      assert.equal(room.said.length, 1, `a reading that does not come is said once: ${room.said.join("\n")}`);
+    }
     assert.deepEqual(room.said.map(incidentOf).filter(Boolean), [], room.said.join("\n"));
     t.mock.restoreAll();
   }
@@ -692,8 +885,10 @@ test("the floor is held against what this machine's own volume has free", async 
   const room = roomOn(app, { floorGiB: free / 2 });
   room.opens("aaaaaaaa-1");
   room.closes("aaaaaaaa-1", MINUTE);
+  const { ino } = statSync(SCRATCH_FILE);
   await room.gc.run();
   assert.deepEqual(left(), ["aaaaaaaa"]);
+  assert.equal(statSync(SCRATCH_FILE).ino, ino, "a pass that changes nothing wrote the record");
   await roomOn(app, { floorGiB: free * 2 }).gc.run();
   assert.deepEqual(left(), []);
 });

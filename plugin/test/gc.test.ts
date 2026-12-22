@@ -284,6 +284,27 @@ test("GC deletes the handoffs of a project's home and of the room, and the revie
   assert.deepEqual(readdirSync(ROOM_REVIEWS).sort(), ["new.md", "round-1"], "the reviews of no project's home");
 });
 
+test("a link where the room's own review reports lie is not followed", async () => {
+  const target = join(ROOM_HOME, "reviews-elsewhere");
+  const report = join(target, "old.md");
+  mkdirSync(target);
+  writeFileSync(report, "x");
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  utimesSync(report, old, old);
+  rmSync(ROOM_REVIEWS, { recursive: true, force: true });
+  mkdirSync(dirname(ROOM_REVIEWS), { recursive: true });
+  symlinkSync(target, ROOM_REVIEWS, "junction");
+  const paseo = { agents: { list: async () => ({ entries: [] }) } };
+  const engine = new MailEngine(hostOf(paseo), MAIL_POLICY, () => {}, { mailChars: MAIL_CHARS });
+  try {
+    await pass(paseo, engine, { idleHoursBeforeArchive: {}, tellParent: false, runtimes: {} });
+    assert.equal(existsSync(report), true);
+  } finally {
+    engine.close();
+    rmSync(ROOM_REVIEWS);
+  }
+});
+
 test("a registered project with no seat open is swept as one with seats: its old handoffs go, and its finished mail past the line", async () => {
   const project = join(ROOM_HOME, "dormant-project");
   const home = join(ROOM_HOME, "projects", "dormant-project");

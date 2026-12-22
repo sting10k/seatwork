@@ -14,7 +14,7 @@ import { deleteTree, errnoOf, oneTree, SET_ASIDE, setAside } from "./trees";
 const KEEP_MS = settings.keepScratchHours * 3_600_000;
 const GIB = 2 ** 30;
 const ID = /^[0-9a-f]{16}$/;
-const LEAF = /^(?!(?:con|prn|aux|nul|com\d|lpt\d)$)[0-9a-z_][0-9a-z_-]{0,7}$/;
+const LEAF = /^[0-9a-z_][0-9a-z_-]{0,7}$/;
 
 const SHARED = "two seats' ids share its name";
 const REPLACED = "something else stands at its name";
@@ -304,7 +304,7 @@ export class Scratch {
     const standing = this.standing(one, root);
     const beside = this.setBeside(one, root);
     const vacated = standing === "absent" || (standing === "other" && this.anotherStands(one, root));
-    if (beside === "own" && vacated) return this.finish(one, pass);
+    if (beside !== "absent" && vacated) return this.finish(one, pass);
     if (beside === "absent" && vacated) this.end(one);
     else if (beside === "absent" && standing === "own") {
       one.state = "kept";
