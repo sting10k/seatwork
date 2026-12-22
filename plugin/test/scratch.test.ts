@@ -991,7 +991,6 @@ test("a folder a program replaces by a link between two deletes in it loses noth
       t.mock.method(fs.promises, "opendir", async (path: string, options: object) => {
         const entries = await opendir(path, options);
         if (basename(path) !== "empty") return entries;
-        // read to its end and closed: Windows moves no folder while one below it is open
         const listed: fs.Dirent[] = [];
         for await (const entry of entries) listed.push(entry);
         swap();
