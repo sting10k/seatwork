@@ -2,12 +2,13 @@ import { delivered } from "./support/mail";
 import { closedSeats, scratchOf } from "./support/scratch";
 import { hostOf, MAIL_CHARS, MAIL_POLICY, PROJECT, ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1092,6 +1093,87 @@ test("a seat archived is forgotten as a step of the room's own: a forgetting tha
     assert.deepEqual(await archived("lead-quick-forget", () => {}), [], "a quick forgetting said something");
   } finally {
     mock.restoreAll();
+  }
+});
+
+test("the sweep of session files takes nothing at the end of a link: one put in a folder's place between two deletes or before it is read, or an ACP agent's session folder that is one", async (t) => {
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  const aged = (dir: string) => {
+    mkdirSync(dir, { recursive: true });
+    for (const name of ["one", "two"]) {
+      writeFileSync(join(dir, name), "x");
+      utimesSync(join(dir, name), old, old);
+    }
+    return dir;
+  };
+  const table = { codex: { rebuilt: [], sessions: ["sessions"] } };
+  for (const moment of ["deleted in", "read"] as const) {
+    const runtimes = join(ROOM_HOME, `runtimes-swapped-${moment.slice(0, 4)}`);
+    const day = aged(join(runtimes, "codex", "peer", "sessions", "day"));
+    const target = aged(join(ROOM_HOME, `sessions-elsewhere-${moment.slice(0, 4)}`));
+    let swapped = false;
+    const swap = () => {
+      if (swapped) return;
+      swapped = true;
+      renameSync(day, `${target}-away`);
+      symlinkSync(target, day, "junction");
+    };
+    if (moment === "deleted in") {
+      const unlink = fs.promises.unlink;
+      t.mock.method(fs.promises, "unlink", async (path: string) => {
+        await unlink(path);
+        swap();
+      });
+    } else {
+      const realpath = fs.promises.realpath;
+      t.mock.method(fs.promises, "realpath", async (path: string) => {
+        // its parent was read, and names it a folder
+        if (path === day) swap();
+        return realpath(path);
+      });
+    }
+    const lines = await sweepRuntimes(runtimes, () => new Set(), table, SWEEP);
+    if (moment === "read") assert.deepEqual(lines, [], "a link where a folder was is left, not a fault");
+    t.mock.restoreAll();
+    assert.equal(swapped, true, `${moment}: the test proves nothing`);
+    assert.deepEqual(readdirSync(target), ["one", "two"], moment);
+    assert.deepEqual(await sweepRuntimes(runtimes, () => new Set(), table, SWEEP), [], moment);
+    assert.deepEqual(readdirSync(target), ["one", "two"], moment);
+  }
+  const target = aged(join(ROOM_HOME, "conversations-elsewhere"));
+  const acp = join(ROOM_HOME, "acp-linked");
+  const [folder] = ACP_AGENTS.agy.sessions!;
+  mkdirSync(dirname(join(acp, "agy", folder)), { recursive: true });
+  symlinkSync(target, join(acp, "agy", folder), "junction");
+  assert.deepEqual(await sweepAcpLogs(acp, Date.now() - KEEP_LOG_DAYS * 86_400_000, () => new Set(), SWEEP), []);
+  assert.deepEqual(readdirSync(target), ["one", "two"]);
+});
+
+test("a seat that opens on a CLI home while a session file's folder is looked at keeps that file and its folder", async (t) => {
+  const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
+  const table = { codex: { rebuilt: [], sessions: ["sessions"] } };
+  for (const files of [1, 0]) {
+    const runtimes = join(ROOM_HOME, `runtimes-looked-${files}`);
+    const sessions = join(runtimes, "codex", "peer", "sessions");
+    const day = join(sessions, "day");
+    mkdirSync(day, { recursive: true });
+    if (files) writeFileSync(join(day, "one"), "x");
+    if (files) utimesSync(join(day, "one"), old, old);
+    const open = new Set<string>();
+    const realpath = fs.promises.realpath;
+    // the second look at the entry's folder is the one its delete follows
+    const looked = files ? day : sessions;
+    let looks = 0;
+    t.mock.method(fs.promises, "realpath", async (path: string) => {
+      const real = await realpath(path);
+      if (path === looked && (looks += 1) === 2) open.add("codex-peer");
+      return real;
+    });
+    await sweepRuntimes(runtimes, () => open, table, SWEEP);
+    t.mock.restoreAll();
+    assert.equal(open.size, 1, "the folder was not looked at twice: the test proves nothing");
+    assert.deepEqual(readdirSync(sessions), ["day"]);
+    assert.equal(readdirSync(day).length, files);
   }
 });
 

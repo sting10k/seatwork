@@ -19,6 +19,7 @@ const LEAF = /^[0-9a-z_][0-9a-z_-]{0,7}$/;
 const SHARED = "two seats' ids share its name";
 const REPLACED = "something else stands at its name";
 const UNSURE = "a removal cut short left it in doubt";
+const UNREAD = "a look at it gave no answer";
 const NO_ANSWER = "the app gave no answer about its seat";
 const NO_VERDICTS = "the record of hand-ins gave no answer";
 
@@ -81,15 +82,22 @@ function identityAt(path: string): Identity | null {
     : null;
 }
 
-/** What stands at `path`: the allocation's own directory, something else, nothing, or what could not be read. */
-function lookAt(path: string, own: Identity): "own" | "other" | "absent" | "unread" {
+/** What a look at `path` found: a directory by its identity, null for something else, nothing, or no answer. */
+function foundAt(path: string): Identity | null | "absent" | "unread" {
   try {
-    const found = identityAt(path);
-    return found && found.dev === own.dev && found.ino === own.ino && found.born === own.born ? "own" : "other";
+    return identityAt(path);
   } catch (error) {
     return errnoOf(error) === "ENOENT" ? "absent" : "unread";
   }
 }
+
+/** What a look found against an allocation: its own directory, something else, nothing, or no answer. */
+function heldAgainst(found: ReturnType<typeof foundAt>, own: Identity): "own" | "other" | "absent" | "unread" {
+  if (found === "absent" || found === "unread") return found;
+  return found && found.dev === own.dev && found.ino === own.ino && found.born === own.born ? "own" : "other";
+}
+
+const lookAt = (path: string, own: Identity) => heldAgainst(foundAt(path), own);
 
 /** A row of the record as the room wrote it; null for one whose id or seat makes no plain name, or whose close is not one, as both decide what is deleted. */
 function allocationOf(row: any): Allocation | null {
@@ -260,8 +268,10 @@ export class Scratch {
   private refusal(one: Allocation, { root, open }: Pass, early: boolean): string | null {
     if (!one.closed || this.closedFor(one) < (early ? 0 : KEEP_MS) || isOpen(one, open())) return "";
     const standing = this.standing(one, root);
+    const beside = this.setBeside(one, root);
     if (standing === "absent") return "";
-    if (standing !== "own" || this.setBeside(one, root) !== "absent") return REPLACED;
+    if (standing === "unread" || beside === "unread") return UNREAD;
+    if (standing !== "own" || beside !== "absent") return REPLACED;
     try {
       return this.deps.awaitsVerdict(one.seat) ? "" : null;
     } catch {
@@ -298,31 +308,35 @@ export class Scratch {
     }
   }
 
-  /** Settles a removal a sweep cut short, by what stands at both of its names: finished once set aside, back to kept where it never was, ended where it is gone, else a conflict. */
+  /** Settles a removal a sweep cut short, by what stands at both of its names: finished once set aside, back to kept where it never was, ended where it is gone, else a conflict; a look that gives no answer leaves it to the next pass. */
   private async settle(one: Allocation, pass: Pass): Promise<void> {
-    const { root } = pass;
-    const standing = this.standing(one, root);
+    const { root, say } = pass;
+    const found = foundAt(this.path(one, root));
+    const standing = heldAgainst(found, one);
     const beside = this.setBeside(one, root);
-    const vacated = standing === "absent" || (standing === "other" && this.anotherStands(one, root));
+    if (standing === "unread" || beside === "unread") return this.stays(one, UNREAD, say);
+    const vacated = standing === "absent" || this.anotherIs(one, found);
     if (beside !== "absent" && vacated) return this.finish(one, pass);
     if (beside === "absent" && vacated) this.end(one);
     else if (beside === "absent" && standing === "own") {
       one.state = "kept";
       this.changed = true;
-    } else this.conflict(one, UNSURE, pass.say);
+      this.stays(one, undefined, say);
+    } else this.conflict(one, UNSURE, say);
   }
 
-  /** Deletes a folder set aside, in its turn among the sweeps' deletes, where it is still the one on record; its entry ends once it is gone. */
+  /** Deletes a folder set aside, in its turn among the sweeps' deletes, where it is still the one on record; its entry ends once it is gone, and one not there, or whose look gives no answer, is left to the next pass. */
   private async finish(one: Allocation, pass: Pass): Promise<void> {
     const { root, signal, say } = pass;
     const aside = this.aside(one, root);
     try {
-      const own = await oneTree(signal, async () => {
-        if (lookAt(aside, one) !== "own") return false;
-        await deleteTree(aside, signal);
-        return true;
+      const beside = await oneTree(signal, async () => {
+        const now = lookAt(aside, one);
+        if (now === "own") await deleteTree(aside, signal);
+        return now;
       });
-      if (!own) return this.conflict(one, UNSURE, say);
+      if (beside === "other") return this.conflict(one, UNSURE, say);
+      if (beside !== "own") return this.stays(one, beside === "unread" ? UNREAD : undefined, say);
       this.end(one);
       this.save();
       say(`gc: deleted ${this.path(one, SEAT_TMP_DIR)}, a closed seat's`);
@@ -333,10 +347,10 @@ export class Scratch {
     }
   }
 
-  /** Whether the folder of another allocation, made since, stands at the name of `one`. */
-  private anotherStands(one: Allocation, root: string): boolean {
+  /** Whether what was found at the name of `one` is the folder of another allocation, made since. */
+  private anotherIs(one: Allocation, found: ReturnType<typeof foundAt>): boolean {
     return [...this.record()!.values()].some(
-      (other) => other !== one && leafOf(other.seat) === leafOf(one.seat) && this.standing(other, root) === "own",
+      (other) => other !== one && leafOf(other.seat) === leafOf(one.seat) && heldAgainst(found, other) === "own",
     );
   }
 

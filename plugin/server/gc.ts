@@ -17,7 +17,19 @@ import type { MailEngine, SeatRecord } from "./coordination/engine";
 import { timed } from "./operations/vitals";
 import { ACP_DIR, PROJECT_FILES, ROOM_HANDOFFS, ROOM_REVIEWS, RUNTIMES_DIR } from "./paths";
 import type { Scratch } from "./scratch";
-import { asideOf, deleteTree, entriesOf, oneTree, removedFolder, removeFile, SET_ASIDE, setAside } from "./trees";
+import {
+  asideOf,
+  deleteTree,
+  entriesOf,
+  oneTree,
+  placeIn,
+  placeOf,
+  removedFolder,
+  removeFile,
+  SET_ASIDE,
+  setAside,
+  type Place,
+} from "./trees";
 import { ACP_AGENTS } from "../shared/harness";
 import { loggedBrief } from "./orchestration/brief";
 import { parseSeat } from "./orchestration/seats";
@@ -449,7 +461,8 @@ export async function sweepAcpLogs(
       if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) continue;
       let gone: number;
       try {
-        gone = (await oneTree(signal, () => dropUnwritten(path, before, () => !inUse(agent), signal))).gone;
+        const free = () => !inUse(agent);
+        gone = (await oneTree(signal, async () => dropUnwritten(await placeOf(path, free), before, signal))).gone;
       } catch (error) {
         if (signal.aborted) break;
         done.push(`could not clear ${path}: ${reason(error)}`);
@@ -476,25 +489,24 @@ function dropUnwrittenAtTop(dir: string, before: number): number {
   return gone.length;
 }
 
-/** Drops the files under `dir` unwritten since `before`, and emptied folders, one call at a time off the event loop while `free` holds, judged in the run that issues each delete, and ends at the first no; each folder read once; follows no link. */
+/** Drops the files under `dir` unwritten since `before`, and emptied folders, one call at a time off the event loop while the place is free, judged in the run that issues each delete, and ends at the first no; each folder read once; follows no link, one put in a folder's place meanwhile neither. */
 async function dropUnwritten(
-  dir: string,
+  dir: Place,
   before: number,
-  free: () => boolean,
   signal: AbortSignal,
 ): Promise<{ gone: number; empty: boolean }> {
   let gone = 0;
-  let kept = 0;
-  for (const entry of await entriesOf(dir, signal)) {
-    const path = join(dir, entry.name);
+  const entries = await entriesOf(dir, signal);
+  let kept = entries ? 0 : 1;
+  for (const entry of entries ?? []) {
+    const path = join(dir.path, entry.name);
     if (entry.isDirectory()) {
-      const inner = await dropUnwritten(path, before, free, signal);
+      const inner = await dropUnwritten(placeIn(dir, entry.name), before, signal);
       gone += inner.gone;
-      if (!free()) return { gone, empty: false };
-      if (!inner.empty || !(await removedFolder(path, signal))) kept += 1;
+      if (dir.free && !dir.free()) return { gone, empty: false };
+      if (!inner.empty || !(await removedFolder(path, dir, signal))) kept += 1;
     } else if (entry.isFile() && ((await lstat(path).catch(() => null))?.mtimeMs ?? before) < before) {
-      if (!free()) return { gone, empty: false };
-      await removeFile(path, signal);
+      if (!(await removeFile(path, dir, signal))) return { gone, empty: false };
       gone += 1;
     } else kept += 1;
   }
@@ -543,7 +555,9 @@ export async function sweepRuntimes(
         for (const name of left.sessions) {
           const entry = own(home, name);
           if (!entry?.folder || !free()) continue;
-          const { gone } = await oneTree(signal, () => dropUnwritten(entry.path, before, free, signal));
+          const { gone } = await oneTree(signal, async () =>
+            dropUnwritten(await placeOf(entry.path, free), before, signal),
+          );
           if (gone > 0)
             done.push(`deleted ${gone} session files not written for ${KEEP_LOG_DAYS} days in ${entry.path}`);
         }

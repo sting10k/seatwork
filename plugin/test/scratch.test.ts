@@ -716,6 +716,149 @@ test("a removal cut short that what stands there does not settle is left, said o
   assert.deepEqual([...room.stays(), ...next.stays()].map(incidentOf), [null, null], room.said.join("\n"));
 });
 
+/** Looks at `path` that give no answer while `failing` says so, by the count of looks at it. */
+function unreadable(t: TestContext, path: string, failing: (look: number) => boolean) {
+  const lstat = fs.lstatSync;
+  let looks = 0;
+  t.mock.method(fs, "lstatSync", (at: string, options: object) => {
+    if (at === path && failing((looks += 1))) throw Object.assign(new Error("i/o error"), { code: "EIO" });
+    return lstat(at, options);
+  });
+}
+
+test("a removal cut short whose folders cannot be looked at is left and said once, and the next look that answers settles it: finished, back to kept, or a conflict", async (t) => {
+  const NAME = join(SEAT_TMP_DIR, "aaaaaaaa");
+  const cases: Record<string, { lay(app: App): string; silent: "name" | "aside"; ends: string[] | null }> = {
+    "set aside, its set-aside name silent": {
+      lay: (app) => asideOf(cutAfterRename(app, "aaaaaaaa-1")),
+      silent: "aside",
+      ends: [],
+    },
+    "set aside, its own name silent": {
+      lay: (app) => asideOf(cutAfterRename(app, "aaaaaaaa-1")),
+      silent: "name",
+      ends: [],
+    },
+    "never set aside": {
+      lay(app) {
+        const aside = asideOf(cutAfterRename(app, "aaaaaaaa-1"));
+        renameSync(aside, NAME);
+        return aside;
+      },
+      silent: "name",
+      ends: [],
+    },
+    "both there": {
+      lay(app) {
+        const aside = asideOf(cutAfterRename(app, "aaaaaaaa-1"));
+        fill(NAME, 1);
+        return aside;
+      },
+      silent: "aside",
+      ends: null,
+    },
+  };
+  for (const [name, { lay, silent, ends }] of Object.entries(cases)) {
+    rmSync(SEAT_TMP_DIR, { recursive: true });
+    mkdirSync(SEAT_TMP_DIR);
+    rmSync(SCRATCH_FILE, { force: true });
+    const app = appOf();
+    const aside = lay(app);
+    const before = left();
+    let failing = true;
+    unreadable(t, silent === "aside" ? aside : NAME, () => failing);
+    const room = roomOn(app);
+    for (let pass = 0; pass < 3; pass += 1) await room.gc.run();
+    const next = roomOn(app);
+    await next.gc.run();
+    assert.deepEqual(left(), before, name);
+    assert.equal(recorded()[0].state, "removing", name);
+    assert.deepEqual([...room.said, ...next.said].map(incidentOf), [null], `${name}: ${room.said.join("\n")}`);
+    failing = false;
+    await next.gc.run();
+    assert.deepEqual(left(), ends ?? before, name);
+    if (!ends) assert.equal(recorded()[0].state, "conflict", name);
+    t.mock.restoreAll();
+  }
+});
+
+test("a folder set aside whose look gives no answer at its turn to be deleted is left to the next pass, and one gone by then is not said deleted", async (t) => {
+  const app = appOf();
+  const aside = asideOf(cutAfterRename(app, "aaaaaaaa-1"));
+  // the first look settles that it is to be finished, the second is at its turn
+  unreadable(t, aside, (look) => look === 2);
+  const room = roomOn(app);
+  await room.gc.run();
+  assert.deepEqual(left(), [basename(aside)]);
+  assert.deepEqual(room.stays().map(incidentOf), [null]);
+  t.mock.restoreAll();
+  const lstat = fs.lstatSync;
+  let looks = 0;
+  t.mock.method(fs, "lstatSync", (at: string, options: object) => {
+    if (at === aside && (looks += 1) === 2) rmSync(aside, { recursive: true });
+    return lstat(at, options);
+  });
+  await room.gc.run();
+  await room.gc.run();
+  assert.deepEqual(recorded(), []);
+  assert.equal(room.said.length, 1, room.said.join("\n"));
+});
+
+test("a removal cut short that a look settled is said again where a later one has no answer", async (t) => {
+  const app = appOf();
+  const dir = roomOn(app).opens("aaaaaaaa-1");
+  for (let time = 0; time < 2; time += 1) {
+    editRecord(([row]) => (row.state = "removing"));
+    let failing = true;
+    unreadable(t, dir, () => failing);
+    const room = roomOn(app);
+    await room.gc.run();
+    assert.equal(room.stays().length, 1, `time ${time + 1}`);
+    failing = false;
+    await room.gc.run();
+    assert.equal(recorded()[0].state, "kept");
+    t.mock.restoreAll();
+  }
+});
+
+test("a closed seat's folder that had no answer and then proves another, or its set-aside name taken, is said anew", async (t) => {
+  for (const [which, seat] of [
+    ["name", "aaaaaaaa-1"],
+    ["aside", "bbbbbbbb-1"],
+  ] as const) {
+    const app = appOf();
+    const room = roomOn(app);
+    const dir = room.opens(seat);
+    room.closes(seat);
+    const at = which === "name" ? dir : asideOf(recorded().find((row) => row.seat === seat));
+    unreadable(t, at, () => true);
+    await room.gc.run();
+    t.mock.restoreAll();
+    rmSync(at, { recursive: true, force: true });
+    fill(at, 1);
+    for (let pass = 0; pass < 2; pass += 1) await room.gc.run();
+    assert.equal(room.stays().length, 2, `${which}: ${room.said.join("\n")}`);
+    assert.equal(existsSync(join(at, "part0", "file0")), true);
+  }
+});
+
+test("a closed seat's folder that cannot be looked at, at its own name or the one it would go under, stays and goes once it can", async (t) => {
+  for (const which of ["name", "aside"]) {
+    const app = appOf();
+    const room = roomOn(app);
+    const dir = room.opens("aaaaaaaa-1");
+    room.closes("aaaaaaaa-1");
+    unreadable(t, which === "name" ? dir : asideOf(recorded()[0]), () => true);
+    for (let pass = 0; pass < 2; pass += 1) await room.gc.run();
+    assert.deepEqual(left(), ["aaaaaaaa"], which);
+    assert.equal(recorded()[0].state, "kept", which);
+    assert.deepEqual(room.said.map(incidentOf), [null], room.said.join("\n"));
+    t.mock.restoreAll();
+    await room.gc.run();
+    assert.deepEqual(left(), [], which);
+  }
+});
+
 test("a folder set aside that waits its turn is deleted only while it is still the one on record", async () => {
   const removed = join(dirname(ROOM_HOME), `${basename(ROOM_HOME)}.removed-${stamp(new Date(0))}`);
   fill(removed, 3_000);
@@ -783,6 +926,116 @@ test("a folder a program replaces by a link while its tree is deleted is not ent
   await room.gc.run();
   assert.equal(existsSync(join(target, "file0")), true, "what the link leads to went");
   assert.deepEqual(left(), [], room.said.join("\n"));
+});
+
+test("a folder a program replaces by a link between two deletes in it loses nothing at the link's end, whatever call comes next, and the next pass deletes the rest", async (t) => {
+  const { platform } = process;
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  const failure = (code: string) => Object.assign(new Error(code), { code });
+  const moments: Record<string, (swap: () => void) => void> = {
+    "the next file": (swap) => {
+      const unlink = fs.promises.unlink;
+      t.mock.method(fs.promises, "unlink", async (path: string) => {
+        await unlink(path);
+        swap();
+      });
+    },
+    "a folder emptied": (swap) => {
+      const opendir = fs.promises.opendir;
+      t.mock.method(fs.promises, "opendir", async (path: string, options: object) => {
+        const entries = await opendir(path, options);
+        if (basename(path) === "empty") swap();
+        return entries;
+      });
+    },
+    "the same file again, held for a moment": (swap) => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const unlink = fs.promises.unlink;
+      let held = 0;
+      t.mock.method(fs.promises, "unlink", async (path: string) => {
+        if ((held += 1) > 1) return unlink(path);
+        swap();
+        throw failure("EBUSY");
+      });
+    },
+    "a read-only file made writable": (swap) => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const unlink = fs.promises.unlink;
+      let held = 0;
+      t.mock.method(fs.promises, "unlink", async (path: string) => {
+        if ((held += 1) > 1) return unlink(path);
+        swap();
+        throw failure("EPERM");
+      });
+    },
+    "a read-only file, once writable": (swap) => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const { chmod, unlink } = fs.promises;
+      let held = 0;
+      t.mock.method(fs.promises, "unlink", async (path: string) => {
+        if ((held += 1) > 1) return unlink(path);
+        throw failure("EPERM");
+      });
+      t.mock.method(fs.promises, "chmod", async (path: string, mode: number) => {
+        await chmod(path, mode);
+        swap();
+      });
+    },
+  };
+  let index = 0;
+  for (const [name, moment] of Object.entries(moments)) {
+    const app = appOf();
+    const room = roomOn(app);
+    const part = join(room.opens("aaaaaaaa-1", 0), "part");
+    const target = join(ROOM_HOME, `swapped-between-${(index += 1)}`);
+    for (const dir of [part, target]) {
+      mkdirSync(name === "a folder emptied" ? join(dir, "empty") : dir, { recursive: true });
+      if (name === "a folder emptied") continue;
+      for (const file of ["one", "two"]) {
+        writeFileSync(join(dir, file), "x");
+        chmodSync(join(dir, file), 0o444);
+      }
+    }
+    const was = () => readdirSync(target).map((entry) => [entry, statSync(join(target, entry)).mode]);
+    const whole = was();
+    room.closes("aaaaaaaa-1");
+    let swapped = false;
+    moment(() => {
+      if (swapped) return;
+      swapped = true;
+      const inside = join(SEAT_TMP_DIR, left()[0], "part");
+      renameSync(inside, `${target}-away`);
+      symlinkSync(target, inside, "junction");
+    });
+    await room.gc.run();
+    assert.equal(swapped, true, `${name}: no link was put there, the test proves nothing`);
+    assert.deepEqual(was(), whole, name);
+    t.mock.restoreAll();
+    Object.defineProperty(process, "platform", { value: platform });
+    await room.gc.run();
+    assert.deepEqual(was(), whole, name);
+    assert.deepEqual(left(), [], `${name}: ${room.said.join("\n")}`);
+    assert.deepEqual(room.said.map(incidentOf).filter(Boolean), [], room.said.join("\n"));
+  }
+});
+
+test("a room that stops while a folder's place is looked at deletes nothing more in it", async (t) => {
+  const app = appOf();
+  const room = roomOn(app);
+  room.opens("aaaaaaaa-1", 3);
+  room.closes("aaaaaaaa-1");
+  const realpath = fs.promises.realpath;
+  let stopped: Promise<unknown> | undefined;
+  let looks = 0;
+  t.mock.method(fs.promises, "realpath", async (path: string) => {
+    // the first look at that folder is before it is read, the second before its first file
+    if (basename(path) === "part0" && (looks += 1) === 2) stopped = room.gc.stop();
+    return realpath(path);
+  });
+  await room.gc.run();
+  assert.ok(stopped, "the folder was not looked at twice: the test proves nothing");
+  await stopped;
+  assert.equal(readdirSync(join(SEAT_TMP_DIR, left()[0], "part0")).length, 3);
 });
 
 test("a link Windows refuses to delete is not made writable, as that would change what it leads to", async (t) => {
