@@ -792,7 +792,12 @@ test("a link Windows refuses to delete is not made writable, as that would chang
   writeFileSync(target, "x");
   chmodSync(target, 0o444);
   const dir = room.opens("aaaaaaaa-1", 0);
-  symlinkSync(target, join(dir, "link"), "file");
+  try {
+    symlinkSync(target, join(dir, "link"), "file");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    return t.skip("Windows links a file only with Developer Mode on");
+  }
   room.closes("aaaaaaaa-1");
   const { platform } = process;
   t.after(() => Object.defineProperty(process, "platform", { value: platform }));
