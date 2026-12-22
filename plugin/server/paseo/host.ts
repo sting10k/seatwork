@@ -36,6 +36,7 @@ interface Agent {
   status?: string;
   updatedAt?: string;
   archivedAt?: string | null;
+  providerUnavailable?: boolean;
   pendingPermissions?: unknown[] | null;
   activeTurn?: { startedAt?: string | null } | null;
   lastError?: string | null;
@@ -501,6 +502,14 @@ export class PaseoHost implements Host {
     await within(this.limits.readSeconds, `the seat request for ${agentId}`, () => handle.refresh());
     const agent = handle.current() as Agent | null;
     return agent && !agent.archivedAt ? liveSeat(agent) : null;
+  }
+
+  /** Paseo answers a short id with the one agent it begins, so the answer's own id is checked. */
+  async archivedAt(agentId: string): Promise<string | null> {
+    const handle = this.paseo.agents.ref(agentId);
+    await within(this.limits.readSeconds, `the archive of ${agentId}`, () => handle.refresh());
+    const agent = handle.current() as Agent | null;
+    return agent?.id === agentId && !agent.providerUnavailable ? (agent.archivedAt ?? null) : null;
   }
 
   /** A start cut off is asked once more under its key, the same request: the app hands back the seat it was starting, never a second; a create hook's refusal is its own sentence, without the app's words around it. The parent is named by Paseo's parent label, not as the create's caller, so Paseo writes no sender into the brief. */

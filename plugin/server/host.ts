@@ -143,6 +143,8 @@ export interface Host {
   configuredProviders(): Promise<ReadonlySet<string> | null>;
   /** A fresh read of one seat; null when it is archived or gone; throws when the app does not answer. */
   seat(agentId: string): Promise<LiveSeat | null>;
+  /** When a seat was archived, as the app dates it, which names that archive; null for a seat it does not hold archived, one it does not know or whose provider is out of its config among them; throws when the app does not answer. */
+  archivedAt(agentId: string): Promise<string | null>;
   create(seat: NewSeat): Promise<string>;
   /** The id a create under `key` gives its seat, known before the seat is made. */
   idOf(key: string): string;
