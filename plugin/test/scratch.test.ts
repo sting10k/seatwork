@@ -298,7 +298,7 @@ test("a folder a second seat of the name made anew, the first's taken away while
   assert.deepEqual(left(), ["aaaaaaaa"]);
 });
 
-test("another seat of the name that opens while the app is asked about a folder keeps it", async () => {
+test("another seat of the name that opens while the app is asked about a folder keeps it, once closed too", async () => {
   const app = appOf();
   const room = roomOn(app);
   const dir = room.opens("aaaaaaaa-1");
@@ -308,6 +308,31 @@ test("another seat of the name that opens while the app is asked about a folder 
     room.opens("aaaaaaaa-2", 3);
   };
   await room.gc.run();
+  assert.equal(readdirSync(join(dir, "part0")).length, 3);
+  room.closes("aaaaaaaa-2", MINUTE);
+  await room.gc.run();
+  assert.equal(existsSync(dir), true, "the second seat's files went by the hours of the first");
+});
+
+test("a folder Windows holds for a moment is judged again before the next try: another seat of its name that opened meanwhile keeps it", async (t) => {
+  const app = appOf();
+  const room = roomOn(app);
+  const dir = room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  const { platform } = process;
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const rename = fs.renameSync;
+  let held = false;
+  t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (held || !basename(to).startsWith(".seatwork-gone-")) return rename(from, to);
+    held = true;
+    setImmediate(() => room.opens("aaaaaaaa-2", 3));
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  });
+  await room.gc.run();
+  assert.equal(held, true, "the folder was not tried: the test proves nothing");
+  assert.equal(existsSync(dir), true, "the folder went at the next try, with what the second seat wrote");
   assert.equal(readdirSync(join(dir, "part0")).length, 3);
 });
 
@@ -893,17 +918,38 @@ test("a folder on record that is gone ends its entry, but not while the scratch 
   assert.deepEqual(recorded(), []);
 });
 
-test("links and junctions inside a closed seat's folder go, and what they lead to stays", async () => {
+/** Makes a directory link of `kind`, skipping only a Windows directory symlink refused without Developer Mode. */
+function tryDirLink(target: string, link: string, kind: "dir" | "junction"): boolean {
+  try {
+    symlinkSync(target, link, kind);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && kind === "dir" && (error as NodeJS.ErrnoException).code === "EPERM")
+      return false;
+    throw error;
+  }
+}
+
+test("directory symlinks and Windows junctions inside a closed seat's folder go, and what they lead to stays", async () => {
   const app = appOf();
   const room = roomOn(app);
-  const target = join(ROOM_HOME, "led-to");
-  fill(target, 1);
   const dir = room.opens("aaaaaaaa-1");
-  symlinkSync(target, join(dir, "part0", "link"), "junction");
+  const kinds: ("dir" | "junction")[] = process.platform === "win32" ? ["junction", "dir"] : ["dir"];
+  const targets: string[] = [];
+  for (const kind of kinds) {
+    const target = join(ROOM_HOME, `led-to-${kind}`);
+    fill(target, 1);
+    if (tryDirLink(target, join(dir, "part0", `link-${kind}`), kind)) targets.push(target);
+  }
+  assert.ok(targets.length > 0, "no directory link could be created");
   room.closes("aaaaaaaa-1");
   await room.gc.run();
   assert.deepEqual(left(), [], room.said.join("\n"));
-  assert.equal(existsSync(join(target, "part0", "file0")), true);
+  for (const target of targets) {
+    const file = join(target, "part0", "file0");
+    assert.equal(existsSync(file), true, `${file} was deleted through a link`);
+    assert.equal(readFileSync(file, "utf8"), "x");
+  }
 });
 
 test("a folder a program replaces by a link while its tree is deleted is not entered", async (t) => {
@@ -944,8 +990,12 @@ test("a folder a program replaces by a link between two deletes in it loses noth
       const opendir = fs.promises.opendir;
       t.mock.method(fs.promises, "opendir", async (path: string, options: object) => {
         const entries = await opendir(path, options);
-        if (basename(path) === "empty") swap();
-        return entries;
+        if (basename(path) !== "empty") return entries;
+        // read to its end and closed: Windows moves no folder while one below it is open
+        const listed: fs.Dirent[] = [];
+        for await (const entry of entries) listed.push(entry);
+        swap();
+        return listed;
       });
     },
     "the same file again, held for a moment": (swap) => {
@@ -1002,10 +1052,10 @@ test("a folder a program replaces by a link between two deletes in it loses noth
     let swapped = false;
     moment(() => {
       if (swapped) return;
-      swapped = true;
       const inside = join(SEAT_TMP_DIR, left()[0], "part");
       renameSync(inside, `${target}-away`);
       symlinkSync(target, inside, "junction");
+      swapped = true;
     });
     await room.gc.run();
     assert.equal(swapped, true, `${name}: no link was put there, the test proves nothing`);

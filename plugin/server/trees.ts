@@ -45,7 +45,7 @@ const nothing = (): void => undefined;
 export const asideOf = (path: string): string => join(dirname(path), `${SET_ASIDE}${basename(path)}-${Date.now()}`);
 
 /** What became of a rename aside: `done`, `refused` by its judgment, or `gone`, nothing being there. */
-export type SetAside = "done" | "refused" | "gone";
+type SetAside = "done" | "refused" | "gone";
 
 /** Renames `path` to `aside` in the same run in which `due` judges that it goes, so nothing of the room runs between the judgment and the rename; `ready`, where given, is asked first and may wait. A rename Windows refuses for a moment, as a file in the folder is held, is asked, judged and tried again after a wait. */
 export async function setAside(

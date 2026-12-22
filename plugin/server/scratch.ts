@@ -40,7 +40,6 @@ interface Identity {
 interface Allocation extends Identity {
   id: string;
   seat: string;
-  made: string;
   state: "kept" | "removing" | "conflict";
   closed?: Close;
   stays?: string;
@@ -210,7 +209,7 @@ export class Scratch {
     const identity = identityAt(path);
     if (!identity) return;
     const id = randomBytes(8).toString("hex");
-    record.set(id, { id, seat, ...identity, made: new Date().toISOString(), state: "kept" });
+    record.set(id, { id, seat, ...identity, state: "kept" });
     this.changed = true;
     if (!this.save()) record.delete(id);
   }
