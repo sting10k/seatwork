@@ -9,16 +9,15 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-  type Dirent,
 } from "node:fs";
-import { chmod, lstat, opendir, readdir, rmdir, unlink } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { HELD } from "./persisted";
 import type { Host, LiveSeat } from "./host";
-import type { MailEngine } from "./coordination/engine";
+import type { MailEngine, SeatRecord } from "./coordination/engine";
 import { timed } from "./operations/vitals";
-import { ACP_DIR, PROJECT_FILES, ROOM_HANDOFFS, RUNTIMES_DIR, SEAT_TMP_DIR } from "./paths";
+import { ACP_DIR, PROJECT_FILES, ROOM_HANDOFFS, ROOM_REVIEWS, RUNTIMES_DIR } from "./paths";
+import type { Scratch } from "./scratch";
+import { asideOf, deleteTree, entriesOf, oneTree, removedFolder, removeFile, SET_ASIDE, setAside } from "./trees";
 import { ACP_AGENTS } from "../shared/harness";
 import { loggedBrief } from "./orchestration/brief";
 import { parseSeat } from "./orchestration/seats";
@@ -65,6 +64,7 @@ export class Collector {
     private readonly log: (message: string) => void,
     private readonly forgetAgent: (agentId: string) => void,
     private readonly retained: () => readonly string[],
+    private readonly scratch: Pick<Scratch, "sweep">,
     private readonly keepMailDays: number = KEEP_LOG_DAYS,
     private readonly expireUnreadDays?: number,
     private readonly districts: readonly DistrictRecords[] = [],
@@ -117,6 +117,13 @@ export class Collector {
             );
             if (gone > 0) this.say(`gc: ${gone} seats gone more than ${KEEP_LOG_DAYS} days left the mail engine`);
           });
+        await this.step("clearing closed seats' temporary folders", () =>
+          this.scratch.sweep(
+            () => this.openSeats(live),
+            this.ending.signal,
+            (line) => this.say(line),
+          ),
+        );
         await this.step("clearing what closed seats left", () => this.clearLeftovers(live));
       }
       const cutoff = new Date(Date.now() - this.keepMailDays * DAY_MS);
@@ -223,17 +230,24 @@ export class Collector {
     }
   }
 
-  /** The files the open seats do not need: temporary directories and agent CLI leftovers of seats that are closed, judged open or not again before each is deleted, a seat opened since the pass began counting as open; a seat the room holds open that the app does not list, its provider out of the app's config, keeps its own. */
+  /** The seats the room holds open. */
+  private held(): SeatRecord[] {
+    return this.engine.allSeats().filter((seat) => this.engine.isOpen(seat.agentId));
+  }
+
+  /** The seats a pass holds open: those the app listed, those the room holds open though the app does not list them, their provider out of its config, and those opened since the pass began. */
+  private openSeats(live: ReadonlyMap<string, LiveSeat>): string[] {
+    return [...live.keys(), ...this.held().map((seat) => seat.agentId), ...(this.opened?.seats ?? [])];
+  }
+
+  /** The agent CLI leftovers of seats that are closed, a home's providers judged open or not again before each is deleted, one a seat opened on since the pass began counting as open; a seat the room holds open that the app does not list, its provider out of the app's config, keeps its own. */
   private async clearLeftovers(live: ReadonlyMap<string, LiveSeat>): Promise<void> {
-    const held = () => this.engine.allSeats().filter((seat) => this.engine.isOpen(seat.agentId));
-    const seats = () => [...live.keys(), ...held().map((seat) => seat.agentId), ...(this.opened?.seats ?? [])];
     const providers = () =>
       new Set([
-        ...[...live.values(), ...held()].flatMap((seat) => seat.provider || []),
+        ...[...live.values(), ...this.held()].flatMap((seat) => seat.provider || []),
         ...(this.opened?.providers ?? []),
       ]);
     const signal = this.ending.signal;
-    for (const line of await dropSeatTmp(SEAT_TMP_DIR, seats, signal)) this.say(`gc: ${line}`);
     for (const line of await sweepRuntimes(RUNTIMES_DIR, providers, this.policy.runtimes, signal))
       this.say(`gc: ${line}`);
     for (const line of await sweepAcpLogs(ACP_DIR, Date.now() - KEEP_LOG_DAYS * DAY_MS, providers, signal))
@@ -248,9 +262,10 @@ export class Collector {
     for (const folder of folders)
       for (const file of dropOld(folder, ".md", before))
         this.say(`gc: deleted ${file}, a handoff older than ${KEEP_LOG_DAYS} days`);
-    for (const reviews of homes.map((home) => join(home, PROJECT_FILES.reviews))) {
+    for (const reviews of [ROOM_REVIEWS, ...homes.map((home) => join(home, PROJECT_FILES.reviews))]) {
       try {
-        const gone = existsSync(reviews) ? dropUnwrittenAtTop(reviews, before) : 0;
+        const there = lstatSync(reviews, { throwIfNoEntry: false });
+        const gone = there && !there.isSymbolicLink() ? dropUnwrittenAtTop(reviews, before) : 0;
         if (gone > 0) this.say(`gc: deleted ${gone} review files not written for ${KEEP_LOG_DAYS} days in ${reviews}`);
       } catch (error) {
         this.say(`gc: could not sweep ${reviews}: ${reason(error)}`);
@@ -402,34 +417,6 @@ async function dropStamped(
   return done;
 }
 
-/** Deletes closed seats' temporary directories once untouched for the keep, one at a time off the event loop: each is judged closed by what `open` gives then and old, and set aside, in one run, so a seat that opens later finds its folder new; one a pass cut short left set aside goes whatever its age, and one that cannot go is named and the rest still go. */
-export async function dropSeatTmp(dir: string, open: () => readonly string[], signal: AbortSignal): Promise<string[]> {
-  if (!existsSync(dir)) return [];
-  const before = Date.now() - KEEP_LOG_DAYS * DAY_MS;
-  const done: string[] = [];
-  for (const name of (await readdir(dir)).sort()) {
-    const path = join(dir, name);
-    let line: string | null;
-    if (name.startsWith(SET_ASIDE)) line = await deleted(path, "left set aside by a pass cut short", signal);
-    else {
-      let aside: string | null;
-      try {
-        const closed = () => !open().some((agentId) => agentId.startsWith(name));
-        aside = await setAside(path, () => closed() && statSync(path).mtimeMs <= before, signal);
-      } catch (error) {
-        if (signal.aborted) break;
-        done.push(`could not delete ${path}, a closed seat's: ${reason(error)}`);
-        continue;
-      }
-      if (!aside) continue;
-      line = await deleted(aside, "a closed seat's", signal, path);
-    }
-    if (line === null) break;
-    done.push(line);
-  }
-  return done;
-}
-
 /** Deletes the `suffix` files of a folder not written since `before`; returns them. */
 function dropOld(dir: string, suffix: string, before: number): string[] {
   if (!existsSync(dir)) return [];
@@ -546,8 +533,10 @@ export async function sweepRuntimes(
         }
         for (const name of left.rebuilt) {
           const entry = own(home, name);
-          const aside = entry && (await setAside(entry.path, () => free() && own(home, name) !== null, signal));
-          if (!entry || !aside) continue;
+          if (!entry) continue;
+          const aside = asideOf(entry.path);
+          if ((await setAside(entry.path, aside, () => free() && own(home, name) !== null, signal)) !== "done")
+            continue;
           await oneTree(signal, () => deleteTree(aside, signal));
           done.push(`deleted ${entry.path}, which ${harness} makes again`);
         }
@@ -579,131 +568,12 @@ export function sweepRemoved(roomHome: string, days: number, now: Date, signal: 
   );
 }
 
-const SET_ASIDE = ".seatwork-gone-";
-const HELD_WAITS_MS = [100, 400];
-
-let deleting: Promise<unknown> = Promise.resolve();
-
-const errnoOf = (error: unknown): string => (error as NodeJS.ErrnoException)?.code ?? "";
-const heldAWhile = (code: string): boolean => process.platform === "win32" && (HELD.has(code) || code === "ENOTEMPTY");
-
-/** Runs `work` once the deletes queued before it end, so the sweeps delete one tree at a time; once `signal` is aborted it no longer waits, and runs nothing. */
-async function oneTree<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
-  const earlier = deleting;
-  const run = until(earlier, signal).then(work);
-  deleting = Promise.allSettled([earlier, run]).then(() => undefined);
-  return run;
-}
-
-/** Waits for `work` to settle, or throws `signal`'s reason once it is aborted; it leaves no listener on the signal. */
-async function until(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  let release = () => {};
-  const aborted = new Promise<never>((_, reject) => {
-    const stop = () => reject(signal.reason);
-    signal.addEventListener("abort", stop, { once: true });
-    release = () => signal.removeEventListener("abort", stop);
-  });
-  try {
-    await Promise.race([work.then(nothing, nothing), aborted]);
-  } finally {
-    release();
-  }
-}
-
-const nothing = (): void => undefined;
-
-/** Deletes a file or a folder's tree in its turn among the sweeps' deletes, off the event loop; its line, `deleted <shown>, <what>` or what stopped it; null once `signal` is aborted. */
-async function deleted(path: string, what: string, signal: AbortSignal, shown = path): Promise<string | null> {
+/** Deletes a file or a folder's tree in its turn among the sweeps' deletes, off the event loop; its line, `deleted <path>, <what>` or what stopped it; null once `signal` is aborted. */
+async function deleted(path: string, what: string, signal: AbortSignal): Promise<string | null> {
   try {
     await oneTree(signal, () => deleteTree(path, signal));
-    return `deleted ${shown}, ${what}`;
+    return `deleted ${path}, ${what}`;
   } catch (error) {
-    return signal.aborted ? null : `could not delete ${shown}, ${what}: ${reason(error)}`;
+    return signal.aborted ? null : `could not delete ${path}, ${what}: ${reason(error)}`;
   }
-}
-
-/** Renames `path` aside under a name that starts with SET_ASIDE, which no seat or CLI opens and a later pass finds again, in the same run in which `due` judges that it goes, so nothing of the room runs between the judgment and the rename; null where `due` says no or it is gone. A rename Windows refuses for a moment, as a file in the folder is held, is judged and tried again after a wait. */
-async function setAside(path: string, due: () => boolean, signal: AbortSignal): Promise<string | null> {
-  const aside = join(dirname(path), `${SET_ASIDE}${basename(path)}-${Date.now()}`);
-  for (let tried = 0; ; tried += 1) {
-    signal.throwIfAborted();
-    try {
-      if (!due()) return null;
-      renameSync(path, aside);
-      return aside;
-    } catch (error) {
-      if (errnoOf(error) === "ENOENT") return null;
-      if (tried === HELD_WAITS_MS.length || !heldAWhile(errnoOf(error))) throw error;
-    }
-    await sleep(HELD_WAITS_MS[tried], undefined, { signal });
-  }
-}
-
-/** Runs one call on the file system; where Windows refuses it for a moment, as an antivirus or indexer holds the file or has not let go of a folder's deleted files, it is tried again after each of HELD_WAITS_MS; a path already gone counts as done. */
-async function settled(call: () => Promise<unknown>, signal: AbortSignal): Promise<void> {
-  for (let tried = 0; ; tried += 1) {
-    signal.throwIfAborted();
-    try {
-      await call();
-      return;
-    } catch (error) {
-      if (errnoOf(error) === "ENOENT") return;
-      if (tried === HELD_WAITS_MS.length || !heldAWhile(errnoOf(error))) throw error;
-    }
-    await sleep(HELD_WAITS_MS[tried], undefined, { signal });
-  }
-}
-
-/** Deletes a file or a link, never what a link leads to; a file Windows keeps read-only is made writable first. */
-function removeFile(path: string, signal: AbortSignal): Promise<void> {
-  return settled(
-    () =>
-      unlink(path).catch(async (error) => {
-        if (process.platform !== "win32" || errnoOf(error) !== "EPERM") throw error;
-        await chmod(path, 0o666);
-        await unlink(path);
-      }),
-    signal,
-  );
-}
-
-/** Deletes an empty folder; false where something is in it again. */
-function removedFolder(path: string, signal: AbortSignal): Promise<boolean> {
-  return settled(() => rmdir(path), signal).then(
-    () => true,
-    (error) => {
-      if (errnoOf(error) === "ENOTEMPTY") return false;
-      throw error;
-    },
-  );
-}
-
-/** A folder's entries, read a few at a time so a large folder does not hold the event loop. */
-async function entriesOf(dir: string, signal: AbortSignal): Promise<Dirent[]> {
-  const found: Dirent[] = [];
-  for await (const entry of await opendir(dir, { bufferSize: 32 })) {
-    signal.throwIfAborted();
-    found.push(entry);
-  }
-  return found;
-}
-
-/** Deletes a file or a folder's tree, one call on the file system at a time, so the event loop stays free and a scanner sees one file at a time; it follows no link, and stops before its next call once `signal` is aborted. */
-async function deleteTree(path: string, signal: AbortSignal): Promise<void> {
-  const found = await lstat(path).catch((error) => {
-    if (errnoOf(error) === "ENOENT") return null;
-    throw error;
-  });
-  if (!found) return;
-  if (!found.isDirectory()) return removeFile(path, signal);
-  for (const entry of await entriesOf(path, signal)) {
-    const inner = join(path, entry.name);
-    const folder =
-      entry.isDirectory() ||
-      (!entry.isFile() && !entry.isSymbolicLink() && (await lstat(inner).catch(() => null))?.isDirectory());
-    if (folder) await deleteTree(inner, signal);
-    else await removeFile(inner, signal);
-  }
-  await settled(() => rmdir(path), signal);
 }

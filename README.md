@@ -269,7 +269,9 @@ archived.
   holds the turn caps and the room's other settings:
   what you change there stays through Apply and plugin updates. Nothing
   there grows without end: logs and what seats leave behind go after three
-  days; finished mail, the operations log, the timeline and closed
+  days; a closed seat's temporary files after six hours, or sooner while the
+  volume has less free than `gc.scratchFreeFloorGiB` asks, but not while its
+  hand-in waits for a verdict; finished mail, the operations log, the timeline and closed
   follow-ups after thirty; the record of every turn and mail after sixty
   (`knowledge.keepDays`).
 - For each project you register, a home in

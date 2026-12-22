@@ -1,4 +1,5 @@
 import { delivered } from "./support/mail";
+import { closedSeats, scratchOf } from "./support/scratch";
 import { hostOf, MAIL_CHARS, MAIL_POLICY, PROJECT, ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
 import {
@@ -21,7 +22,6 @@ import { incidentOf } from "../server/operations/lines";
 import {
   collectFiles,
   Collector,
-  dropSeatTmp,
   KEEP_LOG_DAYS,
   REVIEWS_SWEPT_MOST,
   seatsListed,
@@ -31,7 +31,7 @@ import {
 } from "../server/gc";
 import { MailEngine } from "../server/coordination/engine";
 import { MailStore } from "../server/coordination/store";
-import { PROJECT_FILES, RUNTIMES_DIR, SEAT_TMP_DIR } from "../server/paths";
+import { PROJECT_FILES, ROOM_REVIEWS, RUNTIMES_DIR } from "../server/paths";
 
 shipSql();
 
@@ -59,6 +59,7 @@ const pass = (
     log,
     () => {},
     () => [],
+    scratchOf(),
     undefined,
     undefined,
     districts,
@@ -158,24 +159,6 @@ test("GC's file sweep clears what the room left longer ago than it keeps it", as
   assert.deepEqual(await collectFiles(ROOM_HOME, NOW, undefined, SWEEP), [], "a second sweep found something to clear");
 });
 
-test("GC deletes a closed seat's temporary directory once its keep has passed, and leaves an open seat's", async () => {
-  const tmp = join(ROOM_HOME, "tmp");
-  const old = new Date(Date.now() - (KEEP_LOG_DAYS * 86_400_000 + 60_000));
-  const within = new Date(Date.now() - (KEEP_LOG_DAYS * 86_400_000 - 60_000));
-  for (const name of ["aaaaaaaa", "bbbbbbbb", "cccccccc"]) {
-    mkdirSync(join(tmp, name), { recursive: true });
-    writeFileSync(join(tmp, name, "scratch.txt"), "x");
-  }
-  utimesSync(join(tmp, "aaaaaaaa"), old, old);
-  utimesSync(join(tmp, "bbbbbbbb"), old, old);
-  utimesSync(join(tmp, "cccccccc"), within, within);
-  // aaaaaaaa is closed and past its keep, bbbbbbbb is past it and still open, cccccccc closed a minute short of it
-  assert.deepEqual(await dropSeatTmp(tmp, () => ["bbbbbbbb-1111-2222"], SWEEP), [
-    `deleted ${join(tmp, "aaaaaaaa")}, a closed seat's`,
-  ]);
-  assert.deepEqual(readdirSync(tmp).sort(), ["bbbbbbbb", "cccccccc"]);
-});
-
 test("GC clears what agent CLIs left in a seat's home once no seat of it is open, and only what the table names", async () => {
   const runtimes = join(ROOM_HOME, "runtimes-swept");
   const old = new Date(Date.now() - 8 * 86_400_000);
@@ -231,7 +214,7 @@ test("GC clears what agent CLIs left in a seat's home once no seat of it is open
   assert.deepEqual([existsSync(scratch("codex/lens")), existsSync(scratch("codex/peer"))], [false, true]);
 });
 
-test("GC deletes the handoffs of a project's home and of the room, and the review reports at the top of a project's home's reviews, once older than the logs are kept, a bounded number a pass and past a home it cannot sweep, and leaves newer ones and what keeps them out of git", async () => {
+test("GC deletes the handoffs of a project's home and of the room, and the review reports at the top of a project's home's reviews and of the room's own, once older than the logs are kept, a bounded number a pass and past a home it cannot sweep, and leaves newer ones and what keeps them out of git", async () => {
   const project = join(ROOM_HOME, "handoff-project");
   const home = join(ROOM_HOME, "projects", "handoff-project");
   const unswept = join(ROOM_HOME, "unswept-project");
@@ -242,6 +225,9 @@ test("GC deletes the handoffs of a project's home and of the room, and the revie
   const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
   const reviews = join(home, "reviews");
   mkdirSync(join(reviews, "round-1"), { recursive: true });
+  mkdirSync(join(ROOM_REVIEWS, "round-1"), { recursive: true });
+  for (const name of ["old.md", "new.md"]) writeFileSync(join(ROOM_REVIEWS, name), name);
+  utimesSync(join(ROOM_REVIEWS, "old.md"), old, old);
   for (const [name, aged] of [
     ["abc123.md", true],
     ["round-1/def456.txt", true],
@@ -295,6 +281,7 @@ test("GC deletes the handoffs of a project's home and of the room, and the revie
   await pass(paseo, engine, policy);
   assert.deepEqual(readdirSync(reviews).sort(), ["fed789.md", "round-1"]);
   assert.deepEqual(readdirSync(join(reviews, "round-1")), ["def456.txt"], "a pass went below the top of reviews");
+  assert.deepEqual(readdirSync(ROOM_REVIEWS).sort(), ["new.md", "round-1"], "the reviews of no project's home");
 });
 
 test("a registered project with no seat open is swept as one with seats: its old handoffs go, and its finished mail past the line", async () => {
@@ -791,12 +778,12 @@ function heldRoom(at: () => number) {
   seat("lead-h", "lead", "claude-lead", null);
   const old = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
   const scratch = join(RUNTIMES_DIR, "codex", "peer", ".tmp");
-  const tmp = join(SEAT_TMP_DIR, "peer-h");
-  const goneTmp = join(SEAT_TMP_DIR, "gone-h");
-  for (const dir of [scratch, tmp, goneTmp]) {
-    mkdirSync(dir, { recursive: true });
-    utimesSync(dir, old, old);
-  }
+  mkdirSync(scratch, { recursive: true });
+  utimesSync(scratch, old, old);
+  // the app knows both as archived: the one the room holds open is protected by that alone
+  const seats = closedSeats();
+  const [tmp, goneTmp] = ["peer-h", "gone-h"].map((id) => seats.opens(id));
+  for (const id of ["peer-h", "gone-h"]) seats.closes(id);
   const policy = {
     idleHoursBeforeArchive: {},
     tellParent: false,
@@ -814,6 +801,7 @@ function heldRoom(at: () => number) {
       () => {},
       forget,
       () => retained,
+      seats.scratch,
     ).run();
   const cleanUp = () => {
     engine.close();
@@ -1061,6 +1049,7 @@ test("a seat archived is forgotten as a step of the room's own: a forgetting tha
       (line) => lines.push(line),
       forget,
       () => [],
+      scratchOf(),
     ).onArchived(agentId);
     return lines;
   };

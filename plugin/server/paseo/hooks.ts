@@ -190,7 +190,7 @@ export function connect(
     }),
     server.addHook("agent.archive.after", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
-      await room.archived(seatOf(event.agent));
+      await room.archived(seatOf(event.agent), event.archivedAt);
       seatsChanged(event.agent);
     }),
     server.addHook("agent.permission.before", async (event) => {

@@ -17,6 +17,7 @@ import {
 } from "../../shared/workflow";
 import { INBOX_TOOL, MailEngine, ROOM_MAIL, type Mail, type SeatRecord } from "../coordination/engine";
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
+import { Scratch } from "../scratch";
 import { toolNamesOf } from "./tool-table";
 import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut } from "../host";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
@@ -54,15 +55,7 @@ import {
 } from "../orchestration/runtimes";
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
 import { capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
-import {
-  HOOK_DIR,
-  KNOWLEDGE_DIR,
-  DECISIONS_DIR,
-  OPERATIONS_DIR,
-  ROOM_HOME,
-  ACCEPTANCE_DIR,
-  SEAT_TMP_DIR,
-} from "../paths";
+import { HOOK_DIR, KNOWLEDGE_DIR, DECISIONS_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR } from "../paths";
 import { decisionsOn, followOwned, knowledgeOn, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
 import { Operations, OperationsRefused, writePolicyKey } from "../operations/index";
@@ -157,7 +150,7 @@ export interface Room {
   turnEnded(end: TurnEnd, startedAt: string, begun: boolean, prompts: RoomPrompt[]): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
   turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null, startedAt?: string | null): Promise<void>;
-  archived(seat: SeatEvent): Promise<void>;
+  archived(seat: SeatEvent, archivedAt: string): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
   olderSeats(): Promise<string[]>;
@@ -1246,6 +1239,12 @@ export function startRoom(input: {
     finishes.forget(agentId);
     engine.unmarkWaiting(agentId);
   };
+  const scratch = new Scratch({
+    host,
+    awaitsVerdict: (seat) => acceptance.awaitsVerdict(seat),
+    floorGiB: policy.gc.scratchFreeFloorGiB,
+    log,
+  });
   const gc = new Collector(
     host,
     engine,
@@ -1253,6 +1252,7 @@ export function startRoom(input: {
     log,
     forget,
     retainedWriters,
+    scratch,
     policy.mail.keepDays,
     policy.mail.expireUnreadDays,
     [
@@ -1358,11 +1358,9 @@ export function startRoom(input: {
           room.log(`the local exclude of ${cwd} was not written for ${agentId}: ${errorText(error)}`);
         }
       // a temporary directory per seat: one seat's cleanup cannot take another seat's files
-      const tmp = join(SEAT_TMP_DIR, agentId.slice(0, 8));
-      mkdirSync(tmp, { recursive: true, mode: 0o700 });
       const env = {
         ...envFor(seat, policy),
-        ...tempEnv(tmp),
+        ...tempEnv(scratch.folderFor(agentId)),
         ...(seat.harness === "claude" ? { [SKILLS_ENV]: claudeSkillsList(seat.role) } : {}),
         ...hook.env(agentId, served.routes.routeUrl(served.port(), "gate")),
       };
@@ -1431,9 +1429,10 @@ export function startRoom(input: {
         log(`a turn cut off in ${agentId} was not mended: ${String(error)}`),
       );
     },
-    archived(seat) {
+    archived(seat, archivedAt) {
       running.ended(seat.id);
       finishes.drop(seat.id);
+      scratch.archived(seat.id, archivedAt);
       return seatArchived(room, gc, seat);
     },
     permissionAsked: (agent, request) => permissionAsked(room, agent, request),

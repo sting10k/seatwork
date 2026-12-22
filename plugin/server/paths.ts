@@ -39,6 +39,7 @@ export const REGISTRY_FILE = join(ROOM_HOME, "projects.json");
 export const ROOM_PROJECT_DIR = join(ROOM_HOME, ROOM_PROJECT);
 export const REGISTRY_LOG = join(ROOM_HOME, "registry-log.jsonl");
 export const SEAT_TMP_DIR = join(ROOM_HOME, "tmp");
+export const SCRATCH_FILE = join(ROOM_HOME, "scratch.json");
 export const PROJECTS_DIR = join(ROOM_HOME, "projects");
 export const ROOM_HANDOFFS = join(ROOM_HOME, "handoffs");
 export const PROJECT_FILES = {
@@ -53,6 +54,8 @@ export const PROJECT_FILES = {
   narrator: "narrator",
   harnessConfig: "harness-config.json",
 } as const;
+
+export const ROOM_REVIEWS = join(SEAT_TMP_DIR, PROJECT_FILES.reviews);
 
 export const PASEO_HOME = process.env.PASEO_HOME?.trim() || join(USER_HOME, ".paseo");
 

@@ -94,11 +94,12 @@ interface RoomPolicy {
   work: WorkPolicy;
 }
 
-/** Garbage collection, see gc.ts. Hours of 0 mean "never archive that role". */
+/** Garbage collection, see gc.ts. Hours of 0 mean "never archive that role", a floor of 0 that no temporary folder goes early; the file is a person's, so the floor is checked where it is used (scratch.ts). */
 export interface GcPolicy {
   everyMinutes: number;
   idleHoursBeforeArchive: Record<string, number>;
   tellParent: boolean;
+  scratchFreeFloorGiB?: unknown;
   runtimes: Partial<Record<Harness, RuntimeLeftovers>>;
 }
 
