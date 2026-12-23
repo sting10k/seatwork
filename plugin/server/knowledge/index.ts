@@ -441,13 +441,12 @@ export class Knowledge {
     const { recordedBy, createdAt, scopeKey } = decision;
     const began = this.started.get(recordedBy);
     if (began !== undefined && began <= createdAt) return { none: "open" };
-    // a seat the room let go has no project of its own any more: the record of the decision's scope is read
-    const root =
-      this.deps.roleOf(recordedBy) === undefined ? projectOfScope(scopeKey) : this.deps.projectOf(recordedBy);
-    if (!this.onAt(root)) return { none: "off" };
-    const store = this.existing(root);
-    const turn = store?.turnHolding(recordedBy, createdAt, seen);
-    if (!store || !turn) return { none: "gone" };
+    const scope = projectOfScope(scopeKey);
+    // a seat the room let go names no home: its turns are in its project's record, that of the decision's scope, or, a room seat's, in the room's
+    const homes = this.deps.roleOf(recordedBy) === undefined ? [scope, null] : [this.deps.projectOf(recordedBy)];
+    const kept = this.keptTurn(homes, recordedBy, createdAt, seen);
+    if (!kept) return { none: this.onAt(homes[0]) ? "gone" : "off" };
+    const { root, store, turn } = kept;
     if (!turn.readable) return { none: "closed" };
     const { found, all } = store.ofKind(turn.ref, "owner", bounds.read.messages);
     if (found.length === 0) return { none: "silent" };
@@ -463,6 +462,16 @@ export class Knowledge {
       };
     });
     return { root, began: turn.start, messages, more: all - found.length };
+  }
+
+  /** The kept turn of a seat that holds `at`, with the record it is in: the first of `homes` that is on and holds it; null where none does. */
+  private keptTurn(homes: readonly (string | null)[], agent: string, at: string, seen: readonly string[] | null) {
+    for (const root of homes) {
+      const store = this.onAt(root) ? this.existing(root) : null;
+      const turn = store?.turnHolding(agent, at, seen);
+      if (store && turn) return { root, store, turn };
+    }
+    return null;
   }
 
   /** The role of the seat that recorded a decision, by its label; null where the room no longer holds the seat. */

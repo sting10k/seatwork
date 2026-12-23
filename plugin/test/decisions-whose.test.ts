@@ -500,6 +500,43 @@ test("`read` lists for a seat that records the versions a decision replaced, new
   store.close();
 });
 
+test("a project's decision by a room seat the room no longer holds still gives the person's messages of its turn, kept in the room's record whatever the project's switch says, to the person and to the next room seat, past the record's days too; a Supervisor is told it is not theirs to read", () => {
+  const { knowledge, project, is, at, decide, read, turn } = rooms();
+  const ref = turn("hq-1", ["The parser is for logs."], () =>
+    decide("hq-1", { kind: PURPOSE, statement: "The parser reads logs." }),
+  );
+  const [purpose] = knowledge.decisionsAt(project, false).inForce;
+  const next = () => read("hq-2", { kind: PURPOSE, project: "project" }).turn;
+  is.gone.add("hq-1");
+  at.now += 61 * 24 * 60 * MINUTE;
+  knowledge.expire([]);
+  for (const record of [true, false]) {
+    is.record = record;
+    const said = knowledge.messagesOf(purpose, null);
+    assert.ok("messages" in said, `the person is told there are none: ${JSON.stringify(said)}`);
+    assert.deepEqual([said.root, said.messages.map((one) => one.text)], [null, ["The parser is for logs."]]);
+    assert.deepEqual(next().messages, [{ address: `${ref}#0`, text: "The parser is for logs." }]);
+  }
+  assert.match(read("sup-1", { kind: PURPOSE }).turn, /a seat the room no longer holds, in a turn that is not yours/);
+  is.room = false;
+  assert.match(next(), /record is off/);
+  knowledge.close();
+});
+
+test("a decision by a Supervisor the room no longer holds has its turn read by the seat that took its place alone, and one by a room seat let go is not that seat's to read", () => {
+  const { knowledge, is, decide, read, turn } = rooms();
+  turn("sup-1", ["Keep the kiln private."], () =>
+    decide("sup-1", { topic: "kiln", statement: "The kiln is private." }),
+  );
+  turn("hq-1", ["The kiln is for clay."], () => decide("hq-1", { kind: PURPOSE, statement: "The kiln fires clay." }));
+  is.gone.add("sup-1").add("hq-1");
+  assert.match(read("sup-2", { topic: "kiln" }).turn, /not yours to read/);
+  is.before.push("sup-1");
+  assert.equal(read("sup-2", { topic: "kiln" }).turn.messages[0].text, "Keep the kiln private.");
+  assert.match(read("sup-2", { kind: PURPOSE }).turn, /not yours to read/);
+  knowledge.close();
+});
+
 test("a decisions store of the released layout with rows in force and replaced, opened by this plugin, keeps each as it was and as the Owner's word, and takes a new version of the recorder's own", () => {
   const { knowledge, project, home, decide, read } = rooms();
   const layout = join(home, "layout");
