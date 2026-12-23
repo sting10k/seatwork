@@ -50,7 +50,7 @@ export interface NewSeat {
 /** How a tool call ended, as the app records it. */
 export type ToolStatus = "running" | "completed" | "failed" | "canceled";
 
-/** One step of a seat's turn, as the app reports it; `at` where the app dates it, a prompt's `from` whether the room sent it, a person typed it, or another agent sent it through the app, absent for another plugin's and for the prompt a seat was created with, `id` what the room handed one of its own under and `chars` that text's whole length, before the room cuts it; a tool's `command` the shell line it started to run in the background, whose exit no step shows. */
+/** One step of a seat's turn, as the app reports it; `at` where the app dates it, a prompt's `from` whether the room sent it, a person typed it, another agent sent it through the app, or another plugin did, absent where the app gives it no id to tell by, `opens` the prompt the room created the seat with, `id` what the room handed one of its own under and `chars` that text's whole length, before the room cuts it; a tool's `command` the shell line it started to run in the background, whose exit no step shows. */
 export type TurnEvent =
   | {
       kind: "prompt";

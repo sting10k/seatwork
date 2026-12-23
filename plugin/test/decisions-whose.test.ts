@@ -382,6 +382,17 @@ test("`read` still gives a decision in force the person's messages of the turn t
   knowledge.close();
 });
 
+test("past the record's days the sweep leaves the person's messages of the turn that recorded a decision in force which the recorder added as its own", () => {
+  const { knowledge, at, decide, read, turn } = rooms();
+  turn("sup-1", ["Go on with the kiln."], () =>
+    decide("sup-1", { topic: "branch", statement: "Each branch is named for its task.", whose: OWN }),
+  );
+  at.now += 61 * 24 * 60 * MINUTE;
+  knowledge.expire([]);
+  assert.equal(read("sup-1", { topic: "branch" }).turn.messages?.[0].text, "Go on with the kiln.");
+  knowledge.close();
+});
+
 test("a record that cannot be opened costs `read` the messages alone: the decision is answered whole, with the reason in one line, and the failure is logged", () => {
   const { knowledge, project, lines, decide, read } = rooms();
   decide("sup-1", { topic: "review", statement: "Every change gets a review.", detail: "By a Lead." });

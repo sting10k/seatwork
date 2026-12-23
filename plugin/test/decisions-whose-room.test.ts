@@ -54,7 +54,7 @@ const rule = (topic: string, whose: string, more: Record<string, unknown> = {}) 
 
 before(() => mock.timers.tick(60_000));
 
-test("a Lead is told its Supervisor's decisions by a note with no author, and lists and reads them so, while the Supervisor's own answers carry the author and the person's message", async () => {
+test("a Lead is told its Supervisor's decisions by a note with no author, lists and reads them so, and one opened after them starts on a prompt that says them so, while the Supervisor's own answers carry the author and the person's message", async () => {
   const folder = projectFolder("whose-lead");
   const supervisor = await seat("sup-whose-lead", "claude-supervisor", null, "[Supervisor] whose", folder);
   const lead = await seat("lead-whose-lead", "claude-lead", supervisor.agent.id, "[Lead] whose", folder);
@@ -88,6 +88,13 @@ ${review}
   );
   const whole = await read(lead, { topic: "review", version: 1 });
   assert.deepEqual(whole, { now: whole.now, line: review, detail: "Two families." });
+  const next = await seat("lead-whose-next", "claude-lead", supervisor.agent.id, "[Lead] whose next", folder);
+  const block = next.prompt.slice(next.prompt.indexOf("## Decisions in force"));
+  assert.deepEqual(
+    block.split("\n").slice(2, 5),
+    [branch, review, "  | Two families."],
+    "the prompt a Lead opened after them starts on",
+  );
   const own = await read(supervisor, { topic: "review" });
   assert.ok(own.line.includes(`; v1; ${OWNER}'s; detail`), own.line);
   assert.deepEqual(

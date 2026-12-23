@@ -274,7 +274,8 @@ archived.
   volume has less free than `gc.scratchFreeFloorGiB` asks, but not while its
   hand-in waits for a verdict; finished mail, the operations log, the timeline and closed
   follow-ups after thirty; the record of every turn and mail after sixty
-  (`knowledge.keepDays`).
+  (`knowledge.keepDays`), but your words in a turn that recorded a decision,
+  kept while it is in force.
 - For each project you register, a home in
   `~/.config/seatwork/projects/<name>/`: its law, model table and
   instruction list (`project.json`), long review reports, rotation

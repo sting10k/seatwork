@@ -7,7 +7,7 @@ import type { Decision, DecisionStore } from "./decisions-store";
 import settings from "../../shared/settings.json";
 import bounds from "../../shared/knowledge.json";
 
-/** Decisions: a project's purpose, what done looks like and the rules a person set that later work follows, recorded by the seat they speak to, in force from the call that records them. */
+/** Decisions: a project's purpose, what done looks like and the rules later work follows, a person's word or the recording seat's own, recorded by the seat the person speaks to, in force from the call that records them. */
 
 const TOOL = "seatwork_decisions";
 
