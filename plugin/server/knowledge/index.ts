@@ -917,11 +917,24 @@ export class Knowledge {
     };
   }
 
-  /** Drops what is past the record's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads; the GC calls it. */
+  /** Drops what is past the record's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads and a person's words a decision in force rests on; the GC calls it. */
   expire(openSeats: readonly string[]): number {
     const policy = this.kept;
     if (!policy) return 0;
-    return this.expireRecord(policy, this.now().getTime(), openSeats);
+    // what cannot be told unneeded is not dropped: with the decisions unread, the pass waits
+    const restsOn = this.attempt("the record was not swept, the decisions in force not read", () => this.recorded());
+    return restsOn ? this.expireRecord(policy, this.now().getTime(), openSeats, restsOn) : 0;
+  }
+
+  /** Who recorded each decision in force, and when, of the room and each of its projects, whether its decisions are on or off, as those off are kept for when they are on. */
+  private recorded(): { agent: string; at: string }[] {
+    const book = this.existingDecisions();
+    if (!book) return [];
+    return ["room", ...this.deps.projects().map((root) => `project:${root}`)].flatMap((scope) =>
+      book
+        .activeIn([scope], book.countActive(scope))
+        .map(({ recordedBy, createdAt }) => ({ agent: recordedBy, at: createdAt })),
+    );
   }
 
   /** Drops the decisions closed past the decisions' days, and their day counts, then gives back a run of freed pages; the GC calls it. */
@@ -943,8 +956,13 @@ export class Knowledge {
     }
   }
 
-  /** Drops the record's entries past its days or size from every store, but what an open seat still reads. */
-  private expireRecord(policy: KnowledgePolicy, now: number, openSeats: readonly string[]): number {
+  /** Drops the record's entries past its days or size from every store, but what an open seat still reads and a person's words in a turn of `restsOn`. */
+  private expireRecord(
+    policy: KnowledgePolicy,
+    now: number,
+    openSeats: readonly string[],
+    restsOn: readonly { agent: string; at: string }[],
+  ): number {
     const before = new Date(now - policy.keepDays * 86_400_000);
     const byRoot = new Map<string | null, string[]>();
     for (const agent of openSeats) {
@@ -960,7 +978,7 @@ export class Knowledge {
       try {
         store = this.existing(root);
         if (!store) continue;
-        gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES, byRoot.get(root) ?? []);
+        gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES, byRoot.get(root) ?? [], restsOn);
         // a search lives as long as the entries it found
         gone += store.expireMeasures(before);
       } catch (error) {

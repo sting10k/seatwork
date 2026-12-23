@@ -58,6 +58,7 @@ const RECLAIM_PAGES = 4000;
 const SCANNED = 20_000;
 const SEEN = `(? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) j WHERE instr(',' || s.audience || ',', ',' || j.value || ',') > 0))`;
 const BRIEFED = "('owner', 'prompt', 'mail')";
+const UNRESTED = "NOT (e.kind = 'owner' AND s.id IN (SELECT value FROM json_each(?)))";
 const FOUND = `e.id, e.kind, e.ordinal, e.text, e.exit_code AS exitCode,
   s.kind AS skind, s.ref, s.agent, s.role, s.task, s.started_at AS startedAt, s.outcome, s.audience`;
 
@@ -253,13 +254,19 @@ export class KnowledgeStore extends Sqlite {
 
   /** When the kept turn of a seat that holds `at` began and ended; null where no kept turn holds it, as when the room lost the start of the turn that did. */
   turnHolding(agent: string, at: string): { start: string; end: string } | null {
-    const turn = this.row<{ start: string; end: string | null }>(
-      `SELECT started_at AS start, ended_at AS end FROM sources INDEXED BY sources_by_agent
+    const turn = this.holding(agent, at);
+    return turn && { start: turn.start, end: turn.end };
+  }
+
+  /** The kept turn of a seat that holds `at`, with its id; null where none does. */
+  private holding(agent: string, at: string): { id: number; start: string; end: string } | null {
+    const turn = this.row<{ id: number; start: string; end: string | null }>(
+      `SELECT id, started_at AS start, ended_at AS end FROM sources INDEXED BY sources_by_agent
          WHERE agent = ? AND started_at <= ? AND kind = 'turn' ORDER BY started_at DESC LIMIT 1`,
       agent,
       at,
     );
-    return turn?.end && turn.end >= at ? { start: turn.start, end: turn.end } : null;
+    return turn?.end && turn.end >= at ? { id: turn.id, start: turn.start, end: turn.end } : null;
   }
 
   /** A task's entries the reader may see, at most `limit`: a person's words, briefs and mail first, then the newest of the rest. */
@@ -336,8 +343,13 @@ export class KnowledgeStore extends Sqlite {
     );
   }
 
-  /** Drops entries before `before`, then the oldest past `maxEntries`, then the sources left empty, each step sparing the first turn of each of `openSeats`, which holds its brief; each step is bounded, the rest waits for the next pass. */
-  expire(before: Date, maxEntries: number, openSeats: readonly string[]): number {
+  /** Drops entries before `before`, then the oldest past `maxEntries`, then the sources left empty, each step sparing the first turn of each of `openSeats`, which holds its brief, and a person's words in each turn that holds one of `restsOn`, a seat and a time; each step is bounded, the rest waits for the next pass. */
+  expire(
+    before: Date,
+    maxEntries: number,
+    openSeats: readonly string[],
+    restsOn: readonly { agent: string; at: string }[],
+  ): number {
     const cut = before.toISOString();
     const kept = JSON.stringify(
       openSeats.flatMap(
@@ -348,16 +360,17 @@ export class KnowledgeStore extends Sqlite {
           )?.id ?? [],
       ),
     );
+    const rested = JSON.stringify(restsOn.flatMap(({ agent, at }) => this.holding(agent, at)?.id ?? []));
     let gone = this.deleteInSlices(
       `DELETE FROM entries WHERE id IN (
          SELECT e.id FROM sources s CROSS JOIN entries e ON e.source_id = s.id
-           WHERE s.started_at < ? AND s.id NOT IN (SELECT value FROM json_each(?)) LIMIT ?)`,
-      [cut, kept],
+           WHERE s.started_at < ? AND s.id NOT IN (SELECT value FROM json_each(?)) AND ${UNRESTED} LIMIT ?)`,
+      [cut, kept, rested],
       SLICE,
       PASS_SLICES,
     );
     const over = this.row<{ n: number }>("SELECT count(*) AS n FROM entries")!.n - maxEntries;
-    if (over > 0) gone += this.dropOldest(over, kept);
+    if (over > 0) gone += this.dropOldest(over, kept, rested);
     this.deleteInSlices(
       `DELETE FROM sources WHERE id IN (
          SELECT s.id FROM sources s WHERE s.started_at < ? AND s.id NOT IN (SELECT value FROM json_each(?))
@@ -373,8 +386,8 @@ export class KnowledgeStore extends Sqlite {
     return gone;
   }
 
-  /** Deletes up to `count` entries, those of the oldest sources first but the `kept` sources (a JSON list of ids), a slice at a time. */
-  private dropOldest(count: number, kept: string): number {
+  /** Deletes up to `count` entries, those of the oldest sources first but the `kept` sources and a person's words in the `rested` ones (JSON lists of ids), a slice at a time. */
+  private dropOldest(count: number, kept: string, rested: string): number {
     let gone = 0;
     for (let slice = 0; slice < PASS_SLICES && gone < count; slice += 1) {
       const done = this.transaction(
@@ -382,8 +395,10 @@ export class KnowledgeStore extends Sqlite {
         () =>
           this.run(
             `DELETE FROM entries WHERE id IN (SELECT e.id FROM sources s CROSS JOIN entries e ON e.source_id = s.id
-               WHERE s.id NOT IN (SELECT value FROM json_each(?)) ORDER BY s.started_at, s.id, e.ordinal LIMIT ?)`,
+               WHERE s.id NOT IN (SELECT value FROM json_each(?)) AND ${UNRESTED}
+               ORDER BY s.started_at, s.id, e.ordinal LIMIT ?)`,
             kept,
+            rested,
             Math.min(SLICE, count - gone),
           ).changes,
       );

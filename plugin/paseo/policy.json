@@ -270,7 +270,7 @@
     }
   },
   "knowledge": {
-    "$comment": "The knowledge district: a record of every turn of the room's seats and every mail, kept keepDays, at most maxEntries entries a store, searched by seats with seatwork_knowledge. Everything it keeps and sends is English, except a person's own words in the record. off: no seat is offered seatwork_knowledge or told of it, and a seat is not told its brief again after a compaction; what a store holds still goes after keepDays. A project may give its own mode, which replaces the room's for it: `knowledge` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project or the Seatwork screen sets. The room's keys are read at its start, a project's at each use.",
+    "$comment": "The knowledge district: a record of every turn of the room's seats and every mail, kept keepDays, at most maxEntries entries a store, but a person's words in a turn that recorded a decision, kept while it is in force, so where it came from stays readable; searched by seats with seatwork_knowledge. Everything it keeps and sends is English, except a person's own words in the record. off: no seat is offered seatwork_knowledge or told of it, and a seat is not told its brief again after a compaction; what a store holds still goes after keepDays. A project may give its own mode, which replaces the room's for it: `knowledge` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project or the Seatwork screen sets. The room's keys are read at its start, a project's at each use.",
     "mode": "on",
     "keepDays": 60,
     "maxEntries": 300000
