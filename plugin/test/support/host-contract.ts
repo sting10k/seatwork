@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { HandRefused, MaybeTaken, type Host, type LiveSeat } from "../../server/host";
 import type { AgentStream } from "../../server/screens";
 import { PASEO_HOME } from "../../server/paths";
-import { deliveryId } from "../../server/paseo/timeline";
+import { deliveryId, openingId } from "../../server/paseo/timeline";
 import { SPEC_LABEL } from "../../shared/workflow";
 import { agentMessage } from "./history";
 import { deliveredRow, PAGE_MOST, type StandInApp } from "./stand-in-app";
@@ -567,7 +567,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
   ],
   create: [
     {
-      says: "a seat starts under its key with the provider, model, thinking, folder, title and brief asked, its parent named by Paseo's parent label beside its spec's and not as the create's caller",
+      says: "a seat starts under its key with the provider, model, thinking, folder, title and brief asked, its parent named by Paseo's parent label beside its spec's and not as the create's caller, its brief under an id of the room's",
       async run({ host, app }) {
         const id = await host.create({
           key: "start-1",
@@ -593,6 +593,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
         );
         assert.deepEqual(start.request.labels, { "paseo.parent-agent-id": "lead-1", [SPEC_LABEL]: "review" });
         assert.ok(!("parent" in start.request), "the parent was named as the create's caller");
+        assert.equal(start.request.clientMessageId, openingId("start-1"), "the brief bears no id of the room's");
       },
     },
     {

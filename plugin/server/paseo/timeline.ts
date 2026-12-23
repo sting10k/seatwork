@@ -51,24 +51,29 @@ export function agentMessageOf(item: unknown): { text: string; event: string } |
 /** The id the room hands a text under, which the seat's timeline keeps as its user message's own: the room's mark before the engine's id, so the room knows its own texts in any read, after a restart too. */
 export const deliveryId = (id: string): string => `${room.pluginId}:${id}`;
 
-/** Who gave a user message, by its id: the room by its mark, with the id it handed the text under and that text's whole length, a plugin where the turn's result names one (`plugins`, the ids another plugin delivered), else a person; none for a first prompt given at a seat's start. */
+/** The id the room creates a seat's opening prompt under, by the seat's key: Paseo gives a prompt created with no id one of its own, which reads as a person's. */
+export const openingId = (key: string): string => deliveryId(`${room.openingMark}:${key}`);
+
+/** Who gave a user message: another plugin where the turn's result names it (`byPlugin`), the room by its mark on the id, with whether it opens a seat, else the id it handed the text under and that text's whole length, and a person under any other id; none where there is no id, as Paseo names a person there for want of knowing. */
 function promptFrom(
   id: unknown,
   words: unknown,
-  plugins: ReadonlySet<string>,
-): { from?: "person" | "room"; id?: string; chars?: number } {
+  byPlugin: boolean,
+): { from?: "person" | "room" | "plugin"; opens?: true; id?: string; chars?: number } {
+  if (byPlugin) return { from: "plugin" };
   if (typeof id !== "string" || id === "") return {};
+  if (id.startsWith(openingId(""))) return { from: "room", opens: true };
   if (id.startsWith(deliveryId("")))
     return {
       from: "room",
       id: id.slice(deliveryId("").length),
       ...(typeof words === "string" ? { chars: words.length } : {}),
     };
-  return plugins.has(id) ? {} : { from: "person" };
+  return { from: "person" };
 }
 
-/** One timeline item as a turn event, a skill call with the skill named in its label; null for what the room does not read. A user message is told by its id, as promptFrom reads it. */
-export function eventOf(item: unknown, at?: string, plugins: ReadonlySet<string> = new Set()): TurnEvent | null {
+/** One timeline item as a turn event, a skill call with the skill named in its label; null for what the room does not read. A user message's giver is as promptFrom reads it. */
+export function eventOf(item: unknown, at?: string, byPlugin = false): TurnEvent | null {
   if (!item || typeof item !== "object") return null;
   const entry = item as Record<string, unknown>;
   const dated = at ? { at } : {};
@@ -76,7 +81,7 @@ export function eventOf(item: unknown, at?: string, plugins: ReadonlySet<string>
     return {
       kind: "prompt",
       text: text(entry.text, TEXT_CHARS),
-      ...promptFrom(entry.clientMessageId, entry.text, plugins),
+      ...promptFrom(entry.clientMessageId, entry.text, byPlugin),
       ...dated,
     };
   if (entry.type === "assistant_message") return { kind: "say", text: text(words(entry.text), TEXT_CHARS), ...dated };
@@ -121,18 +126,21 @@ export interface TurnEntry {
   seqEnd?: number;
 }
 
-/** Entries as events, in order; `dated` gives each the time Paseo dated its entry, `plugins` the ids another plugin delivered. */
+/** Entries as events, in order; `dated` gives each the time Paseo dated its entry, `plugins` the prompts among them another plugin gave, as otherPlugins names them. */
 export function eventsOf(entries: readonly TurnEntry[], dated: boolean, plugins?: ReadonlySet<string>): TurnEvent[] {
-  return entries.flatMap((entry) => eventOf(entry.item, dated ? entry.timestamp : undefined, plugins) ?? []);
+  return entries.flatMap(({ item, timestamp }) => {
+    const name = (item as { clientMessageId?: string } | null)?.clientMessageId || timestamp;
+    return eventOf(item, dated ? timestamp : undefined, name !== undefined && plugins?.has(name)) ?? [];
+  });
 }
 
-/** The ids of a turn's prompts that its result names as another plugin's. */
+/** A turn's prompts its result names as another plugin's, each by its id, or by its time where it has none, which its entry bears too. */
 export function otherPlugins(
-  prompts: readonly { messageId: string | null; source: { kind: string; pluginId?: string } }[],
+  prompts: readonly { messageId: string | null; source: { kind: string; pluginId?: string }; timestamp: string }[],
 ): Set<string> {
   return new Set(
-    prompts.flatMap(({ messageId, source }) =>
-      messageId && source.kind === "plugin" && source.pluginId !== room.pluginId ? [messageId] : [],
+    prompts.flatMap(({ messageId, source, timestamp }) =>
+      source.kind === "plugin" && source.pluginId !== room.pluginId ? [messageId || timestamp] : [],
     ),
   );
 }

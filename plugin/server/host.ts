@@ -52,7 +52,15 @@ export type ToolStatus = "running" | "completed" | "failed" | "canceled";
 
 /** One step of a seat's turn, as the app reports it; `at` where the app dates it, a prompt's `from` whether the room sent it, a person typed it, or another agent sent it through the app, absent for another plugin's and for the prompt a seat was created with, `id` what the room handed one of its own under and `chars` that text's whole length, before the room cuts it; a tool's `command` the shell line it started to run in the background, whose exit no step shows. */
 export type TurnEvent =
-  | { kind: "prompt"; text: string; at?: string; from?: "room" | "person" | "agent"; id?: string; chars?: number }
+  | {
+      kind: "prompt";
+      text: string;
+      at?: string;
+      from?: "room" | "person" | "agent" | "plugin";
+      opens?: true;
+      id?: string;
+      chars?: number;
+    }
   | { kind: "say"; text: string; at?: string }
   | { kind: "think"; text: string; at?: string }
   | {

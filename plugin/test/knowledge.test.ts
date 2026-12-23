@@ -838,6 +838,26 @@ test("a prompt typed in the app is a person's words on any seat, a Peer's too; t
   );
 });
 
+test("a prompt the room opened a seat on is a brief wherever it stands, as is the first of a seat another opened that another agent sent or that bears no mark; a person's stays a person's there, and another plugin's is mail on any seat", () => {
+  const kinds = (events: TurnEvent[], briefed: boolean, plain = false) =>
+    entriesOf(events, briefed, plain).map((entry) => entry.kind);
+  const from = (giver?: "room" | "person" | "agent" | "plugin"): TurnEvent => ({
+    kind: "prompt",
+    text: "Parse the hours.",
+    ...(giver ? { from: giver } : {}),
+  });
+  const opens: TurnEvent = { kind: "prompt", text: "Parse the hours.", from: "room", opens: true };
+  // the room's own seat has no seat above it, and a turn's earlier steps may be unread
+  assert.deepEqual(kinds([from("person"), opens], false), ["owner", "prompt"]);
+  assert.deepEqual(kinds([opens, from("person")], true, true), ["prompt", "owner"]);
+  assert.deepEqual(kinds([from("agent"), from("agent"), from()], true), ["prompt", "mail", "owner"]);
+  assert.deepEqual(kinds([from("agent")], false), ["mail"]);
+  assert.deepEqual(kinds([from("person")], true), ["owner"]);
+  assert.deepEqual(kinds([from("room")], true), ["mail"]);
+  for (const plain of [false, true])
+    assert.deepEqual(kinds([from("plugin"), from("plugin")], true, plain), ["mail", "mail"]);
+});
+
 test("the room's own notes in a prompt are never read as a person's words; a policy out of range turns the district off", () => {
   const prompt = "<knowledge>\n[knowledge] Your brief stands, kept at turn:lead:t1#0.\n</knowledge>\n\nplease ship it";
   assert.equal(withoutMail(prompt), "please ship it");

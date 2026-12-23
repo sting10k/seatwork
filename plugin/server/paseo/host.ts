@@ -18,7 +18,7 @@ import {
   type SeatState,
   type SeatUsage,
 } from "../host";
-import { agentMessageOf, deliveryId, type TurnEntry } from "./timeline";
+import { agentMessageOf, deliveryId, openingId, type TurnEntry } from "./timeline";
 import { PASEO_HOME, USER_HOME } from "../paths";
 import type { PaseoApi } from "./api";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -568,6 +568,7 @@ export class PaseoHost implements Host {
       ...(Object.keys(labels).length > 0 ? { labels } : {}),
       ...(seat.background ? { background: true } : {}),
       prompt: withoutPaseoTags(seat.prompt),
+      clientMessageId: openingId(seat.key),
     };
     const start = () =>
       within(this.limits.startSeconds, `the start of "${seat.title}"`, () => {
