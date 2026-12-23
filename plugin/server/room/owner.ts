@@ -1,13 +1,13 @@
 import { basename } from "node:path";
 import vocabulary from "../../shared/work.json";
 import { ROLES, traits } from "../../shared/workflow";
-import type { Decision } from "../knowledge/decisions-store";
+import type { Decision, EndedDecision } from "../knowledge/decisions-store";
 import { projectRootOf } from "../orchestration/registry";
 import { redact } from "../redact";
 import { WorkError, type Followup } from "../work/store";
 import type { RoomContext } from "./context";
 
-/** What the person's app asks of the room beyond its seats: a folder's decisions and follow-ups, and a person's close of one. */
+/** What the person's app asks of the room beyond its seats: a folder's decisions and follow-ups, the person's messages a decision was recorded on, and a person's end of either. */
 
 /** A person closes with a reason or without: the length a seat's close needs asks a seat for its evidence. */
 const PERSON_CLOSE = { minReasonChars: 0 };
@@ -44,8 +44,16 @@ function seatWords(shown: { name: string | null; label: string | null } | null):
   return /^[A-Z]+$/.test(shown.label) ? shown.label : `the ${shown.label}`;
 }
 
-/** A decision as the app shows it: whom it was told to by the role of the seat that recorded it, its detail where it was read, and its detail's size. */
-function decisionView(room: RoomContext, decision: Decision) {
+/** How a decision that was withdrawn ended, as the app shows it; null where a new version took its place. */
+function withdrawal(room: RoomContext, { closedAt, withdrawnBy, withdrawnFor }: EndedDecision) {
+  if (closedAt === null || withdrawnBy === null) return null;
+  const byPerson = withdrawnBy === vocabulary.person;
+  const by = byPerson ? null : seatWords(seatShown(room, withdrawnBy));
+  return { at: closedAt, by, byPerson, reason: withdrawnFor || null };
+}
+
+/** A decision as the app shows it: whose word it is, whom it was told to by the role of the seat that recorded it, its detail where it was read, and its detail's size. */
+function decisionView(room: RoomContext, decision: Decision, withdrawn: ReturnType<typeof withdrawal>) {
   const role = room.engine.seat(decision.recordedBy)?.role;
   return {
     id: decision.id,
@@ -54,25 +62,46 @@ function decisionView(room: RoomContext, decision: Decision) {
     statement: decision.statement,
     detail: decision.detail ?? "",
     detailSize: decision.detailSize,
+    whose: decision.whose,
     version: decision.version,
     since: decision.createdAt,
     toldTo: role ? traits(role).label || role : null,
     state: decision.state,
+    withdrawn,
   };
 }
 
 /** The decisions of a folder's project and of the room, for the app's panel; none while decisions are off there, with the project's settings file where its own value turns them off. */
 export function folderDecisions(room: RoomContext, folder: string, ended: boolean) {
   const found = room.knowledge.decisionsAt(folder, ended);
-  const view = (decision: Decision) => decisionView(room, decision);
   return {
     project: found.project ? basename(found.project) : null,
     off: !room.knowledge.decisionsOnAt(found.project),
     offBy: room.knowledge.decisionsOffBy(found.project),
-    inForce: found.inForce.map(view),
+    inForce: found.inForce.map((one) => decisionView(room, one, null)),
     earlier: found.ended,
-    closed: found.endedList.map(view),
+    closed: found.endedList.map((one) => decisionView(room, one, withdrawal(room, one))),
   };
+}
+
+/** The person's messages in the turn that recorded a decision the app shows for a folder, in force or ended, or why there are none. */
+export function decisionMessages(room: RoomContext, folder: string, id: number) {
+  const { inForce, endedList } = room.knowledge.decisionsAt(folder, true);
+  const decision = [...inForce, ...endedList].find((one) => one.id === id);
+  if (!decision) throw new Error("this tab no longer shows that decision");
+  const turn = room.knowledge.messagesOf(decision, null);
+  if ("none" in turn) return turn;
+  const messages = turn.messages.map(({ text, chars, whole }) => ({ text, chars, whole }));
+  return { began: turn.began, messages, more: turn.more };
+}
+
+/** The person strikes a decision in force the app shows for a folder, with their reason or none: kept as theirs, and each open seat it bound is told as at any change. */
+export function personStrike(room: RoomContext, folder: string, id: number, reason: string) {
+  const decision = room.knowledge.decisionsAt(folder, false).inForce.find((one) => one.id === id);
+  if (!decision)
+    throw new Error("it is no longer in force here: it was replaced or ended, or decisions were turned off");
+  room.knowledge.strike(decision, vocabulary.person, redact(reason.normalize("NFC")));
+  return {};
 }
 
 /** A follow-up as the app shows it: whole, the seat it came from by the name kept with it, and its closer, as the app's sentence names them. */

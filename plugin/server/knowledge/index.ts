@@ -9,7 +9,7 @@ import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
 import { ftsQueries, fuse, pack, paragraphsOf, QUERY_CHARS } from "./search";
 import { KnowledgeStore, type Filters, type Found, type Source } from "./store";
-import { DecisionStore, type Decision } from "./decisions-store";
+import { DecisionStore, type Decision, type EndedDecision } from "./decisions-store";
 import { PROJECT_FILES } from "../paths";
 import type { OwnSwitches } from "../orchestration/registry";
 import { ROLES, shownAs, toldOf, traits, unaware } from "../../shared/workflow";
@@ -485,7 +485,7 @@ export class Knowledge {
   decisionsAt(
     folder: string,
     ended: boolean,
-  ): { project: string | null; inForce: Decision[]; ended: number; endedList: Decision[] } {
+  ): { project: string | null; inForce: Decision[]; ended: number; endedList: EndedDecision[] } {
     const project = this.deps.rootOf(folder);
     const scopes = (project ? [`project:${project}`, "room"] : ["room"]).filter((scope) =>
       this.decisionsOnAt(scope === "room" ? null : project),
@@ -739,6 +739,12 @@ export class Knowledge {
         all: args.all === true,
       }),
     );
+  }
+
+  /** Ends a decision in force by another hand than a seat's call (`by`): every open seat that reads it is told as at a seat's `withdraw`, the one that recorded it too. */
+  strike(decision: Decision, by: string, reason: string): void {
+    this.decisions.withdraw(decision.scopeKey, decision.topic, by, reason);
+    this.attempt(`the end of decision ${decision.id} was not followed`, () => this.follow.decided(by));
   }
 
   /** What a seat reads in its next few calls after a search is kept beside that search: the hits that served it. */

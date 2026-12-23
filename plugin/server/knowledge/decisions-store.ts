@@ -27,6 +27,9 @@ export interface Decision {
   closedAt: string | null;
 }
 
+/** A decision that ended: who withdrew it and why, null where a new version took its place. */
+export type EndedDecision = Decision & { withdrawnBy: string | null; withdrawnFor: string | null };
+
 /** A decision as a seat records it, before the store gives it a version and a time: its detail "" for none. */
 type NewDecision = Pick<Decision, "scopeKey" | "topic" | "statement" | "whose" | "recordedBy" | "detailSize"> & {
   detail: string;
@@ -145,15 +148,17 @@ export class DecisionStore extends Sqlite {
     );
   }
 
-  /** The decisions of these scopes that were in force and ended, newest first. */
-  endedIn(scopeKeys: readonly string[], limit: number): Decision[] {
-    return this.decisions(
-      `SELECT ${DECISION} FROM decisions
-         WHERE state IN ('superseded', 'expired', 'withdrawn') AND scope_key IN (SELECT value FROM json_each(?))
-         ORDER BY closed_at DESC, id DESC LIMIT ?`,
+  /** The decisions of these scopes that were in force and ended, newest first, each with who withdrew it and why. */
+  endedIn(scopeKeys: readonly string[], limit: number): EndedDecision[] {
+    return this.rows<EndedDecision>(
+      `SELECT ${DECISION}, act.recorded_by AS withdrawnBy, act.reason AS withdrawnFor
+         FROM decisions LEFT JOIN decisions act ON act.id = decisions.superseded_by AND act.action = 'withdraw'
+         WHERE decisions.state IN ('superseded', 'expired', 'withdrawn')
+           AND decisions.scope_key IN (SELECT value FROM json_each(?))
+         ORDER BY decisions.closed_at DESC, decisions.id DESC LIMIT ?`,
       JSON.stringify(scopeKeys),
       limit,
-    );
+    ).map((row) => ({ ...row }));
   }
 
   /** How many decisions of these scopes were in force and ended. */

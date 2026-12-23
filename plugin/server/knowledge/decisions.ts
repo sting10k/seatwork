@@ -332,6 +332,16 @@ export class DecisionBook {
     return `project:${roots[0]}`;
   }
 
+  /** Ends the decision in force on a topic of a scope, `by` the seat or the person that ends it; null, and no store made, where none is in force. */
+  withdraw(key: string, topic: string, by: string, reason: string): Decision | null {
+    const ended = this.deps.existing()?.withdraw(key, topic, by, reason);
+    if (!ended) return null;
+    this.blocks.clear();
+    this.deps.decided(projectOfScope(key));
+    this.deps.book().tally("decision-applied");
+    return ended;
+  }
+
   /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, and the id of the decision it recorded (null for a withdrawal). */
   record(
     agent: string,
@@ -351,13 +361,9 @@ export class DecisionBook {
       const reason = oneLine(args.reason);
       const why = lintSentence(reason, 0, DECISION_LIMITS.statement);
       if (why) throw new KnowledgeRefused(`reason: ${why}`);
-      // with no store, nothing was ever in force: a refused call makes none
-      const ended = this.deps.existing()?.withdraw(key, topic, agent, reason);
+      const ended = this.withdraw(key, topic, agent, reason);
       if (!ended)
         throw new KnowledgeRefused(`nothing is in force on ${name} to withdraw`, this.inForceCall(agent, key));
-      this.blocks.clear();
-      this.deps.decided(projectOfScope(key));
-      this.deps.book().tally("decision-applied");
       return {
         receipt: { state: "withdrawn", ...named, line: `Withdrawn: ${name} v${ended.version}: ${ended.statement}` },
         id: null,

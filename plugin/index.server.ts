@@ -6,7 +6,9 @@ import { Screens } from "./server/screens";
 import {
   roomChanges,
   roomClean,
+  roomDecisionMessages,
   roomDecisions,
+  roomDecisionStrike,
   roomFollowupClose,
   roomFollowups,
   roomStatus,
@@ -36,6 +38,16 @@ export default function contribute(server: PluginServerContext) {
     return room
       ? room.decisions(folder, earlier)
       : { project: null, off: false, offBy: null, inForce: [], earlier: 0, closed: [] };
+  });
+  server.handle(roomDecisionMessages, async ({ folder, id }, { paseo }) => {
+    const room = await life.current(paseo);
+    if (!room) throw new Error("the room is not running: a decision's messages are read while it runs");
+    return room.decisionMessages(folder, id);
+  });
+  server.handle(roomDecisionStrike, async ({ folder, id, reason }, { paseo }) => {
+    const room = await life.current(paseo);
+    if (!room) throw new Error("the room is not running: a decision is struck while it runs");
+    return room.strikeDecision(folder, id, reason);
   });
   server.handle(roomFollowups, async ({ folder, closed }, { paseo }) => {
     const room = await life.current(paseo);
