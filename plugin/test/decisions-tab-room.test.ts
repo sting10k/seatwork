@@ -162,7 +162,7 @@ test("a person's strike ends the decision as theirs with the reason they typed, 
   try {
     await until("the tab's first mark", () => screen.events.length > 0);
     const secret = ["ghp", "a1".repeat(18)].join("_");
-    await strike(folder, review, `  Không cần nữa:\nđã bỏ ${secret}  `);
+    await strike(folder, review, `  Không cần nữa:\nđã bỏ ${secret}  `.normalize("NFD"));
     await until("the mark of the strike", () => screen.events.length > 1);
   } finally {
     screen.release();
@@ -174,7 +174,7 @@ test("a person's strike ends the decision as theirs with the reason they typed, 
     ["stays"],
   );
   const scope = `project:${projectRootOf(folder)}`;
-  assert.deepEqual(kept(scope, "review"), { by: vocabulary.person, why: "Không cần nữa:\nđã bỏ ***" });
+  assert.deepEqual(kept(scope, "review"), { by: vocabulary.person, why: "Không cần nữa:\nđã bỏ ***".normalize("NFC") });
   assert.deepEqual(kept(scope, "branch"), { by: vocabulary.person, why: "" });
   assert.deepEqual([supervisor.inbox.length, lead.inbox.length], inboxes, "a strike opened a seat's turn");
 

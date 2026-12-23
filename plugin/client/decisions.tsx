@@ -33,7 +33,7 @@ const roleWords = (label: string) => (/^[A-Z]+$/.test(label) ? label : `the ${la
 
 /** Why a decision has no message to show, as the person reads it. */
 const NO_MESSAGES: Record<Extract<Messages, { none: string }>["none"], string> = {
-  open: "The turn that recorded this has not ended. Your messages show here once it has.",
+  open: "The turn that recorded this has not ended yet. Once it has, hide this and show it again to read your messages.",
   off: "The knowledge record is off for the seat that recorded this, so your messages were not kept.",
   gone: "Your messages are no longer on record: that turn is past the days the record keeps, or was never kept.",
   closed: "The turn that recorded this cannot be shown here.",
@@ -55,7 +55,7 @@ function Mark(props: { state: string; colors: Colors }) {
 /** The person's messages in the turn that recorded a decision, read when opened: each as typed, a long one by its first line, or one line on why there are none. */
 function Said(props: { queryKey: unknown[]; read: () => Promise<Messages>; colors: Colors }) {
   const c = props.colors;
-  const said = useQuery({ queryKey: props.queryKey, queryFn: props.read });
+  const said = useQuery({ queryKey: props.queryKey, queryFn: props.read, staleTime: 0 });
   const muted = { color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 };
   const data = said.data as Messages | undefined;
   if (said.isError) return <Text style={muted}>Your messages could not be read: {failed(said.error)}</Text>;
