@@ -57,7 +57,14 @@ async function records(who: TestSeat, calls: Record<string, unknown>[]): Promise
   await call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
   const answers: string[] = [];
   for (const args of calls)
-    answers.push(await who.call("seatwork_decisions", { do: "decide", kind: bounds.decide.ruleKind, ...args }));
+    answers.push(
+      await who.call("seatwork_decisions", {
+        do: "decide",
+        whose: bounds.decide.byOwner,
+        kind: bounds.decide.ruleKind,
+        ...args,
+      }),
+    );
   await endTurn(
     who,
     [
@@ -528,6 +535,7 @@ test("a Supervisor handed the block in force on a tool's answer, whose very next
   assert.match(read.notices?.join("\n") ?? "", /merge-rule: Merge only what the checks passed\./);
   await supervisor.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: bounds.decide.ruleKind,
     topic: "branch rule",
     statement: "Every branch is named for its task.",

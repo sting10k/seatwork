@@ -4,7 +4,7 @@ import type { Message } from "../coordination/store";
 import type { TurnEvent } from "../host";
 import { redact } from "../redact";
 import { addressOf, ENTRY_KINDS, entriesOf, parseAddress, turnRef, type EntryKind } from "./record";
-import { DecisionBook, type DecisionsBlock } from "./decisions";
+import { DecisionBook, projectOfScope, type DecisionsBlock, type TurnMessages } from "./decisions";
 import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
 import { ftsQueries, fuse, pack, paragraphsOf, QUERY_CHARS } from "./search";
@@ -12,7 +12,7 @@ import { KnowledgeStore, type Filters, type Found, type Source } from "./store";
 import { DecisionStore, type Decision } from "./decisions-store";
 import { PROJECT_FILES } from "../paths";
 import type { OwnSwitches } from "../orchestration/registry";
-import { ROLES, shownAs, toldOf, unaware } from "../../shared/workflow";
+import { ROLES, shownAs, toldOf, traits, unaware } from "../../shared/workflow";
 import mailConfig from "../../shared/mail.json";
 import bounds from "../../shared/knowledge.json";
 
@@ -291,6 +291,8 @@ export class Knowledge {
       projectsNamed: deps.projectsNamed,
       rootOf: deps.rootOf,
       decided: deps.decided,
+      recorderOf: (decision) => this.recorderOf(decision),
+      messagesOf: (decision, reader) => this.messagesOf(decision, deps.seen(reader)),
       open: (root) => this.refuseOff(root, true),
       isOn: (root) => this.decisionsOnAt(root),
       now: () => this.now(),
@@ -423,6 +425,52 @@ export class Knowledge {
     }));
   }
 
+  /** The person's messages in the turn that recorded a decision, for a reader who sees `seen` (null for every seat's turns), or why there are none: found in the record of the seat that recorded it by that seat and the decision's time, as the record keeps a person's words, whole within the bound of `read`; a record that cannot be read is logged, and said. */
+  messagesOf(decision: Decision, seen: readonly string[] | null): TurnMessages {
+    return (
+      this.attempt(`the turn that recorded decision ${decision.id} was not read`, () =>
+        this.turnSaid(decision, seen),
+      ) ?? {
+        none: "unread",
+      }
+    );
+  }
+
+  /** The answer of `messagesOf`, of a record that can be read. */
+  private turnSaid(decision: Decision, seen: readonly string[] | null): TurnMessages {
+    const { recordedBy, createdAt, scopeKey } = decision;
+    const began = this.started.get(recordedBy);
+    if (began !== undefined && began <= createdAt) return { none: "open" };
+    // a seat the room let go has no project of its own any more: the record of the decision's scope is read
+    const root =
+      this.deps.roleOf(recordedBy) === undefined ? projectOfScope(scopeKey) : this.deps.projectOf(recordedBy);
+    if (!this.onAt(root)) return { none: "off" };
+    const store = this.existing(root);
+    const turn = store?.turnHolding(recordedBy, createdAt, seen);
+    if (!store || !turn) return { none: "gone" };
+    if (!turn.readable) return { none: "closed" };
+    const { found, all } = store.ofKind(turn.ref, "owner", bounds.read.messages);
+    if (found.length === 0) return { none: "silent" };
+    let left = bounds.read.messagesChars;
+    const messages = found.map(({ ordinal, text }) => {
+      const whole = text.length <= left;
+      if (whole) left -= text.length;
+      return {
+        address: addressOf("turn", turn.ref, ordinal),
+        chars: text.length,
+        text: whole ? text : text.split("\n", 1)[0].slice(0, bounds.read.firstLineChars),
+        whole,
+      };
+    });
+    return { root, began: turn.start, messages, more: all - found.length };
+  }
+
+  /** The role of the seat that recorded a decision, by its label; null where the room no longer holds the seat. */
+  private recorderOf(decision: Decision): string | null {
+    const role = this.deps.roleOf(decision.recordedBy);
+    return role === undefined ? null : traits(role).label || role;
+  }
+
   /** A project left the registry: its record's store, found where it was opened, as its home is no longer read from the registry, is closed, so no file of its home stays open. */
   retire(root: string): void {
     const dir = this.projectDirs.get(root);
@@ -550,7 +598,9 @@ export class Knowledge {
   /** The block of decisions in force for a seat of `role` in `cwd` with its parts, null for none or while decisions are off; undefined where the store cannot be read now. */
   blockFor(cwd: string, role: string | undefined): DecisionsBlock | null | undefined {
     if (!this.decisionsOnAt(this.deps.rootOf(cwd))) return null;
-    return this.attempt("the decisions in force were not read", () => this.decisions.promptFor(cwd, toldOf(role)));
+    return this.attempt("the decisions in force were not read", () =>
+      this.decisions.promptFor(cwd, toldOf(role), traits(role).decides ?? []),
+    );
   }
 
   /** What a seat should be told now that `fits` its carrier, the call that marks it told, and the one that says it did not go, so it waits for the next; the knowledge notes, the notes of the decisions in force and what other districts tell, in that order, each whole while the text fits, the first that does not fit and all after it waiting for the next carrier, each marked told alone; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */

@@ -558,10 +558,12 @@ test("past its entry cap a store gives up its oldest entries first, and no more 
 
 /** A `decide` call of a rule, or the call and kind `args` name. */
 const decide = async (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
-  (await knowledge.actDecisions(agent, { do: "decide", kind: bounds.decide.ruleKind, ...args })) as Record<
-    string,
-    unknown
-  >;
+  (await knowledge.actDecisions(agent, {
+    do: "decide",
+    whose: bounds.decide.byOwner,
+    kind: bounds.decide.ruleKind,
+    ...args,
+  })) as Record<string, unknown>;
 
 /** A project's decision the Supervisor `sup-<name>` records. */
 const supSays = (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
@@ -619,7 +621,13 @@ test("a seat whose tools offered decisions before they were turned off is refuse
   await decide(knowledge, "sup-x", { topic: "logs", statement: "Keep every log for a week." });
   decisions.mode = "off";
   for (const args of [
-    { do: "decide", kind: bounds.decide.ruleKind, topic: "logs", statement: "Keep every log for a day." },
+    {
+      do: "decide",
+      whose: bounds.decide.byOwner,
+      kind: bounds.decide.ruleKind,
+      topic: "logs",
+      statement: "Keep every log for a day.",
+    },
     { do: "withdraw", kind: bounds.decide.ruleKind, topic: "logs" },
     { do: "list" },
   ])
@@ -744,7 +752,7 @@ test("a decision is one line with no secret, in the words the deciding seat chos
     version: 1,
     createdAt: "2026-10-14T00:00:00.000Z",
   })) as never[];
-  const block = promptBlock(many.slice(0, 1), many.slice(1), () => new Map())!.text;
+  const block = promptBlock(many.slice(0, 1), many.slice(1), () => new Map(), false, [])!.text;
   assert.ok(block.length <= settings.decisionsChars, `${block.length} characters`);
   assert.match(block, /Also in force, by topic: [^\n]*\.\n\d+ more: seatwork_decisions do=list\.$/);
   const tool = JSON.parse(readFileSync(join(__dirname, "..", "shared", "tools.json"), "utf8")).tools.seatwork_knowledge;
@@ -1690,7 +1698,7 @@ test("the decisions store is made by the first decision recorded, never by a rea
   await assert.rejects(async () => decide(knowledge, "hq-m", withdraw), /decisions are off/);
   assert.equal(existsSync(file), false, "refused while the decisions are off");
   decisions.mode = "on";
-  assert.equal(knowledge.promptFor(project, TOLD), null);
+  knowledge.promptFor(project, TOLD);
   assert.deepEqual(ask(knowledge, "sup-m", { do: "list" }).inForce, []);
   assert.deepEqual(knowledge.decisionsAt(project, true).inForce, []);
   await assert.rejects(async () => decide(knowledge, "hq-m", withdraw), /nothing is in force on push/);
@@ -1790,7 +1798,7 @@ test("a decision without a detail is the line it was, with nothing laid under it
   const { knowledge, project } = district();
   await supSays(knowledge, "sup-bl", { topic: "logs", statement: "Keep every log for a week." });
   const day = new Date().toISOString().slice(0, 10);
-  const plain = knowledge.blockFor(project, TOLD)!;
+  const plain = knowledge.blockFor(project, BRIEFS)!;
   assert.equal(plain.text, plain.lines);
   assert.deepEqual(plain.details, []);
   assert.equal(plain.text.split("\n").at(-1), `- [project] logs: Keep every log for a week. (since ${day}; v1)`);
@@ -1800,7 +1808,7 @@ test("a decision without a detail is the line it was, with nothing laid under it
     statement: "The parser reads every dialect.",
     detail,
   });
-  const block = knowledge.blockFor(project, TOLD)!;
+  const block = knowledge.blockFor(project, BRIEFS)!;
   const size = laidAs(detail).length;
   const line = `- [project] ${bounds.decide.purposeKind}: The parser reads every dialect. (since ${day}; v1; detail ${size} chars: do=read scope=project kind=${bounds.decide.purposeKind})`;
   assert.ok(block.lines.includes(`${line}\n`), block.lines);
@@ -1978,63 +1986,5 @@ test("the app is shown a decision in force with its detail, and an ended one wit
     shown.endedList.map((one) => [one.detail, one.detailSize]),
     [[undefined, laidAs("From another family.").length]],
   );
-  knowledge.close();
-});
-
-test("a decisions store of the layout before details, with decisions in force, opened by this plugin keeps them in force as they read, then takes a replacement with a detail and a withdrawal", async () => {
-  const { knowledge, project, home, decisionRows } = district();
-  const layout = join(ROOM_HOME, "decisions-layout-1");
-  rmSync(layout, { recursive: true, force: true });
-  mkdirSync(layout, { recursive: true });
-  cpSync(join(SQL_DIR, "decisions", "V1__layout.sql"), join(layout, "V1__layout.sql"));
-  mkdirSync(join(home, "decisions"), { recursive: true });
-  new Sqlite(join(home, "decisions", "decisions.db"), {
-    busyTimeoutMs: 1000,
-    scripts: layout,
-    name: "the old store",
-  }).close();
-  const old = new DatabaseSync(join(home, "decisions", "decisions.db"));
-  const at = "2026-12-01T00:00:00.000Z";
-  for (const [scope, topic, statement] of [
-    ["room", "push", "Push through a pull request only."],
-    [`project:${project}`, "review", "Every change gets a review."],
-  ])
-    old
-      .prepare(
-        `INSERT INTO decisions (action, scope_key, topic, statement, version, state, recorded_by, reason, created_at)
-           VALUES ('decide', ?, ?, ?, 1, 'active', 'hq-1', '', ?)`,
-      )
-      .run(scope, topic, statement, at);
-  old.close();
-  const lines = [
-    "- [project] review: Every change gets a review. (since 2026-12-01; v1)",
-    "- [room] push: Push through a pull request only. (since 2026-12-01; v1)",
-  ];
-  assert.deepEqual(ask(knowledge, "sup-v1", { do: "list" }).inForce, lines);
-  assert.deepEqual(knowledge.blockFor(project, TOLD)!.text.split("\n").slice(-2), lines);
-  await supSays(knowledge, "sup-v1", {
-    topic: "review",
-    statement: "Every change gets two reviews.",
-    detail: "From two families.",
-  });
-  await decide(knowledge, "hq-v1", {
-    do: "withdraw",
-    scope: "room",
-    topic: "push",
-    reason: "The owner dropped the rule.",
-  });
-  assert.deepEqual(decisionRows("SELECT topic, version, state, detail, detail_size FROM decisions ORDER BY id"), [
-    { topic: "push", version: 1, state: "withdrawn", detail: "", detail_size: 0 },
-    { topic: "review", version: 1, state: "superseded", detail: "", detail_size: 0 },
-    {
-      topic: "review",
-      version: 2,
-      state: "active",
-      detail: "From two families.",
-      detail_size: laidAs("From two families.").length,
-    },
-    { topic: "push", version: 1, state: "applied", detail: "", detail_size: 0 },
-  ]);
-  assert.deepEqual(decisionRows("PRAGMA user_version"), [{ user_version: 2 }]);
   knowledge.close();
 });

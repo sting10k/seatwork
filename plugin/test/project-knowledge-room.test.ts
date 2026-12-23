@@ -60,7 +60,13 @@ async function searched(who: TestSeat, q: string, until: (answer: string) => boo
   return answer;
 }
 
-const rule = (statement: string) => ({ do: "decide", kind: bounds.decide.ruleKind, topic: "merge proof", statement });
+const rule = (statement: string) => ({
+  do: "decide",
+  whose: bounds.decide.byOwner,
+  kind: bounds.decide.ruleKind,
+  topic: "merge proof",
+  statement,
+});
 
 test("a project whose own settings turn knowledge off keeps none of its Lead's turns, offers its seats no seatwork_knowledge and tells them none of it, and refuses a search of it in its own words, while the project beside it finds what its Lead said", async () => {
   const quiet = own("quiet", { knowledge: { mode: "off" } });
@@ -178,6 +184,7 @@ test("a project HQ turns decisions off for in a room that has them on: a seat in
   await assert.rejects(
     hq.call("seatwork_decisions", {
       do: "decide",
+      whose: bounds.decide.byOwner,
       kind: bounds.decide.purposeKind,
       project: "turning",
       statement: "A parser that streams.",

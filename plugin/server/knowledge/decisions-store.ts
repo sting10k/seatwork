@@ -7,13 +7,14 @@ import { keptOutOfGit, Sqlite, type Param } from "../sqlite";
 /** A decision's state: an active one ends superseded or withdrawn, the call that withdrew it kept as applied; dropped and expired ones ended before a decision took effect at its call. */
 type DecisionState = "active" | "applied" | "dropped" | "superseded" | "expired" | "withdrawn";
 
-/** A decision of a scope and topic, with its version; `createdAt` is when it was recorded; `detailSize` its detail's size as a prompt lays it, 0 for none, and `detail` its text, read only where it is laid or shown. */
+/** A decision of a scope and topic, with its version; `createdAt` is when it was recorded; `whose` the word that says whose it is, as shared/knowledge.json writes it; `detailSize` its detail's size as a prompt lays it, 0 for none, and `detail` its text, read only where it is laid or shown. */
 export interface Decision {
   id: number;
   action: "decide" | "withdraw";
   scopeKey: string;
   topic: string;
   statement: string;
+  whose: string;
   detailSize: number;
   detail?: string;
   version: number;
@@ -27,7 +28,7 @@ export interface Decision {
 }
 
 /** A decision as a seat records it, before the store gives it a version and a time: its detail "" for none. */
-type NewDecision = Pick<Decision, "scopeKey" | "topic" | "statement" | "recordedBy" | "detailSize"> & {
+type NewDecision = Pick<Decision, "scopeKey" | "topic" | "statement" | "whose" | "recordedBy" | "detailSize"> & {
   detail: string;
 };
 
@@ -39,6 +40,7 @@ const decisionColumns = (alias: string) =>
     "scope_key AS scopeKey",
     "topic",
     "statement",
+    "whose",
     "detail_size AS detailSize",
     "version",
     "state",
@@ -104,6 +106,34 @@ export class DecisionStore extends Sqlite {
     );
   }
 
+  /** The versions a decision replaced, one after the other, newest first, at most `limit`, no detail's text with them. */
+  replacedBy(id: number, limit: number): Decision[] {
+    return this.decisions(
+      `WITH RECURSIVE chain (id, back) AS (
+         SELECT supersedes, 1 FROM decisions WHERE id = ? AND supersedes IS NOT NULL
+         UNION ALL SELECT d.supersedes, chain.back + 1 FROM chain JOIN decisions d ON d.id = chain.id
+           WHERE d.supersedes IS NOT NULL AND chain.back < ?)
+       SELECT ${DECISION} FROM chain CROSS JOIN decisions ON decisions.id = chain.id ORDER BY chain.back`,
+      id,
+      limit,
+    );
+  }
+
+  /** The version `version` among those a decision replaced, with its detail's text; null where the store keeps none. */
+  versionBefore(id: number, version: number): Decision | null {
+    return (
+      this.decisions(
+        `WITH RECURSIVE chain (id) AS (
+           SELECT supersedes FROM decisions WHERE id = ?
+           UNION ALL SELECT d.supersedes FROM chain JOIN decisions d ON d.id = chain.id WHERE d.version > ?)
+         SELECT ${WHOLE} FROM chain CROSS JOIN decisions ON decisions.id = chain.id WHERE decisions.version = ?`,
+        id,
+        version,
+        version,
+      )[0] ?? null
+    );
+  }
+
   /** The details' text of these decisions, by id. */
   detailsOf(ids: readonly number[]): Map<number, string> {
     if (ids.length === 0) return new Map();
@@ -149,11 +179,12 @@ export class DecisionStore extends Sqlite {
       const current = this.inForce(decision.scopeKey, decision.topic);
       if (current) this.run("UPDATE decisions SET state = 'superseded', closed_at = ? WHERE id = ?", at, current.id);
       const { lastInsertRowid } = this.run(
-        `INSERT INTO decisions (action, scope_key, topic, statement, detail, detail_size, version, state, recorded_by,
-           supersedes, reason, created_at) VALUES ('decide', ?, ?, ?, ?, ?, ?, 'active', ?, ?, '', ?)`,
+        `INSERT INTO decisions (action, scope_key, topic, statement, whose, detail, detail_size, version, state, recorded_by,
+           supersedes, reason, created_at) VALUES ('decide', ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, '', ?)`,
         decision.scopeKey,
         decision.topic,
         decision.statement,
+        decision.whose,
         decision.detail,
         decision.detailSize,
         (current?.version ?? 0) + 1,

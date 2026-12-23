@@ -80,6 +80,7 @@ test("a watching Supervisor's shell call that carries mail for now and the decis
   for (let at = 0; at < 8; at += 1)
     await hq.call("seatwork_decisions", {
       do: "decide",
+      whose: bounds.decide.byOwner,
       kind: bounds.decide.ruleKind,
       scope: "room",
       topic: `room rule ${at}`,

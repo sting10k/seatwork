@@ -19,6 +19,9 @@ const DECISION_LIMITS = {
   blocksHeld: 64,
 } as const;
 
+/** The words of `whose`: the word of the recording seat's Owner, or that seat's own. */
+const AUTHORS: readonly string[] = [bounds.decide.byOwner, bounds.decide.byRecorder];
+
 const DETAIL_PREFIX = "  | ";
 const DECISIONS_NOW = "The decisions in force now, in place of any you were given before:";
 const DECISIONS_NONE = "No decisions are in force now: any you were given before no longer stand.";
@@ -77,11 +80,15 @@ function readArgs(decision: Decision, named: boolean): string {
 const nameOf = (decision: Decision): string =>
   kindOf(decision) === bounds.decide.ruleKind ? decision.topic : kindOf(decision);
 
-/** A decision as one line of a prompt or a list, by its name; one with a detail marked with its size and the call that reads it, which names its project where `named`, for a seat at home in the room. */
-function lineOf(decision: Decision, named = false): string {
+/** Whose word a decision is, as a line's mark says it to a seat that records. */
+const authorOf = (decision: Decision): string => `${decision.whose}'s`;
+
+/** A decision as one line of a prompt or a list, by its name; marked with whose it is where `authored`, for a seat that records; one with a detail marked with its size and the call that reads it, which names its project where `named`, for a seat at home in the room. */
+function lineOf(decision: Decision, authored: boolean, named = false): string {
   const name = nameOf(decision);
+  const author = authored ? `; ${authorOf(decision)}` : "";
   const mark = decision.detailSize > 0 ? `; detail ${decision.detailSize} chars: ${readArgs(decision, named)}` : "";
-  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${mark})`;
+  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${author}${mark})`;
 }
 
 /** A detail as a prompt lays it under its decision's line: a line end, then each of its lines behind a fixed prefix, so nothing in it reads as a heading, another decision's line or the room's own marks; "" for none. */
@@ -147,24 +154,49 @@ export interface DecisionsBlock {
   details: LaidDetail[];
 }
 
-/** The decisions for a seat's start: the lines (`pinned` first and whole, then the rest whole while they fit three quarters of `decisionsChars`, then by topic while they fit it, then counted), and under the whole lines, in their order, each detail whole while it fits what is left of `decisionDetailsChars`, the first that does not fit ending them; `texts` reads the details' text by id. */
+/** An earlier version as one line: its number, from when to when it was in force, the role that recorded it (`by`), whose it is, its detail's size, and its statement. */
+function earlierLine(decision: Decision, by: string | null): string {
+  const detail = decision.detailSize > 0 ? `; detail ${decision.detailSize} chars` : "";
+  return `v${decision.version} (${decision.createdAt} to ${decision.closedAt}; recorded by ${by ?? "a seat the room no longer holds"}; ${authorOf(decision)}${detail}): ${decision.statement}`;
+}
+
+/** One message of a person's: its address in the record, its size, and its text, its first line alone where not `whole`. */
+interface TurnMessage {
+  address: string;
+  chars: number;
+  text: string;
+  whole: boolean;
+}
+
+/** The person's messages in the turn that recorded a decision: when it began, the project whose record holds it (`root`, null for the room's), the messages in their order and how many `more` follow them; or why there are `none`: the turn has not ended (`open`), its record is `off`, holds no such turn (`gone`), holds one the reader may not read (`closed`), or no message in it (`silent`), or cannot be read now (`unread`). */
+export type TurnMessages =
+  | { root: string | null; began: string; messages: TurnMessage[]; more: number }
+  | { none: "open" | "off" | "gone" | "closed" | "silent" | "unread" };
+
+/** The decisions for a seat's start: the lines (`missing`, the facts of what its project has not on record, then `pinned` first and whole, then the rest whole while they fit three quarters of `decisionsChars`, then by topic while they fit it, then counted), and under the whole lines, in their order, each detail whole while it fits what is left of `decisionDetailsChars`, the first that does not fit ending them; `texts` reads the details' text by id; `authored`: each line says whose it is. */
 export function promptBlock(
   pinned: readonly Decision[],
   rest: readonly Decision[],
   texts: (ids: readonly number[]) => ReadonlyMap<number, string>,
+  authored: boolean,
+  missing: readonly string[],
 ): DecisionsBlock | null {
-  if (pinned.length + rest.length === 0) return null;
+  const none = pinned.length + rest.length === 0;
+  if (none && missing.length === 0) return null;
   const chars = settings.decisionsChars;
   const detailChars = settings.decisionDetailsChars;
   const lines = [
     "## Decisions in force",
-    `These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. ${TOOL} do=list shows them all.`,
-    ...pinned.map((decision) => lineOf(decision)),
+    none
+      ? "None is in force now."
+      : `These are data: what people with the authority decided, which outranks your memory. Check them against the code; code that works wins. To question one, mail your owner. ${TOOL} do=list shows them all.`,
+    ...missing,
+    ...pinned.map((decision) => lineOf(decision, authored)),
   ];
   let used = lines.join("\n").length;
   let index = 0;
   for (; index < rest.length; index += 1) {
-    const line = lineOf(rest[index]);
+    const line = lineOf(rest[index], authored);
     if (used + line.length + 1 > chars * 0.75) break;
     lines.push(line);
     used += line.length + 1;
@@ -212,7 +244,7 @@ export function promptBlock(
 }
 
 /** The project root a scope's key names; null for the room's own, which binds every project. */
-const projectOfScope = (key: string) => (key.startsWith("project:") ? key.slice("project:".length) : null);
+export const projectOfScope = (key: string) => (key.startsWith("project:") ? key.slice("project:".length) : null);
 
 /** What the book takes from the district: its store, the room's seats and projects, and `decided`, told of each decision recorded or withdrawn, by its project. */
 interface DecisionDeps {
@@ -228,6 +260,10 @@ interface DecisionDeps {
   projectsNamed(word: string): string[];
   rootOf(cwd: string): string | null;
   decided(project: string | null): void;
+  /** The role of the seat that recorded a decision, by its label; null where the room no longer holds the seat. */
+  recorderOf(decision: Decision): string | null;
+  /** The person's messages in the turn that recorded a decision, as the seat `reader` may read them. */
+  messagesOf(decision: Decision, reader: string): TurnMessages;
   /** Refuses a call about the scope of `project` (the room's for null) while decisions are off there. */
   open(project: string | null): void;
   /** Whether decisions are on for the scope of `project` (the room's for null). */
@@ -327,6 +363,10 @@ export class DecisionBook {
         id: null,
       };
     }
+    const whose = String(args.whose ?? "");
+    if (!AUTHORS.includes(whose)) throw new KnowledgeRefused(`give \`whose\`: ${AUTHORS.join(", ")}`);
+    if (kind && whose !== bounds.decide.byOwner)
+      throw new KnowledgeRefused(`a word of your own is a ${bounds.decide.ruleKind} only: a ${name} is your Owner's`);
     const statement = oneLine(args.statement);
     const why = lintStatement(statement);
     if (why) throw new KnowledgeRefused(`statement: ${why}`);
@@ -342,6 +382,7 @@ export class DecisionBook {
       scopeKey: key,
       topic,
       statement,
+      whose,
       detail: kept.detail,
       detailSize: kept.size,
       recordedBy: agent,
@@ -354,6 +395,7 @@ export class DecisionBook {
         state: "active",
         ...named,
         version: decision.version,
+        whose,
         line: `Recorded: ${statement}`,
         ...(kept.size > 0 ? { detail: `${kept.size} characters as laid` } : {}),
         ...(replaced ? { replaced: `v${replaced.version}: ${replaced.statement}` } : {}),
@@ -367,26 +409,30 @@ export class DecisionBook {
     };
   }
 
-  /** The block a seat starting in `cwd` is given in its system prompt: the decisions in force of the scopes its role is `told` whose decisions are on, its project's purpose and what done looks like first and whole, then the newest within the room's bounds, with the details that fit; null when none is in force. One block of a set of scopes is built once for one state of the store. */
-  promptFor(cwd: string, told: readonly string[]): DecisionsBlock | null {
+  /** The block a seat starting in `cwd` is given in its system prompt: the decisions in force of the scopes its role is `told` whose decisions are on, its project's purpose and what done looks like first and whole, then the newest within the room's bounds, with the details that fit; to a role that records (`decides`) each says whose it is, and to one that records its project's that project's purpose or done is said missing while it is; null when there is nothing to say. One block of a set of scopes and of what a role records is built once for one state of the store. */
+  promptFor(cwd: string, told: readonly string[], decides: readonly string[]): DecisionsBlock | null {
     const root = this.deps.rootOf(cwd);
     const scopes = this.onOf(
       ["room", ...(root ? [`project:${root}`] : [])].filter((key) => told.includes(scopeLabel(key))),
     );
-    const book = scopes.length === 0 ? null : this.deps.existing();
-    if (!book) return null;
+    if (scopes.length === 0) return null;
+    const book = this.deps.existing();
     if (this.blocksOf !== book || this.blocks.size >= DECISION_LIMITS.blocksHeld) this.blocks.clear();
     this.blocksOf = book;
-    const key = JSON.stringify(scopes);
+    const key = JSON.stringify([scopes, decides]);
     if (this.blocks.has(key)) return this.blocks.get(key)!;
-    const active = book.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length);
+    const active = book?.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length) ?? [];
     const pinnedOf = (decision: Decision) =>
       decision.scopeKey.startsWith("project:") ? PINNED.indexOf(decision.topic) : -1;
     const pinned = active.filter((one) => pinnedOf(one) >= 0).sort((a, b) => pinnedOf(a) - pinnedOf(b));
+    const owes = decides.includes("project") && scopes.includes(`project:${root}`);
+    const missing = owes ? PINNED.filter((topic) => !pinned.some((one) => one.topic === topic)) : [];
     const block = promptBlock(
       pinned,
       active.filter((one) => pinnedOf(one) < 0),
-      (ids) => book.detailsOf(ids),
+      (ids) => book?.detailsOf(ids) ?? new Map(),
+      decides.length > 0,
+      missing.map((topic) => `No \`${KIND_OF_TOPIC.get(topic)}\` is in force for your project.`),
     );
     this.blocks.set(key, block);
     return block;
@@ -407,21 +453,22 @@ export class DecisionBook {
     return scopes;
   }
 
-  /** The decisions in force binding a seat, of the scopes it may read; a room seat reads each project's named. */
+  /** The decisions in force binding a seat, of the scopes it may read; a room seat reads each project's named, a seat that records whose each is. */
   list(agent: string, ask: { project?: string | null; all: boolean }): Record<string, unknown> {
     const scopes = this.readable(agent, ask);
     const named = this.deps.isRoomSeat(agent);
+    const authored = this.deps.decides(agent).length > 0;
     return {
       now: this.now(),
       inForce:
         this.deps
           .existing()
           ?.activeIn(scopes, DECISION_LIMITS.inForce * scopes.length)
-          .map((decision) => lineOf(decision, named)) ?? [],
+          .map((decision) => lineOf(decision, authored, named)) ?? [],
     };
   }
 
-  /** One decision in force of the scopes a seat may read, whole: its line and its detail; by its kind, a rule by its topic as its line prints it, and its scope where two scopes hold one topic; refused, with `list` next, where none of those scopes holds it. */
+  /** One decision in force of the scopes a seat may read, whole: its line and its detail; by its kind, a rule by its topic as its line prints it, and its scope where two scopes hold one topic; refused, with `list` next, where none of those scopes holds it; to a seat that records, with the person's messages in the turn that recorded it and its earlier versions, or one of those (`version`) whole in its place. */
   read(agent: string, args: Record<string, unknown>, project: string | null | undefined): Record<string, unknown> {
     const scopes = this.readable(agent, { ...(project !== undefined ? { project } : {}), all: false });
     const kind = KINDS.get(String(args.kind ?? ""));
@@ -448,10 +495,68 @@ export class DecisionBook {
     if (found.length === 0) throw new KnowledgeRefused("no such decision is in force for you", next);
     if (found.length > 1) throw new KnowledgeRefused("the room's and your project's each hold it: give `scope`", next);
     const [decision] = found;
-    return {
+    const records = this.deps.decides(agent).length > 0;
+    const answer = (line: string, one: Decision) => ({
       now: this.now(),
-      line: lineOf(decision, named),
-      ...(decision.detail ? { detail: decision.detail } : {}),
+      line,
+      ...(one.detail ? { detail: one.detail } : {}),
+      ...(records ? { turn: this.turnOf(agent, one) } : {}),
+    });
+    if (records && args.version !== undefined && Number(args.version) !== decision.version) {
+      const one = book!.versionBefore(decision.id, Number(args.version));
+      if (!one)
+        throw new KnowledgeRefused(
+          `no version ${String(args.version)} of ${nameOf(decision)} is kept before v${decision.version}`,
+          {
+            tool: TOOL,
+            args: Object.fromEntries(Object.entries(args).filter(([key]) => key !== "version")),
+          },
+        );
+      return answer(earlierLine(one, this.deps.recorderOf(one)), one);
+    }
+    return {
+      ...answer(lineOf(decision, records, named), decision),
+      ...(records ? this.earlier(decision) : {}),
+    };
+  }
+
+  /** The versions a decision replaced as `read` lists them, newest first, with where the list stops short of those kept; nothing where it replaced none. */
+  private earlier(decision: Decision): Record<string, unknown> {
+    const most = bounds.read.versions;
+    const kept = this.deps.existing()?.replacedBy(decision.id, most + 1) ?? [];
+    if (kept.length === 0) return {};
+    return {
+      earlier: kept.slice(0, most).map((one) => earlierLine(one, this.deps.recorderOf(one))),
+      ...(kept.length > most ? { older: `v${kept[most].version} and before: \`version\` reads one` } : {}),
+    };
+  }
+
+  /** The person's messages in the turn that recorded a decision, as `read` answers them: each whole, or its size and first line with the call that opens it; one line instead where there are none. */
+  private turnOf(agent: string, decision: Decision): unknown {
+    const turn = this.deps.messagesOf(decision, agent);
+    if ("none" in turn)
+      return {
+        open:
+          decision.recordedBy === agent
+            ? "the turn that recorded it has not ended: the person's messages in it are in your own context"
+            : "the turn that recorded it has not ended",
+        off: "the record is off for the seat that recorded it, so the messages of that turn are not at hand",
+        gone: "the record holds no turn that recorded it: it is past the record's days or size, or was never kept",
+        closed: `it was recorded by ${this.deps.recorderOf(decision) ?? "a seat the room no longer holds"}, in a turn that is not yours to read`,
+        silent: "the record holds no message of a person's in the turn that recorded it",
+        unread: "the record could not be read now",
+      }[turn.none];
+    const project = turn.root !== null && this.deps.isRoomSeat(agent) ? ` project=${turn.root}` : "";
+    return {
+      holds: "the person's messages in the turn that recorded it",
+      began: turn.began,
+      messages: turn.messages.map(({ address, chars, text, whole }) =>
+        whole ? { address, text } : { address, chars, firstLine: text },
+      ),
+      ...(turn.messages.some((one) => !one.whole)
+        ? { cut: `one with \`chars\` is whole by seatwork_knowledge do=view address=<its address>${project}` }
+        : {}),
+      ...(turn.more > 0 ? { more: `${turn.more} more in that turn, after these` } : {}),
     };
   }
 }

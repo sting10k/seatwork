@@ -584,7 +584,7 @@
       "parts": [
         {
           "to": "recorders",
-          "description": "decide: record what a person set that later work follows, by its `kind`; what the product is lives in the project's own files. Only where your prompt says to; in force at once. To change one, decide again: a purpose or a done by its kind, a rule by its topic. withdraw: end one, named the same way.",
+          "description": "decide: record a word that later work follows, by its `kind` and `whose` it is; what the product is lives in the project's own files. Only where your prompt says to; in force at once. The seats it binds read its text as you write it, and the room itself tells them, so no mail need carry it. To change one, decide again: a purpose or a done by its kind, a rule by its topic. withdraw: end one, named the same way. read gives you with it the person's messages in the turn that recorded it, and its earlier versions.",
           "do": ["decide", "withdraw"],
           "properties": {
             "project": {
@@ -594,7 +594,12 @@
             "kind": {
               "type": "string",
               "enum": ["{{decide_purpose_kind}}", "{{decide_done_kind}}", "{{decide_rule_kind}}"],
-              "description": "decide, withdraw, read: what it is. {{decide_purpose_kind}}: what the project is for; {{decide_done_kind}}: what done looks like; a project has one of each, a new one replaces it, and neither takes a topic. {{decide_rule_kind}}: how the work is done (for example what a change must carry before it is merged, who reviews, which branch), never what the product is or does, which lives in the project's files."
+              "description": "decide, withdraw, read: what it is. {{decide_purpose_kind}}: what the project is for; {{decide_done_kind}}: what done looks like; a project has one of each, a new one replaces it, and neither takes a topic. {{decide_rule_kind}}: how the work is done (for example what a change must carry before it is merged, who reviews, which branch), never what the product is or does, which lives in the project's files; an order for one piece of work is a follow-up, not a rule."
+            },
+            "whose": {
+              "type": "string",
+              "enum": ["{{decide_by_owner}}", "{{decide_by_recorder}}"],
+              "description": "decide: always given. {{decide_by_owner}}: your Owner's word, as they said it; {{decide_by_recorder}}: a condition or choice of your own, a {{decide_rule_kind}} only, which you may change and your Owner may strike."
             },
             "scope": {
               "type": "string",
@@ -611,7 +616,11 @@
             },
             "detail": {
               "type": "string",
-              "description": "decide: what a seat needs to apply the statement (its cases, steps or list), lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it; a new version holds only what its call gives."
+              "description": "decide: the cases, steps or list of that same word, by that same author, lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it; its history and whose it is are the room's to show (`read`); a new version holds only what its call gives."
+            },
+            "version": {
+              "type": "integer",
+              "description": "read: an earlier version, by its number, whole."
             },
             "reason": {
               "type": "string",

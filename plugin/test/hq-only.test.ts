@@ -18,6 +18,7 @@ test("with its own seat alone the room starts, the seat runs it, records the roo
   const decided = JSON.parse(
     await hq.call("seatwork_decisions", {
       do: "decide",
+      whose: "owner",
       kind: "rule",
       scope: "room",
       topic: "project spend",

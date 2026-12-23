@@ -75,7 +75,13 @@ async function ownerDecides(who: TestSeat, topic: string | { kind: string }, sta
   const named = typeof topic === "string" ? { kind: bounds.decide.ruleKind, topic } : topic;
   const turnId = `${who.agent.id}-${named.kind}-${typeof topic === "string" ? topic : ""}`;
   await paseo.call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
-  await who.call("seatwork_decisions", { do: "decide", scope: "project", ...named, statement });
+  await who.call("seatwork_decisions", {
+    do: "decide",
+    whose: bounds.decide.byOwner,
+    scope: "project",
+    ...named,
+    statement,
+  });
   await endTurn(
     who,
     [
@@ -149,6 +155,7 @@ test("a Supervisor whose turn a mail opened, with no person's words in it, recor
   );
   await supervisor.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: bounds.decide.ruleKind,
     scope: "project",
     topic: "deploy day",
@@ -171,6 +178,7 @@ test("a decision on a topic in force replaces it, and the call's answer carries 
   const decide = (statement: string) =>
     supervisor.call("seatwork_decisions", {
       do: "decide",
+      whose: bounds.decide.byOwner,
       kind: "rule",
       scope: "project",
       topic: "branch names",
@@ -189,6 +197,7 @@ test("a withdrawal names the topic alone, ends it, and brings back none it had r
   const decide = (statement: string) =>
     supervisor.call("seatwork_decisions", {
       do: "decide",
+      whose: bounds.decide.byOwner,
       kind: "rule",
       scope: "project",
       topic: "log level",
@@ -206,6 +215,7 @@ test("a Supervisor, whose role decides for its project alone, records a decision
   const supervisor = await seat("sup-beta-s", "claude-supervisor", null, "[Supervisor] beta s", beta);
   await supervisor.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: "rule",
     topic: "issue labels",
     statement: "Label every issue.",
@@ -217,6 +227,7 @@ test("a statement written on several lines, or with runs of spaces, is recorded 
   const supervisor = await seat("sup-beta-l", "claude-supervisor", null, "[Supervisor] beta l", beta);
   await supervisor.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: bounds.decide.ruleKind,
     scope: "project",
     topic: "changelog",
@@ -228,7 +239,12 @@ test("a statement written on several lines, or with runs of spaces, is recorded 
 test("a project's purpose is recorded by its kind, with no topic: a second replaces the one in force, and it leads a new seat's decisions", async () => {
   const supervisor = await seat("sup-beta-p", "claude-supervisor", null, "[Supervisor] beta p", beta);
   const purpose = (statement: string) =>
-    supervisor.call("seatwork_decisions", { do: "decide", kind: bounds.decide.purposeKind, statement });
+    supervisor.call("seatwork_decisions", {
+      do: "decide",
+      whose: bounds.decide.byOwner,
+      kind: bounds.decide.purposeKind,
+      statement,
+    });
   await ownerDecides(supervisor, "commit style", "Write each commit message in the imperative.");
   await purpose("Beta counts the words of every page a person uploads.");
   const answer = await purpose("Beta counts the words and the sentences of every page a person uploads.");
@@ -248,6 +264,7 @@ test("a decision given with no kind is refused, and the refusal names each kind"
   await assert.rejects(
     supervisor.call("seatwork_decisions", {
       do: "decide",
+      whose: bounds.decide.byOwner,
       topic: "output format",
       statement: "Every result prints with one decimal.",
     }),

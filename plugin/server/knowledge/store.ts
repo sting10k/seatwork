@@ -252,21 +252,34 @@ export class KnowledgeStore extends Sqlite {
     return !!this.row("SELECT 1 AS kept FROM sources WHERE agent = ? AND kind = 'turn' LIMIT 1", agent);
   }
 
-  /** When the kept turn of a seat that holds `at` began and ended; null where no kept turn holds it, as when the room lost the start of the turn that did. */
-  turnHolding(agent: string, at: string): { start: string; end: string } | null {
-    const turn = this.holding(agent, at);
-    return turn && { start: turn.start, end: turn.end };
-  }
-
-  /** The kept turn of a seat that holds `at`, with its id; null where none does. */
-  private holding(agent: string, at: string): { id: number; start: string; end: string } | null {
-    const turn = this.row<{ id: number; start: string; end: string | null }>(
-      `SELECT id, started_at AS start, ended_at AS end FROM sources INDEXED BY sources_by_agent
-         WHERE agent = ? AND started_at <= ? AND kind = 'turn' ORDER BY started_at DESC LIMIT 1`,
+  /** The kept turn of a seat that holds `at`: its id and ref, when it began, and whether a reader who sees `seen` may read it; null where no kept turn holds it, as when the room lost the start of the turn that did. */
+  turnHolding(
+    agent: string,
+    at: string,
+    seen: readonly string[] | null,
+  ): { id: number; ref: string; start: string; readable: boolean } | null {
+    const turn = this.row<{ id: number; ref: string; start: string; end: string | null; readable: number }>(
+      `SELECT s.id, s.ref, s.started_at AS start, s.ended_at AS end, ${SEEN} AS readable
+         FROM sources s INDEXED BY sources_by_agent
+         WHERE s.agent = ? AND s.started_at <= ? AND s.kind = 'turn' ORDER BY s.started_at DESC LIMIT 1`,
+      ...seenParams(seen),
       agent,
       at,
     );
-    return turn?.end && turn.end >= at ? { id: turn.id, start: turn.start, end: turn.end } : null;
+    if (!turn?.end || turn.end < at) return null;
+    return { id: turn.id, ref: turn.ref, start: turn.start, readable: turn.readable === 1 };
+  }
+
+  /** The entries of one kind a turn holds, in its order, at most `limit`, and how many it holds in all. */
+  ofKind(ref: string, kind: EntryKind, limit: number): { found: Found[]; all: number } {
+    const rows = this.rows<Record<string, unknown>>(
+      `SELECT ${FOUND}, count(*) OVER () AS held FROM sources s CROSS JOIN entries e ON e.source_id = s.id
+         WHERE s.kind = 'turn' AND s.ref = ? AND e.kind = ? ORDER BY e.ordinal LIMIT ?`,
+      ref,
+      kind,
+      limit,
+    );
+    return { found: rows.map(toFound), all: Number(rows[0]?.held ?? 0) };
   }
 
   /** A task's entries the reader may see, at most `limit`: a person's words, briefs and mail first, then the newest of the rest. */
@@ -360,7 +373,7 @@ export class KnowledgeStore extends Sqlite {
           )?.id ?? [],
       ),
     );
-    const rested = JSON.stringify(restsOn.flatMap(({ agent, at }) => this.holding(agent, at)?.id ?? []));
+    const rested = JSON.stringify(restsOn.flatMap(({ agent, at }) => this.turnHolding(agent, at, null)?.id ?? []));
     let gone = this.deleteInSlices(
       `DELETE FROM entries WHERE id IN (
          SELECT e.id FROM sources s CROSS JOIN entries e ON e.source_id = s.id

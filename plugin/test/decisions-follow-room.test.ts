@@ -50,7 +50,12 @@ async function records(who: TestSeat, calls: Record<string, unknown>[]): Promise
   const turnId = `records-${(turns += 1)}`;
   await call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
   for (const args of calls)
-    await who.call("seatwork_decisions", { do: "decide", kind: bounds.decide.ruleKind, ...args });
+    await who.call("seatwork_decisions", {
+      do: "decide",
+      whose: bounds.decide.byOwner,
+      kind: bounds.decide.ruleKind,
+      ...args,
+    });
   await endTurn(
     who,
     [
