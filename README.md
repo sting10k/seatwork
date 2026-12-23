@@ -37,7 +37,8 @@ What the plugin adds to Paseo:
   and the project's law; with `decisions.mode` on in the policy (off
   as shipped, and switched on the Seatwork screen), a Supervisor also gets the room's and the project's
   decisions in force and a Lead the project's, the project's purpose and
-  what done looks like first; the workspace's Decisions tab shows them. A Peer is told
+  what done looks like first; the workspace's Decisions tab shows them, yours
+  apart from those a seat added, and lets you strike one. A Peer is told
   nothing of the room: it gets its agent CLI's own prompt, a short role page,
   the project's law and your instruction files, but none of the room's law
   or tools, so it takes its Lead for the person it works for.
