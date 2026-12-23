@@ -858,6 +858,43 @@ test("a prompt the room opened a seat on is a brief wherever it stands, as is th
     assert.deepEqual(kinds([from("plugin"), from("plugin")], true, plain), ["mail", "mail"]);
 });
 
+test("a hit shows each paragraph of its entry that holds a word of any wording, whole and in the entry's order, up to the bound, and says how many more hold one", () => {
+  const { knowledge } = district();
+  const most = bounds.search.hitChars;
+  /** A paragraph of `chars` characters as a hit shows it, its first word the one sought. */
+  const long = (word: string, chars: number) => `${word} ${"x".repeat(chars - word.length - 3)}`;
+  const say = (agent: string, lines: string[]) =>
+    void knowledge.turnEnded(turn(agent, [{ kind: "say", text: lines.join("\n") }]));
+  const hit = (agent: string, q: string, also: string[] = []) =>
+    (ask(knowledge, agent, { do: "search", q, also }).hits as { text: string; more?: string }[])[0];
+  say("peer-last", [...Array.from({ length: 40 }, (_, i) => `Step ${i} of the plan.`), "", "No downloads at all."]);
+  assert.deepEqual(
+    [hit("peer-last", "download").text, hit("peer-last", "download").more],
+    ["…\nNo [downloads] at all.", undefined],
+  );
+  say("peer-many", ["Clone nothing.", "Read the page.", "No downloads.", "", "No clones either.", "Bye."]);
+  assert.equal(
+    hit("peer-many", "clone", ["downloading"]).text,
+    "[Clone] nothing.\n…\nNo [downloads].\nNo [clones] either.\n…",
+  );
+  say("peer-full", [long("tokens", most - 100), long("tokens", 100), "tokens"]);
+  const full = hit("peer-full", "tokens");
+  assert.equal(full.text.replace(/\n…$/, "").replace("\n", "").length, most, "paragraphs that fill the bound were cut");
+  assert.match(full.more!, /^1 more paragraph .*do=view/);
+  say("peer-over", [long("parser", most + 1), "The parser stands.", long("parser", most)]);
+  const over = hit("peer-over", "parser");
+  assert.equal(over.text, "…\nThe [parser] stands.\n…", "a paragraph past the bound took the place of one that fits");
+  assert.match(over.more!, /^2 more paragraphs /);
+  say("peer-alone", [`${"y".repeat(3 * most)} reader ${"z".repeat(3 * most)}`]);
+  const alone = hit("peer-alone", "reader");
+  assert.ok(
+    alone.text.includes("[reader]") && alone.text.length <= most + 2,
+    "a long paragraph lost its word or bound",
+  );
+  assert.equal(alone.more, undefined);
+  knowledge.close();
+});
+
 test("the room's own notes in a prompt are never read as a person's words; a policy out of range turns the district off", () => {
   const prompt = "<knowledge>\n[knowledge] Your brief stands, kept at turn:lead:t1#0.\n</knowledge>\n\nplease ship it";
   assert.equal(withoutMail(prompt), "please ship it");

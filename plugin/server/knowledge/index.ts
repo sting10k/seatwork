@@ -7,7 +7,7 @@ import { addressOf, ENTRY_KINDS, entriesOf, parseAddress, turnRef, type EntryKin
 import { DecisionBook, type DecisionsBlock } from "./decisions";
 import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
-import { ftsQueries, fuse, pack, QUERY_CHARS } from "./search";
+import { ftsQueries, fuse, pack, paragraphsOf, QUERY_CHARS } from "./search";
 import { KnowledgeStore, type Filters, type Found, type Source } from "./store";
 import { DecisionStore, type Decision } from "./decisions-store";
 import { PROJECT_FILES } from "../paths";
@@ -117,6 +117,10 @@ function shown(found: Found, text: string, reader: string) {
     text,
   };
 }
+
+/** What a hit says of its entry's paragraphs that hold a search word past those it shows. */
+const moreNote = (more: number): string =>
+  `${more} more paragraph${more > 1 ? "s" : ""} of this entry hold${more > 1 ? "" : "s"} a search word: do=view with its address gives the whole`;
 
 /** Why an address holds nothing: a mail the reader has not reached yet, one newer than the oldest mail kept that was never kept (a mail replaced before it was read), or what is past the store's days or size. */
 function absence(
@@ -815,7 +819,8 @@ export class Knowledge {
     const reader = this.deps.roleOf(agent) ?? "";
     const { phrases, filters, limit } = searchAsked(args, seen, reader, (word) => this.deps.seatNamed(word, agent));
     const understood: { phrase: string; query: string | null; matched: "all" | "any" | "none"; newest?: true }[] = [];
-    const lists: (Found & { snippet: string })[][] = [];
+    const lists: Found[][] = [];
+    const words: string[] = [];
     for (const phrase of phrases) {
       const queries = ftsQueries(phrase);
       if (!queries || !store) {
@@ -832,14 +837,27 @@ export class Knowledge {
       const query = matched === "any" ? queries.any : queries.all;
       understood.push({ phrase, query, matched, ...(found.capped ? { newest: true as const } : {}) });
       lists.push(found.hits);
+      words.push(queries.any);
     }
-    const found = fuse(lists, SEARCH.most).map((hit) => shown(hit, hit.snippet, reader));
+    const found = fuse(lists, SEARCH.most);
     if (store) this.logSearch(agent, store, understood, found, limit);
+    const hits = found.slice(0, limit);
+    // read for the hits shown alone, by every wording's words
+    const texts =
+      store && hits.length
+        ? store.marked(
+            words.join(" OR "),
+            hits.map((hit) => hit.id),
+          )
+        : new Map<number, string>();
     const capped = understood.some((one) => one.newest);
     return {
       store: store ? "kept" : "none yet",
       understood,
-      hits: found.slice(0, limit),
+      hits: hits.map((hit) => {
+        const { text, more } = paragraphsOf(texts.get(hit.id) ?? "");
+        return { ...shown(hit, text, reader), ...(more ? { more: moreNote(more) } : {}) };
+      }),
       ...(capped
         ? {
             note: "Some wordings match more entries than one search ranks: only the newest were read. Add a telling word.",
@@ -853,11 +871,11 @@ export class Knowledge {
     agent: string,
     store: KnowledgeStore,
     understood: readonly { phrase: string; matched: string }[],
-    found: readonly { address: string }[],
+    found: readonly Found[],
     shown: number,
   ): void {
     this.attempt(`a search of ${agent} was not kept`, () => {
-      const hits = found.map((hit) => hit.address);
+      const hits = found.map((hit) => addressOf(hit.source.kind, hit.source.ref, hit.ordinal));
       const id = store.logSearch({
         seat: agent,
         task: this.deps.taskOf(agent),

@@ -48,6 +48,9 @@ interface SearchLog {
   shown: number;
 }
 
+/** What stands around a matching word in a marked text: characters no seat types. */
+export const MARKS = { open: "\u0002", close: "\u0003" } as const;
+
 const SLICE = 2000;
 const PASS_SLICES = 20;
 const MERGE_PAGES = 500;
@@ -152,11 +155,7 @@ export class KnowledgeStore extends Sqlite {
   }
 
   /** Entries matching a full-text query, best first by BM25, within the filters; a query with too many matches ranks only the newest. */
-  search(
-    match: string,
-    filters: Filters,
-    limit: number,
-  ): { hits: (Found & { snippet: string; rank: number })[]; capped: boolean } {
+  search(match: string, filters: Filters, limit: number): { hits: Found[]; capped: boolean } {
     // ranking scores every match, so the matches ranked are capped at the newest
     const newest = this.row<{ floor: number | null; n: number }>(
       "SELECT min(rowid) AS floor, count(*) AS n FROM (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ? ORDER BY rowid DESC LIMIT ?)",
@@ -198,20 +197,20 @@ export class KnowledgeStore extends Sqlite {
         ids,
       ).map((row) => [Number(row.id), toFound(row)]),
     );
-    const snippets = new Map(
-      this.rows<{ id: number; snippet: string }>(
-        "SELECT rowid AS id, snippet(entries_fts, 0, '[', ']', '…', 24) AS snippet FROM entries_fts WHERE entries_fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))",
+    return { hits: ranked.flatMap(({ id }) => found.get(Number(id)) ?? []), capped };
+  }
+
+  /** The whole text of each of these entries a query matches, by id, its matching words between MARKS. */
+  marked(match: string, ids: readonly number[]): Map<number, string> {
+    return new Map(
+      this.rows<{ id: number; text: string }>(
+        "SELECT rowid AS id, highlight(entries_fts, 0, ?, ?) AS text FROM entries_fts WHERE entries_fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))",
+        MARKS.open,
+        MARKS.close,
         match,
-        ids,
-      ).map((row) => [Number(row.id), String(row.snippet)]),
+        JSON.stringify(ids),
+      ).map((row) => [Number(row.id), String(row.text)]),
     );
-    return {
-      hits: ranked.flatMap(({ id, rank }) => {
-        const one = found.get(Number(id));
-        return one ? [{ ...one, snippet: snippets.get(one.id) ?? one.text.slice(0, 200), rank: Number(rank) }] : [];
-      }),
-      capped,
-    };
   }
 
   /** The entries of one source from `from` to `to` in its order that the reader may see; empty when none are kept. */
