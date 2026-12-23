@@ -9,7 +9,7 @@ import { ROOM_ROLE, rolesWhere } from "../shared/workflow";
 import type { Message } from "../server/coordination/store";
 import type { TurnEvent } from "../server/host";
 import { notesOf } from "../server/knowledge/decisions";
-import type { Decision } from "../server/knowledge/decisions-store";
+import { DecisionStore, type Decision } from "../server/knowledge/decisions-store";
 import { Knowledge } from "../server/knowledge/index";
 import { KnowledgeRefused } from "../server/knowledge/refused";
 import { SQL_DIR } from "../server/paths";
@@ -234,6 +234,11 @@ test("the block of a seat that records its project's decisions says which of a p
       assert.doesNotMatch(knowledge.promptFor(cwd, role) ?? "", /^No `/m, `${role} in ${cwd}`);
   };
   assert.deepEqual(missing(), [PURPOSE, DONE]);
+  assert.equal(
+    knowledge.promptFor(project, SUPERVISOR)!.split("\n")[1],
+    "None is in force now.",
+    "with none, no word of how to read those in force",
+  );
   assert.equal(knowledge.promptFor(project, LEAD), null);
   quiet();
   decide("hq-1", { scope: "room", project: undefined, topic: "push", statement: "Push through a pull request only." });
@@ -252,7 +257,6 @@ test("the block of a seat that records its project's decisions says which of a p
 test("`read` gives a seat that records the messages a person typed in the turn that recorded the decision, in order, for each decision of the turn and one replaced in it, and not those of another turn, of another seat's turn then under way, nor a mail's", () => {
   const { knowledge, mail, at, decide, read, turn } = rooms();
   turn("sup-1", ["An earlier word."], () => {});
-  knowledge.turnStarted("lead-1");
   const ref = turn("sup-1", ["Two reviews, please.", "And name each branch."], () => {
     decide("sup-1", { topic: "review", statement: "Every change gets a review." });
     decide("sup-1", { topic: "review", statement: "Every change gets two reviews." });
@@ -276,7 +280,10 @@ test("`read` gives a seat that records the messages a person typed in the turn t
       to: ["lead-1"],
     });
     at.now += 1000;
-    decide("sup-1", { topic: "branch", statement: "Each branch is named for its task." });
+    // a turn of another seat begun nearer the decision, which ends after it and is kept too
+    turn("lead-1", ["A word to the Lead."], () =>
+      decide("sup-1", { topic: "branch", statement: "Each branch is named for its task." }),
+    );
   });
   knowledge.readMail();
   turn("sup-1", ["A later word."], () => {});
@@ -408,6 +415,12 @@ test("the messages of a turn are whole within one bound; one past what is left o
   turn("sup-1", ["Two lines,\nthe second."].concat(Array.from({ length: most + 1 }, (_, at) => `word ${at}`)), () =>
     decide("sup-1", { topic: "many", statement: "The many rule holds." }),
   );
+  turn("hq-1", [`A short line\n${exact}`], () =>
+    decide("hq-1", { scope: "room", project: undefined, topic: "push", statement: "Push through a pull request." }),
+  );
+  const ofRoom = read("hq-1", { topic: "push" }).turn;
+  assert.equal(ofRoom.messages[0].firstLine, "A short line");
+  assert.doesNotMatch(ofRoom.cut, /project=/, "the room's own record is the room's seat's without a project");
   const many = read("sup-1", { topic: "many" }).turn;
   assert.deepEqual(
     [many.messages.length, many.messages[0].text, many.cut],
@@ -418,7 +431,7 @@ test("the messages of a turn are whole within one bound; one past what is left o
 });
 
 test("`read` lists for a seat that records the versions a decision replaced, newest first, each with its number, when it was in force, who recorded it, whose it was and its statement, and gives one of them whole by `version`; past the most it lists it says so", () => {
-  const { knowledge, at, is, call, decide, read, turn } = rooms();
+  const { knowledge, project, home, at, is, call, decide, read, turn } = rooms();
   const day = 24 * 60 * MINUTE;
   decide("sup-1", { topic: "review", statement: "Reviews are asked for.", detail: "By mail." });
   call("sup-1", { do: "withdraw", kind: RULE, topic: "review", reason: "Taken back." });
@@ -449,6 +462,14 @@ test("`read` lists for a seat that records the versions a decision replaced, new
       refused(() => read("sup-1", { topic: "review", version })),
       new RegExp(`no version ${version} `),
     );
+  assert.throws(
+    () => read("hq-1", { topic: "review", project: "project", version: 9 }),
+    (error: KnowledgeRefused) => {
+      const { do: action, version, topic, project: named } = error.next!.args as Answer;
+      assert.deepEqual([action, version, topic, named], ["read", undefined, "review", "project"]);
+      return true;
+    },
+  );
   const most = bounds.read.versions;
   for (let version = 5; version <= most + 1; version += 1)
     decide("sup-1", { topic: "review", statement: `Version ${version} of the rule.` });
@@ -461,7 +482,11 @@ test("`read` lists for a seat that records the versions a decision replaced, new
   assert.deepEqual([listed.earlier.length, listed.earlier.at(-1).slice(0, 3)], [most, "v2 "]);
   assert.match(listed.older, /^v1 /);
   assert.equal(read("sup-1", { topic: "review", version: 1 }).line, first);
+  const shown = knowledge.decisionsAt(project, false).inForce[0];
   knowledge.close();
+  const store = new DecisionStore(join(home, "decisions"), 1000);
+  assert.equal(store.replacedBy(shown.id, 3).length, 3, "no more rows are read than asked");
+  store.close();
 });
 
 test("a decisions store of the released layout with rows in force and replaced, opened by this plugin, keeps each as it was and as the Owner's word, and takes a new version of the recorder's own", () => {

@@ -1217,8 +1217,13 @@ test("every statement the knowledge and decisions stores run uses an index, and 
   ])
     knowledge.actKnowledge("peer-f", args);
   await decide(knowledge, "hq-9", { scope: "room", topic: "push", statement: "Push through a pull request only." });
+  knowledge.turnStarted("sup-9");
   await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store." });
   await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store, one file a project." });
+  knowledge.turnEnded(turn("sup-9", [{ kind: "prompt", text: "SQLite, please", from: "person" }]));
+  const db = { do: "read", kind: bounds.decide.ruleKind, topic: "db" };
+  for (const asked of [db, { ...db, version: 1 }])
+    assert.equal(typeof (knowledge.actDecisions("sup-9", asked) as { turn: unknown }).turn, "object");
   await supSays(knowledge, "sup-9", { do: "withdraw", topic: "db", reason: "The store goes soon." });
   await supSays(knowledge, "sup-9", { topic: "runner", statement: "Run the tests with vitest." });
   knowledge.decisionsAt(project, true);
