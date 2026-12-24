@@ -157,7 +157,7 @@
     },
     "seatwork_register_project": {
       "callers": "room",
-      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its purpose is a project decision, not a file. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its `purpose` and what `done` looks like are project decisions, not files: given here, each is recorded by this call where the project's decisions are on, in place of the one in force. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -176,6 +176,14 @@
           "models": {
             "type": "object",
             "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge except each custom seats.<role> row owns its alternatives (omitting alternatives leaves none), lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "What the project is for, as your Owner said it, nothing added: one English sentence, {{decide_statement_chars}} characters at most."
+          },
+          "done": {
+            "type": "string",
+            "description": "What done looks like, given the same way."
           },
           "timeline": { "type": "string", "enum": "{{project_timeline}}" },
           "acceptance": { "type": "string", "enum": "{{project_on_off}}" },

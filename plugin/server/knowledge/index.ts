@@ -728,12 +728,7 @@ export class Knowledge {
   /** One call of the decisions tool: `decide` and `withdraw` checked and kept, `list` and `read` answered, each with what the seat should be told added; a room seat lists or reads one project's (`project`) or lists every scope's in force (`all`). */
   actDecisions(agent: string, args: Record<string, unknown>): unknown {
     const action = String(args.do ?? "");
-    if (action === "decide" || action === "withdraw") {
-      const before = this.attempt(`the decisions ${agent} reads were not read`, () => this.follow.laidOf(agent));
-      const recorded = this.decisions.record(agent, args, action);
-      this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent, before, recorded.id));
-      return this.withNotices(agent, recorded.receipt);
-    }
+    if (action === "decide" || action === "withdraw") return this.withNotices(agent, this.record(agent, args, action));
     if (action !== "list" && action !== "read") throw new KnowledgeRefused("`do` is list, read, decide or withdraw");
     const named = typeof args.project === "string" && args.project.trim() !== "";
     if (action === "read")
@@ -748,6 +743,19 @@ export class Knowledge {
         all: args.all === true,
       }),
     );
+  }
+
+  /** One `decide` or `withdraw` of a seat, checked, kept and followed by the open seats it binds: its receipt. */
+  record(agent: string, args: Record<string, unknown>, action: "decide" | "withdraw"): Record<string, unknown> {
+    const before = this.attempt(`the decisions ${agent} reads were not read`, () => this.follow.laidOf(agent));
+    const recorded = this.decisions.record(agent, args, action);
+    this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent, before, recorded.id));
+    return recorded.receipt;
+  }
+
+  /** Why the words given for a project's decisions, by kind, would be refused by `decide`, or null; whether its scope has a place for them asked only of a `root`. */
+  unfit(root: string | null, given: readonly (readonly [kind: string, words: unknown])[]): string | null {
+    return this.decisions.unfit(root, given);
   }
 
   /** Ends a decision in force by another hand than a seat's call (`by`): every open seat that reads it is told as at a seat's `withdraw`, the one that recorded it too. */

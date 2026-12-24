@@ -37,6 +37,15 @@ async function appProjects(list: ProjectList) {
   return (await list()).map((p) => ({ name: p.name, path: realOrSelf(p.path) })).filter((p) => !samePath(p.path, own));
 }
 
+/** The project of the app a registration's `path` names, by folder or by its name there; undefined for none, or the room's own. */
+export async function appProjectOf(
+  list: ProjectList,
+  path: string,
+): Promise<{ name: string; path: string } | undefined> {
+  const wanted = realOrSelf(path.trim());
+  return (await appProjects(list)).find((p) => samePath(p.path, wanted) || p.name === path.trim());
+}
+
 /** A registry name: lower-case letters, digits and dashes, as it names the project's home. */
 function slug(name: string): string {
   return name
@@ -326,8 +335,7 @@ export async function registerProject(
   setUpSeats: (providers: string[]) => Promise<void>,
   registered?: (root: string) => Promise<void>,
 ): Promise<string> {
-  const wanted = realOrSelf(args.path.trim());
-  const project = (await appProjects(list)).find((p) => samePath(p.path, wanted) || p.name === args.path.trim());
+  const project = await appProjectOf(list, args.path);
   if (!project)
     throw new Error(`${args.path} names no project in Paseo (or is the room's own): give its folder's absolute path`);
   const name = slug(args.name?.trim() || project.name);

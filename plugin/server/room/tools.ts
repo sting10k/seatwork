@@ -3,7 +3,13 @@ import { inRoom, owns, traits, unaware } from "../../shared/workflow";
 import type { SeatRecord } from "../coordination/engine";
 import { lastTurnFailed, type LiveSeat } from "../host";
 
-import { describeProjects, registerProject, unregisterProject, type OwnWords } from "../orchestration/onboard";
+import {
+  appProjectOf,
+  describeProjects,
+  registerProject,
+  unregisterProject,
+  type OwnWords,
+} from "../orchestration/onboard";
 import { loadRegistry, type Registry } from "../orchestration/registry";
 import { realOrSelf, samePath } from "../files";
 import { retryNote, SEAT_CLOCKS } from "../orchestration/recovery";
@@ -30,6 +36,8 @@ import { StoreError } from "../sqlite";
 import { errorText, fromRoom, namedSeat, ownedSeat, taskOf, type RoomContext } from "./context";
 import { readInbox, refused, sendMail } from "./mail-tools";
 import { seatSeen, seatShown } from "./owner";
+import { decide } from "../../shared/knowledge.json";
+import { ROOM_VALUE } from "../../shared/project-switches";
 import { clip } from "../excerpt";
 import { KEEP_LOG_DAYS } from "../gc";
 import { listWorktrees, placeInWorktree, releaseWorktree } from "./worktrees";
@@ -134,6 +142,52 @@ async function acceptanceTool(room: RoomContext, me: string, args: Record<string
   const writer = word ? seatOf(room, "seatwork_acceptance", word, me, mine, writeUnder) : me;
   if (!word && !mine(engine.seat(me)!)) throw new Error(`seatwork_acceptance: give the \`seat\` of ${writeUnder}`);
   return room.acceptance.copy(writer);
+}
+
+/** The person's words a registration gives for its project's decisions, by kind, those given alone. */
+const wordsGiven = (args: Record<string, unknown>): [kind: string, words: unknown][] =>
+  [[decide.purposeKind, args.purpose] as [string, unknown], [decide.doneKind, args.done] as [string, unknown]].filter(
+    ([, words]) => words !== undefined,
+  );
+
+/** Why the words `given` cannot be recorded for the project a registration names, or null, asked before anything of it changes; its scope's bound counts only where decisions will be on there with the switch the call gives. */
+async function unfitWords(
+  room: RoomContext,
+  given: ReturnType<typeof wordsGiven>,
+  path: string,
+  decisions: unknown,
+): Promise<string | null> {
+  if (given.length === 0) return null;
+  const root = (await appProjectOf(() => room.host.projects(), path))?.path ?? realOrSelf(path.trim());
+  const on =
+    decisions === undefined || decisions === ROOM_VALUE
+      ? room.knowledge.decisionsOnAt(decisions === undefined ? root : null)
+      : decisions === "on";
+  return room.knowledge.unfit(on ? root : null, given);
+}
+
+/** Records the words `given` as decisions of the registered project at `root`, the person's, by the seat `me`, each as its own `decide` would; what the registration's answer says of them, a refusal's reason included, as the registration stands. */
+function recordWords(room: RoomContext, me: string, root: string, given: ReturnType<typeof wordsGiven>): string {
+  const kept: string[] = [];
+  const left = new Map<string, string[]>();
+  for (const [kind, statement] of given) {
+    try {
+      const { version } = room.knowledge.record(
+        me,
+        { kind, statement, whose: decide.byOwner, scope: "project", project: root },
+        "decide",
+      );
+      kept.push(`${kind} (v${String(version)})`);
+    } catch (error) {
+      const why = errorText(error);
+      left.set(why, [...(left.get(why) ?? []), kind]);
+    }
+  }
+  const said = (kinds: string[]) => `${kinds.join(" and ")} ${kinds.length > 1 ? "are" : "is"}`;
+  return [
+    ...(kept.length ? [` Its ${said(kept)} recorded as your Owner's word.`] : []),
+    ...[...left].map(([why, kinds]) => ` Its ${said(kinds)} not recorded: ${why}.`),
+  ].join("");
 }
 
 /** The seats of the project at `root` in the room's records, each under the seat it reports to where that seat is one of them, in the order the room registered them; open where `open` holds it. */
@@ -452,11 +506,16 @@ export function roomTools(room: RoomContext): ToolCall {
   const projects = () => room.host.projects();
   add("seatwork_projects", () => describeProjects(projects));
   add("seatwork_register_project", async (args, me) => {
-    await openedInApp(room, String(args.path ?? ""));
+    const rawPath = String(args.path ?? "");
+    const given = wordsGiven(args);
+    const unfit = await unfitWords(room, given, rawPath, args.decisions);
+    if (unfit) throw new Error(unfit);
+    await openedInApp(room, rawPath);
+    let recorded = "";
     const answer = await registerProject(
       projects,
       {
-        path: String(args.path ?? ""),
+        path: rawPath,
         name: args.name ? String(args.name) : undefined,
         law: args.law ? String(args.law) : undefined,
         models: args.models ?? undefined,
@@ -466,15 +525,18 @@ export function roomTools(room: RoomContext): ToolCall {
         decisions: args.decisions as OwnWords["decisions"],
       },
       room.addSeats,
-      // its open seats and the room's own are laid the tools in force, and its decisions reach them as a recorded decision does
+      // its open seats and the room's own are laid the tools in force, the words recorded first so that one prompt holds both, and its decisions reach them as a recorded decision does
       async (root) => {
+        recorded = recordWords(room, me, root, given);
         if (args.decisions === undefined && args.knowledge === undefined) return;
+        // a seat long at rest is being laid the words already: its reload ends first, or the switch would lay it the same prompt again
+        if (given.length) await room.reloads.cold();
         await room.reloads.switchesChanged(followsSwitchesOf(root));
         room.knowledge.follow.decided(me);
       },
     );
     if (args.models !== undefined) room.reloads.tableChanged();
-    return answer;
+    return `${answer}${recorded}`;
   });
   add("seatwork_unregister_project", async (args) => {
     let listed: ReadonlySet<string> = new Set();

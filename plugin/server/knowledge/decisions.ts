@@ -342,6 +342,34 @@ export class DecisionBook {
     return ended;
   }
 
+  /** Why a scope cannot take a decision on each of `topics`, or null: it holds no more in force than its most, one that replaces another adding none. */
+  private fullFor(key: string, topics: readonly string[]): string | null {
+    const book = this.deps.existing();
+    const added = topics.filter((topic) => !book?.inForce(key, topic)).length;
+    const active = book?.countActive(key) ?? 0;
+    if (added === 0 || active + added <= DECISION_LIMITS.inForce) return null;
+    const most =
+      active < DECISION_LIMITS.inForce
+        ? `of the ${DECISION_LIMITS.inForce} one scope holds`
+        : "the most one scope holds";
+    return `${active} decisions are in force for the ${scopeLabel(key)}, ${most}: replace or withdraw one first`;
+  }
+
+  /** Why `decide` would refuse the words `given` for a project by kind (its purpose, what done looks like), or null: each word's own fault, then, for the project at `root` (null: not asked), that its scope has no place for them. */
+  unfit(root: string | null, given: readonly (readonly [kind: string, words: unknown])[]): string | null {
+    for (const [kind, words] of given) {
+      const why = lintStatement(oneLine(words));
+      if (why) return `${kind}: ${why}`;
+    }
+    return (
+      root &&
+      this.fullFor(
+        `project:${root}`,
+        given.flatMap(([kind]) => KINDS.get(kind) ?? []),
+      )
+    );
+  }
+
   /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, and the id of the decision it recorded (null for a withdrawal). */
   record(
     agent: string,
@@ -379,11 +407,8 @@ export class DecisionBook {
     const kept = args.detail === undefined ? { detail: "", size: 0 } : detailOf(args.detail);
     if ("refused" in kept) throw new KnowledgeRefused(`detail: ${kept.refused}`);
     const book = this.deps.book();
-    if (!book.inForce(key, topic) && book.countActive(key) >= DECISION_LIMITS.inForce)
-      throw new KnowledgeRefused(
-        `${DECISION_LIMITS.inForce} decisions are in force for the ${scopeLabel(key)}, the most one scope holds: replace or withdraw one first`,
-        this.inForceCall(agent, key),
-      );
+    const full = this.fullFor(key, [topic]);
+    if (full) throw new KnowledgeRefused(full, this.inForceCall(agent, key));
     const { decision, replaced } = book.decide({
       scopeKey: key,
       topic,
