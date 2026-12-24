@@ -157,7 +157,7 @@
     },
     "seatwork_register_project": {
       "callers": "room",
-      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its `purpose` and what `done` looks like are project decisions, not files: given here, each is recorded by this call where the project's decisions are on, in place of the one in force. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its `purpose` and what `done` looks like are project decisions, not files: given here, each is in force after this call where the project's decisions are on, in place of any other. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
       "inputSchema": {
         "type": "object",
         "properties": {

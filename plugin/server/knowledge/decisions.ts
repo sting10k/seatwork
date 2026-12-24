@@ -370,7 +370,7 @@ export class DecisionBook {
     );
   }
 
-  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, the id of the decision it recorded (null for a withdrawal), and whether it `changed` anything: a `decide` of the statement, detail and author in force already, each as kept, records nothing. */
+  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, the id of the decision it recorded (null for a withdrawal), and whether it `changed` anything: a `decide` of the statement, detail and author in force already, each as kept, records nothing, the detail not compared where the caller has no say over one (`detail` null, which no seat's call carries). */
   record(
     agent: string,
     args: Record<string, unknown>,
@@ -408,7 +408,8 @@ export class DecisionBook {
     const kept = args.detail === undefined ? { detail: "", size: 0 } : detailOf(args.detail);
     if ("refused" in kept) throw new KnowledgeRefused(`detail: ${kept.refused}`);
     const current = this.deps.existing()?.inForce(key, topic, true);
-    if (current?.statement === statement && current.detail === kept.detail && current.whose === whose)
+    const sameDetail = args.detail === null || current?.detail === kept.detail;
+    if (current?.statement === statement && sameDetail && current.whose === whose)
       return {
         receipt: {
           state: "unchanged",

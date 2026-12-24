@@ -201,6 +201,45 @@ test("a registration again with the words in force records neither, says so, and
   );
 });
 
+test("a registration again leaves a purpose of the same words the detail it carries, where a `decide` with none drops it; one of other words drops it and says so", async () => {
+  const folder = appFolder("detail-words");
+  await register(hq, { path: folder, decisions: "on", ...WORDS });
+  const decided = async (more: Record<string, unknown>) =>
+    JSON.parse(
+      await hq.call("seatwork_decisions", {
+        do: "decide",
+        kind: PURPOSE,
+        whose: OWNER,
+        project: folder,
+        statement: WORDS.purpose,
+        ...more,
+      }),
+    );
+  const detail = "Length and mass first.";
+  const inForce = async () =>
+    JSON.parse(await hq.call("seatwork_decisions", { do: "read", kind: PURPOSE, project: folder }));
+  assert.equal((await decided({ detail })).version, 2);
+  const again = await register(hq, { path: folder, decisions: "on", ...WORDS });
+  assert.ok(
+    again.endsWith(" Its purpose (v2) and done (v1) are in force already in the same words: nothing recorded."),
+    again,
+  );
+  assert.equal((await inForce()).detail, detail);
+  // a seat's null is an argument left out
+  const { version, dropped } = await decided({ detail: null });
+  assert.deepEqual([version, typeof dropped], [3, "string"]);
+  const { detail: laid } = await decided({ detail });
+  const size = parseInt(laid, 10);
+  const other = await register(hq, { path: folder, purpose: "The tool converts units and currencies." });
+  assert.ok(
+    other.endsWith(
+      ` Its purpose (v5) is recorded as your Owner's word. Its purpose: v4 carried a detail of ${size} characters; v5 has none.`,
+    ),
+    other,
+  );
+  assert.equal((await inForce()).detail, undefined);
+});
+
 test("words given with the switch reach an open Supervisor long at rest in the one prompt that lays it the switched tools, with no note after it", async () => {
   const folder = appFolder("open-words");
   await register(hq, { path: folder });

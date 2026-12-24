@@ -170,15 +170,17 @@ async function unfitWords(
 function recordWords(room: RoomContext, me: string, root: string, given: ReturnType<typeof wordsGiven>): string {
   const kept: string[] = [];
   const same: string[] = [];
+  const dropped: string[] = [];
   const left = new Map<string, string[]>();
   for (const [kind, statement] of given) {
     try {
       const { receipt, changed } = room.knowledge.record(
         me,
-        { kind, statement, whose: decide.byOwner, scope: "project", project: root },
+        { kind, statement, detail: null, whose: decide.byOwner, scope: "project", project: root },
         "decide",
       );
       (changed ? kept : same).push(`${kind} (v${String(receipt.version)})`);
+      if (receipt.dropped) dropped.push(` Its ${kind}: ${String(receipt.dropped)}.`);
     } catch (error) {
       const why = errorText(error);
       left.set(why, [...(left.get(why) ?? []), kind]);
@@ -187,6 +189,7 @@ function recordWords(room: RoomContext, me: string, root: string, given: ReturnT
   const said = (kinds: string[]) => `${kinds.join(" and ")} ${kinds.length > 1 ? "are" : "is"}`;
   return [
     ...(kept.length ? [` Its ${said(kept)} recorded as your Owner's word.`] : []),
+    ...dropped,
     ...(same.length ? [` Its ${said(same)} in force already in the same words: nothing recorded.`] : []),
     ...[...left].map(([why, kinds]) => ` Its ${said(kinds)} not recorded: ${why}.`),
   ].join("");
