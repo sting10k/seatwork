@@ -151,6 +151,20 @@ test("a registration that turns a project's decisions on records its purpose and
   }
 });
 
+test("the words are recorded for the project at the folder registered, where another project is registered under that folder's name", async () => {
+  const other = appFolder("other-folder");
+  await register(hq, { path: other, name: "shared-name", decisions: "on" });
+  const folder = appFolder("shared-name");
+  await register(hq, { path: folder, name: "own-name", decisions: "on", ...WORDS });
+  assert.deepEqual(
+    held(folder)
+      .inForce.map((one) => one.statement)
+      .sort(),
+    [WORDS.done, WORDS.purpose],
+  );
+  assert.deepEqual(held(other), { inForce: [], ended: [] });
+});
+
 test("a registration again with another purpose makes its next version, leaves the done not given as it is, and its open Supervisor is told as at any change", async () => {
   const folder = appFolder("next-words");
   await register(hq, { path: folder, decisions: "on", ...WORDS });

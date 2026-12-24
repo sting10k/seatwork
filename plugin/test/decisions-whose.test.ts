@@ -219,7 +219,7 @@ test("`decide` takes no decision that does not say whose it is by one of the two
   knowledge.close();
 });
 
-test("a `decide` of what is in force already, statement, detail and author the same as kept, records nothing, tells no one and says so, whichever seat gives it; with another detail or author, or once withdrawn, it is a decision as any", () => {
+test("a `decide` of what is in force already, statement, detail and author the same as kept, records nothing, tells no one and says so, whichever seat gives it; with another letter case, end mark, detail or author, or once withdrawn, it is a decision as any", () => {
   const { knowledge, home, call, decide } = rooms();
   const followed: (number | null | undefined)[] = [];
   knowledge.follow.decided = (_agent, _before, recorded) => void followed.push(recorded);
@@ -262,8 +262,14 @@ test("a `decide` of what is in force already, statement, detail and author the s
   }
   assert.deepEqual(rows(), before);
   assert.equal(followed.length, told);
-  // each differs from the one before it in one thing: the detail's lines, the author, the detail left out
-  const changes = [{ detail: "Two families:\none of each." }, { whose: OWN }, { detail: undefined }];
+  // each differs from the one before it in one thing: a letter's case, the end mark, the detail's lines, the author, the detail left out
+  const changes = [
+    { statement: "Every change gets a Review." },
+    { statement: "Every change gets a Review!" },
+    { detail: "Two families:\none of each." },
+    { whose: OWN },
+    { detail: undefined },
+  ];
   let asked: Record<string, unknown> = rule;
   for (const [at, change] of changes.entries()) {
     asked = { ...asked, ...change };
