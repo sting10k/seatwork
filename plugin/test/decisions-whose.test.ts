@@ -219,6 +219,62 @@ test("`decide` takes no decision that does not say whose it is by one of the two
   knowledge.close();
 });
 
+test("a `decide` of what is in force already, statement, detail and author the same as kept, records nothing, tells no one and says so, whichever seat gives it; with another detail or author, or once withdrawn, it is a decision as any", () => {
+  const { knowledge, home, call, decide } = rooms();
+  const followed: (number | null | undefined)[] = [];
+  knowledge.follow.decided = (_agent, _before, recorded) => void followed.push(recorded);
+  const rows = () => {
+    const store = new DatabaseSync(join(home, "decisions", "decisions.db"), { readOnly: true });
+    try {
+      return store.prepare("SELECT id, version, state, whose, detail, recorded_by, closed_at FROM decisions").all();
+    } finally {
+      store.close();
+    }
+  };
+  const statement = "Every change gets a review.";
+  const rule = { topic: "review depth", statement, detail: "Two families:\n  one of each." };
+  const purpose = { kind: PURPOSE, statement: "The parser reads every dialect." };
+  for (const one of [rule, purpose]) assert.equal(decide("sup-1", one).state, "active");
+  const [before, told] = [rows(), followed.length];
+  const spaced = {
+    topic: "Review  depth",
+    statement: ` Every change\n gets a  review. `,
+    detail: `${rule.detail} \r\n\n`,
+  };
+  const line = (words: string) => `In force already, nothing recorded: ${words}`;
+  for (const agent of ["sup-1", "hq-1"]) {
+    for (const one of [rule, spaced])
+      assert.deepEqual(decide(agent, one), {
+        state: "unchanged",
+        kind: RULE,
+        topic: "review-depth",
+        version: 1,
+        whose: OWNER,
+        line: line(statement),
+      });
+    assert.deepEqual(decide(agent, purpose), {
+      state: "unchanged",
+      kind: PURPOSE,
+      version: 1,
+      whose: OWNER,
+      line: line(purpose.statement),
+    });
+  }
+  assert.deepEqual(rows(), before);
+  assert.equal(followed.length, told);
+  // each differs from the one before it in one thing: the detail's lines, the author, the detail left out
+  const changes = [{ detail: "Two families:\none of each." }, { whose: OWN }, { detail: undefined }];
+  let asked: Record<string, unknown> = rule;
+  for (const [at, change] of changes.entries()) {
+    asked = { ...asked, ...change };
+    const { state, version } = decide("sup-1", asked);
+    assert.deepEqual([state, version], ["active", at + 2], JSON.stringify(change));
+  }
+  assert.equal(followed.length, told + changes.length);
+  call("sup-1", { do: "withdraw", kind: RULE, topic: "review depth", reason: "It is no longer asked for." });
+  assert.equal(decide("sup-1", asked).state, "active");
+});
+
 test("the block of a seat that records its project's decisions says which of a purpose and a done is not in force, while it is not, and with nothing in force at all; a Lead, the room's seat and a seat in no project are told nothing of it", () => {
   const { knowledge, project, home, call, decide } = rooms();
   const missing = () =>

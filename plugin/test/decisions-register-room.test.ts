@@ -171,6 +171,36 @@ test("a registration again with another purpose makes its next version, leaves t
   assert.match(supervisor.inbox.at(-1)!, /purpose: The tool converts units and currencies\. \(since [\d-]+; v2; /);
 });
 
+test("a registration again with the words in force records neither, says so, and neither tells nor lays again its open Supervisor long at rest; with one of them changed it records that one alone", async () => {
+  const folder = appFolder("same-words");
+  await register(hq, { path: folder, decisions: "on", ...WORDS });
+  const supervisor = await seat("sup-same", "claude-supervisor", hq.agent.id, "[Supervisor] same", folder);
+  // the app dates its rest from the end of its turn
+  await turnEnds(supervisor, "Ready.");
+  mock.timers.tick((settings.cacheColdMinutes + 1) * 60_000);
+  await settle();
+  const done = reloads(supervisor);
+  const before = held(folder);
+  const answer = await register(hq, { path: folder, ...WORDS });
+  assert.ok(
+    answer.endsWith(" Its purpose (v1) and done (v1) are in force already in the same words: nothing recorded."),
+    answer,
+  );
+  assert.deepEqual(held(folder), before);
+  await settle();
+  assert.equal(done(), 0);
+  await hq.mail({ to: supervisor.agent.id, subject: "Go on", body: "Go on.", needs: "nothing" });
+  await settle();
+  assert.doesNotMatch(supervisor.inbox.at(-1)!, /decisions in force/);
+  const mixed = await register(hq, { path: folder, ...WORDS, done: "Every unit pair converts, and says so." });
+  assert.ok(
+    mixed.endsWith(
+      " Its done (v2) is recorded as your Owner's word. Its purpose (v1) is in force already in the same words: nothing recorded.",
+    ),
+    mixed,
+  );
+});
+
 test("words given with the switch reach an open Supervisor long at rest in the one prompt that lays it the switched tools, with no note after it", async () => {
   const folder = appFolder("open-words");
   await register(hq, { path: folder });

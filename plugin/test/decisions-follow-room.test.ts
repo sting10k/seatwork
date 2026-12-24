@@ -189,6 +189,24 @@ test("a Lead that rested past the cache's hour before its Supervisor recorded a 
   assert.equal(blocks(await mailed(supervisor, lead, "Document the parser.")), 0);
 });
 
+test("a rule and a purpose decided again as they stand owe an open Lead no note, and neither it nor the Supervisor a reload once their caches are cold", async () => {
+  const folder = projectFolder("follow-same");
+  const supervisor = await seat("sup-same", "claude-supervisor", null, "[Supervisor] same", folder);
+  const lead = await seat("lead-same", "claude-lead", supervisor.agent.id, "[Lead] same", folder);
+  const said = [
+    { topic: "merge rule", statement: "Every merge waits for a green run.", detail: "On both machines." },
+    { kind: bounds.decide.purposeKind, statement: "The parser reads every dialect." },
+  ];
+  await records(supervisor, said);
+  await passes(settings.cacheColdMinutes + 1);
+  const [sups, leads] = [reloads(supervisor), reloads(lead)];
+  await records(supervisor, said);
+  assert.equal(blocks(await mailed(supervisor, lead, "Merge the parser.")), 0);
+  await endTurn(lead, [{ type: "assistant_message", text: "merged" }]);
+  await passes(settings.cacheColdMinutes + 1);
+  assert.deepEqual([sups(), leads()], [0, 0]);
+});
+
 test("a Lead told a rule at its turn's opening, then compacted before any reload, is reloaded on it at that turn's end and told nothing more", async () => {
   const folder = projectFolder("follow-compact");
   const supervisor = await seat("sup-compact", "claude-supervisor", null, "[Supervisor] compact", folder);

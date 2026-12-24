@@ -169,15 +169,16 @@ async function unfitWords(
 /** Records the words `given` as decisions of the registered project at `root`, the person's, by the seat `me`, each as its own `decide` would; what the registration's answer says of them, a refusal's reason included, as the registration stands. */
 function recordWords(room: RoomContext, me: string, root: string, given: ReturnType<typeof wordsGiven>): string {
   const kept: string[] = [];
+  const same: string[] = [];
   const left = new Map<string, string[]>();
   for (const [kind, statement] of given) {
     try {
-      const { version } = room.knowledge.record(
+      const { receipt, changed } = room.knowledge.record(
         me,
         { kind, statement, whose: decide.byOwner, scope: "project", project: root },
         "decide",
       );
-      kept.push(`${kind} (v${String(version)})`);
+      (changed ? kept : same).push(`${kind} (v${String(receipt.version)})`);
     } catch (error) {
       const why = errorText(error);
       left.set(why, [...(left.get(why) ?? []), kind]);
@@ -186,6 +187,7 @@ function recordWords(room: RoomContext, me: string, root: string, given: ReturnT
   const said = (kinds: string[]) => `${kinds.join(" and ")} ${kinds.length > 1 ? "are" : "is"}`;
   return [
     ...(kept.length ? [` Its ${said(kept)} recorded as your Owner's word.`] : []),
+    ...(same.length ? [` Its ${said(same)} in force already in the same words: nothing recorded.`] : []),
     ...[...left].map(([why, kinds]) => ` Its ${said(kinds)} not recorded: ${why}.`),
   ].join("");
 }

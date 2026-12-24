@@ -370,12 +370,12 @@ export class DecisionBook {
     );
   }
 
-  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, and the id of the decision it recorded (null for a withdrawal). */
+  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, the id of the decision it recorded (null for a withdrawal), and whether it `changed` anything: a `decide` of the statement, detail and author in force already, each as kept, records nothing. */
   record(
     agent: string,
     args: Record<string, unknown>,
     action: "decide" | "withdraw",
-  ): { receipt: Record<string, unknown>; id: number | null } {
+  ): { receipt: Record<string, unknown>; id: number | null; changed: boolean } {
     const kind = KINDS.get(String(args.kind ?? ""));
     const key = this.scopeFor(agent, args, kind);
     this.deps.open(projectOfScope(key));
@@ -395,6 +395,7 @@ export class DecisionBook {
       return {
         receipt: { state: "withdrawn", ...named, line: `Withdrawn: ${name} v${ended.version}: ${ended.statement}` },
         id: null,
+        changed: true,
       };
     }
     const whose = String(args.whose ?? "");
@@ -406,6 +407,19 @@ export class DecisionBook {
     if (why) throw new KnowledgeRefused(`statement: ${why}`);
     const kept = args.detail === undefined ? { detail: "", size: 0 } : detailOf(args.detail);
     if ("refused" in kept) throw new KnowledgeRefused(`detail: ${kept.refused}`);
+    const current = this.deps.existing()?.inForce(key, topic, true);
+    if (current?.statement === statement && current.detail === kept.detail && current.whose === whose)
+      return {
+        receipt: {
+          state: "unchanged",
+          ...named,
+          version: current.version,
+          whose,
+          line: `In force already, nothing recorded: ${statement}`,
+        },
+        id: current.id,
+        changed: false,
+      };
     const book = this.deps.book();
     const full = this.fullFor(key, [topic]);
     if (full) throw new KnowledgeRefused(full, this.inForceCall(agent, key));
@@ -437,6 +451,7 @@ export class DecisionBook {
           : {}),
       },
       id: decision.id,
+      changed: true,
     };
   }
 
