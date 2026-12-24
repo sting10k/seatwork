@@ -279,6 +279,7 @@ test("a `decide` of what is in force already, statement, detail and author the s
   assert.equal(followed.length, told + changes.length);
   call("sup-1", { do: "withdraw", kind: RULE, topic: "review depth", reason: "It is no longer asked for." });
   assert.equal(decide("sup-1", asked).state, "active");
+  knowledge.close();
 });
 
 test("the block of a seat that records its project's decisions says which of a purpose and a done is not in force, while it is not, and with nothing in force at all; a Lead, the room's seat and a seat in no project are told nothing of it", () => {
