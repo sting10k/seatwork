@@ -749,8 +749,8 @@ test("a decision is one line with no secret, in the words the deciding seat chos
     topic: `topic-${i}`,
     statement: `A decision about thing number ${i} that the room keeps.`,
     detailSize: 0,
-    version: 1,
-    createdAt: "2026-10-14T00:00:00.000Z",
+    wordsVersion: 1,
+    wordsSince: "2026-10-14T00:00:00.000Z",
   })) as never[];
   const block = promptBlock(many.slice(0, 1), many.slice(1), () => new Map(), false, [])!.text;
   assert.ok(block.length <= settings.decisionsChars, `${block.length} characters`);

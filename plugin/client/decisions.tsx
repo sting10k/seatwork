@@ -41,6 +41,13 @@ const NO_MESSAGES: Record<Extract<Messages, { none: string }>["none"], string> =
   unread: "The record could not be read just now. Hide this and show it again to try once more.",
 };
 
+/** Why one message a decision names cannot be shown, as the person reads it. */
+const NO_MESSAGE: Record<"off" | "gone" | "closed", string> = {
+  off: "One of your messages is not at hand: the knowledge record is off where it is kept.",
+  gone: "One of your messages is no longer on record: its turn is past the days the record keeps, or was never kept.",
+  closed: "One of your messages cannot be shown here.",
+};
+
 /** A state as a small mark: in force, or ended. */
 function Mark(props: { state: string; colors: Colors }) {
   const c = props.colors;
@@ -52,7 +59,22 @@ function Mark(props: { state: string; colors: Colors }) {
   );
 }
 
-/** The person's messages in the turn that recorded a decision, read when opened: each as typed, a long one by its first line, or one line on why there are none. */
+/** One message of the person's as typed, a long one by its first line. */
+function Typed(props: { text: string; chars: number; whole: boolean; colors: Colors }) {
+  const c = props.colors;
+  return (
+    <View style={{ gap: 2 }}>
+      <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17 }}>{props.text}</Text>
+      {props.whole ? null : (
+        <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
+          The start of a message of {props.chars} characters
+        </Text>
+      )}
+    </View>
+  );
+}
+
+/** The person's messages a decision's words come from, read when opened: those it names, each under when its turn began, else those in the turn that recorded it, or one line on why there are none. */
 function Said(props: { queryKey: unknown[]; read: () => Promise<Messages>; colors: Colors }) {
   const c = props.colors;
   const said = useQuery({ queryKey: props.queryKey, queryFn: props.read, staleTime: 0 });
@@ -61,13 +83,30 @@ function Said(props: { queryKey: unknown[]; read: () => Promise<Messages>; color
   if (said.isError) return <Text style={muted}>Your messages could not be read: {failed(said.error)}</Text>;
   if (!data) return <Text style={muted}>Reading…</Text>;
   if ("none" in data) return <Text style={muted}>{NO_MESSAGES[data.none]}</Text>;
+  const quoted = { gap: 6, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: c.border };
+  if ("named" in data)
+    return (
+      <View style={quoted}>
+        {data.named.map((one, at) =>
+          "none" in one ? (
+            <Text key={at} style={muted}>
+              {NO_MESSAGE[one.none]}
+            </Text>
+          ) : (
+            <View key={at} style={{ gap: 2 }}>
+              <Text style={muted}>In the turn that began {time(one.began)}</Text>
+              <Typed text={one.text} chars={one.chars} whole={one.whole} colors={c} />
+            </View>
+          ),
+        )}
+      </View>
+    );
   return (
-    <View style={{ gap: 6, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: c.border }}>
+    <View style={quoted}>
       <Text style={muted}>In the turn that began {time(data.began)}</Text>
       {data.messages.map((one, at) => (
-        <View key={at} style={{ gap: 2 }}>
-          <Text style={{ color: c.foreground, fontSize: 12, lineHeight: 17 }}>{one.text}</Text>
-          {one.whole ? null : <Text style={muted}>The start of a message of {one.chars} characters</Text>}
+        <View key={at}>
+          <Typed text={one.text} chars={one.chars} whole={one.whole} colors={c} />
         </View>
       ))}
       {data.more > 0 ? <Text style={muted}>{data.more} more in that turn</Text> : null}

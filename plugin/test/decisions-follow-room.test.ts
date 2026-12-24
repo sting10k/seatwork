@@ -207,6 +207,36 @@ test("a rule and a purpose decided again as they stand owe an open Lead no note,
   assert.deepEqual([sups(), leads()], [0, 0]);
 });
 
+test("the messages a rule in force comes from, named after it, owe an open Lead no note, and neither it nor the Supervisor a reload once their caches are cold", async () => {
+  const folder = projectFolder("follow-named");
+  const supervisor = await seat("sup-named", "claude-supervisor", null, "[Supervisor] named", folder);
+  const lead = await seat("lead-named", "claude-lead", supervisor.agent.id, "[Lead] named", folder);
+  const rule = { topic: "merge rule", statement: "Every merge waits for a green run.", detail: "On both machines." };
+  await records(supervisor, [rule]);
+  await endTurn(
+    supervisor,
+    [
+      { type: "user_message", text: "Merge on green only.", clientMessageId: "typed-named" },
+      { type: "assistant_message", text: "Kept." },
+    ],
+    "named-1",
+  );
+  await passes(settings.cacheColdMinutes + 1);
+  const [sups, leads] = [reloads(supervisor), reloads(lead)];
+  const { hits } = JSON.parse(String(await supervisor.call("seatwork_knowledge", { do: "search", q: "merge green" })));
+  await records(supervisor, [{ ...rule, said: [hits[0].address] }]);
+  const kept = await supervisor.call("seatwork_decisions", {
+    do: "read",
+    kind: bounds.decide.ruleKind,
+    topic: "merge rule",
+  });
+  assert.match(JSON.stringify(kept), /Merge on green only\./);
+  assert.equal(blocks(await mailed(supervisor, lead, "Merge the parser.")), 0);
+  await endTurn(lead, [{ type: "assistant_message", text: "merged" }]);
+  await passes(settings.cacheColdMinutes + 1);
+  assert.deepEqual([sups(), leads()], [0, 0]);
+});
+
 test("a Lead told a rule at its turn's opening, then compacted before any reload, is reloaded on it at that turn's end and told nothing more", async () => {
   const folder = projectFolder("follow-compact");
   const supervisor = await seat("sup-compact", "claude-supervisor", null, "[Supervisor] compact", folder);

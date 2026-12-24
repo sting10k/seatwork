@@ -54,14 +54,22 @@ export const roomDecisions = defineRpc({
   }),
 });
 
-/** The person's messages in the turn that recorded a decision the tab of a folder shows: when that turn began, each message whole or, past the bound of `read`, its size and first line, and how many more follow; or why there are none, by the reasons the record gives. */
+/** A person's message as the tab shows it: whole, or its first line, with its size. */
+const message = z.object({ text: z.string(), chars: z.number(), whole: z.boolean() });
+
+/** The person's messages a decision the tab of a folder shows names (`named`), each with when its turn began or why it cannot be shown; or, of one that names none, those in the turn that recorded it: when that turn began, each message whole or, past the bound of `read`, its size and first line, and how many more follow; or why there are none, by the reasons the record gives. */
 export const roomDecisionMessages = defineRpc({
   name: "room.decision-messages",
   input: z.object({ folder: z.string().max(4096), id: z.number().int() }),
   output: z.union([
     z.object({
+      named: z.array(
+        z.union([message.extend({ began: z.string() }), z.object({ none: z.enum(["off", "gone", "closed"]) })]),
+      ),
+    }),
+    z.object({
       began: z.string(),
-      messages: z.array(z.object({ text: z.string(), chars: z.number(), whole: z.boolean() })),
+      messages: z.array(message),
       more: z.number(),
     }),
     z.object({ none: z.enum(["open", "off", "gone", "closed", "silent", "unread"]) }),

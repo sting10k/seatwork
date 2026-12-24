@@ -64,7 +64,7 @@ function decisionView(room: RoomContext, decision: Decision, withdrawn: ReturnTy
     detailSize: decision.detailSize,
     whose: decision.whose,
     version: decision.version,
-    since: decision.createdAt,
+    since: decision.wordsSince,
     toldTo: role ? traits(role).label || role : null,
     state: decision.state,
     withdrawn,
@@ -84,13 +84,19 @@ export function folderDecisions(room: RoomContext, folder: string, ended: boolea
   };
 }
 
-/** The person's messages in the turn that recorded a decision the app shows for a folder, in force or ended, or why there are none. */
+/** The person's messages a decision the app shows for a folder, in force or ended, names, or those in the turn that recorded it, or why there are none. */
 export function decisionMessages(room: RoomContext, folder: string, id: number) {
   const { inForce, endedList } = room.knowledge.decisionsAt(folder, true);
   const decision = [...inForce, ...endedList].find((one) => one.id === id);
   if (!decision) throw new Error("this tab no longer shows that decision");
   const turn = room.knowledge.messagesOf(decision, null);
   if ("none" in turn) return turn;
+  if ("named" in turn)
+    return {
+      named: turn.named.map((one) =>
+        "none" in one ? { none: one.none } : { began: one.at, text: one.text, chars: one.chars, whole: one.whole },
+      ),
+    };
   const messages = turn.messages.map(({ text, chars, whole }) => ({ text, chars, whole }));
   return { began: turn.began, messages, more: turn.more };
 }

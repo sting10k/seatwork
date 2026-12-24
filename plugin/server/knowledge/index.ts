@@ -8,7 +8,7 @@ import { DecisionBook, projectOfScope, type DecisionsBlock, type TurnMessages } 
 import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
 import { ftsQueries, fuse, pack, paragraphsOf, QUERY_CHARS } from "./search";
-import { KnowledgeStore, type Filters, type Found, type Source } from "./store";
+import { KnowledgeStore, type Filters, type Found, type RestsOn, type Source } from "./store";
 import { DecisionStore, type Decision, type EndedDecision } from "./decisions-store";
 import { PROJECT_FILES } from "../paths";
 import type { OwnSwitches } from "../orchestration/registry";
@@ -115,6 +115,17 @@ function shown(found: Found, text: string, reader: string) {
     task: found.source.task,
     ...(found.exitCode !== null ? { exitCode: found.exitCode } : {}),
     text,
+  };
+}
+
+/** Gives messages one after the other, each whole while it fits what is left of the bound of `read`, else its first line, with its size. */
+function fitter(): (text: string) => { chars: number; text: string; whole: boolean } {
+  let left: number = bounds.read.messagesChars;
+  return (text) => {
+    const whole = text.length <= left;
+    if (whole) left -= text.length;
+    const shown = whole ? text : text.split("\n", 1)[0].slice(0, bounds.read.firstLineChars);
+    return { chars: text.length, text: shown, whole };
   };
 }
 
@@ -292,7 +303,8 @@ export class Knowledge {
       rootOf: deps.rootOf,
       decided: deps.decided,
       recorderOf: (decision) => this.recorderOf(decision),
-      messagesOf: (decision, reader) => this.messagesOf(decision, deps.seen(reader)),
+      messagesOf: (decision, reader) => this.messagesOf(decision, reader),
+      messageAt: (agent, address, scopeKey) => this.messageAt(agent, address, scopeKey),
       open: (root) => this.refuseOff(root, true),
       isOn: (root) => this.decisionsOnAt(root),
       now: () => this.now(),
@@ -425,42 +437,90 @@ export class Knowledge {
     }));
   }
 
-  /** The person's messages in the turn that recorded a decision, for a reader who sees `seen` (null for every seat's turns), or why there are none: found in the record of the seat that recorded it by that seat and the decision's time, as the record keeps a person's words, whole within the bound of `read`; a record that cannot be read is logged, and said. */
-  messagesOf(decision: Decision, seen: readonly string[] | null): TurnMessages {
+  /** The person's messages a decision names, or, of one that names none, those in the turn that recorded it, for the seat `reader` (null: the person, who reads every seat's turns), or why there are none: found in the record of the seat that recorded it by that seat and the decision's time, as the record keeps a person's words, whole within the bound of `read`; a record that cannot be read is logged, and said. */
+  messagesOf(decision: Decision, reader: string | null): TurnMessages {
     return (
-      this.attempt(`the turn that recorded decision ${decision.id} was not read`, () =>
-        this.turnSaid(decision, seen),
+      this.attempt(`the messages of decision ${decision.id} were not read`, () =>
+        decision.said.length > 0 ? { named: this.namedSaid(decision, reader) } : this.turnSaid(decision, reader),
       ) ?? {
         none: "unread",
       }
     );
   }
 
-  /** The answer of `messagesOf`, of a record that can be read. */
-  private turnSaid(decision: Decision, seen: readonly string[] | null): TurnMessages {
+  /** The messages a decision names, in the order given, each from the record that holds it. */
+  private namedSaid(decision: Decision, reader: string | null): Extract<TurnMessages, { named: unknown }>["named"] {
+    const fit = fitter();
+    return decision.said.map((address) => {
+      const held = this.entryAt(address, reader, decision.scopeKey);
+      if ("none" in held) return { address, none: held.none };
+      if (!held.readable) return { address, none: "closed" };
+      return { address, root: held.root, at: held.found.source.startedAt, ...fit(held.found.text) };
+    });
+  }
+
+  /** An address a seat gives of a person's message for a decision of a scope, as the record writes it; refused where no record the seat may read holds it, or it is not the seat's to read, or not a person's words. */
+  private messageAt(agent: string, given: string, scopeKey: string): string {
+    const held = this.entryAt(given, agent, scopeKey);
+    const address = given.slice(0, ADDRESS_CHARS);
+    if ("none" in held)
+      throw new KnowledgeRefused(
+        `said: ${address} is no entry of a record you may read: give an address as seatwork_knowledge gives it`,
+      );
+    if (!held.readable) throw new KnowledgeRefused(`said: ${address} is not yours to read`);
+    const { kind, ordinal, source } = held.found;
+    if (kind !== "owner")
+      throw new KnowledgeRefused(`said: ${address} is not a person's message: its kind is ${kind}, not owner`);
+    return addressOf(source.kind, source.ref, ordinal);
+  }
+
+  /** The entry at an address, and whether it is `reader`'s to read (null: the person's, who reads all), in the first record that is on, that `view` would open to the reader and that holds it: its seat's, then the room's and each project's; or why none does, one the reader may not open said as one that holds nothing. */
+  private entryAt(
+    address: string,
+    reader: string | null,
+    scopeKey: string,
+  ): { root: string | null; found: Found; readable: boolean } | { none: "gone" | "off" } {
+    const at = parseAddress(address);
+    if (!at) return { none: "gone" };
+    const homes = this.homesOf(at.ref.split(":")[0], scopeKey);
+    for (const root of new Set([...homes, null, ...this.deps.projects()])) {
+      if (!this.onAt(root) || !this.opensTo(reader, root)) continue;
+      const [found] = this.existing(root)?.slice(at.kind, at.ref, at.ordinal, at.ordinal) ?? [];
+      if (!found) continue;
+      const seen = reader === null ? null : this.deps.seen(reader);
+      return { root, found, readable: !seen || found.source.audience.some((one) => seen.includes(one)) };
+    }
+    return { none: !this.onAt(homes[0]) && this.opensTo(reader, homes[0]) ? "off" : "gone" };
+  }
+
+  /** Whether `view` opens the record of `root` (the room's for null) to a seat that names it, or to the person (null). */
+  private opensTo(reader: string | null, root: string | null): boolean {
+    if (reader === null || root === null || root === this.deps.projectOf(reader)) return true;
+    return this.deps.projectsNamed(root).length > 0;
+  }
+
+  /** The records a seat's turns may be in, for a decision of a scope: its project's, or the room's (null); a seat the room let go names no home: its turns are in its project's, that of the scope, or, a room seat's, in the room's. */
+  private homesOf(agent: string, scopeKey: string): (string | null)[] {
+    return this.deps.roleOf(agent) === undefined ? [projectOfScope(scopeKey), null] : [this.deps.projectOf(agent)];
+  }
+
+  /** The person's messages in the turn that recorded a decision, of a record that can be read. */
+  private turnSaid(decision: Decision, reader: string | null): TurnMessages {
     const { recordedBy, createdAt, scopeKey } = decision;
     const began = this.started.get(recordedBy);
     if (began !== undefined && began <= createdAt) return { none: "open" };
-    const scope = projectOfScope(scopeKey);
-    // a seat the room let go names no home: its turns are in its project's record, that of the decision's scope, or, a room seat's, in the room's
-    const homes = this.deps.roleOf(recordedBy) === undefined ? [scope, null] : [this.deps.projectOf(recordedBy)];
-    const kept = this.keptTurn(homes, recordedBy, createdAt, seen);
+    const homes = this.homesOf(recordedBy, scopeKey);
+    const kept = this.keptTurn(homes, recordedBy, createdAt, reader === null ? null : this.deps.seen(reader));
     if (!kept) return { none: this.onAt(homes[0]) ? "gone" : "off" };
     const { root, store, turn } = kept;
     if (!turn.readable) return { none: "closed" };
     const { found, all } = store.ofKind(turn.ref, "owner", bounds.read.messages);
     if (found.length === 0) return { none: "silent" };
-    let left = bounds.read.messagesChars;
-    const messages = found.map(({ ordinal, text }) => {
-      const whole = text.length <= left;
-      if (whole) left -= text.length;
-      return {
-        address: addressOf("turn", turn.ref, ordinal),
-        chars: text.length,
-        text: whole ? text : text.split("\n", 1)[0].slice(0, bounds.read.firstLineChars),
-        whole,
-      };
-    });
+    const fit = fitter();
+    const messages = found.map(({ ordinal, text }) => ({
+      address: addressOf("turn", turn.ref, ordinal),
+      ...fit(text),
+    }));
     return { root, began: turn.start, messages, more: all - found.length };
   }
 
@@ -1005,14 +1065,17 @@ export class Knowledge {
     return restsOn ? this.expireRecord(policy, this.now().getTime(), openSeats, restsOn) : 0;
   }
 
-  /** Who recorded each decision in force, and when, of the room and each of its projects, whether its decisions are on or off, as those off are kept for when they are on. */
-  private recorded(): { agent: string; at: string }[] {
+  /** What each decision in force rests on: who recorded it, and when, and the turns of the messages it names, of the room and each of its projects, whether its decisions are on or off, as those off are kept for when they are on. */
+  private recorded(): RestsOn[] {
     const book = this.existingDecisions();
     if (!book) return [];
     return ["room", ...this.deps.projects().map((root) => `project:${root}`)].flatMap((scope) =>
       book
         .activeIn([scope], book.countActive(scope))
-        .map(({ recordedBy, createdAt }) => ({ agent: recordedBy, at: createdAt })),
+        .flatMap(({ recordedBy, createdAt, said }) => [
+          { agent: recordedBy, at: createdAt },
+          ...said.flatMap((address) => parseAddress(address) ?? []).map(({ ref }) => ({ ref })),
+        ]),
     );
   }
 
@@ -1040,7 +1103,7 @@ export class Knowledge {
     policy: KnowledgePolicy,
     now: number,
     openSeats: readonly string[],
-    restsOn: readonly { agent: string; at: string }[],
+    restsOn: readonly RestsOn[],
   ): number {
     const before = new Date(now - policy.keepDays * 86_400_000);
     const byRoot = new Map<string | null, string[]>();

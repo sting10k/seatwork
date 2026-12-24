@@ -48,6 +48,9 @@ interface SearchLog {
   shown: number;
 }
 
+/** A turn a decision rests on: the one of a seat that holds a time, or the one of a ref. */
+export type RestsOn = { agent: string; at: string } | { ref: string };
+
 /** What stands around a matching word in a marked text: characters no seat types. */
 export const MARKS = { open: "\u0002", close: "\u0003" } as const;
 
@@ -356,13 +359,8 @@ export class KnowledgeStore extends Sqlite {
     );
   }
 
-  /** Drops entries before `before`, then the oldest past `maxEntries`, then the sources left empty, each step sparing the first turn of each of `openSeats`, which holds its brief, and a person's words in each turn that holds one of `restsOn`, a seat and a time; each step is bounded, the rest waits for the next pass. */
-  expire(
-    before: Date,
-    maxEntries: number,
-    openSeats: readonly string[],
-    restsOn: readonly { agent: string; at: string }[],
-  ): number {
+  /** Drops entries before `before`, then the oldest past `maxEntries`, then the sources left empty, each step sparing the first turn of each of `openSeats`, which holds its brief, and a person's words in each turn of `restsOn`; each step is bounded, the rest waits for the next pass. */
+  expire(before: Date, maxEntries: number, openSeats: readonly string[], restsOn: readonly RestsOn[]): number {
     const cut = before.toISOString();
     const kept = JSON.stringify(
       openSeats.flatMap(
@@ -373,7 +371,12 @@ export class KnowledgeStore extends Sqlite {
           )?.id ?? [],
       ),
     );
-    const rested = JSON.stringify(restsOn.flatMap(({ agent, at }) => this.turnHolding(agent, at, null)?.id ?? []));
+    const rested = JSON.stringify(
+      restsOn.flatMap((one) => {
+        if ("agent" in one) return this.turnHolding(one.agent, one.at, null)?.id ?? [];
+        return this.row<{ id: number }>("SELECT id FROM sources WHERE kind = 'turn' AND ref = ?", one.ref)?.id ?? [];
+      }),
+    );
     let gone = this.deleteInSlices(
       `DELETE FROM entries WHERE id IN (
          SELECT e.id FROM sources s CROSS JOIN entries e ON e.source_id = s.id

@@ -15,6 +15,7 @@ const DECISION_LIMITS = {
   statement: bounds.decide.statementChars,
   detail: bounds.decide.detailChars,
   topic: bounds.decide.topicChars,
+  said: bounds.decide.saidMost,
   inForce: 100,
   blocksHeld: 64,
 } as const;
@@ -83,12 +84,12 @@ const nameOf = (decision: Decision): string =>
 /** Whose word a decision is, as a line's mark says it to a seat that records. */
 const authorOf = (decision: Decision): string => `${decision.whose}'s`;
 
-/** A decision as one line of a prompt or a list, by its name; marked with whose it is where `authored`, for a seat that records; one with a detail marked with its size and the call that reads it, which names its project where `named`, for a seat at home in the room. */
+/** A decision as one line of a prompt or a list, by its name, with the version and day its words came with; marked with whose it is where `authored`, for a seat that records; one with a detail marked with its size and the call that reads it, which names its project where `named`, for a seat at home in the room. */
 function lineOf(decision: Decision, authored: boolean, named = false): string {
   const name = nameOf(decision);
   const author = authored ? `; ${authorOf(decision)}` : "";
   const mark = decision.detailSize > 0 ? `; detail ${decision.detailSize} chars: ${readArgs(decision, named)}` : "";
-  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${author}${mark})`;
+  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.wordsSince.slice(0, 10)}; v${decision.wordsVersion}${author}${mark})`;
 }
 
 /** A detail as a prompt lays it under its decision's line: a line end, then each of its lines behind a fixed prefix, so nothing in it reads as a heading, another decision's line or the room's own marks; "" for none. */
@@ -136,7 +137,7 @@ export function notesOf(block: DecisionsBlock | null): string[] {
     `${head}\n${block.lines}`,
     ...block.details.map(
       ({ decision, laid }, at) =>
-        `Detail of [${scopeLabel(decision.scopeKey)}] ${nameOf(decision)} v${decision.version} (note ${at + 2} of ${count + 1}):${laid}`,
+        `Detail of [${scopeLabel(decision.scopeKey)}] ${nameOf(decision)} v${decision.wordsVersion} (note ${at + 2} of ${count + 1}):${laid}`,
     ),
   ];
 }
@@ -168,8 +169,13 @@ interface TurnMessage {
   whole: boolean;
 }
 
-/** The person's messages in the turn that recorded a decision: when it began, the project whose record holds it (`root`, null for the room's), the messages in their order and how many `more` follow them; or why there are `none`: the turn has not ended (`open`), its record is `off`, holds no such turn (`gone`), holds one the reader may not read (`closed`), or no message in it (`silent`), or cannot be read now (`unread`). */
+/** One message a decision names: with the project whose record holds it (`root`, null for the room's) and when its turn began (`at`), or why it cannot be shown: its record is `off`, holds it no more (`gone`), or it lies in a turn the reader may not read (`closed`). */
+type NamedMessage =
+  (TurnMessage & { root: string | null; at: string }) | { address: string; none: "off" | "gone" | "closed" };
+
+/** The person's messages a decision names (`named`, in the order given), or, of one that names none, those in the turn that recorded it: when it began, the project whose record holds it (`root`, null for the room's), the messages in their order and how many `more` follow them; or why there are `none`: the turn has not ended (`open`), its record is `off`, holds no such turn (`gone`), holds one the reader may not read (`closed`), or no message in it (`silent`), or cannot be read now (`unread`). */
 export type TurnMessages =
+  | { named: NamedMessage[] }
   | { root: string | null; began: string; messages: TurnMessage[]; more: number }
   | { none: "open" | "off" | "gone" | "closed" | "silent" | "unread" };
 
@@ -262,8 +268,10 @@ interface DecisionDeps {
   decided(project: string | null): void;
   /** The role of the seat that recorded a decision, by its label; null where the room no longer holds the seat. */
   recorderOf(decision: Decision): string | null;
-  /** The person's messages in the turn that recorded a decision, as the seat `reader` may read them. */
+  /** The person's messages a decision's words come from, as the seat `reader` may read them. */
   messagesOf(decision: Decision, reader: string): TurnMessages;
+  /** An address the seat `agent` gives of a person's message for a decision of a scope, as the record writes it; refused where it is none the seat may read. */
+  messageAt(agent: string, address: string, scopeKey: string): string;
   /** Refuses a call about the scope of `project` (the room's for null) while decisions are off there. */
   open(project: string | null): void;
   /** Whether decisions are on for the scope of `project` (the room's for null). */
@@ -370,7 +378,15 @@ export class DecisionBook {
     );
   }
 
-  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, the id of the decision it recorded (null for a withdrawal), and whether it `changed` anything: a `decide` of the statement, detail and author in force already, each as kept, records nothing, the detail not compared where the caller has no say over one (`detail` null, which no seat's call carries). */
+  /** The person's messages a `decide` names by `said`, each checked, once each; none where it is left out. */
+  private saidOf(agent: string, key: string, raw: unknown): string[] {
+    const given = [raw ?? []].flat().map(String);
+    if (given.length > DECISION_LIMITS.said)
+      throw new KnowledgeRefused(`said: ${given.length} messages named, ${DECISION_LIMITS.said} at most`);
+    return [...new Set(given.map((address) => this.deps.messageAt(agent, address, key)))];
+  }
+
+  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, the id of the decision it recorded (null for a withdrawal), and whether it `changed` what a seat reads: a `decide` of the statement, detail and author in force already, each as kept, records nothing, the detail not compared where the caller has no say over one (`detail` null, which no seat's call carries), or, where it names other messages (`said`) than those kept, a version whose words stand as they were. */
   record(
     agent: string,
     args: Record<string, unknown>,
@@ -408,17 +424,21 @@ export class DecisionBook {
     const kept = args.detail === undefined ? { detail: "", size: 0 } : detailOf(args.detail);
     if ("refused" in kept) throw new KnowledgeRefused(`detail: ${kept.refused}`);
     const current = this.deps.existing()?.inForce(key, topic, true);
+    const said = this.saidOf(agent, key, args.said);
     const sameDetail = args.detail === null || current?.detail === kept.detail;
-    if (current?.statement === statement && sameDetail && current.whose === whose)
+    const words = current?.statement === statement && sameDetail && current.whose === whose ? current : null;
+    const sameSaid = (one: Decision) =>
+      said.length === 0 || (said.length === one.said.length && said.every((address) => one.said.includes(address)));
+    if (words && sameSaid(words))
       return {
         receipt: {
           state: "unchanged",
           ...named,
-          version: current.version,
+          version: words.version,
           whose,
           line: `In force already, nothing recorded: ${statement}`,
         },
-        id: current.id,
+        id: words.id,
         changed: false,
       };
     const book = this.deps.book();
@@ -431,6 +451,8 @@ export class DecisionBook {
       whose,
       detail: kept.detail,
       detailSize: kept.size,
+      said,
+      words,
       recordedBy: agent,
     });
     this.blocks.clear();
@@ -442,7 +464,9 @@ export class DecisionBook {
         ...named,
         version: decision.version,
         whose,
-        line: `Recorded: ${statement}`,
+        line: words
+          ? `Recorded: the messages its words come from. The words stand, shown as v${words.wordsVersion} as before, and no seat is told.`
+          : `Recorded: ${statement}`,
         ...(kept.size > 0 ? { detail: `${kept.size} characters as laid` } : {}),
         ...(replaced ? { replaced: `v${replaced.version}: ${replaced.statement}` } : {}),
         ...(replaced && replaced.detailSize > 0 && kept.size === 0
@@ -452,7 +476,7 @@ export class DecisionBook {
           : {}),
       },
       id: decision.id,
-      changed: true,
+      changed: words === null,
     };
   }
 
@@ -515,7 +539,7 @@ export class DecisionBook {
     };
   }
 
-  /** One decision in force of the scopes a seat may read, whole: its line and its detail; by its kind, a rule by its topic as its line prints it, and its scope where two scopes hold one topic; refused, with `list` next, where none of those scopes holds it; to a seat that records, with the person's messages in the turn that recorded it and its earlier versions, or one of those (`version`) whole in its place. */
+  /** One decision in force of the scopes a seat may read, whole: its line and its detail; by its kind, a rule by its topic as its line prints it, and its scope where two scopes hold one topic; refused, with `list` next, where none of those scopes holds it; to a seat that records, by its own version, with the person's messages its words come from and its earlier versions, or one of those (`version`) whole in its place. */
   read(agent: string, args: Record<string, unknown>, project: string | null | undefined): Record<string, unknown> {
     const scopes = this.readable(agent, { ...(project !== undefined ? { project } : {}), all: false });
     const kind = KINDS.get(String(args.kind ?? ""));
@@ -562,7 +586,7 @@ export class DecisionBook {
       return answer(earlierLine(one, this.deps.recorderOf(one)), one);
     }
     return {
-      ...answer(lineOf(decision, records, named), decision),
+      ...answer(lineOf(records ? { ...decision, wordsVersion: decision.version } : decision, records, named), decision),
       ...(records ? this.earlier(decision) : {}),
     };
   }
@@ -578,9 +602,37 @@ export class DecisionBook {
     };
   }
 
-  /** The person's messages in the turn that recorded a decision, as `read` answers them: each whole, or its size and first line with the call that opens it; one line instead where there are none. */
+  /** The person's messages a decision names, as `read` answers them: each whole, or its size and first line, with its project where a call that opens it names one, or one line on why it is not shown. */
+  private namedOf(agent: string, named: readonly NamedMessage[]): unknown {
+    const own = this.deps.projectOf(agent);
+    return {
+      holds: "the person's messages it names as those its words come from",
+      messages: named.map((one) => {
+        if ("none" in one)
+          return {
+            address: one.address,
+            none: {
+              off: "the record is off where it is kept",
+              gone: "the record holds no such message: it is past the record's days or size, or was never kept",
+              closed: "it lies in a turn that is not yours to read",
+            }[one.none],
+          };
+        const { address, at, chars, text, whole, root } = one;
+        if (whole) return { address, at, text };
+        return { address, at, chars, firstLine: text, ...(root === own ? {} : { project: root ?? "room" }) };
+      }),
+      ...(named.some((one) => "whole" in one && !one.whole)
+        ? {
+            cut: "one with `chars` is whole by seatwork_knowledge do=view, given its address and its `project` where it has one",
+          }
+        : {}),
+    };
+  }
+
+  /** The person's messages a decision's words come from, as `read` answers them: those it names, else those in the turn that recorded it, each whole, or its size and first line with the call that opens it; one line instead where there are none. */
   private turnOf(agent: string, decision: Decision): unknown {
     const turn = this.deps.messagesOf(decision, agent);
+    if ("named" in turn) return this.namedOf(agent, turn.named);
     if ("none" in turn)
       return {
         open:

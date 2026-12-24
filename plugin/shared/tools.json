@@ -626,6 +626,11 @@
               "type": "string",
               "description": "decide: the cases, steps or list of that same word, by that same author, lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it; its history and whose it is are the room's to show (`read`); a new version holds only what its call gives."
             },
+            "said": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "decide: where its words come from the person's messages in earlier turns, the addresses of those messages, as `seatwork_knowledge` gives them, {{decide_said_most}} at most; `read` then shows them in place of this turn's."
+            },
             "version": {
               "type": "integer",
               "description": "read: an earlier version, by its number, whole."

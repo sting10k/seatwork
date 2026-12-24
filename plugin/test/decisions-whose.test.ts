@@ -51,7 +51,7 @@ function rooms() {
     own: () => ({ knowledge: { mode: is.record ? "on" : "off" }, decisions: { mode: "on" } }) as never,
     projectOf: (agent) => (homeless(agent) ? null : project),
     projects: () => [project],
-    projectsNamed: (word) => (word === "project" ? [project] : []),
+    projectsNamed: (word) => (word === "project" || word === project ? [project] : []),
     mailAfter: (root, id, limit) => (root === project ? mail.filter((one) => one.id > id).slice(0, limit) : []),
     seen: (reader) => (roleOf(reader) === HQ ? null : [reader, ...is.before]),
     seatNamed: () => null,
@@ -667,13 +667,222 @@ test("the panel is given a decision's author with its row, and its messages by t
   knowledge.close();
 });
 
-test("the tool's `whose` and `version` are offered to the roles that record alone, `whose` with the two words the room takes", () => {
+test("the tool's `whose`, `said` and `version` are offered to the roles that record alone, `whose` with the two words the room takes", () => {
   const offered = (role: string) =>
     (toolsOf(role, { knowledge: true, decisions: true }).find((tool) => tool.name === "seatwork_decisions")!.inputSchema
       .properties ?? {}) as Record<string, any>;
   for (const role of [SUPERVISOR, HQ]) {
     assert.deepEqual(offered(role).whose.anyOf[0].enum, [OWNER, OWN], role);
-    assert.ok(offered(role).version, role);
+    assert.ok(offered(role).version && offered(role).said, role);
   }
-  assert.deepEqual([offered(LEAD).whose, offered(LEAD).version], [undefined, undefined]);
+  assert.deepEqual([offered(LEAD).whose, offered(LEAD).said, offered(LEAD).version], [undefined, undefined, undefined]);
+});
+
+test("a decision that names a person's messages gives those, in the order given, each with when its turn began, in place of the recording turn's, to `read` and to the panel; a version that names none gives its turn's, and each earlier version its own", () => {
+  const { knowledge, project, decide, read, turn } = rooms();
+  const first = turn("sup-1", ["The parser is for logs.", "Two reviews."], () => {});
+  const second = turn("sup-1", ["Of two families."], () => {});
+  const topic = "review";
+  const sort = turn("sup-1", ["Sort the decisions."], () => {
+    decide("sup-1", { topic, statement: "Every change gets a review." });
+    const said = [`${second}#0`, `${first}#1`, ` ${second}#0 `];
+    decide("sup-1", { topic, statement: "Every change gets two reviews.", said });
+    decide("sup-1", { topic: "branch", statement: "Each branch is named for its task." });
+  });
+  const named = [
+    { address: `${second}#0`, at: "2026-12-01T08:03:00.000Z", text: "Of two families." },
+    { address: `${first}#1`, at: "2026-12-01T08:00:00.000Z", text: "Two reviews." },
+  ];
+  const sorted = [{ address: `${sort}#0`, text: "Sort the decisions." }];
+  assert.deepEqual(read("sup-1", { topic }).turn.messages, named);
+  assert.deepEqual(read("sup-1", { topic, version: 1 }).turn.messages, sorted);
+  assert.deepEqual(read("sup-1", { topic: "branch" }).turn.messages, sorted);
+  const shown = knowledge.decisionsAt(project, false).inForce.find((one) => one.topic === topic)!;
+  assert.deepEqual(knowledge.messagesOf(shown, null), {
+    named: named.map((one) => ({ ...one, root: project, chars: one.text.length, whole: true })),
+  });
+  decide("sup-1", { topic, statement: "Every change gets three reviews." });
+  assert.deepEqual(read("sup-1", { topic, version: 2 }).turn.messages, named);
+  knowledge.close();
+});
+
+test("the messages a decision names are whole while they fit the bound `read` has for them together; one past it is given by its size and first line, with the project a room seat opens it by", () => {
+  const { knowledge, decide, read, turn } = rooms();
+  const [plan, cases] = ["The whole plan.", "Its cases."].map(
+    (line) => `${line}\n${"x".repeat(Math.ceil(bounds.read.messagesChars / 2))}`,
+  );
+  const ref = turn("sup-1", [plan, cases], () => {});
+  decide("sup-1", { topic: "plan", statement: "The plan is followed as written.", said: [`${ref}#0`, `${ref}#1`] });
+  const at = "2026-12-01T08:00:00.000Z";
+  const whole = { address: `${ref}#0`, at, text: plan };
+  const cut = { address: `${ref}#1`, at, chars: cases.length, firstLine: "Its cases." };
+  assert.deepEqual(read("sup-1", { topic: "plan" }).turn.messages, [whole, cut]);
+  const shown = read("hq-1", { topic: "plan", project: "project" }).turn.messages[1];
+  const view = knowledge.actKnowledge("hq-1", { do: "view", address: shown.address, project: shown.project }) as Answer;
+  assert.equal(view.entries[0].text, cases);
+  knowledge.close();
+});
+
+test("`decide` refuses a message it cannot be given, naming its address, and keeps nothing: one no record holds, one that is not a person's words, one of a turn not the caller's to read, and more than the most", () => {
+  const { knowledge, project, mail, decide, turn } = rooms();
+  const brief: TurnEvent = { kind: "prompt", text: "Run the parser project.", from: "room", opens: true };
+  const typed = Array.from({ length: bounds.decide.saidMost + 1 }, (_, at) => `Message ${at}.`);
+  const mine = turn("sup-1", typed, () => {}, true, [brief]);
+  const other = turn("sup-2", ["Two reviews."], () => {});
+  mail.push({
+    id: 1,
+    sender: "lead-1",
+    senderRole: LEAD,
+    to: ["sup-1"],
+    thread: "T-1",
+    at: "2026-12-01T08:00:00.000Z",
+    signal: "",
+    subject: "Done",
+    body: "The parser is done.",
+  } as unknown as Message & { to: string[] });
+  knowledge.readMail();
+  const rule = { topic: "review", statement: "Every change gets two reviews." };
+  const why = (agent: string, said: string[]) => refused(() => decide(agent, { ...rule, said }));
+  const none = (address: string) =>
+    `said: ${address} is no entry of a record you may read: give an address as seatwork_knowledge gives it`;
+  const most = bounds.decide.saidMost;
+  const all = typed.map((_, at) => `${mine}#${at + 1}`);
+  for (const address of [`${mine}#99`, "turn:sup-1:none#0", "the message of Monday"])
+    assert.equal(why("sup-1", [all[0], address]), none(address));
+  for (const [address, kind] of [
+    [`${mine}#0`, "prompt"],
+    [`${mine}#${typed.length + 1}`, "say"],
+    ["mail:1#0", "mail"],
+  ])
+    assert.equal(why("sup-1", [address]), `said: ${address} is not a person's message: its kind is ${kind}, not owner`);
+  assert.equal(why("sup-1", [`${other}#0`]), `said: ${other}#0 is not yours to read`);
+  assert.equal(why("sup-1", all), `said: ${most + 1} messages named, ${most} at most`);
+  assert.deepEqual(knowledge.decisionsAt(project, true).inForce, []);
+  assert.equal(decide("hq-1", { ...rule, scope: "room", said: [`${other}#0`] }).state, "active");
+  assert.equal(decide("sup-1", { ...rule, said: all.slice(1) }).state, "active");
+  knowledge.close();
+});
+
+test("the words in force given again with other messages named are a version that says so, and change no text a told-only seat reads nor a recorder's block; with the same messages in any order, or none, nothing is recorded", () => {
+  const { knowledge, project, at, decide, call, read, turn } = rooms();
+  const said = turn("sup-1", ["Two reviews.", "Of two families."], () => {});
+  const topic = "review";
+  const rule = { topic, statement: "Every change gets two reviews.", detail: "Of two families." };
+  const sort = turn("sup-1", ["Sort the decisions."], () => {
+    decide("sup-1", { topic, statement: "Every change gets a review." });
+    decide("sup-1", rule);
+    at.now += MINUTE;
+    decide("sup-1", { topic: "branch", statement: "Each branch is named for its task." });
+  });
+  const block = (role: string) => knowledge.blockFor(project, role)!;
+  const laid = () => [
+    block(LEAD).text,
+    notesOf(block(LEAD)),
+    call("lead-1", { do: "list" }).inForce,
+    read("lead-1", { topic }).line,
+    block(SUPERVISOR).text,
+    notesOf(block(SUPERVISOR)),
+  ];
+  const before = laid();
+  let followed = 0;
+  knowledge.follow.decided = () => void (followed += 1);
+  at.now += 2 * 24 * 60 * MINUTE;
+  const both = [`${said}#0`, `${said}#1`];
+  const named = [[`${said}#0`], both].map((one) => decide("sup-1", { ...rule, said: one }));
+  assert.deepEqual(
+    named.map(({ state, version, line }) => [state, version, line]),
+    [3, 4].map((version) => [
+      "active",
+      version,
+      "Recorded: the messages its words come from. The words stand, shown as v2 as before, and no seat is told.",
+    ]),
+  );
+  for (const again of [both, [...both].reverse(), [], undefined])
+    assert.equal(decide("sup-1", { ...rule, said: again }).state, "unchanged", JSON.stringify(again));
+  assert.deepEqual(laid(), before);
+  assert.equal(followed, 0);
+  const now = read("sup-1", { topic });
+  assert.match(now.line, /\(since 2026-12-01; v4; /);
+  assert.deepEqual(
+    now.turn.messages.map((one: Answer) => one.text),
+    ["Two reviews.", "Of two families."],
+  );
+  assert.deepEqual(read("sup-1", { topic, version: 2 }).turn.messages, [
+    { address: `${sort}#0`, text: "Sort the decisions." },
+  ]);
+  decide("sup-1", { ...rule, statement: "Every change gets three reviews." });
+  assert.equal(followed, 1);
+  assert.match(read("lead-1", { topic }).line, /three reviews\. \(since 2026-12-03; v5; /);
+  knowledge.close();
+});
+
+test("past the record's days the sweep leaves the messages a decision in force names; once it is replaced they go, and that version says so for each in one line, to `read` and to the panel", () => {
+  const { knowledge, project, at, decide, read, turn } = rooms();
+  const said = turn("sup-1", ["Two reviews."], () => {});
+  const other = turn("sup-1", ["Good work."], () => {});
+  const rule = { topic: "review", statement: "Every change gets two reviews." };
+  turn("sup-1", ["Sort the decisions."], () => decide("sup-1", { ...rule, said: [`${said}#0`] }));
+  at.now += 61 * 24 * 60 * MINUTE;
+  knowledge.expire([]);
+  const view = (address: string) =>
+    (knowledge.actKnowledge("sup-1", { do: "view", address }) as Answer).entries.map((one: Answer) => one.text);
+  assert.deepEqual(view(`${other}#0`), [], "the record was not swept");
+  assert.equal(read("sup-1", { topic: "review" }).turn.messages[0].text, "Two reviews.");
+  decide("sup-1", { ...rule, statement: "Every change gets a review." });
+  knowledge.expire([]);
+  assert.deepEqual(read("sup-1", { topic: "review", version: 1 }).turn.messages, [
+    {
+      address: `${said}#0`,
+      none: "the record holds no such message: it is past the record's days or size, or was never kept",
+    },
+  ]);
+  const [ended] = knowledge.decisionsAt(project, true).endedList;
+  assert.deepEqual(knowledge.messagesOf(ended, null), { named: [{ address: `${said}#0`, none: "gone" }] });
+  knowledge.close();
+});
+
+test("a named message is said to be another seat's to a recorder who may not read its turn, and at hand no more while the record that holds it is off", () => {
+  const { knowledge, is, decide, read, turn } = rooms();
+  const said = turn("sup-1", ["Two reviews."], () => {});
+  decide("sup-1", { topic: "review", statement: "Every change gets two reviews.", said: [`${said}#0`] });
+  const none = (agent: string) => read(agent, { topic: "review" }).turn.messages[0].none;
+  assert.equal(none("sup-2"), "it lies in a turn that is not yours to read");
+  is.record = false;
+  assert.equal(none("sup-1"), "the record is off where it is kept");
+  knowledge.close();
+});
+
+test("a decisions store of the layout before this one, with rows in force and replaced, opened twice, keeps each row, none naming a message, its line as it was", () => {
+  const { project, home } = rooms();
+  const layout = join(home, "layout");
+  mkdirSync(layout);
+  for (const script of ["V1__layout.sql", "V2__detail.sql", "V3__whose.sql"])
+    cpSync(join(SQL_DIR, "decisions", script), join(layout, script));
+  const dir = join(home, "decisions");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "decisions.db");
+  new Sqlite(file, { busyTimeoutMs: 1000, scripts: layout, name: "the old store" }).close();
+  const old = new DatabaseSync(file);
+  const scope = `project:${project}`;
+  old
+    .prepare(
+      `INSERT INTO decisions (id, action, scope_key, topic, statement, whose, version, state, recorded_by, supersedes, reason, created_at, closed_at)
+         VALUES (1, 'decide', ?1, 'review', 'Every change gets a review.', ?2, 1, 'superseded', 'sup-1', NULL, '', '2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z'),
+           (2, 'decide', ?1, 'review', 'Every change gets two reviews.', ?2, 2, 'active', 'sup-1', 1, '', '2026-11-02T00:00:00.000Z', NULL)`,
+    )
+    .run(scope, OWN);
+  old.exec("UPDATE decisions SET superseded_by = 2 WHERE id = 1");
+  const rows = old.prepare("SELECT * FROM decisions ORDER BY id").all();
+  old.close();
+  for (const time of ["first", "second"]) {
+    const store = new DecisionStore(dir, 1000);
+    const now = store.inForce(scope, "review")!;
+    assert.deepEqual([now.said, now.wordsVersion, now.wordsSince], [[], 2, "2026-11-02T00:00:00.000Z"], time);
+    assert.deepEqual(store.versionBefore(now.id, 1)?.said, [], time);
+    store.close();
+    const opened = new DatabaseSync(file, { readOnly: true });
+    const columns = Object.keys(rows[0]).join(", ");
+    assert.deepEqual(opened.prepare(`SELECT ${columns} FROM decisions ORDER BY id`).all(), rows, time);
+    opened.close();
+  }
 });

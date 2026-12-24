@@ -146,6 +146,22 @@ test("a decision's messages are those a person typed in the turn that recorded i
   projectSettings("tab-said", {});
 });
 
+test("a decision that names a person's messages shows those in the tab, each with when its turn began, in place of the recording turn's, and stays shown as in force since its words were", async () => {
+  const folder = projectFolder("tab-named");
+  const supervisor = await seat("sup-named", "claude-supervisor", null, "[Supervisor] named", folder);
+  const began = new Date().toISOString();
+  await records(supervisor, "Two reviews.", []);
+  await records(supervisor, "Sort the decisions.", [{ topic: "review" }]);
+  const [{ since }] = (await tab(folder)).inForce;
+  const { hits } = JSON.parse(String(await supervisor.call("seatwork_knowledge", { do: "search", q: "two reviews" })));
+  await records(supervisor, "Trace them.", [{ topic: "review", said: [hits[0].address] }]);
+  const [shown] = (await tab(folder)).inForce;
+  assert.deepEqual([shown.version, shown.since], [2, since]);
+  assert.deepEqual(await messages(folder, shown.id), {
+    named: [{ began, text: "Two reviews.", chars: 12, whole: true }],
+  });
+});
+
 test("a person's strike ends the decision as theirs with the reason they typed, its secrets hidden, marks the open tab, opens no turn, and is told at their next turn to the Lead it bound and to the Supervisor that recorded it", async () => {
   const folder = projectFolder("tab-strike");
   const supervisor = await seat("sup-strike", "claude-supervisor", null, "[Supervisor] strike", folder);
