@@ -146,18 +146,22 @@ test("a decision's messages are those a person typed in the turn that recorded i
   projectSettings("tab-said", {});
 });
 
-test("a decision that names a person's messages shows those in the tab, each with when its turn began, in place of the recording turn's, and stays shown as in force since its words were", async () => {
+test("a decision that names a person's messages shows those in the tab, each with when its turn began, in place of the recording turn's; named after it, they mark the open tab", async () => {
   const folder = projectFolder("tab-named");
   const supervisor = await seat("sup-named", "claude-supervisor", null, "[Supervisor] named", folder);
   const began = new Date().toISOString();
   await records(supervisor, "Two reviews.", []);
   await records(supervisor, "Sort the decisions.", [{ topic: "review" }]);
-  const [{ since }] = (await tab(folder)).inForce;
   const { hits } = JSON.parse(String(await supervisor.call("seatwork_knowledge", { do: "search", q: "two reviews" })));
-  await records(supervisor, "Trace them.", [{ topic: "review", said: [hits[0].address] }]);
-  const [shown] = (await tab(folder)).inForce;
-  assert.deepEqual([shown.version, shown.since], [2, since]);
-  assert.deepEqual(await messages(folder, shown.id), {
+  const screen = subscribe("room.changes", { shows: ["decisions"], folder });
+  try {
+    await until("the tab's first mark", () => screen.events.length > 0);
+    await records(supervisor, "Trace them.", [{ topic: "review", said: [hits[0].address] }]);
+    await until("the mark of the messages named", () => screen.events.length > 1);
+  } finally {
+    screen.release();
+  }
+  assert.deepEqual(await messages(folder, await idOf(folder, "review")), {
     named: [{ began, text: "Two reviews.", chars: 12, whole: true }],
   });
 });

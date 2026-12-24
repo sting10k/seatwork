@@ -56,7 +56,6 @@ function seedLongAgo(home: string): void {
       detail: "",
       detailSize: 0,
       said: [],
-      words: null,
     };
     decisions.decide({ ...rule, statement: "Push through a pull request only." });
     decisions.decide({ ...rule, statement: "Push through a pull request, reviewed." });

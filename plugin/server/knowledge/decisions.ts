@@ -84,12 +84,12 @@ const nameOf = (decision: Decision): string =>
 /** Whose word a decision is, as a line's mark says it to a seat that records. */
 const authorOf = (decision: Decision): string => `${decision.whose}'s`;
 
-/** A decision as one line of a prompt or a list, by its name, with the version and day its words came with; marked with whose it is where `authored`, for a seat that records; one with a detail marked with its size and the call that reads it, which names its project where `named`, for a seat at home in the room. */
+/** A decision as one line of a prompt or a list, by its name; marked with whose it is where `authored`, for a seat that records; one with a detail marked with its size and the call that reads it, which names its project where `named`, for a seat at home in the room. */
 function lineOf(decision: Decision, authored: boolean, named = false): string {
   const name = nameOf(decision);
   const author = authored ? `; ${authorOf(decision)}` : "";
   const mark = decision.detailSize > 0 ? `; detail ${decision.detailSize} chars: ${readArgs(decision, named)}` : "";
-  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.wordsSince.slice(0, 10)}; v${decision.wordsVersion}${author}${mark})`;
+  return `- [${scopeLabel(decision.scopeKey)}] ${name}: ${decision.statement} (since ${decision.createdAt.slice(0, 10)}; v${decision.version}${author}${mark})`;
 }
 
 /** A detail as a prompt lays it under its decision's line: a line end, then each of its lines behind a fixed prefix, so nothing in it reads as a heading, another decision's line or the room's own marks; "" for none. */
@@ -137,7 +137,7 @@ export function notesOf(block: DecisionsBlock | null): string[] {
     `${head}\n${block.lines}`,
     ...block.details.map(
       ({ decision, laid }, at) =>
-        `Detail of [${scopeLabel(decision.scopeKey)}] ${nameOf(decision)} v${decision.wordsVersion} (note ${at + 2} of ${count + 1}):${laid}`,
+        `Detail of [${scopeLabel(decision.scopeKey)}] ${nameOf(decision)} v${decision.version} (note ${at + 2} of ${count + 1}):${laid}`,
     ),
   ];
 }
@@ -386,7 +386,7 @@ export class DecisionBook {
     return [...new Set(given.map((address) => this.deps.messageAt(agent, address, key)))];
   }
 
-  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, the id of the decision it recorded (null for a withdrawal), and whether it `changed` what a seat reads: a `decide` of the statement, detail and author in force already, each as kept, records nothing, the detail not compared where the caller has no say over one (`detail` null, which no seat's call carries), or, where it names other messages (`said`) than those kept, a version whose words stand as they were. */
+  /** One `decide` or `withdraw` call, in force when it returns: its receipt, what is recorded, what it replaced, or what ended, the id of the decision it recorded (null for a withdrawal), and whether it `changed` what a seat reads: a `decide` of the statement, detail and author in force already, each as kept, adds no version, the detail not compared where the caller has no say over one (`detail` null, which no seat's call carries); where it names other messages (`said`) than those kept, the version in force takes them. */
   record(
     agent: string,
     args: Record<string, unknown>,
@@ -426,21 +426,27 @@ export class DecisionBook {
     const current = this.deps.existing()?.inForce(key, topic, true);
     const said = this.saidOf(agent, key, args.said);
     const sameDetail = args.detail === null || current?.detail === kept.detail;
-    const words = current?.statement === statement && sameDetail && current.whose === whose ? current : null;
-    const sameSaid = (one: Decision) =>
-      said.length === 0 || (said.length === one.said.length && said.every((address) => one.said.includes(address)));
-    if (words && sameSaid(words))
+    if (current?.statement === statement && sameDetail && current.whose === whose) {
+      const same = said.length === current.said.length && said.every((address) => current.said.includes(address));
+      const names = said.length > 0 && !same;
+      if (names) {
+        this.deps.book().nameMessages(current.id, said);
+        this.deps.decided(projectOfScope(key));
+      }
       return {
         receipt: {
-          state: "unchanged",
+          state: names ? "active" : "unchanged",
           ...named,
-          version: words.version,
+          version: current.version,
           whose,
-          line: `In force already, nothing recorded: ${statement}`,
+          line: names
+            ? `Recorded: the messages its words come from; the decision stands as v${current.version}.`
+            : `In force already, nothing recorded: ${statement}`,
         },
-        id: words.id,
+        id: current.id,
         changed: false,
       };
+    }
     const book = this.deps.book();
     const full = this.fullFor(key, [topic]);
     if (full) throw new KnowledgeRefused(full, this.inForceCall(agent, key));
@@ -452,7 +458,6 @@ export class DecisionBook {
       detail: kept.detail,
       detailSize: kept.size,
       said,
-      words,
       recordedBy: agent,
     });
     this.blocks.clear();
@@ -464,9 +469,7 @@ export class DecisionBook {
         ...named,
         version: decision.version,
         whose,
-        line: words
-          ? `Recorded: the messages its words come from. The words stand, shown as v${words.wordsVersion} as before, and no seat is told.`
-          : `Recorded: ${statement}`,
+        line: `Recorded: ${statement}`,
         ...(kept.size > 0 ? { detail: `${kept.size} characters as laid` } : {}),
         ...(replaced ? { replaced: `v${replaced.version}: ${replaced.statement}` } : {}),
         ...(replaced && replaced.detailSize > 0 && kept.size === 0
@@ -476,7 +479,7 @@ export class DecisionBook {
           : {}),
       },
       id: decision.id,
-      changed: words === null,
+      changed: true,
     };
   }
 
@@ -539,7 +542,7 @@ export class DecisionBook {
     };
   }
 
-  /** One decision in force of the scopes a seat may read, whole: its line and its detail; by its kind, a rule by its topic as its line prints it, and its scope where two scopes hold one topic; refused, with `list` next, where none of those scopes holds it; to a seat that records, by its own version, with the person's messages its words come from and its earlier versions, or one of those (`version`) whole in its place. */
+  /** One decision in force of the scopes a seat may read, whole: its line and its detail; by its kind, a rule by its topic as its line prints it, and its scope where two scopes hold one topic; refused, with `list` next, where none of those scopes holds it; to a seat that records, with the person's messages its words come from and its earlier versions, or one of those (`version`) whole in its place. */
   read(agent: string, args: Record<string, unknown>, project: string | null | undefined): Record<string, unknown> {
     const scopes = this.readable(agent, { ...(project !== undefined ? { project } : {}), all: false });
     const kind = KINDS.get(String(args.kind ?? ""));
@@ -586,7 +589,7 @@ export class DecisionBook {
       return answer(earlierLine(one, this.deps.recorderOf(one)), one);
     }
     return {
-      ...answer(lineOf(records ? { ...decision, wordsVersion: decision.version } : decision, records, named), decision),
+      ...answer(lineOf(decision, records, named), decision),
       ...(records ? this.earlier(decision) : {}),
     };
   }

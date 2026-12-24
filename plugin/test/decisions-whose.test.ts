@@ -763,8 +763,8 @@ test("`decide` refuses a message it cannot be given, naming its address, and kee
   knowledge.close();
 });
 
-test("the words in force given again with other messages named are a version that says so, and change no text a told-only seat reads nor a recorder's block; with the same messages in any order, or none, nothing is recorded", () => {
-  const { knowledge, project, at, decide, call, read, turn } = rooms();
+test("the words in force given again with other messages named: the version in force takes those, nothing else of its row changes, no version is added, no seat is told and no block, note or list, nor a told-only seat's `read`, differs; with the same messages in any order, or none, nothing is recorded", () => {
+  const { knowledge, project, home, at, decide, call, read, turn } = rooms();
   const said = turn("sup-1", ["Two reviews.", "Of two families."], () => {});
   const topic = "review";
   const rule = { topic, statement: "Every change gets two reviews.", detail: "Of two families." };
@@ -776,43 +776,51 @@ test("the words in force given again with other messages named are a version tha
   });
   const block = (role: string) => knowledge.blockFor(project, role)!;
   const laid = () => [
-    block(LEAD).text,
-    notesOf(block(LEAD)),
-    call("lead-1", { do: "list" }).inForce,
+    ...[LEAD, SUPERVISOR].map((role) => [block(role).text, notesOf(block(role))]),
+    ...["lead-1", "sup-1"].map((agent) => call(agent, { do: "list" }).inForce),
     read("lead-1", { topic }).line,
-    block(SUPERVISOR).text,
-    notesOf(block(SUPERVISOR)),
   ];
-  const before = laid();
+  const rows = () => {
+    const store = new DatabaseSync(join(home, "decisions", "decisions.db"), { readOnly: true });
+    try {
+      return store
+        .prepare("SELECT * FROM decisions ORDER BY id")
+        .all()
+        .map((row) => ({ ...(row as Record<string, unknown>) }));
+    } finally {
+      store.close();
+    }
+  };
+  const [before, had] = [laid(), rows()];
   let followed = 0;
   knowledge.follow.decided = () => void (followed += 1);
   at.now += 2 * 24 * 60 * MINUTE;
   const both = [`${said}#0`, `${said}#1`];
-  const named = [[`${said}#0`], both].map((one) => decide("sup-1", { ...rule, said: one }));
-  assert.deepEqual(
-    named.map(({ state, version, line }) => [state, version, line]),
-    [3, 4].map((version) => [
-      "active",
-      version,
-      "Recorded: the messages its words come from. The words stand, shown as v2 as before, and no seat is told.",
-    ]),
-  );
-  for (const again of [both, [...both].reverse(), [], undefined])
+  const messages = () => read("sup-1", { topic }).turn.messages.map((one: Answer) => one.address);
+  assert.deepEqual(messages(), [`${sort}#0`]);
+  for (const named of [[both[0]], both]) {
+    assert.deepEqual(decide("sup-1", { ...rule, said: named }), {
+      state: "active",
+      kind: RULE,
+      topic,
+      version: 2,
+      whose: OWNER,
+      line: "Recorded: the messages its words come from; the decision stands as v2.",
+    });
+    assert.deepEqual(messages(), named);
+  }
+  for (const again of [[...both].reverse(), [], undefined])
     assert.equal(decide("sup-1", { ...rule, said: again }).state, "unchanged", JSON.stringify(again));
+  const kept = JSON.stringify(both);
+  assert.deepEqual(
+    rows(),
+    had.map((row) => (row.version === 2 ? { ...row, said: kept } : row)),
+  );
   assert.deepEqual(laid(), before);
   assert.equal(followed, 0);
-  const now = read("sup-1", { topic });
-  assert.match(now.line, /\(since 2026-12-01; v4; /);
-  assert.deepEqual(
-    now.turn.messages.map((one: Answer) => one.text),
-    ["Two reviews.", "Of two families."],
-  );
-  assert.deepEqual(read("sup-1", { topic, version: 2 }).turn.messages, [
+  assert.deepEqual(read("sup-1", { topic, version: 1 }).turn.messages, [
     { address: `${sort}#0`, text: "Sort the decisions." },
   ]);
-  decide("sup-1", { ...rule, statement: "Every change gets three reviews." });
-  assert.equal(followed, 1);
-  assert.match(read("lead-1", { topic }).line, /three reviews\. \(since 2026-12-03; v5; /);
   knowledge.close();
 });
 
@@ -877,7 +885,7 @@ test("a decisions store of the layout before this one, with rows in force and re
   for (const time of ["first", "second"]) {
     const store = new DecisionStore(dir, 1000);
     const now = store.inForce(scope, "review")!;
-    assert.deepEqual([now.said, now.wordsVersion, now.wordsSince], [[], 2, "2026-11-02T00:00:00.000Z"], time);
+    assert.deepEqual([now.version, now.said], [2, []], time);
     assert.deepEqual(store.versionBefore(now.id, 1)?.said, [], time);
     store.close();
     const opened = new DatabaseSync(file, { readOnly: true });

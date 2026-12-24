@@ -7,7 +7,7 @@ import { keptOutOfGit, Sqlite, type Param } from "../sqlite";
 /** A decision's state: an active one ends superseded or withdrawn, the call that withdrew it kept as applied; dropped and expired ones ended before a decision took effect at its call. */
 type DecisionState = "active" | "applied" | "dropped" | "superseded" | "expired" | "withdrawn";
 
-/** A decision of a scope and topic, with its version; `createdAt` is when it was recorded; `whose` the word that says whose it is, as shared/knowledge.json writes it; `detailSize` its detail's size as a prompt lays it, 0 for none, and `detail` its text, read only where it is laid or shown; `said` the addresses of the person's messages its words come from, none where it names none; `wordsVersion` and `wordsSince`, the version and time its words came with: its own, but where it changed `said` alone. */
+/** A decision of a scope and topic, with its version; `createdAt` is when it was recorded; `whose` the word that says whose it is, as shared/knowledge.json writes it; `detailSize` its detail's size as a prompt lays it, 0 for none, and `detail` its text, read only where it is laid or shown; `said` the addresses of the person's messages its words come from, none where it names none. */
 export interface Decision {
   id: number;
   action: "decide" | "withdraw";
@@ -19,8 +19,6 @@ export interface Decision {
   detail?: string;
   said: readonly string[];
   version: number;
-  wordsVersion: number;
-  wordsSince: string;
   state: DecisionState;
   recordedBy: string;
   supersedes: number | null;
@@ -33,13 +31,12 @@ export interface Decision {
 /** A decision that ended: who withdrew it and why, null where a new version took its place. */
 export type EndedDecision = Decision & { withdrawnBy: string | null; withdrawnFor: string | null };
 
-/** A decision as a seat records it, before the store gives it a version and a time: its detail "" for none; `words` the version in force whose words it keeps, null where its words are its own. */
+/** A decision as a seat records it, before the store gives it a version and a time: its detail "" for none. */
 type NewDecision = Pick<
   Decision,
   "scopeKey" | "topic" | "statement" | "whose" | "recordedBy" | "detailSize" | "said"
 > & {
   detail: string;
-  words: Pick<Decision, "wordsVersion" | "wordsSince"> | null;
 };
 
 /** A row as a plain object, its list of addresses read. */
@@ -66,10 +63,6 @@ const decisionColumns = (alias: string) =>
     "closed_at AS closedAt",
   ]
     .map((column) => `${alias}.${column}`)
-    .concat(
-      `coalesce(${alias}.words_version, ${alias}.version) AS wordsVersion`,
-      `coalesce(${alias}.words_since, ${alias}.created_at) AS wordsSince`,
-    )
     .join(", ");
 const DECISION = decisionColumns("decisions");
 const WHOLE = `${DECISION}, decisions.detail`;
@@ -114,11 +107,11 @@ export class DecisionStore extends Sqlite {
     );
   }
 
-  /** The decisions in force in any of these scopes, the newest words first, at most `limit`, with their details' text where `whole`. */
+  /** The decisions in force in any of these scopes, newest first, at most `limit`, with their details' text where `whole`. */
   activeIn(scopeKeys: readonly string[], limit: number, whole = false): Decision[] {
     return this.decisions(
       `SELECT ${whole ? WHOLE : DECISION} FROM decisions WHERE state = 'active' AND scope_key IN (SELECT value FROM json_each(?))
-         ORDER BY wordsSince DESC, id DESC LIMIT ?`,
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
       JSON.stringify(scopeKeys),
       limit,
     );
@@ -199,9 +192,9 @@ export class DecisionStore extends Sqlite {
       const current = this.inForce(decision.scopeKey, decision.topic);
       if (current) this.run("UPDATE decisions SET state = 'superseded', closed_at = ? WHERE id = ?", at, current.id);
       const { lastInsertRowid } = this.run(
-        `INSERT INTO decisions (action, scope_key, topic, statement, whose, detail, detail_size, said, words_version,
-           words_since, version, state, recorded_by, supersedes, reason, created_at)
-           VALUES ('decide', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, '', ?)`,
+        `INSERT INTO decisions (action, scope_key, topic, statement, whose, detail, detail_size, said, version, state,
+           recorded_by, supersedes, reason, created_at)
+           VALUES ('decide', ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, '', ?)`,
         decision.scopeKey,
         decision.topic,
         decision.statement,
@@ -209,8 +202,6 @@ export class DecisionStore extends Sqlite {
         decision.detail,
         decision.detailSize,
         JSON.stringify(decision.said),
-        decision.words?.wordsVersion ?? null,
-        decision.words?.wordsSince ?? null,
         (current?.version ?? 0) + 1,
         decision.recordedBy,
         current?.id ?? null,
@@ -219,6 +210,11 @@ export class DecisionStore extends Sqlite {
       if (current) this.run("UPDATE decisions SET superseded_by = ? WHERE id = ?", lastInsertRowid, current.id);
       return { decision: this.decision(lastInsertRowid)!, replaced: current && this.decision(current.id) };
     });
+  }
+
+  /** Gives a decision other messages its words come from, in place. */
+  nameMessages(id: number, said: readonly string[]): void {
+    this.run("UPDATE decisions SET said = ? WHERE id = ?", JSON.stringify(said), id);
   }
 
   /** Ends the decision in force on a topic in one write, keeping the call that ended it; null when none is in force. */

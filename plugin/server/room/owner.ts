@@ -64,7 +64,7 @@ function decisionView(room: RoomContext, decision: Decision, withdrawn: ReturnTy
     detailSize: decision.detailSize,
     whose: decision.whose,
     version: decision.version,
-    since: decision.wordsSince,
+    since: decision.createdAt,
     toldTo: role ? traits(role).label || role : null,
     state: decision.state,
     withdrawn,
