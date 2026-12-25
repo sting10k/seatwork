@@ -13,7 +13,7 @@ Every test you add or change passes the gate. A review reports findings, not rew
 2. **Two imagined edits.** *Break the behaviour* (wrong value, skipped effect, done twice): it must go red. *Change the internals*, same observable results: it must stay green.
 3. **Independent truth.** Expected values never come from the code under test. A fixture that models the subject or its runtime in parallel proves only itself.
 4. **One owner test** at the strongest real boundary; another layer only for a risk it cannot reach (transport, lifecycle, restart). Extend a table case before adding a near-copy.
-5. **No test-only** export, flag, wrapper or hook in production.
+5. **No test-only seams** in production (exports, flags, branches, wrappers or hooks with no production caller): test at the real boundary instead.
 
 A regression test is seen to fail on pre-fix code for the bug's reason; if that cannot run, say so. Prefer no new test over a bad one (mostly mocks, timing, heavy setup): run and name the closest real check.
 
