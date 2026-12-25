@@ -1,37 +1,41 @@
 ---
 name: blast-radius
-description: "Finds what a change breaks beyond its diff (callers, sibling cases, tests that use it) and proves the one fact that makes it safe by running code. Use before handing in or judging a change to shared code; not for a change wholly inside new code."
+description: "Finds what a change breaks outside its diff and shows by a run what still works. Use before changing code, data or output others rely on, or judging such a change; not for code only the diff uses."
 ---
 
 # Blast radius
 
-Find what a change breaks somewhere else before it ships. Listing callers is not the job; a search does that in a second. The job is the breakage a search will not show you, and the proof that it is not there.
+Find the consumers outside the diff and show by a run that they still work. A cited line or static trace is an argument, not proof; a check that cannot fail proves nothing.
 
-A write-up that sounds right is worthless: it reads as convincing whether or not it is true. Find the one or two facts the change's safety depends on and prove them.
+- Your task sets what you may edit; this page widens nothing. The same fault in sibling code: fix it inside your paths, report it outside them.
+- A reader the change breaks outside them: say so before building on, unless the task names it.
+- Judging another's change: edit nothing in the tree; what you would fix is a finding.
+- Your own change: before the first edit, run the consumers' tests on the base and keep the result.
 
-## How sure
+## Find the consumers
 
-Take each fact as far down this ladder as is cheap, and say where it stopped:
+Name what will differ beyond the signature: values, nulls or empties, errors and their text, exit codes, order, timing, side effects, defaults, parsed output. Read each distinct way callers use it, follow a changed value to where it is stored, compared or shown, then look where symbol search stops:
 
-1. You said so. Worth nothing alone.
-2. You pointed at the line: a real `path:line`, or the library's own source.
-3. You walked the bad case step by step and showed it cannot reach.
-4. You ran it: a script or test that calls the real code and fails loud if you are wrong.
-5. You reproduced it in the running app.
+- names built at run time: reflection, dependency injection, string keys, routes, config keys, templates, generated code;
+- overrides, other implementations, every switch, table or schema over a set you add to;
+- bytes that outlive or leave the code: stored rows, files, caches, queues, wire formats, scripts, another service or language, the old version still running;
+- readers outside the repository or your run: published APIs, CI, another platform, feature flag or build variant;
+- what a dependency does with it: read its installed version's source.
 
-## Do
+## Prove it
 
-1. **Read the change**: what it adds, changes and deletes, and what it now does differently that the diff does not spell out.
-2. **Find the one fact** it is safe because of ("this only drops entries that are already dead"). If it holds, most risks clear at once.
-3. **Look where search stops**: the library's source at the pinned version, when things run (async order, teardown), a JSON field, a database column, a wire format, another language reading the same bytes, a flag, code three hops downstream. Fix the class: the same fault elsewhere is part of this change.
-4. **Run what passed before.** The tests that passed on the base must still pass on your head: run the tests that use what you changed. A test that newly fails is yours until shown otherwise; a failure already on the base is named as such.
-5. **Control.** The new test goes red on the code without the fix, for the bug's reason, and green with it.
-6. **Mutate once** when a single test is the only proof of a contract: break the behaviour it guards, see it go red, restore byte for byte.
+- State the fact that makes each changed behaviour safe, in words a run can prove false: "this only drops entries that are already dead", not "backward compatible". Costliest if wrong first, not easiest.
+- Try to break it: drive the real code from a consumer's side with the worst case it can really meet.
+- Run the consumers: build or type-check dependents and run their tests, not only the changed file's. A new failure is the change's until the base fails the same way; one the task asked for is reported as intended, not coded around.
+- An expected value or snapshot you must rewrite is a reader that broke: find the non-test readers too.
+- Doubt the green where existing tests, not your probe, hold the fact: break it once on purpose. If none goes red, green said nothing; say so.
+- Base runs and deliberate breaks go in an export or clone under `$TMPDIR`, never the tree: no plain copy of a linked worktree, no `git worktree add`, `git stash`, reset or checkout. Check that the copy runs its own source and dependencies: no editable install or linked one leads back to the tree.
 
 ## Report
 
-In your report:
-- **The fact** it is safe because of, the rung reached, and the proof; `unproven` if it is not.
-- **Risks**: how each breaks, `path:line`, how likely and how bad, how to check.
-- **Cleared**: what you checked and why it is fine.
-- **Ran**: the neighbouring tests and their result, the control, the mutation if any; what you could not run and why.
+In the report you owe, in its format, with no second severity scale or list of what was fine:
+
+- each fact, the command that tried to break it and its result, or `unproven`, how far you got and why;
+- each breakage: the consumer's `path:line` and the case that shows it;
+- sibling faults left outside your paths;
+- places checked past the search, and consumers no run reached.

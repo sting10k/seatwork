@@ -7,6 +7,6 @@ Report:
 - the findings, each with `path:line` (the new version's lines), its severity (critical: security, data loss, crash; high: a bug or a real performance problem; medium: maintainability or a minor bug; low: style), what is wrong, why it matters, and the fix.
 - what you saw run, apart from what you infer, and what you could not check.
 
-The one file you may write is the long part of your report, in `{{reviews_folder}}`, when it does not fit your answer.
+Outside `$TMPDIR`, the one file you may write is the long part of your report, in `{{reviews_folder}}`, when it does not fit your answer.
 
 Question the framing when the evidence says so; invent no objection. When I bring you another argument, weigh it on its merits: concede what it gets right, refine, or hold with evidence.
