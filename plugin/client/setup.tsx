@@ -1205,7 +1205,10 @@ function ProjectModels({
   };
   const editPreset = (id: string, on: boolean) => {
     save.reset();
-    setLawPresets(on ? [...lawPresets, id] : lawPresets.filter((one: string) => one !== id));
+    setLawPresets((current: string[]) => {
+      if (!on) return current.filter((one) => one !== id);
+      return current.includes(id) ? current : [...current, id];
+    });
   };
   // on a compact screen the app's own header holds the way back
   const back = compact ? null : (
