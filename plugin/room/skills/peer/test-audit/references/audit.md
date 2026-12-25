@@ -2,20 +2,18 @@
 
 ## Junk patterns
 
-Reject a new match unless the skill's Keep section names the contract it guards. For an existing match, audit it:
+Reject a new match unless the exact form it pins is a contract the skill's Keep section names. For an existing match, audit it:
 
 - probes with no assertion; self-comparisons; identity copies; expected values produced by the subject;
 - copied inventories, manifests or export lists; exact source, import or string greps;
 - private predicate or call-shape tests that duplicate proof at the real boundary; one contract invoked again and again;
 - test-only exports, globals or wrappers; production paths only tests call;
 - mocks that implement the asserted behaviour, or one mock posing as several APIs;
-- fixtures that model the subject or its runtime in parallel, or supply the receipt, stored state, admission or callback order the owner should produce; persistence asserted on a store the path never writes;
+- fixtures that stand in for what the test claims to prove, or supply the receipt, stored state, admission or callback order the owner should produce; persistence asserted on a store the path never writes;
 - capability flags asserted instead of the delivery or acknowledgement they promise;
 - negative controls that pass on an unrelated guard or a rejection production never reaches;
 - names promising behaviour the inputs and assertions never exercise;
 - values pinned only by history (a retired width, tag, field, version or byte sequence) where the current contract could derive the case.
-
-Beside a code change, a skipped or focused test or a weakened or dropped assertion is a finding whatever it guards, unless an explicit contract change justifies it.
 
 ## Candidate evidence
 
