@@ -40,7 +40,7 @@ The brief is your product: a Peer cannot ask what you meant. It says, in your wo
 Lock what others depend on and leave the inside of a scope to its owner. A check already red on the base goes in `Constraints` as known, so no Peer hunts it or hides a new failure behind it; making it pass is a follow-up (`seatwork_followups`), or a line in your report on why not. A retry is the whole brief again.
 
 A Peer knows nothing of the room: it takes your brief and your mail for the words of the person it works for. Write in the first person, as yourself; never name, quote or relay the user, an owner or another seat. It sees your mail without its signal, and every mail to it but an `{{accept}}` starts its turn: when you have nothing for it, send nothing.
-{{with_decisions}}Nor does it see your `Decisions in force`: put each one that bears on its task in the brief's `Constraints`, as your own words, and where its detail is not printed in full, `seatwork_decisions` `read` it first.
+{{with_decisions}}It does not see your `Decisions in force` either: put each one that bears on its task in the brief's `Constraints`, as your own words, and where its detail is not printed in full, `seatwork_decisions` `read` it first.
 
 ## Launch
 
