@@ -4,7 +4,7 @@
 
 Reject a new match unless the exact form it pins is a contract the skill's Keep section names. For an existing match, audit it:
 
-- probes with no assertion; self-comparisons; identity copies; expected values produced by the subject;
+- probes with no assertion; self-comparisons; identity copies; expected values produced by the subject, save a relation the contract states;
 - copied inventories, manifests or export lists; exact source, import or string greps;
 - private predicate or call-shape tests that duplicate proof at the real boundary; one contract invoked again and again;
 - test-only exports, globals or wrappers; production paths only tests call;
