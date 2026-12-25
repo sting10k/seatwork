@@ -164,11 +164,11 @@ test("law presets of a shape the room does not read are refused from the screen 
   assert.deepEqual(settingsOf("misshapen"), {});
   assert.doesNotMatch(await hq.call("seatwork_projects", {}), /law: yes/);
 
-  writeFileSync(settingsFile("misshapen"), JSON.stringify({ lawPresets: "first-rule" }));
+  writeFileSync(settingsFile("misshapen"), JSON.stringify({ lawPresets: "one" }));
   dropSwitchesCache(settingsFile("misshapen"));
   await assert.rejects(
     seat("lead-misshapen", "claude-lead", null, "[Lead] misshapen", folder),
-    /`lawPresets` in .*project\.json is "first-rule"/,
+    /`lawPresets` in .*project\.json is "one"/,
   );
   assert.match((await listed("misshapen")).error ?? "", /`lawPresets`/);
   await saves("misshapen", ["first-rule"]);
@@ -200,12 +200,18 @@ test("a change of a project's presets, from the screen or from HQ, is laid at on
   preset("first-rule", FIRST);
   preset("second-rule", SECOND);
   const folder = project("followed", {});
-  const elsewhere = project("elsewhere", {});
+  preset("aside-rule", "- Aside.");
+  const elsewhere = project("elsewhere", { lawPresets: ["aside-rule"] });
   known({ followed: folder, elsewhere });
   const hq = await seat("hq-followed", "claude-hq", null, "[HQ] room", roomProjectDir());
   const other = await seat("lead-elsewhere", "claude-lead", null, "[Lead] elsewhere", elsewhere);
   const idle = await seat("lead-followed", "claude-lead", null, "[Lead] followed", folder);
   const busy = await seat("lead-busy", "claude-lead", null, "[Lead] busy", folder);
+  // what the other seats read moved too: a change of this project's presets lays them nothing
+  preset("aside-rule", "- Aside, changed.");
+  const page = join(PACKS_DIR, "demo", "prompts", "hq.md");
+  mkdirSync(dirname(page), { recursive: true });
+  writeFileSync(page, "A line for HQ.");
   const [idles, hqs, others] = [reloads(idle), reloads(hq), reloads(other)];
   const handle = agents[busy.agent.id] as { current(): object };
   const rest = handle.current;

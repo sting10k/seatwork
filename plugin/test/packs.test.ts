@@ -228,20 +228,25 @@ test("nothing is read through a link out of a pack, the packs folder or this mac
     availableLawPresets().map((preset) => preset.id),
     ["real-rule", "same-rule"],
   );
-  assert.deepEqual(lawPresets(["secret", "outer", "local-secret", "../../../outside/secret"]), []);
+  assert.deepEqual(
+    lawPresets(["secret", "outer", "local-secret", "../../outside/secret", "../../../../outside/secret"]),
+    [],
+  );
   assert.doesNotMatch(prompt("lead"), /Outside\./);
 });
 
 test("a folder or file not named as a pack, skill or preset is, and one larger than the room reads, is left out, the rest of its pack kept", () => {
-  packSkill("Alpha", "peer", "from-capital");
+  packSkill("Upper_Pack", "peer", "from-capital");
   packSkill("alpha", "peer", "fine");
   packSkill("alpha", "peer", "Not_A_Slug");
   packSkill("alpha", "boss", "for-nobody");
   packSkill("alpha", "peer", "heavy");
   packSkill("alpha", "peer", "crowded");
+  packSkill("alpha", "peer", "deep");
   const peer = join(PACKS_DIR, "alpha", "skills", "peer");
   writeFileSync(join(peer, "heavy", "data.txt"), "x".repeat(1024 * 1024));
   for (let n = 0; n < 200; n += 1) writeFileSync(join(peer, "crowded", `${n}.md`), "");
+  mkdirSync(join(peer, "deep", ..."abcde"), { recursive: true });
   packLaw("alpha", "short-rule", "Short.");
   packLaw("alpha", "Upper", "Upper.");
   packLaw("alpha", "long-rule", "x".repeat(1024 * 1024));
