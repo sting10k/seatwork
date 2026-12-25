@@ -7,10 +7,10 @@ description: "Finds what a change breaks outside its diff and shows by a run wha
 
 Find the consumers outside the diff and show by a run that they still work. A cited line or static trace is an argument, not proof; a check that cannot fail proves nothing.
 
-- Your task sets what you may edit; this page widens nothing. The same fault in sibling code: fix it inside your paths, report it outside them.
+- Your task sets what you may edit; this page widens nothing. On your own change, fix sibling faults inside your paths; report outside them.
 - A reader the change breaks outside them: say so before building on, unless the task names it.
 - Judging another's change: edit nothing in the tree; what you would fix is a finding.
-- Your own change: before the first edit, run the consumers' tests on the base and keep the result.
+- Your own change: before the first edit, run the consumers' tests in the tree and keep that as the base.
 
 ## Find the consumers
 
@@ -29,7 +29,7 @@ Name what will differ beyond the signature: values, nulls or empties, errors and
 - Run the consumers: build or type-check dependents and run their tests, not only the changed file's. A new failure is the change's until the base fails the same way; one the task asked for is reported as intended, not coded around.
 - An expected value or snapshot you must rewrite is a reader that broke: find the non-test readers too.
 - Doubt the green where existing tests, not your probe, hold the fact: break it once on purpose. If none goes red, green said nothing; say so.
-- Base runs and deliberate breaks go in an export or clone under `$TMPDIR`, never the tree: no plain copy of a linked worktree, no `git worktree add`, `git stash`, reset or checkout. Check that the copy runs its own source and dependencies: no editable install or linked one leads back to the tree.
+- Other base runs, and deliberate breaks (with uncommitted edits), go in an export or clone under `$TMPDIR`, never the tree: no stash, reset or checkout there, no plain copy of a linked worktree, no `git worktree add`. Check the copy runs its own source and dependency versions: an editable or linked install can load the tree's.
 
 ## Report
 
@@ -38,4 +38,4 @@ In the report you owe, in its format, with no second severity scale or list of w
 - each fact, the command that tried to break it and its result, or `unproven`, how far you got and why;
 - each breakage: the consumer's `path:line` and the case that shows it;
 - sibling faults left outside your paths;
-- places checked past the search, and consumers no run reached.
+- consumers no run reached.
