@@ -24,7 +24,7 @@ A regression test is seen to fail on pre-fix code for the bug's reason; if that 
 
 ## Keep
 
-Public API, protocol, config, migration, storage, security, default, prompt-byte, package and release contracts; observable order; the cheapest independent source guard that survives renames.
+Public API, protocol, config, migration, storage, security, default, prompt-byte, package and release contracts; observable order; the cheapest independent source guard of a user-facing key or path that survives renames.
 
 Slow or static is no reason to cut. Red on the base may be a real bug: reproduce it before touching it. A value only history explains is debt: derive the negative case from the current contract.
 
@@ -36,4 +36,4 @@ Change assertions only where asked; report the rest. Run owner and sibling tests
 
 ## Report
 
-Per test changed: decision, reason, command. Per finding: `path:line`, claim, actual observation, the break it misses, the smallest real proof.
+Per test changed: decision, reason, command. Per finding: `path:line`, claim, actual observation, the break missed or coupling, the smallest real proof.
