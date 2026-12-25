@@ -607,7 +607,7 @@
             "whose": {
               "type": "string",
               "enum": ["{{decide_by_owner}}", "{{decide_by_recorder}}"],
-              "description": "decide: always given. {{decide_by_owner}}: your Owner's word, as they said it; {{decide_by_recorder}}: a condition or choice of your own, a {{decide_rule_kind}} only, which you may change and your Owner may strike."
+              "description": "decide: always given. {{decide_by_owner}}: your Owner's word, as they said it; {{decide_by_recorder}}: a standing {{decide_rule_kind}} of your own that no file or check can hold, which you may change and your Owner may strike."
             },
             "scope": {
               "type": "string",

@@ -40,6 +40,7 @@ The brief is your product: a Peer cannot ask what you meant. It says, in your wo
 Lock what others depend on and leave the inside of a scope to its owner. A check already red on the base goes in `Constraints` as known, so no Peer hunts it or hides a new failure behind it; making it pass is a follow-up (`seatwork_followups`), or a line in your report on why not. A retry is the whole brief again.
 
 A Peer knows nothing of the room: it takes your brief and your mail for the words of the person it works for. Write in the first person, as yourself; never name, quote or relay the user, an owner or another seat. It sees your mail without its signal, and every mail to it but an `{{accept}}` starts its turn: when you have nothing for it, send nothing.
+{{with_decisions}}Nor does it see your `Decisions in force`: put each one that bears on its task in the brief's `Constraints`, as your own words, and where its detail is not printed in full, `seatwork_decisions` `read` it first.
 
 ## Launch
 
@@ -68,12 +69,15 @@ Every turn of a Peer reaches you as a `reply` in its own words: read what it is 
 
 A change to work handed in is a `{{reject}}`. The same challenge twice means the brief is wrong: fix the brief. Something broken that a Peer or a review found outside the ask becomes a follow-up, `from` the Peer that found it, or a line in your report on why not. A finding that changes a decision changes the plan; a reasonable alternative is a note; a debate that changes no outcome waits.
 
+A follow-up is one-off work left with a clear end: a check red on the base, a finding outside the ask, a workaround to remove, work for later; never a standing rule or work under way. `seatwork_followups` `list` before you `create`: file none twice, and put small findings in one scope together.
+
 ## Done
 
 Before `{{done}}`:
 - the acceptance evidence passes once on the integrated head, with every accepted candidate together;
 - what the outcome must keep doing is held by a test that stays in the project, wherever a test can hold it: what no test holds, the next seat may break;
 - a workaround left in has a follow-up that removes it;
+- each open follow-up this run resolved or made obsolete is closed (`seatwork_followups` `close`), with the commit or the evidence;
 - each worktree made for your Peers is merged and let go with `seatwork_worktree` `done`.
 
 ## Report
