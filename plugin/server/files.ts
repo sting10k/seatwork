@@ -1,7 +1,7 @@
-import { realpathSync, statSync, symlinkSync } from "node:fs";
+import { closeSync, openSync, readSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import path from "node:path";
 
-/** How the room compares paths and links files on the platform it runs on. */
+/** How the room compares paths, links files and reads a file within a bound on the platform it runs on. */
 
 /** A path as platform `p` compares it: on Windows case aside, drive letter included, as its file systems do. */
 const folded = (name: string, p: path.PlatformPath): string => (p.sep === "\\" ? name.toLowerCase() : name);
@@ -47,5 +47,21 @@ export function linkTo(target: string, link: string): void {
       `Windows refused to link ${link} to ${target}: it lets a program make symbolic links only with Developer Mode on; turn on Windows Developer Mode (Settings > System > For developers), then try again`,
       { cause: error },
     );
+  }
+}
+
+/** A file's text, read in one read of at most `limit` + 1 bytes; null where there is none; throws where it is no plain file or is longer than `limit` bytes. */
+export function readBounded(file: string, limit: number): string | null {
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error("it is not a file");
+  const fd = openSync(file, "r");
+  try {
+    const buffer = Buffer.alloc(limit + 1);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    if (read > limit) throw new Error(`it is larger than ${limit} bytes`);
+    return buffer.toString("utf8", 0, read);
+  } finally {
+    closeSync(fd);
   }
 }

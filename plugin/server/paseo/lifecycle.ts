@@ -7,7 +7,8 @@ import { collectFiles, seatsListed } from "../gc";
 import { projectTables, writeProjectModels } from "../orchestration/onboard";
 import fork from "../../shared/seams.json";
 import { ROOM_ROLE } from "../../shared/workflow";
-import { acpModels, acpUnready, layHomes, type HomesLaid } from "../orchestration/runtimes";
+import { acpModels, acpUnready, describeSkills, layHomes, type HomesLaid } from "../orchestration/runtimes";
+import { availableLawPresets } from "../orchestration/packs";
 import { chosenSeats, enabledSeats, HARNESSES, parseSeat } from "../orchestration/seats";
 import { ROOM_HOME } from "../paths";
 import { loadPolicy } from "../policy";
@@ -249,7 +250,7 @@ export class Lifecycle {
     return { lines: [...(pass ?? []).map((line) => line.replace(/^gc: /, "")), ...files], running: pass === null };
   }
 
-  /** What the setup screen shows: the choices applied, the harnesses and their models, the projects' tables and switches, the checks, and the room's switches. */
+  /** What the setup screen shows: the choices applied, the harnesses and their models, the projects' tables, switches and law presets, the skills and law presets installed, the checks, and the room's switches. */
   async state(paseo: PaseoApi) {
     await this.bringUp(paseo, true);
     const pluginDir = await this.ownFolder(paseo);
@@ -312,6 +313,8 @@ export class Lifecycle {
       table: roomModels(pluginDir) as never,
       harnesses,
       projects: (setup ? projectTables() : []) as never,
+      skills: setup ? describeSkills() : [],
+      lawPresets: setup ? availableLawPresets() : [],
       checks,
       switches: switchesInPolicy(
         room?.policy ?? readJson(setup ? join(ROOM_HOME, "policy.json") : join(pluginDir, "paseo", "policy.json"), {}),
@@ -380,14 +383,26 @@ export class Lifecycle {
     });
   }
 
-  /** A project's own table of models and switches; a role put on an agent CLI the room has no seat for sets that seat up first, and the running room follows what changed. */
-  async project(paseo: PaseoApi, name: string, models: Record<string, unknown> | null, switches?: SwitchChoices) {
+  /** A project's own table of models, switches and law presets; a role put on an agent CLI the room has no seat for sets that seat up first, and the running room follows what changed. */
+  async project(
+    paseo: PaseoApi,
+    name: string,
+    models: Record<string, unknown> | null,
+    switches?: SwitchChoices,
+    presets?: string[],
+  ) {
     await this.bringUp(paseo, true);
     return this.oneAtATime(async () => {
       this.refuseWithoutFork();
       if (!isSetUp(ROOM_HOME)) throw new Error("no room is set up on this daemon");
       if (!this.room) throw new Error(`seatwork: ${this.whyRefused()}. Press Apply first`);
-      const written = await writeProjectModels(name, models, (providers) => this.addSeats(providers), switches);
+      const written = await writeProjectModels(
+        name,
+        models,
+        (providers) => this.addSeats(providers),
+        switches,
+        presets,
+      );
       if (written.changed.models || written.seats.length) this.room?.tableChanged();
       await this.room?.switchesChanged(written.root, written.changed);
       return { own: written.own, seats: written.seats };

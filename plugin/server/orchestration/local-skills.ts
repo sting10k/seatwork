@@ -5,10 +5,10 @@ import { LOCAL_SKILLS_DIR, ROOM_DIR } from "../paths";
 import { stamp } from "../gc";
 import { ROLES } from "../../shared/workflow";
 import { parseJson, plainText } from "../persisted";
+import { packSkills, SLUG } from "./packs";
 
 /** Skills the room's own seat adds for a role, beside the room's files so an update leaves them. */
 
-const NAME = /^[a-z][a-z0-9-]{1,48}$/;
 const FILE = /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)*\.(md|txt)$/i;
 const FILES_MOST = 16;
 const BYTES_MOST = 64 * 1024;
@@ -84,9 +84,12 @@ export function addSkill(input: {
   );
   if (!(ROLES as readonly string[]).includes(role))
     throw new SkillRefused(`no role ${role}; roles: ${ROLES.join(", ")}`);
-  if (!NAME.test(name))
+  if (!SLUG.test(name))
     throw new SkillRefused("a skill's name is lowercase words joined by dashes, 2 to 49 characters");
   if (shipped().has(name)) throw new SkillRefused(`the room ships a skill named ${name}; choose another name`);
+  const given = packSkills(role).find((skill) => skill.name === name);
+  if (given)
+    throw new SkillRefused(`${given.source} gives a ${role} a skill named ${name} already; choose another name`);
   const paths = Object.keys(files);
   if (!paths.includes("SKILL.md")) throw new SkillRefused("a skill has a SKILL.md");
   if (paths.length > FILES_MOST) throw new SkillRefused(`a skill has ${FILES_MOST} files at most`);

@@ -50,6 +50,7 @@ import {
   tablePart,
   type Seat,
 } from "../orchestration/seats";
+import { effectiveLaw, type LawPreset } from "../orchestration/packs";
 import { ROOM_REVIEWS } from "../paths";
 import { decisionsOn, knowledgeOn, type RuntimePolicy } from "../policy";
 import { toolNamesOf, type ToolSwitches } from "./tool-table";
@@ -76,7 +77,7 @@ export interface Launched {
   opencode?: { permission: Record<string, unknown> };
 }
 
-/** A registered project as a seat's start sees it; `here` is the root the seat works in: the project's own, or the folder of the git worktree it was opened in; `home` its home in the room home, null where its name cannot be a folder's; `broken` what to fix where its home cannot be read or its settings give a value the room does not read, null where all is read. */
+/** A registered project as a seat's start sees it; `here` is the root the seat works in: the project's own, or the folder of the git worktree it was opened in; `home` its home in the room home, null where its name cannot be a folder's; `broken` what to fix where its home cannot be read or its settings give a value the room does not read, null where all is read; `presets` the installed law presets it names, whose rules open its `law`. */
 interface Project {
   name: string;
   root: string;
@@ -84,6 +85,7 @@ interface Project {
   home: string | null;
   settings: Record<string, unknown>;
   broken: string | null;
+  presets: LawPreset[];
   law: string | null;
 }
 
@@ -97,8 +99,8 @@ function projectAt(cwd: string, role: string, provider: string): Project | null 
     const names = registry.projects.map((p) => `${p.name} (${p.cwd})`).join(", ") || "none";
     throw new Error(`seatwork: ${provider} refused: ${cwd} is not a registered Seatwork project. Registered: ${names}`);
   }
-  const { entry, root, here, home, settings, broken, law } = match;
-  return { name: entry.name, root, here, home, settings, broken, law };
+  const { entry, root, here, home, settings, broken, presets, law } = match;
+  return { name: entry.name, root, here, home, settings, broken, presets, law };
 }
 
 /** The folder a reviewing seat writes the long part of its report in: `reviews` in its project's home, else in the room's temporary folder. */
@@ -233,7 +235,7 @@ function instructionsFor(
   return instructionText([roomInstructions(policy.room.instructions), ...own, ...(docs ? [docs] : [])], seat.role, log);
 }
 
-/** What the room writes into a seat's prompt of its own: its role, harness and spec prompt on the table in force at its folder, its skills, the room's tools it is offered, the list of its skills where its agent CLI lists it none, and the instruction files it reads; undefined where that cannot be worked out now. */
+/** What the room writes into a seat's prompt of its own: its role, harness and spec prompt on the table in force at its folder, its skills, the room's tools it is offered, the list of its skills where its agent CLI lists it none, the instruction files it reads and, but for a narrator, the rules of its project's law presets; undefined where that cannot be worked out now. */
 export function promptText(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
   policy: RuntimePolicy,
@@ -244,6 +246,7 @@ export function promptText(
     const project = projectAt(seat.cwd, parsed.role, parsed.provider);
     const { models } = tableOf(project);
     const switches = switchesAt(policy, parsed.role, ownOf(project));
+    const presets = project && !narrates(parsed.role) ? effectiveLaw(project.presets, null) : null;
     return [
       rolePrompt(parsed.role, {
         harness: parsed.harness,
@@ -259,6 +262,7 @@ export function promptText(
       toolNamesOf(parsed.role, switches).join(","),
       skillsPrompt(parsed, seat.cwd, policy) ?? "",
       instructionsFor(parsed, seat.cwd, project, policy) ?? "",
+      ...(presets ? [presets] : []),
     ].join("\n\n");
   } catch {
     return undefined;
@@ -386,6 +390,7 @@ function seatPrompt(
           project.law,
           roleSkillNames(seat.role),
           unaware(seat.role),
+          project.presets,
         )
       : null,
     skillsPrompt(seat, cwd, policy),

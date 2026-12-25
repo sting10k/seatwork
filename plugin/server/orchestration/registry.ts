@@ -1,12 +1,13 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { CONTROLS_DIR, PROJECT_FILES, PROJECTS_DIR, REGISTRY_FILE, ROOM_PROJECT_DIR } from "../paths";
 import { inRoom, narrates, ROOM_PROJECT } from "../../shared/workflow";
 import { isObject } from "../../shared/json";
-import { isInside, realOrSelf, realPath, sameName, samePath } from "../files";
+import { isInside, readBounded, realOrSelf, realPath, sameName, samePath } from "../files";
 import { CONTROLS_BESIDE } from "../acceptance/copy";
 import { parseJson } from "../persisted";
 import { ON_OFF, TIMELINE_MODES, type OnOff, type TimelineMode } from "../../shared/project-switches";
+import { effectiveLaw, lawPresetIds, lawPresets, lawPresetsFault, type LawPreset } from "./packs";
 
 /** The registry of projects (projects.json) and what each project keeps in its home in the room home. */
 
@@ -29,11 +30,12 @@ export interface Registry {
   projects: ProjectEntry[];
 }
 
-/** What a project keeps in its home: `home` is null where its name cannot be a folder's or another project's is the same; `settings` is empty and `broken` says what to fix where its project.json cannot be read, `broken` also where its `timeline` is not the room's shape, null where all is read. */
+/** What a project keeps in its home: `home` is null where its name cannot be a folder's or another project's is the same; `settings` is empty and `broken` says what to fix where its project.json cannot be read, `broken` also where its `timeline` is not the room's shape, null where all is read; `presets` are the installed law presets its settings name, and `law` their rules and its own. */
 interface ProjectFiles {
   home: string | null;
   settings: Record<string, unknown>;
   broken: string | null;
+  presets: LawPreset[];
   law: string | null;
 }
 
@@ -49,22 +51,6 @@ export function projectHome(name: string): string | null {
 
 /** One of the files a project's home holds, by what it is. */
 export const homeFile = (home: string, what: keyof typeof PROJECT_FILES): string => join(home, PROJECT_FILES[what]);
-
-/** A file's text, read in one read of at most `limit` + 1 bytes; null where there is none; throws where it is no plain file or is longer than `limit` bytes. */
-function readBounded(file: string, limit: number): string | null {
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (!stat) return null;
-  if (!stat.isFile()) throw new Error("it is not a file");
-  const fd = openSync(file, "r");
-  try {
-    const buffer = Buffer.alloc(limit + 1);
-    const read = readSync(fd, buffer, 0, buffer.length, 0);
-    if (read > limit) throw new Error(`it is larger than ${limit} bytes`);
-    return buffer.toString("utf8", 0, read);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 /** A project's law, trimmed; null where there is none; throws where it is longer than HOME_TEXT_BYTES. */
 function lawText(home: string): string | null {
@@ -108,6 +94,7 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
       broken:
         twin ??
         `its name in ${REGISTRY_FILE}, ${JSON.stringify(name.slice(0, 100))}, cannot name a folder (no slash, colon or control character, no device name such as CON or NUL, at most 100 characters)`,
+      presets: [],
       law: null,
     };
   let broken: string | null = null;
@@ -120,9 +107,13 @@ function readProjectFiles(registry: Registry, entry: ProjectEntry): ProjectFiles
     }
   };
   const settings = read("settings", () => readSettings(home), {});
-  broken ??= switchFault(settings, homeFile(home, "settings"));
-  const law = read("law", () => lawText(home), null);
-  return { home, settings, broken, law };
+  broken ??= settingsFault(settings, homeFile(home, "settings"));
+  const presets = lawPresets(lawPresetIds(settings));
+  const law = effectiveLaw(
+    presets,
+    read("law", () => lawText(home), null),
+  );
+  return { home, settings, broken, presets, law };
 }
 
 /** The keys of the room's policy a project may give in its project.json, in the policy's shape: each a part of the room's section, with the words each key takes. */
@@ -159,11 +150,15 @@ export function switchesOf(settings: Record<string, unknown>): OwnSwitches {
   );
 }
 
-/** What to fix where a project's settings give one of the room's switches in a shape the room does not read; null where none. */
-export function switchFault(settings: Record<string, unknown>, file: string): string | null {
+/** What to fix where a project's settings give one of the room's switches or law presets in a shape the room does not read; null where none. */
+export function settingsFault(settings: Record<string, unknown>, file: string): string | null {
   const machine = ROOM_ONLY.find((one) => settings[one] !== undefined);
   if (machine)
     return `\`${machine}\` in ${file} is the room's hook, which is laid for every seat on the machine and is the room's policy's alone (\`hook\` in its policy.json): take it out`;
+  if (settings.lawPresets !== undefined) {
+    const fault = lawPresetsFault(settings.lawPresets, `\`lawPresets\` in ${file}`);
+    if (fault) return `${fault}: set it so or take it out`;
+  }
   const key = Object.keys(OWN).find((one) => settings[one] !== undefined && !readable(one, settings[one]));
   if (!key) return null;
   const names = Object.entries(OWN[key]);
@@ -422,7 +417,7 @@ function lawSkills(law: string | null, roleSkills: readonly string[]): string[] 
   return roleSkills.filter((skill) => (law ?? "").includes(`\`${skill}\``));
 }
 
-/** A project seat's block: project, its home in the room home, law, and its own skills the law names; `plain` for a seat told nothing of the room, which is not told of the home. */
+/** A project seat's block: project, its home in the room home, law, and its own skills the law names; `presets` are the presets the law opens with; `plain` for a seat told nothing of the room, which is not told of the home. */
 export function projectBlock(
   name: string,
   root: string,
@@ -430,6 +425,7 @@ export function projectBlock(
   law: string | null,
   roleSkills: string[] = [],
   plain = false,
+  presets: readonly LawPreset[] = [],
 ): string {
   const lines = [
     "# Project",
@@ -442,7 +438,9 @@ export function projectBlock(
   ];
   lines.push(
     "",
-    plain ? "## Law" : `## Law (from ${homeFile(home, "law")})`,
+    plain
+      ? "## Law"
+      : `## Law (from ${presets.length ? `the presets ${presets.map((preset) => preset.id).join(", ")}, then ` : ""}${homeFile(home, "law")})`,
     law ?? "No law recorded for this project yet.",
   );
   const named = lawSkills(law, roleSkills);

@@ -19,7 +19,7 @@ import {
   type Table,
 } from "../shared/model-choices";
 import settings from "../shared/settings.json";
-import { narrates, ROLES, ROOM_PROJECT, ROOM_ROLE, traits } from "../shared/workflow";
+import { isRole, narrates, ROLES, ROOM_PROJECT, ROOM_ROLE, traits } from "../shared/workflow";
 import { roomClean } from "../shared/room";
 import { shownOf } from "../shared/harness";
 import {
@@ -64,6 +64,7 @@ import { ModelChip, RoleTree, type Harness } from "./models";
 type State = RpcOutput<typeof setupState>;
 type Project = State["projects"][number];
 type Check = State["checks"][number];
+type LawPreset = State["lawPresets"][number];
 type Choices = Record<string, unknown>;
 
 const STATE_KEY = ["seatwork", "setup.state"];
@@ -283,6 +284,84 @@ function removedLine(done: RpcOutput<typeof setupRemove>): string {
     `The room was removed. Its folder, with its notes on every project, is kept at ${short(done.movedTo)} for ${settings.keepRemovedDays} days.`,
     ...done.notes,
   ].join(" ");
+}
+
+/** Where a skill or a law preset comes from, as its badge says it. */
+const sourceLabel = (source: string): string =>
+  source.startsWith("pack:") ? `Pack ${source.slice("pack:".length)}` : source === "local" ? "Local" : "Room";
+
+/** A skill or a law preset: its name, its badges and what it is for, with what stands at the right of it. */
+function Described(props: {
+  name: string;
+  id?: string;
+  badges: { text: string; tone?: "own" | "warn" }[];
+  about: string;
+  right?: Inside;
+  colors: Colors;
+  key?: string;
+}) {
+  const c = props.colors;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+          <Text style={{ color: c.foreground, fontSize: 13.5, lineHeight: 19, fontWeight: "500" }}>{props.name}</Text>
+          {props.id && props.id !== props.name ? (
+            <Text {...MONO} style={{ ...MONO.style, color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
+              {props.id}
+            </Text>
+          ) : null}
+          {props.badges.map((badge) => (
+            <Badge key={badge.text} text={badge.text} tone={badge.tone} colors={c} />
+          ))}
+        </View>
+        {props.about ? <Text style={small(c)}>{props.about}</Text> : null}
+      </View>
+      {props.right}
+    </View>
+  );
+}
+
+/** The skills the room gives its seats and the law presets a project may take, each with where it comes from and what it is for. */
+function InstalledCard(props: { skills: State["skills"]; lawPresets: LawPreset[]; pad: number; colors: Colors }) {
+  const { skills, lawPresets, pad, colors: c } = props;
+  const heading = { color: c.foregroundMuted, fontSize: 12, lineHeight: 17, fontWeight: "600" as const };
+  return (
+    <Card colors={c}>
+      <CardHead
+        title="Skills & Law presets"
+        sub="Skills load when a seat's work calls for one. A law preset holds in the projects that turn it on."
+        colors={c}
+      />
+      <View style={{ paddingHorizontal: pad, paddingBottom: 18, gap: 12 }}>
+        <Text style={heading}>Skills</Text>
+        {skills.map((skill) => (
+          <Described
+            key={`${skill.source}/${skill.roles.join()}/${skill.name}`}
+            name={skill.name}
+            badges={[
+              ...skill.roles.map((role) => ({ text: isRole(role) ? traits(role).label : role })),
+              { text: sourceLabel(skill.source), tone: skill.source === "room" ? undefined : ("own" as const) },
+            ]}
+            about={skill.description}
+            colors={c}
+          />
+        ))}
+        <Text style={heading}>Law presets</Text>
+        {lawPresets.map((preset) => (
+          <Described
+            key={preset.id}
+            name={preset.name}
+            id={preset.id}
+            badges={[{ text: sourceLabel(preset.source), tone: "own" }]}
+            about={preset.description}
+            colors={c}
+          />
+        ))}
+        {lawPresets.length === 0 ? <Text style={small(c)}>No law preset is installed.</Text> : null}
+      </View>
+    </Card>
+  );
 }
 
 /** The projects the room works in, each with what it changes in the room's table; a press opens one's models. */
@@ -811,6 +890,7 @@ function RoomSetup({
     <>
       {models}
       {switches}
+      {applied ? <InstalledCard skills={data.skills} lawPresets={data.lawPresets} pad={pad} colors={c} /> : null}
     </>
   );
 
@@ -976,7 +1056,7 @@ const switchesOf = (own: ProjectSwitches): Switches =>
 /** A word as a switch's label shows it. */
 const wordLabel = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
-/** What a project changes against the room's table and switches, as chips: the roles it puts on a model of its own, then the switches it gives itself. */
+/** What a project changes against the room's table and switches, as chips: the roles it puts on a model of its own, then the switches it gives itself and its law presets. */
 function ProjectChanges(props: {
   project: Project;
   running: Table;
@@ -1019,7 +1099,14 @@ function ProjectChanges(props: {
     const word = project.switches[key];
     return word ? [{ key: `switch.${key}`, role: label, chip: <Chip model={wordLabel(word)} colors={c} /> }] : [];
   });
+  const presets = project.lawPresets.length;
   items.push(...switched);
+  if (presets)
+    items.push({
+      key: "lawPresets",
+      role: "Law",
+      chip: <Chip model={`${presets} ${presets === 1 ? "preset" : "presets"}`} colors={c} />,
+    });
   if (items.length === 0)
     return brief ? (
       <Badge text="Room defaults" colors={c} />
@@ -1032,7 +1119,7 @@ function ProjectChanges(props: {
     return (
       <Badge
         text={
-          roles.length && !switched.length
+          roles.length && !switched.length && !presets
             ? `Own · ${roles.length} ${roles.length === 1 ? "role" : "roles"}`
             : `Own · ${items.length}`
         }
@@ -1055,7 +1142,7 @@ function ProjectChanges(props: {
   );
 }
 
-/** One project's own settings: the switches it gives itself and its differences from the room's table, written to its project.json on Save; while nothing is edited, a change made elsewhere is shown as it comes. */
+/** One project's own settings: the switches it gives itself, its law presets and its differences from the room's table, written to its project.json on Save; while nothing is edited, a change made elsewhere is shown as it comes. */
 function ProjectModels({
   data,
   name,
@@ -1074,26 +1161,39 @@ function ProjectModels({
   const project = data.projects.find((entry) => entry.name === name);
   const write = useRpc(setupProject);
   const queries = useQueryClient();
-  const server = { models: (project?.models ?? {}) as Choices, switches: switchesOf(project?.switches ?? {}) };
+  const server = {
+    models: (project?.models ?? {}) as Choices,
+    switches: switchesOf(project?.switches ?? {}),
+    lawPresets: project?.lawPresets ?? [],
+  };
   const [base, setBase] = useState(server);
   const [draft, setDraft] = useState(server.models);
   const [switches, setSwitches] = useState(server.switches);
+  const [lawPresets, setLawPresets] = useState(server.lawPresets);
   const save = useMutation({
-    mutationFn: (choices: { models: Choices; switches: Switches }) =>
-      write({ name, models: choices.models as never, switches: choices.switches as never }),
+    mutationFn: (choices: { models: Choices; switches: Switches; lawPresets: string[] }) =>
+      write({
+        name,
+        models: choices.models as never,
+        switches: choices.switches as never,
+        lawPresets: choices.lawPresets,
+      }),
     onSuccess: () => queries.invalidateQueries({ queryKey: STATE_KEY }),
   });
   const sameSwitches = (a: Switches, b: Switches) => SWITCHES.every(({ key }) => a[key] === b[key]);
-  const dirty = !sameChoices(draft, server.models) || !sameSwitches(switches, server.switches);
-  const edited = !sameChoices(draft, base.models) || !sameSwitches(switches, base.switches);
+  const drafted = { models: draft, switches, lawPresets };
+  const same = (a: typeof server, b: typeof server) =>
+    sameChoices(a.models, b.models) &&
+    sameSwitches(a.switches, b.switches) &&
+    a.lawPresets.join() === b.lawPresets.join();
+  const dirty = !same(drafted, server);
+  const edited = !same(drafted, base);
   // the project changed elsewhere, as HQ registering it again: shown at once unless the owner is editing it here
-  if (
-    (!sameChoices(base.models, server.models) || !sameSwitches(base.switches, server.switches)) &&
-    (!dirty || !edited)
-  ) {
+  if (!same(base, server) && (!dirty || !edited)) {
     setBase(server);
     setDraft(server.models);
     setSwitches(server.switches);
+    setLawPresets(server.lawPresets);
   }
   const editDraft = (next: Choices) => {
     save.reset();
@@ -1102,6 +1202,10 @@ function ProjectModels({
   const editSwitches = (next: Switches) => {
     save.reset();
     setSwitches(next);
+  };
+  const editPreset = (id: string, on: boolean) => {
+    save.reset();
+    setLawPresets(on ? [...lawPresets, id] : lawPresets.filter((one: string) => one !== id));
   };
   // on a compact screen the app's own header holds the way back
   const back = compact ? null : (
@@ -1121,7 +1225,7 @@ function ProjectModels({
   const table = runningTable(data);
   const roles = changedRoles(draft).map((role) => traits(role).label);
   const ownSwitches = SWITCHES.filter(({ key }) => switches[key] !== ROOM_VALUE).map(({ label }) => label);
-  const owned = [...ownSwitches, ...roles];
+  const owned = [...ownSwitches, ...(lawPresets.length ? ["Law presets"] : []), ...roles];
   const saved = save.data as RpcOutput<typeof setupProject> | undefined;
   const pad = fit.narrow ? 12 : 20;
   const timelineOff = (switches.timeline === ROOM_VALUE ? data.switches.timeline : switches.timeline) === "off";
@@ -1155,6 +1259,49 @@ function ProjectModels({
       <TableFoot
         text="Holds at once for new and idle seats; a seat in a turn takes a tool change when its turn ends."
         right={useRoomSwitches}
+        colors={c}
+      />
+    </Card>
+  );
+
+  const installed = new Set(data.lawPresets.map((preset) => preset.id));
+  const missing = [...new Set([...server.lawPresets, ...lawPresets])].filter((id) => !installed.has(id));
+  const presetToggle = (id: string, label: string) => (
+    <Toggle label={label} value={lawPresets.includes(id)} onChange={(on) => editPreset(id, on)} colors={c} />
+  );
+  const lawCard = (
+    <Card colors={c}>
+      <CardHead
+        title="Law presets for this project"
+        sub="Rules its seats read before the project's own law, in the order you turn them on."
+        colors={c}
+      />
+      <View style={{ paddingHorizontal: pad, paddingBottom: 18, gap: 12 }}>
+        {data.lawPresets.map((preset) => (
+          <Described
+            key={preset.id}
+            name={preset.name}
+            id={preset.id}
+            badges={[{ text: sourceLabel(preset.source), tone: "own" }]}
+            about={preset.description}
+            right={presetToggle(preset.id, preset.name)}
+            colors={c}
+          />
+        ))}
+        {missing.map((id) => (
+          <Described
+            key={id}
+            name={id}
+            badges={[{ text: "Not installed", tone: "warn" }]}
+            about="No seat reads it: install it again, or turn it off."
+            right={presetToggle(id, id)}
+            colors={c}
+          />
+        ))}
+        {installed.size + missing.length === 0 ? <Text style={small(c)}>No law preset is installed.</Text> : null}
+      </View>
+      <TableFoot
+        text="Holds at once for new and idle seats; a seat in a turn reads the change when its turn ends."
         colors={c}
       />
     </Card>
@@ -1210,6 +1357,7 @@ function ProjectModels({
   const main = (
     <>
       {switchCard}
+      {lawCard}
       {modelCard}
     </>
   );
@@ -1258,7 +1406,7 @@ function ProjectModels({
           kind="primary"
           grow
           disabled={(!dirty && !project.error) || save.isPending}
-          onPress={() => save.mutate({ models: draft, switches })}
+          onPress={() => save.mutate(drafted)}
           colors={c}
         />
         {dirty ? (
@@ -1269,6 +1417,7 @@ function ProjectModels({
               save.reset();
               setDraft(server.models);
               setSwitches(server.switches);
+              setLawPresets(server.lawPresets);
             }}
             colors={c}
           />
@@ -1292,7 +1441,7 @@ function ProjectModels({
     </Card>
   );
 
-  const hasOwn = project.own || Object.keys(project.switches).length > 0;
+  const hasOwn = project.own || Object.keys(project.switches).length > 0 || project.lawPresets.length > 0;
   return (
     <>
       <View style={{ gap: 6 }}>

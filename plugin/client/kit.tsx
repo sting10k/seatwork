@@ -202,7 +202,7 @@ export function Chip(props: {
 }
 
 /** A short word about a row: whose table it follows, how many there are. */
-export function Badge(props: { text: string; tone?: "own" | "warn"; colors: Colors }) {
+export function Badge(props: { text: string; tone?: "own" | "warn"; colors: Colors; key?: string }) {
   const c = props.colors;
   const color = props.tone === "own" ? c.statusSuccess : props.tone === "warn" ? c.statusWarning : c.foregroundMuted;
   return (

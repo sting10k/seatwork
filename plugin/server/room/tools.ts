@@ -25,7 +25,7 @@ import {
 } from "../orchestration/seats-view";
 import { parseSeat } from "../orchestration/seats";
 import { leftOut, TOOL_NAMES } from "./tool-table";
-import { followsSwitchesOf } from "./reloads";
+import { followsSwitchesOf, worksIn } from "./reloads";
 import { refusal } from "../refusal";
 import { WorkError } from "../work/store";
 import { followups } from "../work/tool";
@@ -523,6 +523,7 @@ export function roomTools(room: RoomContext): ToolCall {
         path: rawPath,
         name: args.name ? String(args.name) : undefined,
         law: args.law ? String(args.law) : undefined,
+        lawPresets: (args.lawPresets ?? undefined) as string[] | undefined,
         models: args.models ?? undefined,
         timeline: args.timeline as OwnWords["timeline"],
         acceptance: args.acceptance as OwnWords["acceptance"],
@@ -533,11 +534,12 @@ export function roomTools(room: RoomContext): ToolCall {
       // its open seats and the room's own are laid the tools in force, the words recorded first so that one prompt holds both, and its decisions reach them as a recorded decision does
       async (root) => {
         recorded = recordWords(room, me, root, given);
-        if (args.decisions === undefined && args.knowledge === undefined) return;
+        const switched = args.decisions !== undefined || args.knowledge !== undefined;
+        if (!switched && args.lawPresets === undefined) return;
         // a seat long at rest is being laid the words already: its reload ends first, or the switch would lay it the same prompt again
         if (given.length) await room.reloads.cold();
-        await room.reloads.switchesChanged(followsSwitchesOf(root));
-        room.knowledge.follow.decided(me);
+        await room.reloads.switchesChanged(switched ? followsSwitchesOf(root) : worksIn(root));
+        if (switched) room.knowledge.follow.decided(me);
       },
     );
     if (args.models !== undefined) room.reloads.tableChanged();

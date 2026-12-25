@@ -88,7 +88,7 @@ import {
   type Launched,
   type SeatLaunch,
 } from "./launch";
-import { followsSwitchesOf, PromptReloads } from "./reloads";
+import { followsSwitchesOf, PromptReloads, worksIn } from "./reloads";
 import { mailHealth, openSeatsText, roomTools, type ToolCall } from "./tools";
 import { CutOpens } from "./open-cut";
 import {
@@ -1464,12 +1464,13 @@ export function startRoom(input: {
     },
     /** A project's table of models changed with no restart of the room. */
     tableChanged: () => reloads.tableChanged(),
-    /** A project's own switches changed with no restart of the room: where its knowledge or decisions turned, its open seats and the room's own are laid the tools and prompt in force now, a seat in a turn at its end, and where its decisions turned, they reach its open seats as a recorded decision does and its open Decisions screens; its timeline follows its mode now. */
+    /** A project's own switches changed with no restart of the room: where its knowledge or decisions turned, its open seats and the room's own are laid the tools and prompt in force now, a seat in a turn at its end, and where its decisions turned, they reach its open seats as a recorded decision does and its open Decisions screens; where its law presets changed, its open seats alone are laid the prompt in force the same way; its timeline follows its mode now. */
     async switchesChanged(root, change) {
       const turned = (on: boolean, off: boolean) => on !== off;
       const knowledge = turned(knowledgeOn(policy, change.beforeKnowledge), knowledgeOn(policy, change.afterKnowledge));
       const decisions = turned(decisionsOn(policy, change.beforeDecisions), decisionsOn(policy, change.afterDecisions));
       if (knowledge || decisions) await reloads.switchesChanged(followsSwitchesOf(root));
+      else if (change.lawPresets) await reloads.switchesChanged(worksIn(root));
       if (decisions) {
         reloads.changed("");
         input.changed("decisions", root);

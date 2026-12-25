@@ -157,7 +157,7 @@
     },
     "seatwork_register_project": {
       "callers": "room",
-      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its `purpose` and what `done` looks like are project decisions, not files: given here, each is in force after this call where the project's decisions are on, in place of any other. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `lawPresets`, `models` or a switch to replace them. Its `purpose` and what `done` looks like are project decisions, not files: given here, each is in force after this call where the project's decisions are on, in place of any other. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -172,6 +172,13 @@
           "law": {
             "type": "string",
             "description": "The project's law, markdown: standing rules every seat of the project obeys, Peers included. No repository state, which goes stale, and no room tool, whose use is the room's own law."
+          },
+          "lawPresets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Law presets, by the names seatwork_projects lists: their rules open the project's law, in this order, before its `law`. The list replaces the one it had; [] takes them out."
           },
           "models": {
             "type": "object",

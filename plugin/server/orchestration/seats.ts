@@ -9,6 +9,7 @@ import { KNOWLEDGE_VARS } from "../../shared/knowledge-words";
 import { parseJson, readText } from "../persisted";
 import { acpAgent, capabilitiesOf } from "../../shared/harness";
 import TABLE from "../../shared/harnesses.json";
+import { promptAddenda } from "./packs";
 
 /** The seats of the room: a provider named `<harness>-<role>`, or `<agent>-<role>` for an ACP agent of shared/acp-agents.json, the room's prompts for them, and which of them this machine has. */
 
@@ -120,7 +121,7 @@ const WITH_KNOWLEDGE = "with_knowledge";
 /** The mark of a prompt line read only by a seat whose CLI's providers hold it at work while a command it left running runs (`holdBackgroundCommands`). */
 const WITH_BACKGROUND_HOLD = "with_background_hold";
 
-/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role and spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role and spec alone; a line marked `{{with_decisions}}` is left out for a seat not offered the decisions, one marked `{{with_knowledge}}` for one not offered the knowledge record, and one marked `{{with_background_hold}}` for a seat whose CLI's row does not carry `holdBackgroundCommands`. */
+/** A seat's prompt: the room's layer and its agent CLI's part, the same word for word for every seat of that CLI (every ACP agent's: the part common to them), then its role, what the installed packs add to it, and its spec; read on every call, and only a seat at home in the room is shown the room's directories; a seat told nothing of the room gets its role, the packs' lines for it and its spec alone; a line marked `{{with_decisions}}` is left out for a seat not offered the decisions, one marked `{{with_knowledge}}` for one not offered the knowledge record, and one marked `{{with_background_hold}}` for a seat whose CLI's row does not carry `holdBackgroundCommands`. */
 export function rolePrompt(role: string, context: PromptContext): string {
   const vars = pageVars(context);
   const [shared, cli, own, spec] = pageSources(role, context).map(({ file, lines }) => {
@@ -130,14 +131,16 @@ export function rolePrompt(role: string, context: PromptContext): string {
     return rendered;
   });
   const needsRoomDir = inRoom(role);
+  const added = promptAddenda(role);
   const parts = unaware(role)
-    ? [own, spec ? `---\n\n${spec}` : null]
+    ? [own, ...added, spec ? `---\n\n${spec}` : null]
     : [
         shared,
         cli,
         `---\n\n# Seat: ${role}${context.spec ? ` (specialization: ${context.spec})` : ""}`,
         needsRoomDir ? `ROOM_DIR=${ROOM_DIR}. ROOM_HOME=${ROOM_HOME}.` : null,
         own,
+        ...added,
         spec ? `---\n\n${spec}` : null,
       ];
   return parts.filter((p): p is string => typeof p === "string" && p.length > 0).join("\n\n");

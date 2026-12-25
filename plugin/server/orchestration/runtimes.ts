@@ -16,7 +16,7 @@ import path, { join } from "node:path";
 import PROJECT_CONFIG from "../../shared/project-config.json";
 import TOOLLESS from "../../shared/toolless.json";
 import { toollessRow } from "../../shared/toolless";
-import { toolless, unaware } from "../../shared/workflow";
+import { ROLES, toolless, unaware } from "../../shared/workflow";
 import { answerTools } from "../room/tool-table";
 import {
   ACP_DIR,
@@ -25,6 +25,7 @@ import {
   PI_HOME,
   ROLE_SKILLS_DIR,
   ROOM_DIR,
+  ROOM_HOME,
   RUNTIMES_DIR,
   HOOK_DIR,
   USER_AGENTS_SKILLS,
@@ -49,8 +50,10 @@ import { acpHome, signInLink } from "./acp-files";
 export { acpHome, signInLink };
 import { findProgram, gitShell } from "../programs";
 import { localSkills, localSkillsOf, skillsIn } from "./local-skills";
+import { frontMatter } from "./front-matter";
+import { packSkills } from "./packs";
 import { codexProjectHookTrust, projectSkillFiles, readHead } from "./project-config";
-import { linkTo, realOrSelf } from "../files";
+import { isInside, linkTo, realOrSelf, samePath } from "../files";
 import { parseJson, renameRetrying } from "../persisted";
 import type { TurnEvent } from "../host";
 import type { BuiltIn, Harness, Seat } from "./seats";
@@ -66,7 +69,6 @@ const SKILL_DEPTH = 4;
 const SKILL_FILES_MOST = 500;
 const SKILL_FILE = /([\w.-]+)[\\/]SKILL\.md\b/g;
 const PLUGIN_PREFIX = /^[\w.-]+:/;
-const SKILL_ABOUT_MOST = 1024;
 const CLAUDE_ROOM_PLUGIN = "room";
 const CLAUDE_HOOK_PLUGIN = "room-guard";
 const SKILLS_LIST = "skills.txt";
@@ -345,25 +347,31 @@ function buildOpenCode(runtime: string, role: string, policy: RuntimePolicy["ope
   for (const name of policy.shareEntries) share(runtime, OPENCODE_CONFIG_HOME, name);
 }
 
-/** Links a role's skills into the folder its harness reads them from; a link to a skill the room renamed or dropped is removed. */
+/** Links a role's skills into the folder its harness reads them from; a link to a skill the room renamed or dropped, or gives from another folder now, is removed. */
 function installRoleSkills(target: string, role: string): void {
   ensureDir(target);
+  const dirs = roleSkillDirs(role);
   for (const name of readdirSync(target)) {
     const link = join(target, name);
-    if (lstatSync(link).isSymbolicLink() && !existsSync(link)) unlinkSync(link);
+    if (!lstatSync(link).isSymbolicLink()) continue;
+    const [to, given] = [linkedTo(link), dirs.get(name)];
+    // a link to a skill of the user's own, which the policy shares, stays
+    const dropped = isInside(to, ROOM_HOME) && !(given && samePath(to, join(given.dir, name)));
+    if (dropped || !existsSync(link)) unlinkSync(link);
   }
-  for (const [name, dir] of roleSkillDirs(role)) share(target, dir, name);
+  for (const [name, { dir }] of dirs) share(target, dir, name);
 }
 
-/** A role's skills, each with the folder it is linked from: its own first, then the shared ones it is given, then the ones its room seat added; a name already taken keeps its first folder. */
-function roleSkillDirs(role: string): Map<string, string> {
-  const dirs = new Map<string, string>();
-  const add = (names: string[], dir: string) => {
-    for (const name of names) if (!dirs.has(name)) dirs.set(name, dir);
+/** A role's skills, each with the folder it is linked from and where it comes from: its own first, then the shared ones it is given, then the installed packs', then the ones its room seat added; a name already taken keeps its first folder. */
+function roleSkillDirs(role: string): Map<string, { dir: string; source: string }> {
+  const dirs = new Map<string, { dir: string; source: string }>();
+  const add = (names: string[], dir: string, source: string) => {
+    for (const name of names) if (!dirs.has(name)) dirs.set(name, { dir, source });
   };
-  add(ownSkills(role), join(ROOM_DIR, "skills", role));
-  add(sharedSkills(role), join(ROOM_DIR, "skills", "shared"));
-  add(localSkills(role), localSkillsOf(role));
+  add(ownSkills(role), join(ROOM_DIR, "skills", role), "room");
+  add(sharedSkills(role), join(ROOM_DIR, "skills", "shared"), "room");
+  for (const { name, dir, source } of packSkills(role)) add([name], dir, source);
+  add(localSkills(role), localSkillsOf(role), "local");
   return dirs;
 }
 
@@ -389,28 +397,37 @@ export function openCodePermission(role: string, policy: RuntimePolicy["opencode
   };
 }
 
-/** The names of the skills the room gives a role: its own, the shared ones it is given, and the ones its room seat added. */
+/** The names of the skills the room gives a role: its own, the shared ones it is given, the installed packs', and the ones its room seat added. */
 export function roleSkillNames(role: string): string[] {
   return [...roleSkillDirs(role).keys()].sort();
 }
 
-/** A skill's description as Codex lists it from its SKILL.md's front matter: a plain, quoted, folded or literal value, its lines joined by spaces, cut to Codex's length; empty where it gives none. */
-function skillAbout(file: string): string {
-  const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readHead(file) ?? "")?.[1] ?? "";
-  const lines = head.split(/\r?\n/);
-  const at = lines.findIndex((line) => line.startsWith("description:"));
-  if (at < 0) return "";
-  const first = lines[at].slice("description:".length).trim();
-  const more: string[] = [];
-  for (const line of lines.slice(at + 1)) {
-    if (line.trim() && !/^\s/.test(line)) break;
-    more.push(line.trim());
-  }
-  let text = [...(/^[>|][+-]?\d*$/.test(first) ? [] : [first]), ...more].filter(Boolean).join(" ");
-  if (first.startsWith('"')) text = text.slice(1, text.endsWith('"') ? -1 : undefined).replace(/\\(.)/g, "$1");
-  else if (first.startsWith("'")) text = text.slice(1, text.endsWith("'") ? -1 : undefined).replaceAll("''", "'");
-  text = text.replace(/\s+/g, " ").trim();
-  return text.length > SKILL_ABOUT_MOST ? `${text.slice(0, SKILL_ABOUT_MOST - 3)}...` : text;
+/** What a skill's SKILL.md says of it in its front matter, read from the file's head. */
+const aboutSkill = (file: string) => frontMatter(readHead(file) ?? "");
+
+/** A skill a seat may be given, as the screen lists it: its name and description, the roles given it, and where it comes from: `room`, a pack, or `local`. */
+interface SkillInfo {
+  name: string;
+  description: string;
+  roles: string[];
+  source: string;
+}
+
+/** Every skill the room gives its seats, by name then source, one several roles are given listed once. */
+export function describeSkills(): SkillInfo[] {
+  const found = new Map<string, SkillInfo>();
+  for (const role of ROLES)
+    for (const [name, { dir, source }] of roleSkillDirs(role)) {
+      const file = join(dir, name, "SKILL.md");
+      const known = found.get(file);
+      if (known) known.roles.push(role);
+      else {
+        const about = aboutSkill(file);
+        found.set(file, { name: about.name || name, description: about.description, roles: [role], source });
+      }
+    }
+  const key = (skill: SkillInfo) => [skill.name, skill.source, skill.roles.join(",")].join("\n");
+  return [...found.values()].sort((a, b) => (key(a) < key(b) ? -1 : 1));
 }
 
 /** A line for each of a role's skills, by name: its name and description, and the SKILL.md `file` gives it, if any. */
@@ -420,7 +437,7 @@ function skillLines(role: string, file?: (name: string) => string): string[] {
     .sort()
     .map(
       (name) =>
-        `- ${name}: ${skillAbout(join(dirs.get(name)!, name, "SKILL.md"))}${file ? ` (file: ${file(name)})` : ""}`,
+        `- ${name}: ${aboutSkill(join(dirs.get(name)!.dir, name, "SKILL.md")).description}${file ? ` (file: ${file(name)})` : ""}`,
     );
 }
 
@@ -436,7 +453,7 @@ function projectSkillsFor(harness: string, cwd: string, policy: RuntimePolicy): 
   );
 }
 
-/** The part of a seat's prompt that lists the skills its agent CLI does not list it: its role's where it lists it none (policy `codex.listSkills` false), each at its SKILL.md in the seat's home, or for an ACP agent's seat at the room's own copy, so a skill of its project with the same name is not taken for it; then its project's from folders its CLI does not read (projectSkillsFor); null where nothing is left to list. */
+/** The part of a seat's prompt that lists the skills its agent CLI does not list it: its role's where it lists it none (policy `codex.listSkills` false), each at its SKILL.md in the seat's home, or for an ACP agent's seat at the copy it is given from, so a skill of its project with the same name is not taken for it; then its project's from folders its CLI does not read (projectSkillsFor); null where nothing is left to list. */
 export function skillsPrompt(
   seat: Pick<Seat, "harness" | "role" | "agent">,
   cwd: string | null,
@@ -446,14 +463,14 @@ export function skillsPrompt(
   // the home an ACP agent's seats share holds no role's skills: each is listed at the room's own copy
   const dirs = roleSkillDirs(seat.role);
   const room = seat.agent
-    ? skillLines(seat.role, (name) => join(dirs.get(name)!, name, "SKILL.md"))
+    ? skillLines(seat.role, (name) => join(dirs.get(name)!.dir, name, "SKILL.md"))
     : seat.harness === "codex" && policy.codex.listSkills === false
       ? skillLines(seat.role, (name) => join(home, name, "SKILL.md"))
       : [];
   const project = cwd
     ? [...projectSkillsFor(seat.harness, cwd, policy)]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([name, file]) => `- ${name}: ${skillAbout(file)} (file: ${file})`)
+        .map(([name, file]) => `- ${name}: ${aboutSkill(file).description} (file: ${file})`)
     : [];
   const lines = [...room, ...project];
   if (!lines.length) return null;
