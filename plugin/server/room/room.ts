@@ -15,6 +15,7 @@ import {
   traits,
   unaware,
 } from "../../shared/workflow";
+import { Awake } from "../awake";
 import { INBOX_TOOL, MailEngine, ROOM_MAIL, type Mail, type SeatRecord } from "../coordination/engine";
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
 import { Scratch } from "../scratch";
@@ -511,7 +512,7 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
   const minutes = room.policy.room.recovery.silentMinutes ?? 0;
   if (minutes <= 0) return;
   for (const id of told.keys()) if (!room.running.has(id)) told.delete(id);
-  const quiet = (heardAt: number) => Date.now() - heardAt >= minutes * 60_000;
+  const quiet = (heardAt: number) => room.awake.waited(heardAt) >= minutes * 60_000;
   const due = [...room.running.all()].filter(([, turn]) => quiet(turn.heardAt));
   if (!due.length) return;
   const live = await room.host.live();
@@ -522,6 +523,11 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
     const owner = room.engine.parentOf(id);
     if (!record || !owner || told.get(id) === turn.heardAt || !quiet(turn.heardAt)) continue;
     const silent = now - turn.heardAt;
+    const waited = room.awake.waited(turn.heardAt);
+    const gap =
+      waited < silent
+        ? `, the last ${Math.round(waited / 60_000)} min of it since a gap in the room's clock, as when the computer sleeps`
+        : "";
     told.set(id, turn.heardAt);
     await room.engine.post({
       from: fromRoom,
@@ -530,7 +536,7 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
       signal: "QUIET",
       about: id,
       subject: `QUIET: ${seatLabel(record)}: nothing new from it for ${Math.round(silent / 60_000)} min`,
-      body: `No tool call, message or thought has come from its turn for that long; the turn began ${Math.round((now - Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or ${STOP} it.`,
+      body: `No tool call, message or thought has come from its turn for that long${gap}; the turn began ${Math.round((now - Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or ${STOP} it.`,
       needs: "nothing",
     });
   }
@@ -584,6 +590,7 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
         provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider,
         fit: fitAt,
         folder: roomProjectDir(),
+        waited: (at) => room.awake.waited(at),
         log,
       },
       room.operators,
@@ -622,7 +629,10 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
         (error) => log(`the running seats were not listed: ${String(error)}`),
       );
     void nameSilentSeats(room, named).catch((error) => log(`silent seats were not looked at: ${String(error)}`));
-    for (const [seat, asked] of room.rotations.expired(Date.now(), policy.room.rotation.answerMinutes)) {
+    const awake = room.awake.waited(0);
+    const { answerMinutes } = policy.room.rotation;
+    const expired = awake >= answerMinutes * 60_000 ? room.rotations.expired(Date.now(), answerMinutes) : [];
+    for (const [seat, asked] of expired) {
       const record = engine.seat(seat);
       if (record)
         void rotationFailed(room, asked.by, record, "it did not answer the handoff request in time").catch((error) =>
@@ -1085,12 +1095,14 @@ export function startRoom(input: {
   };
   // a seat waiting on the model service or cut off takes only the room's resume until a turn of it works: a turn that fails would spend its mail, and its kept report waits for that turn's end
   engine.waits = (seat) => room.recovery.holding(seat);
+  const awake = new Awake();
   const timeline = startTimeline({
     host,
     engine,
     knowledge,
     operations,
     policy,
+    awake,
     log,
     taskOf: (seat) => taskOf(room, seat),
   });
@@ -1138,6 +1150,7 @@ export function startRoom(input: {
     ),
     quota: input.quota,
     running,
+    awake,
     finishes,
     rotations: new Rotations(join(ROOM_HOME, "rotations.json")),
     draws: new Draws(),

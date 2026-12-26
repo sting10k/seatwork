@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import { Awake } from "../server/awake";
 import type { LiveSeat, NewSeat } from "../server/host";
 import type { SeatFit } from "../server/orchestration/models";
 import { keepOperator, operatorState } from "../server/orchestration/operator";
@@ -38,6 +39,7 @@ const deps = (
   host: ReturnType<typeof app>["host"],
   provider: string | null = "claude-hq",
   stopped: readonly string[] = [],
+  awake = new Awake(),
 ) => ({
   host,
   provider: () => provider ?? undefined,
@@ -47,6 +49,7 @@ const deps = (
       ? { ok: true, model: "claude-opus-5-5", thinking: "high" }
       : { ok: false, listed: [] },
   folder: "/room-home/hq-seatwork",
+  waited: (at: number) => awake.waited(at),
   log: () => {},
 });
 
@@ -130,4 +133,26 @@ test("the room's own seat whose last turn failed for good is said stopped, by it
   // a turn the room tries again, or a process that ended between turns, leaves an error with no turn failed for good
   const mending = await operatorState(deps(app({ "hq-1": failed }).host), { at: 0, failed: null });
   assert.deepEqual([mending?.ok, mending?.detail], [true, "[HQ] room runs the room."]);
+});
+
+test("a clock set back while the room runs leaves its own seat's next start waiting only its usual minutes, counted from there", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    const awake = new Awake();
+    const gone = app({});
+    const keep = () => keepOperator(deps(gone.host, "claude-hq", [], awake), new Set(), starting);
+    const starting = { at: 0, failed: null };
+    mock.timers.setTime(Date.now() - 3 * 3_600_000);
+    assert.equal(await keep(), "new-1");
+    let minutes = 0;
+    while (gone.started.length < 2 && minutes < 30) {
+      minutes += 1;
+      mock.timers.tick(60_000);
+      awake.waited(0);
+      await keep();
+    }
+    assert.ok(minutes >= 10 && minutes < 15, `started again after ${minutes} minutes`);
+  } finally {
+    mock.timers.reset();
+  }
 });

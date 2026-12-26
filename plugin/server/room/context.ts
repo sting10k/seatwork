@@ -1,5 +1,6 @@
 import type { RunningTurns } from "./running";
 import type { Finishes } from "./finishes";
+import type { Awake } from "../awake";
 import type { MailEngine } from "../coordination/engine";
 import type { Host, SeatUsage } from "../host";
 import type { Draws } from "../orchestration/names";
@@ -21,7 +22,7 @@ import type { PromptReloads } from "./reloads";
 import type { CutOpens } from "./open-cut";
 import { clip } from "../excerpt";
 
-/** What the parts of a running room share: the districts, the reloads of changed prompts, the app, the draws of seat names, each seat's turns since its last finish, per seat its mail up since then, last signal, last usage and brief, and whether a seat the room let start under a seat has yet to reach it. */
+/** What the parts of a running room share: the districts, the clock its liveness waits are counted on, the reloads of changed prompts, the app, the draws of seat names, each seat's turns since its last finish, per seat its mail up since then, last signal, last usage and brief, and whether a seat the room let start under a seat has yet to reach it. */
 export interface RoomContext {
   host: Host;
   policy: RuntimePolicy;
@@ -36,6 +37,7 @@ export interface RoomContext {
   recovery: Recovery;
   quota: QuotaReader;
   running: RunningTurns;
+  awake: Awake;
   finishes: Finishes;
   rotations: Rotations;
   draws: Draws;

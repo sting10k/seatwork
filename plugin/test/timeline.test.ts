@@ -90,6 +90,7 @@ function room(
     log: () => {},
     busyTimeoutMs: 1000,
     now: () => new Date(now),
+    waited: (at) => now - at,
     later: (_ms, run) => {
       timers.push(run);
       return () => void timers.splice(timers.indexOf(run), 1);

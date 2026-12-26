@@ -77,12 +77,13 @@ export interface TimelineMail {
   whole(body: string): boolean;
 }
 
-/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `ownMode` the mode a project's own settings give its timeline (null for none), `projectsNamed` those a word names; `running` whether a seat is in a turn. */
+/** What the district takes from the room; `projects` the projects a seat sits in, `registered` every project of the room, `ownMode` the mode a project's own settings give its timeline (null for none), `projectsNamed` those a word names; `running` whether a seat is in a turn; `waited` how long a wait begun at a time (ms) has run with the room awake. */
 export interface TimelineDeps {
   policy(): TimelinePolicy | undefined;
   log(line: string): void;
   busyTimeoutMs: number;
   now?(): Date;
+  waited(at: number): number;
   later?(ms: number, run: () => void): () => void;
   homeOf(root: string): string | null;
   projectName(root: string): string;
@@ -365,6 +366,7 @@ export class Timeline {
         promptChars: mailConfig.deliveryChars,
       }),
       now: () => this.now().getTime(),
+      waited: (at) => this.deps.waited(at),
       later: (ms, run) => this.later(ms, run),
       log: this.deps.log,
       prompt: (job) => this.promptFor(job),

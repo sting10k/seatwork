@@ -10,12 +10,13 @@ const WAIT_MS = 10 * 60_000;
 const START =
   "The room started you because its own seat was gone. You run the room: read seatwork_room do=health and the incidents, and act only on what you measured.";
 
-/** What keeping the seat needs: the app, the provider set up for the room's role, the table in force at a folder, the room's folder, a log. */
+/** What keeping the seat needs: the app, the provider set up for the room's role, the table in force at a folder, the room's folder, how long a wait begun at a time (ms) has run with the room awake, a log. */
 interface OperatorDeps {
   host: Pick<Host, "live" | "create" | "openWorkspace">;
   provider(): string | undefined;
   fit(cwd: string, role: string, provider: string, model: string | undefined): SeatFit;
   folder: string;
+  waited(at: number): number;
   log(line: string): void;
 }
 
@@ -32,7 +33,7 @@ export async function keepOperator(deps: OperatorDeps, open: Set<string>, starti
   open.clear();
   for (const seat of seats) open.add(seat.id);
   if (seats.length > 0) starting.failed = null;
-  if (seats.length > 0 || Date.now() - starting.at < WAIT_MS) return null;
+  if (seats.length > 0 || (starting.at > 0 && deps.waited(starting.at) < WAIT_MS)) return null;
   const provider = deps.provider();
   if (!provider) return null;
   starting.at = Date.now();
