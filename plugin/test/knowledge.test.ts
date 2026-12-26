@@ -49,6 +49,7 @@ function district(
     roleOf?: (agent: string) => string | undefined;
     decides?: (agent: string) => readonly ("room" | "project")[];
     own?: (root: string) => Pick<OwnSwitches, "knowledge" | "decisions">;
+    homeOf?: (root: string) => string | null;
   } = {},
 ) {
   const home = join(ROOM_HOME, `knowledge-${(homes += 1)}`);
@@ -74,7 +75,7 @@ function district(
     decides:
       options.decides ?? ((agent) => (agent.startsWith("hq") ? ["room"] : agent.startsWith("sup") ? ["project"] : [])),
     taskOf: options.taskOf ?? (() => "T-1"),
-    homeOf: (root: string) => root,
+    homeOf: options.homeOf ?? ((root) => root),
     rootOf: () => project,
     threadsOf: options.threadsOf ?? (() => []),
     followupsOpen: () => 0,
@@ -1991,5 +1992,25 @@ test("the app is shown a decision in force with its detail, and an ended one wit
     shown.endedList.map((one) => [one.detail, one.detailSize]),
     [[undefined, laidAs("From another family.").length]],
   );
+  knowledge.close();
+});
+
+test("a turn or mail of a project whose home cannot be resolved is kept in no record, the room's least of all, and its seats read none of the room's", () => {
+  const { knowledge, lines, rows } = district({
+    homeOf: () => null,
+    mail: [letter(1, "zebra by mail", "sup-nh", "zebra", { to: ["lead-nh"] })],
+  });
+  const says = (text: string): TurnEvent[] => [{ kind: "say", text }];
+  assert.equal(knowledge.turnEnded(turn("hq-nh", says("zebra of the room"))), true);
+  assert.equal(knowledge.turnEnded(turn("lead-nh", says("zebra of the project"))), false);
+  assert.ok(
+    lines.some((line) => /turn \S+ was not kept: .*home cannot be resolved/.test(line)),
+    lines.join("\n"),
+  );
+  knowledge.readMail();
+  assert.deepEqual(rows(null, "SELECT DISTINCT agent FROM sources"), [{ agent: "hq-nh" }]);
+  assert.doesNotMatch(JSON.stringify(ask(knowledge, "lead-nh", { do: "search", q: "zebra" })), /of the room/);
+  assert.equal(knowledge.expire([]), 0);
+  assert.ok(!lines.some((line) => line.includes("was not expired")), lines.join("\n"));
   knowledge.close();
 });

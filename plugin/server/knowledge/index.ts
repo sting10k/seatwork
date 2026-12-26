@@ -390,16 +390,19 @@ export class Knowledge {
     return this.deps.now?.() ?? new Date();
   }
 
-  /** The folder of a project's store, in its home; the room's for `null` or a project with no home. */
-  private dirOf(root: string | null): string {
-    const home = root ? this.deps.homeOf(root) : null;
-    return home ? join(home, PROJECT_FILES.knowledge) : this.deps.roomDir;
+  /** The folder of a project's store, in its home; the room's for `null`; null for a registered project with no home. */
+  private dirOf(root: string | null): string | null {
+    if (root === null) return this.deps.roomDir;
+    const home = this.deps.homeOf(root);
+    return home ? join(home, PROJECT_FILES.knowledge) : null;
   }
 
-  /** The store of a project, or of the room's own seats for `null`, made on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
+  /** The store of a project, or of the room's own seats for `null`, made on first use; refused once the district is closed, so work still under way at a stop holds no file open, and for a registered project with no home. */
   private storeOf(root: string | null): KnowledgeStore {
     if (this.closed) throw new Error("knowledge: the district is closed: the room stopped");
     const dir = this.dirOf(root);
+    if (!dir)
+      throw new KnowledgeRefused(`the knowledge store for ${root} is unavailable: its project home cannot be resolved`);
     let store = this.stores.get(dir);
     if (!store) this.stores.set(dir, (store = new KnowledgeStore(dir, this.deps.busyTimeoutMs, () => this.now())));
     if (root && dir !== this.deps.roomDir) this.projectDirs.set(root, dir);
@@ -410,6 +413,7 @@ export class Knowledge {
   private existing(root: string | null): KnowledgeStore | null {
     if (this.closed) return null;
     const dir = this.dirOf(root);
+    if (!dir) return null;
     return this.stores.has(dir) || existsSync(join(dir, "knowledge.db")) ? this.storeOf(root) : null;
   }
 
@@ -1115,6 +1119,7 @@ export class Knowledge {
     // one store that fails is said and passed over: the others are still kept small
     for (const root of [null, ...this.deps.projects()]) {
       const dir = this.dirOf(root);
+      if (!dir) continue;
       const wasOpen = this.stores.has(dir);
       let store: KnowledgeStore | null = null;
       try {

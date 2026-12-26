@@ -302,9 +302,20 @@ export class MailEngine implements Directory {
     };
   }
 
-  /** The folder of a seat's mail: its project's, or the room home's for a seat in no project. */
+  /** The folder of a seat's mail: its project's, the room home's for a seat in no project, or null when its registered project has no resolvable home. */
+  private dirForSeat(agentId: string): string | null {
+    return this.mailDirOf(this.projectOf(agentId));
+  }
+
+  /** The folder of a seat's mail: its project's, or the room home's for a seat in no project; throws when a registered project's home cannot be resolved. */
   folderOf(agentId: string): string {
-    return this.mailOf(this.projectOf(agentId));
+    const dir = this.dirForSeat(agentId);
+    if (!dir)
+      throw new MailError(
+        "STORE_UNAVAILABLE",
+        `mail store for ${agentId} is unavailable: its project home cannot be resolved`,
+      );
+    return dir;
   }
 
   /** The home of the project at `root`, where its files lie; null where it has none. */
@@ -312,10 +323,11 @@ export class MailEngine implements Directory {
     return this.options.homeOf?.(root) ?? null;
   }
 
-  /** The folder of a project's mail, by its root, in its home; the room home's for `null` or a project with no home. */
-  private mailOf(root: string | null): string {
-    const home = root ? this.homeOf(root) : null;
-    return home ? join(home, PROJECT_FILES.mail) : ROOM_MAIL;
+  /** The folder of a project's mail, by its root, in its home; the room home's for `null`; null for a registered project with no home. */
+  private mailDirOf(root: string | null): string | null {
+    if (root === null) return ROOM_MAIL;
+    const home = this.homeOf(root);
+    return home ? join(home, PROJECT_FILES.mail) : null;
   }
 
   /** The store of a folder, opened once; null where none exists and `create` is off. A lost or damaged one is read back from the files. Once the engine is closed none opens again, so work still under way at a stop holds no file open. */
@@ -372,20 +384,24 @@ export class MailEngine implements Directory {
 
   /** The mail that went out after `id` in a project's store, or the room home's for `null`; none where no store exists. */
   mailAfter(root: string | null, id: number, limit: number): (Message & { to: string[] })[] {
-    return this.open(this.mailOf(root), false)?.after(id, limit) ?? [];
+    const dir = this.mailDirOf(root);
+    return dir ? (this.open(dir, false)?.after(id, limit) ?? []) : [];
   }
 
   /** A project's mail store, or the room home's for `null`; null where none exists. */
   mailStoreOf(root: string | null): MailStore | null {
-    return this.open(this.mailOf(root), false);
+    const dir = this.mailDirOf(root);
+    return dir ? this.open(dir, false) : null;
   }
 
   /** The stores a reader of every project asks for: `all`, or the registered project it names; null for a project with no mail yet. */
   storesAt(project: string): { folder: string; store: MailStore | null; error?: string }[] {
     const roots = this.options.projectsAt?.(project) ?? [];
     return roots.map((root) => {
+      const dir = this.mailDirOf(root);
+      if (!dir) return { folder: root, store: null, error: "project home unavailable" };
       try {
-        return { folder: root, store: this.open(this.mailOf(root), false) };
+        return { folder: root, store: this.open(dir, false) };
       } catch (error) {
         return { folder: root, store: null, error: (error as Error).message };
       }
@@ -450,14 +466,15 @@ export class MailEngine implements Directory {
     return state === "queued" || state === "sending" ? "waiting" : null;
   }
 
-  /** The store a seat's mail lives in; null when `create` is off and none was ever written. */
+  /** The store a seat's mail lives in; null when `create` is off and none was ever written or its project home cannot be resolved. */
   storeOf(agentId: string, create = true): MailStore | null {
-    return this.open(this.folderOf(agentId), create);
+    const dir = create ? this.folderOf(agentId) : this.dirForSeat(agentId);
+    return dir ? this.open(dir, create) : null;
   }
 
   /** Every store that holds mail of a seat the room knows. */
   private known(): MailStore[] {
-    const dirs = new Set([ROOM_MAIL, ...this.swept().map((root) => this.mailOf(root))]);
+    const dirs = new Set([ROOM_MAIL, ...this.swept().flatMap((root) => this.mailDirOf(root) ?? [])]);
     return [...dirs].flatMap((dir) => {
       try {
         return this.open(dir, false) ?? [];
@@ -828,7 +845,7 @@ export class MailEngine implements Directory {
 
   /** What `child`, and the seats it replaced, sent `from`, its Owner before `to`, that `from` never read waits for `to`: the most telling first, at most `PASSED_MOST`; where `from` is `gone`, what the app kept for it and no turn of it named is unread too, and the rest is bounced, as `from` will never read it. The ids now waiting for `to`, oldest first. */
   private passUp(child: string, from: string, to: string, gone: boolean): number[] {
-    const source = this.open(this.folderOf(from), false);
+    const source = this.storeOf(from, false);
     if (!source) return [];
     if (gone) this.unreached(source, from);
     const senders = [child, ...source.replaced(child)];

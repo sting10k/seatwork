@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { beyondRoom, missingSeats, projectModels } from "./models";
 import {
   dropSwitchesCache,
@@ -55,11 +55,13 @@ function slug(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** Writes a project's project.json, its home made first, and has its switches read again from it. */
+/** Writes a project's project.json atomically, its home made first, and has its switches read again from it. */
 function writeSettings(home: string, content: Record<string, unknown>): void {
   mkdirSync(home, { recursive: true });
   const file = homeFile(home, "settings");
-  writeFileSync(file, `${JSON.stringify(content, null, 2)}\n`);
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(content, null, 2)}\n`);
+  renameSync(tmp, file);
   dropSwitchesCache(file);
 }
 
@@ -75,14 +77,14 @@ function registryEntries(raw: Record<string, unknown>): ProjectEntry[] {
   return (Array.isArray(raw.projects) ? raw.projects : []) as ProjectEntry[];
 }
 
-/** Writes a project's own model table, or takes it out; returns the seats set up for it, and whether it names a model the room's table does not; the table is checked before it is written, since one naming a seat the room lacks would refuse every seat. */
+/** Writes a project's own model table, or takes it out; returns the seats set up for it, and whether it names a model the room's table does not; the table is checked before it is written, since one naming a seat the room lacks would refuse every seat, and project.json is read again after the seats are set up, so a write made meanwhile stays. */
 async function writeModels(
   home: string,
   models: unknown,
   setUpSeats: (providers: string[]) => Promise<void>,
 ): Promise<{ added: string[]; beyond: boolean }> {
-  const content = readSettings(home);
   if (noTable(models)) {
+    const content = readSettings(home);
     delete content.models;
     writeSettings(home, content);
     return { added: [], beyond: false };
@@ -90,6 +92,7 @@ async function writeModels(
   const added = missingSeats(models, enabledProviders(), "models");
   if (added.length) await setUpSeats(added);
   const table = projectModels(models, enabledProviders(), "models");
+  const content = readSettings(home);
   writeSettings(home, { ...content, models });
   return { added, beyond: beyondRoom(table).length > 0 };
 }
@@ -303,7 +306,7 @@ export async function describeProjects(list: ProjectList): Promise<string> {
       const entry = registry?.projects.find((e) => samePath(e.cwd, p.path));
       const name = entry?.name ?? slug(p.name);
       // an unregistered project's home is the one it left, unless another project holds its name now
-      const home = entry || !registry?.projects.some((e) => e.name === name) ? projectHome(name) : null;
+      const home = entry || !registry?.projects.some((e) => folded(e.name) === folded(name)) ? projectHome(name) : null;
       const law = home && hasLaw(home) ? "yes" : "no";
       return `${entry ? `registered as ${entry.name}` : "NOT registered"} | ${p.name} | ${p.path} | law: ${law} | ${modelsLine(home)}`;
     }),
