@@ -825,6 +825,11 @@ export class MailEngine implements Directory {
         reason: `${child} reports to ${held === "owner" ? "your Owner" : held}, which is open and waits on it; taken from it, the seat would answer it no more. Mail ${held === "owner" ? "your Owner" : "that seat"} for what you need of it, or ask your Owner`,
       };
     }
+    const nextProject = inRoom(a.role) ? c.project : a.project;
+    if (!this.mailDirOf(nextProject))
+      return { ok: false, reason: `mail store for ${child} is unavailable: its project home cannot be resolved` };
+    if (!this.dirForSeat(adopter))
+      return { ok: false, reason: `mail store for ${adopter} is unavailable: its project home cannot be resolved` };
     this.adoptions.set(child, adopter);
     // logged under its adopter, so the log's own records keep the seats above an open seat
     this.rememberSeat({ ...c, parentAgentId: adopter, ...(inRoom(a.role) ? {} : { project: a.project }) });

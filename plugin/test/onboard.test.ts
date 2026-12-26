@@ -62,7 +62,6 @@ test("a change made to project.json while a registration sets up its table's sea
   const edited = { timeline: { mode: "shadow" }, instructions: ["docs/rules.md"] };
   await registerProject(paseo, { path: PROJECT, models }, async (providers) => {
     await setUpSeats(providers);
-    // the table is not written yet while its own seats are set up
     if (providers.length) writeFileSync(marker, JSON.stringify(edited));
   });
   assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), { ...edited, models });
