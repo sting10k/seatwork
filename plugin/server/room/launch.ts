@@ -50,7 +50,7 @@ import {
   tablePart,
   type Seat,
 } from "../orchestration/seats";
-import { SEAT_TMP_DIR } from "../paths";
+import { ROOM_REVIEWS } from "../paths";
 import { decisionsOn, knowledgeOn, type RuntimePolicy } from "../policy";
 import { toolNamesOf, type ToolSwitches } from "./tool-table";
 import type { SeatRecord } from "../coordination/engine";
@@ -103,7 +103,7 @@ function projectAt(cwd: string, role: string, provider: string): Project | null 
 
 /** The folder a reviewing seat writes the long part of its report in: `reviews` in its project's home, else in the room's temporary folder. */
 const reviewsFolder = (project: Project | null): string =>
-  project?.home ? homeFile(project.home, "reviews") : join(SEAT_TMP_DIR, "reviews");
+  project?.home ? homeFile(project.home, "reviews") : ROOM_REVIEWS;
 
 /** The switched tools a seat of `role` is offered where a project gives `own` switches: by the project's own values where it gives them, else the room's; a seat at home in the room is offered each where the room's or any registered project's is on. */
 function switchesAt(

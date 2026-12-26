@@ -40,6 +40,7 @@ import {
   type Setup,
 } from "../server/paseo/setup/plan";
 import { registerProject } from "../server/orchestration/onboard";
+import { scratchOf } from "./support/scratch";
 import { Collector, sweepRemoved } from "../server/gc";
 import { MailEngine, type NewMail } from "../server/coordination/engine";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
@@ -848,6 +849,7 @@ test("a room whose policy lost what GC clears from seats' homes stops until set 
       () => {},
       () => {},
       () => [],
+      scratchOf(),
     ).run();
   } finally {
     engine.close();

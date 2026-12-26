@@ -494,6 +494,26 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
   ],
+  archivedAt: [
+    {
+      says: "an archived agent is dated as the app dates it; one open, or one the app does not have, is not",
+      async run({ host, app }) {
+        app.put({ id: "old", status: "idle", archivedAt: EARLIER }).put({ id: "a", status: "idle" });
+        assert.equal(await host.archivedAt("old"), EARLIER);
+        assert.equal(await host.archivedAt("a"), null);
+        assert.equal(await host.archivedAt("missing"), null);
+      },
+    },
+    {
+      says: "an archived agent whose provider is out of the app's config is not dated, and an app that does not answer in time is a failure",
+      async run({ host, app }) {
+        app.put({ id: "out", status: "idle", archivedAt: EARLIER, providerUnavailable: true });
+        assert.equal(await host.archivedAt("out"), null);
+        app.hang.add("refresh");
+        await assert.rejects(host.archivedAt("out"), /did not answer/);
+      },
+    },
+  ],
   seat: [
     {
       says: "an open agent is read whole: its provider, title, folder, workspace, status, turn, the usage the room reads (output tokens and context held) and model",

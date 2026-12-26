@@ -217,6 +217,8 @@
       "scribe": 48
     },
     "tellParent": true,
+    "$comment_scratchFreeFloorGiB": "The free space in GiB this machine wants on the volume of the room's temporary folders: with less, closed seats' folders go before their keep (keepScratchHours in shared/settings.json), the longest closed first, until there is as much again; an open seat's never goes. 0 turns it off, as how much a volume needs free is each machine's to say.",
+    "scratchFreeFloorGiB": 0,
     "$comment_runtimes": "What an agent CLI leaves in a seat's home (runtimes/<harness>/<role>) and GC clears, only while none of its seats is open: a running CLI loses nothing and an open seat can still be resumed. rebuilt: entries the CLI makes again (temporary folders, log database), deleted whole. sessions: folders of session records; a file goes once unwritten for keepLogDays (shared/settings.json), with the transcript of its archived seat. Untouched: a Claude seat has no home of its own, and OpenCode keeps sessions in the user's own storage.",
     "runtimes": {
       "codex": {

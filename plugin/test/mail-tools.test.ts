@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { MailError } from "../server/coordination/address";
 import type { EngineOptions, MailEngine } from "../server/coordination/engine";
+import { scratchOf } from "./support/scratch";
 import { Collector, KEEP_LOG_DAYS } from "../server/gc";
 import { sendMail } from "../server/room/mail-tools";
 import { openSeatsText } from "../server/room/tools";
@@ -256,6 +257,7 @@ test("a mail to a seat the room has forgotten is refused with a message, as one 
     () => {},
     () => {},
     () => [],
+    scratchOf(),
   );
   const refused = () => refusedWith(sendMail(room, id.lead, { ...note, to: id.peer }));
 

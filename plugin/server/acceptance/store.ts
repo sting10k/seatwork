@@ -188,6 +188,20 @@ export class AcceptanceStore extends Sqlite {
     ).map((row) => row.writer);
   }
 
+  /** Whether a hand-in `writer` wrote is on record with no verdict, whoever it went up to: each owner's open ones are read by their index, as no index names the writer. */
+  awaitsVerdict(writer: string): boolean {
+    return (
+      this.row(
+        `WITH RECURSIVE owners (owner) AS (
+           SELECT min(owner) FROM handins
+           UNION ALL SELECT (SELECT min(owner) FROM handins WHERE owner > owners.owner) FROM owners WHERE owner IS NOT NULL)
+         SELECT 1 FROM owners CROSS JOIN handins INDEXED BY handins_open
+           ON handins.owner = owners.owner AND handins.verdict IS NULL WHERE handins.writer = ? LIMIT 1`,
+        writer,
+      ) !== undefined
+    );
+  }
+
   /** Keeps an ACCEPT, once while an open one by the same accepter took the same head of the same writer. */
   noteAccept(a: Omit<AcceptRow, "id">): void {
     this.transaction("write", () =>
