@@ -43,31 +43,29 @@ async function comesAfter(what: string, minutes: number, came: () => boolean, ea
   await until(`${what} after ${minutes} minutes`, came);
 }
 
-/** The computer sleeps `minutes` of the wall clock, no timer of the room running, and wakes: the room's first minute after it passes, and `came` has not come of the sleep. */
+/** The computer sleeps `minutes` of the wall clock, no timer of the room running, and wakes: the room's first minute after it passes, and `came` has not come of the sleep; what the room looks at every few minutes it looks at then too where `minutes` is a multiple of them. */
 async function sleeps(what: string, came: () => boolean, minutes = SLEEP_MINUTES): Promise<void> {
   mock.timers.setTime(Date.now() + (minutes - 1) * 60_000);
   await minute();
   assert.ok(!came(), `${what} came at the wake`);
 }
 
-/** The mails `who` got whose subject starts with `signal`. */
 const got = (who: TestSeat, signal: string) => who.inbox.filter((mail) => mail.includes(`subject="${signal}`));
 
-/** A turn of `who` begins now. */
 const begins = (who: TestSeat, turnId: string) =>
   call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
 
-/** The provider a start asked the app for, without its model. */
 const providerOf = (one: SeatStart) => one.request.config.provider.split("/")[0];
 
 let letHqStand = () => {};
 const hqHeld = new Promise<void>((resolve) => (letHqStand = resolve));
 let starts: SeatStart[] | null = null;
 /** The starts the app takes for the file's tests: one of the room's own seat hangs until `letHqStand`. */
-const startsOnce = (): SeatStart[] =>
-  (starts ??= startsSeats({
+function startsOnce(): SeatStart[] {
+  return (starts ??= startsSeats({
     before: (request) => (request.config.provider.startsWith("claude-hq") ? hqHeld : undefined),
   }));
+}
 
 test("the room's own seat is started at the room's first minute, and a start on its way as the computer sleeps is given its minutes again before another", async () => {
   const hqs = () => startsOnce().filter((one) => providerOf(one) === "claude-hq");
@@ -77,7 +75,6 @@ test("the room's own seat is started at the room's first minute, and a start on 
     let usual = 0;
     for (; hqs().length < 2 && usual < 60; usual += 1) await minute();
     assert.equal(hqs().length, 2, "a start that never showed was not followed by another");
-    // asleep for a whole number of those waits, so that the room looks for its seat at the wake as it did at the start
     await sleeps("another start", () => hqs().length > 2, usual * 48);
     await comesAfter("another start", usual, () => hqs().length > 2);
   } finally {

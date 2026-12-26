@@ -27,8 +27,9 @@ export interface Keeping {
 }
 
 /** Whether a start of the room's own seat may still be on its way: one was made, and the room was not awake for its minutes since. */
-const onItsWay = (deps: Pick<OperatorDeps, "waited">, starting: Keeping) =>
-  starting.at > 0 && deps.waited(starting.at) < WAIT_MS;
+function onItsWay(deps: Pick<OperatorDeps, "waited">, starting: Keeping): boolean {
+  return starting.at > 0 && deps.waited(starting.at) < WAIT_MS;
+}
 
 /** Notes which of the room's own seats are open, and starts one when none is and none was started in the last minutes (a start can take minutes to show in the app's list). */
 export async function keepOperator(deps: OperatorDeps, open: Set<string>, starting: Keeping): Promise<string | null> {
