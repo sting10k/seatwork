@@ -20,6 +20,28 @@ const tail = (value: unknown): string => (typeof value === "string" ? value.slic
 const words = (value: unknown): unknown =>
   typeof value === "string" && value.startsWith(MESSAGE_RULE) ? value.slice(MESSAGE_RULE.length) : value;
 
+/** The words of a seat's message as a history page holds it, whole. */
+export const wordsOf = (item: unknown): string => {
+  const said = words((item as { text?: unknown } | null)?.text);
+  return typeof said === "string" ? said : "";
+};
+
+const APP_ERROR = "[System Error]";
+
+/** The error Paseo writes on a row of its own after a turn that failed; null for any other row, as an answer to a command that ran in no turn. */
+export function appErrorOf(item: unknown): string | null {
+  const entry = item as { type?: unknown } | null;
+  const said = entry?.type === "assistant_message" ? wordsOf(item) : "";
+  return said.startsWith(APP_ERROR) ? said.slice(APP_ERROR.length).trim() : null;
+}
+
+/** What a row tells the seat that no turn need have run for, though Paseo gives it a turn's id: a `notice`, which gets an id of its own where no turn runs, or the `card` of background work that ended, written under the id of the turn it should wake, which may never begin; null for any other row. */
+export function toldAtRest(item: unknown): "notice" | "card" | null {
+  const entry = item as { type?: unknown; name?: unknown } | null;
+  if (entry?.type === "notification") return "notice";
+  return entry?.type === "tool_call" && entry.name === "task_notification" ? "card" : null;
+}
+
 /** The exit of Claude Code's Bash call where Paseo names none: Claude fails a call that exits non-zero, saying `Exit code N`, so one that completed exited 0; null for another tool or a failure it gives no code for. */
 function claudeExit(entry: Record<string, unknown>, status: ToolStatus): number | null {
   if (entry.name !== "Bash") return null;

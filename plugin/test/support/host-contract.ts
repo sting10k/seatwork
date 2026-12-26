@@ -30,6 +30,8 @@ const LATE = 80;
 const EARLIER = "2026-10-16T09:00:00.000Z";
 const LATER = "2026-10-16T10:00:00.000Z";
 
+const said = (text: string) => ({ type: "assistant_message", text });
+
 /** A seat's history: a prompt typed, the room's text and another plugin's, Paseo's word that a seat it started finished, then a brief its parent sent through Paseo and the turn it ran. */
 const turnOf = (id: string) => [
   { item: { type: "user_message", text: "an old prompt", clientMessageId: "c-1" }, timestamp: EARLIER },
@@ -768,6 +770,384 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       async run({ host, app }) {
         app.put({ id: "a", status: "idle", archivedAt: "2026-10-19T10:08:00Z" }).timeline("a", turnOf("a"));
         assert.equal(await host.prompts("a", 50), null);
+      },
+    },
+  ],
+  past: [
+    {
+      says: "each turn that ended past the last one heard, oldest first, as its rows hold it: its prompts by who gave them, its steps, its final words, its times and where it ends; a late row of the turn heard is no turn",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app
+          .historyOf("a")
+          .append([said("heard")], "t-0", EARLIER)
+          .completed("t-0");
+        const { epoch } = history.read();
+        const heard = { epoch, seq: 1, turn: "t-0", earlier: [] };
+        history.append([said("a late word of it")], "t-0", EARLIER);
+        history.append(
+          [
+            { type: "user_message", text: "Round the hours.", clientMessageId: "c-1" },
+            deliveredRow(deliveryId("d-1"), "MAIL: the plan"),
+            { type: "tool_call", status: "completed", detail: { type: "shell", command: "npm test", exitCode: 0 } },
+          ],
+          "t-1",
+          EARLIER,
+        );
+        history.append([said("Rounded.")], "t-1", LATER).completed("t-1");
+        history.append([said("And checked.")], "t-2", LATER).completed("t-2");
+        const past = await host.past("a", heard, null);
+        assert.deepEqual([past.unread, past.open, past.seat?.id], [false, true, "a"]);
+        assert.deepEqual(past.turns, [
+          {
+            id: `t-1@${EARLIER}`,
+            startedAt: EARLIER,
+            endedAt: LATER,
+            outcome: { kind: "completed" },
+            text: "Rounded.",
+            events: [
+              { kind: "prompt", text: "Round the hours.", from: "person" },
+              { kind: "prompt", text: "MAIL: the plan", from: "room", id: "d-1", chars: 14 },
+              { kind: "shell", command: "npm test", exitCode: 0, output: "", status: "completed" },
+              { kind: "say", text: "Rounded." },
+            ],
+            prompts: [{ id: "d-1", chars: 14 }],
+            latest: false,
+            place: { epoch, seq: 6, turn: "t-1" },
+          },
+          {
+            id: `t-2@${LATER}`,
+            startedAt: LATER,
+            endedAt: LATER,
+            outcome: { kind: "completed" },
+            text: "And checked.",
+            events: [{ kind: "say", text: "And checked." }],
+            prompts: [],
+            latest: true,
+            place: { epoch, seq: 7, turn: "t-2" },
+          },
+        ]);
+      },
+    },
+    {
+      says: "a turn with no stamp of its completion failed where the app shows its error, on the seat for its last or after its rows for an earlier one, else was canceled",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "error", lastError: "Invalid API key" });
+        app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .failed("Overloaded")
+          .append([said("two")], "t-2")
+          .append([said("three")], "t-3")
+          .failed("Invalid API key");
+        const outcomes = async () => (await host.past("a", null, null)).turns.map((turn) => turn.outcome);
+        const earlier = [{ kind: "failed", error: "Overloaded" }, { kind: "canceled" }];
+        assert.deepEqual(await outcomes(), [...earlier, { kind: "failed", error: "Invalid API key" }]);
+        app.historyOf("a").append([said("four")], "t-4");
+        app.put({ id: "a", status: "idle", lastError: undefined });
+        assert.deepEqual((await outcomes()).at(-1), { kind: "canceled" });
+      },
+    },
+    {
+      says: "a notice written while the seat rests is no turn, whatever the seat shows or the app writes after it: the turn before it stays the latest, as it ended; one written in a turn is that turn's",
+      async run({ host, app }) {
+        const history = app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .completed("t-1");
+        const heard = { epoch: history.read().epoch, seq: 1, turn: "t-1", earlier: [] };
+        const of = async (at: typeof heard | null) =>
+          (await host.past("a", at, null)).turns.map(({ outcome, latest, place }) => [
+            place.turn,
+            outcome.kind,
+            latest,
+            place.seq,
+          ]);
+        history.notice("A feature did not start");
+        for (const status of ["idle", "error"] as const) {
+          app.put({ id: "a", status, lastError: status === "error" ? "Invalid API key" : undefined });
+          assert.deepEqual([await of(heard), await of(null)], [[], [["t-1", "completed", true, 1]]]);
+        }
+        history.failed("Invalid API key");
+        assert.deepEqual(await of(heard), []);
+        history
+          .append([said("two")], "t-2")
+          .notice("A model is missing", "t-2")
+          .completed("t-2");
+        assert.deepEqual(await of(heard), [["t-2", "completed", true, 5]]);
+      },
+    },
+    {
+      says: "a compaction under an id of its own is no turn, at rest or inside one, which ends as it would without it; a turn that only compacted and completed is one",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .completed("t-1")
+          .compaction()
+          .append([said("two")], "t-2")
+          .compaction()
+          .failed("Overloaded")
+          .append([said("three")], "t-3")
+          .compaction()
+          .append([said("four")], "t-3")
+          .completed("t-3")
+          .compaction("t-4")
+          .completed("t-4")
+          .compaction();
+        const { turns } = await host.past("a", null, null);
+        assert.deepEqual(
+          turns.map(({ outcome, latest, place }) => [place.turn, outcome, latest]),
+          [
+            ["t-1", { kind: "completed" }, false],
+            ["t-2", { kind: "failed", error: "Overloaded" }, false],
+            ["t-3", { kind: "completed" }, false],
+            ["t-4", { kind: "completed" }, true],
+          ],
+        );
+        assert.equal(turns[2].text, "four");
+        const heard = { epoch: history.read().epoch, seq: 10, turn: "t-4", earlier: [] };
+        app.put({ id: "a", status: "error", lastError: "Invalid API key" });
+        assert.deepEqual((await host.past("a", heard, null)).turns, []);
+      },
+    },
+    {
+      says: "the card of background work that ended is no turn where the turn it should wake did nothing, its id given up for another's; it is where that turn completed, or failed before it did anything",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .completed("t-1");
+        const of = async () =>
+          (await host.past("a", null, null)).turns.map(({ outcome, latest, place }) => [
+            place.turn,
+            outcome.kind,
+            latest,
+          ]);
+        history.card("The build ended", "w-1");
+        assert.deepEqual(await of(), [["t-1", "completed", true]]);
+        history
+          .card("The tests ended", "w-2")
+          .append([said("Both passed.")], "w-2")
+          .completed("w-2");
+        history.card("The lint ended", "w-3").completed("w-3");
+        history.card("The copy ended", "w-4").failed("Overloaded");
+        app.put({ id: "a", status: "error", lastError: "Overloaded" });
+        const woken = [
+          ["t-1", "completed", false],
+          ["w-2", "completed", false],
+          ["w-3", "completed", false],
+        ];
+        assert.deepEqual(await of(), [...woken, ["w-4", "failed", true]]);
+      },
+    },
+    {
+      says: "a row the app writes late of a turn heard before the last one is no turn",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app.historyOf("a");
+        for (const turn of ["t-1", "t-2"]) history.append([said(turn)], turn).completed(turn);
+        const heard = { epoch: history.read().epoch, seq: 2, turn: "t-2", earlier: ["t-1"] };
+        history.append([{ type: "tool_call", callId: "p-1", name: "plan_approval", status: "completed" }], "t-1");
+        assert.deepEqual((await host.past("a", heard, null)).turns, []);
+      },
+    },
+    {
+      says: "what a command that runs in no turn answers is no error of the turn before it",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app.historyOf("a").append([said("one")], "t-1");
+        history.append([said("The context is compacted.")]).append([said("two")], "t-2");
+        assert.deepEqual((await host.past("a", null, null)).turns[0].outcome, { kind: "canceled" });
+      },
+    },
+    {
+      says: "a turn that runs is none, nor is the last one of a seat the app shows at work with no turn, whose end the app has yet to tell; one that completed is, though its work holds the seat",
+      async run({ host, app }) {
+        const history = app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .completed("t-1")
+          .append([said("two")], "t-2");
+        const ids = async () => (await host.past("a", null, null)).turns.map((turn) => turn.place.turn);
+        app.put({ id: "a", status: "running", activeTurn: { turnId: "t-2", startedAt: LATER } });
+        assert.deepEqual(await ids(), ["t-1"]);
+        app.put({ id: "a", status: "running", activeTurn: null });
+        assert.deepEqual(await ids(), ["t-1"]);
+        history.completed("t-2");
+        assert.deepEqual(await ids(), ["t-1", "t-2"]);
+      },
+    },
+    {
+      says: "a turn another follows, one that runs or the one asked up to, is not the seat's latest: with no stamp it was canceled, whatever the seat does now",
+      async run({ host, app }) {
+        const history = app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .append([said("two")], "t-2");
+        const of = async (until: string | null) =>
+          (await host.past("a", null, until)).turns.map(({ outcome, latest, place }) => [
+            place.turn,
+            outcome.kind,
+            latest,
+          ]);
+        app.put({ id: "a", status: "running", activeTurn: { turnId: "t-2", startedAt: LATER } });
+        assert.deepEqual(await of(null), [["t-1", "canceled", false]]);
+        history.completed("t-2");
+        app.put({ id: "a", status: "idle", activeTurn: null });
+        assert.deepEqual(await of("t-2"), [["t-1", "canceled", false]]);
+        assert.deepEqual(await of(null), [
+          ["t-1", "canceled", false],
+          ["t-2", "completed", true],
+        ]);
+      },
+    },
+    {
+      says: "a row written again after its turn ended is no new turn, nor does it move that turn's end past the start of the next",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app.historyOf("a");
+        for (const turn of ["t-1", "t-2", "t-3"]) history.append([said(turn)], turn).completed(turn);
+        const { epoch } = history.updated(1).updated(2).read();
+        const past = await host.past("a", { epoch, seq: 2, turn: "t-2", earlier: [] }, null);
+        assert.deepEqual(
+          past.turns.map((turn) => turn.place.turn),
+          ["t-3"],
+        );
+        const all = await host.past("a", null, null);
+        assert.deepEqual(
+          all.turns.map((turn) => turn.place.seq),
+          [1, 2, 3],
+        );
+      },
+    },
+    {
+      says: "asked up to a turn, those before it only, and where that one ends",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app.historyOf("a");
+        for (const turn of ["t-1", "t-2", "t-3"]) history.append([said(turn)], turn).completed(turn);
+        const past = await host.past("a", null, "t-2");
+        assert.deepEqual(
+          past.turns.map((turn) => turn.place.turn),
+          ["t-1"],
+        );
+        assert.deepEqual(past.through, { epoch: history.read().epoch, seq: 2, turn: "t-2" });
+      },
+    },
+    {
+      says: "a history with nothing past the place is one page asked from there, however long it is",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app.historyOf("a").append(
+          Array.from({ length: 1500 }, () => said("step")),
+          "t-1",
+        );
+        const at = { epoch: history.read().epoch, seq: 1500, turn: "t-1", earlier: [] };
+        assert.deepEqual((await host.past("a", at, null)).turns, []);
+        assert.deepEqual(
+          app.reads.map(({ direction, cursor }) => ({ direction, seq: cursor?.seq })),
+          [{ direction: "after", seq: 1500 }],
+        );
+      },
+    },
+    {
+      says: "a long turn's steps are its first 400 and its last 100, with its final words; a turn whose end lies past what is read is none, and the read says it left some out",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const steps = (turn: string, count: number) =>
+          app
+            .historyOf("a")
+            .append(
+              Array.from({ length: count }, (_, n) => said(`${turn} step ${n}`)),
+              turn,
+            )
+            .completed(turn);
+        steps("t-1", 700);
+        const long = await host.past("a", null, null);
+        const words = long.turns[0].events.map((event) => (event.kind === "say" ? event.text : ""));
+        assert.deepEqual([words.length, words[399], words[400]], [500, "t-1 step 399", "t-1 step 600"]);
+        assert.deepEqual([long.turns[0].text, long.unread], ["t-1 step 699", false]);
+        steps("t-2", 1500);
+        steps("t-3", 1000);
+        const past = await host.past("a", null, null);
+        assert.deepEqual(
+          [past.turns.map((turn) => turn.place.turn), past.turns.at(-1)?.text, past.unread],
+          [["t-1", "t-3"], "t-3 step 999", true],
+        );
+      },
+    },
+    {
+      says: "a history the app replaced holds no turn past a place in the old one: the read says so, and where the new one ends",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" });
+        const history = app.historyOf("a").append([said("one")], "t-1");
+        const at = { epoch: history.read().epoch, seq: 1, turn: "t-1", earlier: [] };
+        history.reset([{ item: said("one") }, { item: said("two") }]);
+        const past = await host.past("a", at, null);
+        assert.deepEqual([past.turns, past.unread], [[], true]);
+        assert.deepEqual([past.through?.epoch, past.through?.seq], [history.read().epoch, 2]);
+      },
+    },
+    {
+      says: "an archived seat's turns are read past one heard of it, never from its start, which would open it again; of an agent the app does not have there is nothing",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "closed", archivedAt: LATER });
+        const history = app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .append([said("two")], "t-2")
+          .completed("t-2");
+        const past = await host.past("a", { epoch: history.read().epoch, seq: 1, turn: "t-1", earlier: [] }, null);
+        assert.deepEqual([past.open, past.turns.map((turn) => turn.text)], [false, ["two"]]);
+        app.reads.length = 0;
+        assert.deepEqual([(await host.past("a", null, null)).turns, app.reads], [[], []]);
+        assert.equal((await host.past("missing", null, null)).seat, null);
+      },
+    },
+    {
+      says: "a turn that begins, or one that begins and ends, while the history is read is not taken for one that ended: the read is made again, and fails where the seat's turns go on changing",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle", updatedAt: EARLIER });
+        const history = app
+          .historyOf("a")
+          .append([said("one")], "t-1")
+          .completed("t-1");
+        history.append([said("begun")], "t-2");
+        const ids = async () => (await host.past("a", null, null)).turns.map((turn) => turn.place.turn);
+        app.duringRead = () => {
+          app.duringRead = null;
+          app.put({ id: "a", status: "running", activeTurn: { turnId: "t-2", startedAt: LATER } });
+        };
+        assert.deepEqual(await ids(), ["t-1"]);
+        app.put({ id: "a", status: "idle", activeTurn: null });
+        app.duringRead = () => {
+          app.duringRead = null;
+          history.completed("t-2");
+          app.put({ id: "a", updatedAt: LATER });
+        };
+        assert.deepEqual((await host.past("a", null, null)).turns.at(-1)?.outcome, { kind: "completed" });
+        app.put({ id: "a", status: "running", activeTurn: { turnId: "t-3", startedAt: LATER } });
+        history.append([said("three")], "t-3");
+        app.duringRead = () => {
+          app.duringRead = null;
+          history.completed("t-3");
+          app.put({ id: "a", activeTurn: { turnId: "t-4", startedAt: LATER } });
+        };
+        assert.deepEqual((await host.past("a", null, null)).turns.at(-1)?.outcome, { kind: "completed" });
+        app.put({ id: "a", status: "idle", activeTurn: null });
+        let touched = 0;
+        app.duringRead = () => void app.put({ id: "a", updatedAt: `2026-10-16T11:00:0${(touched += 1)}.000Z` });
+        await assert.rejects(ids(), /changed while its history was read/);
+      },
+    },
+    {
+      says: "an app that does not answer in time fails",
+      async run({ host, app }) {
+        app.put({ id: "a", status: "idle" }).hang.add("timeline");
+        await assert.rejects(host.past("a", null, null), /did not answer the history request for a/);
       },
     },
   ],
