@@ -522,8 +522,9 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
     const record = room.engine.seat(id);
     const owner = room.engine.parentOf(id);
     if (!record || !owner || told.get(id) === turn.heardAt || !quiet(turn.heardAt)) continue;
-    const silent = now - turn.heardAt;
     const waited = room.awake.waited(turn.heardAt);
+    const since = (at: number) => Math.max(now - at, waited);
+    const silent = since(turn.heardAt);
     const awakeMinutes = Math.round(waited / 60_000);
     const gap =
       waited < silent && awakeMinutes > 0
@@ -537,7 +538,7 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
       signal: "QUIET",
       about: id,
       subject: `QUIET: ${seatLabel(record)}: nothing new from it for ${Math.round(silent / 60_000)} min`,
-      body: `No tool call, message or thought has come from its turn for that long${gap}; the turn began ${Math.round((now - Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or ${STOP} it.`,
+      body: `No tool call, message or thought has come from its turn for that long${gap}; the turn began ${Math.round(since(Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or ${STOP} it.`,
       needs: "nothing",
     });
   }

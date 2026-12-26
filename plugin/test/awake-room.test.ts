@@ -107,6 +107,23 @@ test("a seat at work across the computer's sleep is not named silent, and one th
   await turnEnds(stuck, "Stored.");
 });
 
+test("a seat silent since before the clock was set back is named once it was so for silentMinutes from there, its word counting no time below them", async (t) => {
+  const lead = await seat("lead-back", "claude-lead", null, "[Lead] stream");
+  const stuck = await seat("dead-back", "claude-peer", lead.agent.id, "[Peer] store");
+  await begins(stuck, "t-back");
+  await minute();
+  const clock = Date.now;
+  const back = t.mock.method(Date, "now", () => clock() - 3 * 3_600_000);
+  const named = () => got(lead, "QUIET").length > 0;
+  await minute();
+  await comesAfter("a word of a silent seat", silentMinutes, named);
+  back.mock.restore();
+  const [quiet] = got(lead, "QUIET");
+  const minutes = [...quiet.matchAll(/(-?\d+) min\b/g)].map((one) => Number(one[1]));
+  assert.deepEqual(minutes, [silentMinutes, silentMinutes], quiet);
+  await turnEnds(stuck, "Stored.");
+});
+
 test("a narrator whose prompt was in flight as the computer slept keeps its time to answer from the wake, and is let go once that ran out", async () => {
   const narrators = () => startsOnce().filter((one) => providerOf(one) === "codex-scribe" && one.seat);
   const before = narrators().length;
