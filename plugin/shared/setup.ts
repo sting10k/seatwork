@@ -75,7 +75,18 @@ const switchChoices = z.object({
   decisions: z.enum([...ON_OFF, ROOM_VALUE]).optional(),
 });
 
-/** A registered project as the screen lists it: `own` whether it has a model table of its own, `switches` those of the room's it gives itself. */
+/** A skill as the screen lists it: what its own front matter says of it, the roles given it, and where it comes from: `room`, `pack:<pack>` or `local`. */
+const skill = z.object({
+  name: z.string(),
+  description: z.string(),
+  roles: z.array(z.string()),
+  source: z.string(),
+});
+
+/** A law preset a project may take, as the screen lists it: `id` is what a project's settings name it by. */
+const lawPreset = z.object({ id: z.string(), name: z.string(), description: z.string(), source: z.string() });
+
+/** A registered project as the screen lists it: `own` whether it has a model table of its own, `switches` those of the room's it gives itself, `lawPresets` the presets its law opens with, in order, installed or not. */
 const project = z.object({
   name: z.string(),
   root: z.string(),
@@ -83,6 +94,7 @@ const project = z.object({
   own: z.boolean(),
   models: modelChoices,
   switches: projectSwitches,
+  lawPresets: z.array(z.string()),
   error: z.string().nullable(),
 });
 
@@ -96,6 +108,8 @@ export const setupState = defineRpc({
     table: z.json(),
     harnesses: z.array(harness),
     projects: z.array(project),
+    skills: z.array(skill),
+    lawPresets: z.array(lawPreset),
     checks: z.array(check),
     switches: roomSwitches,
     shippedSwitches: roomSwitches,
@@ -120,7 +134,12 @@ export const setupRemove = defineRpc({
 
 export const setupProject = defineRpc({
   name: "setup.project",
-  input: z.object({ name: z.string(), models: modelChoices.nullable(), switches: switchChoices.optional() }),
+  input: z.object({
+    name: z.string(),
+    models: modelChoices.nullable(),
+    switches: switchChoices.optional(),
+    lawPresets: z.array(z.string()).optional(),
+  }),
   output: z.object({ own: z.boolean(), seats: z.array(z.string()) }),
 });
 

@@ -108,13 +108,11 @@ test("a Windows .cmd starts through cmd.exe with every word quoted for cmd and f
 });
 
 test("on Windows Claude's secret deny rules name each path in Claude's POSIX form, //c/Users/…, and again in lower case", () => {
-  assert.deepEqual(claudeReadRules("C:\\Users\\X\\.paseo/local-credential", "win32"), [
-    "Read(//c/Users/X/.paseo/local-credential)",
-    "Read(//c/users/x/.paseo/local-credential)",
+  assert.deepEqual(claudeReadRules("C:\\Users\\X\\.paseo/config.json", "win32"), [
+    "Read(//c/Users/X/.paseo/config.json)",
+    "Read(//c/users/x/.paseo/config.json)",
   ]);
-  assert.deepEqual(claudeReadRules("/home/X/.paseo/local-credential", "linux"), [
-    "Read(//home/X/.paseo/local-credential)",
-  ]);
+  assert.deepEqual(claudeReadRules("/home/X/.paseo/config.json", "linux"), ["Read(//home/X/.paseo/config.json)"]);
 });
 
 test(

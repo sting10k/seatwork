@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { HandRefused, MaybeTaken, type Host, type LiveSeat } from "../../server/host";
 import type { AgentStream } from "../../server/screens";
 import { PASEO_HOME } from "../../server/paths";
-import { deliveryId } from "../../server/paseo/timeline";
+import { deliveryId, openingId } from "../../server/paseo/timeline";
 import { SPEC_LABEL } from "../../shared/workflow";
 import { agentMessage } from "./history";
 import { deliveredRow, PAGE_MOST, type StandInApp } from "./stand-in-app";
@@ -334,7 +334,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
   ],
   dropWorktree: [
     {
-      says: "a worktree's workspace is archived and its folder gone; one the app refuses fails with its reason",
+      says: "a worktree's workspace is archived and its folder gone; one the app does not find fails with its reason",
       async run({ host, app }) {
         const project = join(app.dir, "proj");
         const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
@@ -348,12 +348,79 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
     {
-      says: "an archive the app does not answer in time is left to the app, which goes on removing the folder: the call says so and does not fail",
+      says: "an archive the app does not answer in time is one whose outcome is unknown: the call says so and does not fail",
       async run({ host, app }) {
         const project = join(app.dir, "proj");
         const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
         app.hang.add("workspace");
-        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "late");
+        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "unknown");
+      },
+    },
+    {
+      says: "an archive the app refuses with warnings changes nothing and says what blocks it: changes not committed and running agents by the app's codes, any other warning on one line, a plugin's named by the plugin, the first few cut short, with how many more",
+      async run({ host, app }) {
+        const project = join(app.dir, "proj");
+        const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
+        const plugin = { id: "other", name: "Other plugin" };
+        const long = "x".repeat(limits.archiveBlockChars * 2);
+        // the codes and words of upstream's own checks (workspace-archive/internal: worktree-inspection.ts, checks.ts) and a plugin's warning as its runtime carries it (plugins/runtime.ts, checkPluginWorkspaceArchive)
+        app.archiveWarnings.set(made.workspaceId, [
+          { code: "worktree.uncommitted_changes", message: "1 file has uncommitted changes that will be deleted." },
+          { code: "agents.running", message: "1 agent is still running and will be stopped." },
+          { code: "agents.running", message: "a plugin's own words", plugin },
+          { message: "first\nline" },
+          { code: "check_failed", message: long, plugin },
+          { message: "fourth" },
+          { message: "fifth" },
+        ]);
+        const dropped = await host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.deepEqual(dropped, {
+          blocked: {
+            uncommitted: true,
+            running: true,
+            other: [
+              "Other plugin: a plugin's own words",
+              "first line",
+              `Other plugin: ${long}`.slice(0, limits.archiveBlockChars) + "…",
+            ],
+            more: 2,
+          },
+        });
+        assert.equal(
+          app.workspaces.get(made.workspaceId)?.archived,
+          undefined,
+          "a refused archive changed the workspace",
+        );
+        assert.ok(existsSync(made.directory), "a refused archive removed the folder");
+        app.archiveWarnings.delete(made.workspaceId);
+        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "gone");
+      },
+    },
+  ],
+  archiving: [
+    {
+      says: "the room's own archive of a workspace is under way from its call to its answer, whatever the answer, and of no other workspace",
+      async run({ host, app }) {
+        const project = join(app.dir, "proj");
+        const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
+        assert.equal(host.archiving(made.workspaceId), false);
+        app.hang.add("workspace");
+        const unknown = host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.equal(host.archiving(made.workspaceId), true);
+        assert.equal(host.archiving("ws-other"), false);
+        assert.equal(await unknown, "unknown");
+        assert.equal(host.archiving(made.workspaceId), false, "an archive with no answer stayed under way");
+        app.hang.delete("workspace");
+        app.archiveWarnings.set(made.workspaceId, [{ message: "held" }]);
+        const blocked = host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.equal(host.archiving(made.workspaceId), true);
+        await blocked;
+        assert.equal(host.archiving(made.workspaceId), false, "a refused archive stayed under way");
+        app.refuse.add("workspace");
+        const failed = host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.equal(host.archiving(made.workspaceId), true);
+        await assert.rejects(failed);
+        assert.equal(host.archiving(made.workspaceId), false, "a failed archive stayed under way");
       },
     },
   ],
@@ -427,6 +494,26 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
   ],
+  archivedAt: [
+    {
+      says: "an archived agent is dated as the app dates it; one open, or one the app does not have, is not",
+      async run({ host, app }) {
+        app.put({ id: "old", status: "idle", archivedAt: EARLIER }).put({ id: "a", status: "idle" });
+        assert.equal(await host.archivedAt("old"), EARLIER);
+        assert.equal(await host.archivedAt("a"), null);
+        assert.equal(await host.archivedAt("missing"), null);
+      },
+    },
+    {
+      says: "an archived agent whose provider is out of the app's config is not dated, and an app that does not answer in time is a failure",
+      async run({ host, app }) {
+        app.put({ id: "out", status: "idle", archivedAt: EARLIER, providerUnavailable: true });
+        assert.equal(await host.archivedAt("out"), null);
+        app.hang.add("refresh");
+        await assert.rejects(host.archivedAt("out"), /did not answer/);
+      },
+    },
+  ],
   seat: [
     {
       says: "an open agent is read whole: its provider, title, folder, workspace, status, turn, the usage the room reads (output tokens and context held) and model",
@@ -480,7 +567,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
   ],
   create: [
     {
-      says: "a seat starts under its key with the provider, model, thinking, folder, title and brief asked, its parent named by Paseo's parent label beside its spec's and not as the create's caller",
+      says: "a seat starts under its key with the provider, model, thinking, folder, title and brief asked, its parent named by Paseo's parent label beside its spec's and not as the create's caller, its brief under an id of the room's",
       async run({ host, app }) {
         const id = await host.create({
           key: "start-1",
@@ -506,6 +593,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
         );
         assert.deepEqual(start.request.labels, { "paseo.parent-agent-id": "lead-1", [SPEC_LABEL]: "review" });
         assert.ok(!("parent" in start.request), "the parent was named as the create's caller");
+        assert.equal(start.request.clientMessageId, openingId("start-1"), "the brief bears no id of the room's");
       },
     },
     {

@@ -217,6 +217,8 @@
       "scribe": 48
     },
     "tellParent": true,
+    "$comment_scratchFreeFloorGiB": "The free space in GiB this machine wants on the volume of the room's temporary folders: with less, closed seats' folders go before their keep (keepScratchHours in shared/settings.json), the longest closed first, until there is as much again; an open seat's never goes. 0 turns it off, as how much a volume needs free is each machine's to say.",
+    "scratchFreeFloorGiB": 0,
     "$comment_runtimes": "What an agent CLI leaves in a seat's home (runtimes/<harness>/<role>) and GC clears, only while none of its seats is open: a running CLI loses nothing and an open seat can still be resumed. rebuilt: entries the CLI makes again (temporary folders, log database), deleted whole. sessions: folders of session records; a file goes once unwritten for keepLogDays (shared/settings.json), with the transcript of its archived seat. Untouched: a Claude seat has no home of its own, and OpenCode keeps sessions in the user's own storage.",
     "runtimes": {
       "codex": {
@@ -268,7 +270,7 @@
     }
   },
   "knowledge": {
-    "$comment": "The knowledge district: a record of every turn of the room's seats and every mail, kept keepDays, at most maxEntries entries a store, searched by seats with seatwork_knowledge. Everything it keeps and sends is English, except a person's own words in the record. off: no seat is offered seatwork_knowledge or told of it, and a seat is not told its brief again after a compaction; what a store holds still goes after keepDays. A project may give its own mode, which replaces the room's for it: `knowledge` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project or the Seatwork screen sets. The room's keys are read at its start, a project's at each use.",
+    "$comment": "The knowledge district: a record of every turn of the room's seats and every mail, kept keepDays, at most maxEntries entries a store, but a person's words in a turn that recorded a decision, or that holds a message it names, kept while it is in force, so where it came from stays readable; searched by seats with seatwork_knowledge. Everything it keeps and sends is English, except a person's own words in the record. off: no seat is offered seatwork_knowledge or told of it, and a seat is not told its brief again after a compaction; what a store holds still goes after keepDays. A project may give its own mode, which replaces the room's for it: `knowledge` {\"mode\": \"on\" | \"off\"} in its project.json, which seatwork_register_project or the Seatwork screen sets. The room's keys are read at its start, a project's at each use.",
     "mode": "on",
     "keepDays": 60,
     "maxEntries": 300000

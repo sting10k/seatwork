@@ -113,7 +113,13 @@ test("a seat at work when the room starts on changed files gets the new prompt a
 /** A turn a person opens in `who`, in which it records a rule. */
 async function records(who: TestSeat, topic: string, statement: string, turnId: string): Promise<void> {
   await call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
-  await who.call("seatwork_decisions", { do: "decide", kind: bounds.decide.ruleKind, topic, statement });
+  await who.call("seatwork_decisions", {
+    do: "decide",
+    whose: bounds.decide.byOwner,
+    kind: bounds.decide.ruleKind,
+    topic,
+    statement,
+  });
 }
 
 /** The text `from` mails `to`, as the turn it opens begins. */

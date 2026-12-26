@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
-import { registerProject, unregisterProject } from "../server/orchestration/onboard";
+import { describeProjects, registerProject, unregisterProject } from "../server/orchestration/onboard";
 import { loadRegistry, projectBlock } from "../server/orchestration/registry";
 import { roleSkillNames } from "../server/orchestration/runtimes";
 
@@ -56,6 +56,17 @@ test("a table the room refuses sets up no seat and is not written", async () => 
   assert.ok(!existsSync(marker));
 });
 
+test("a change made to project.json while a registration sets up its table's seats stays, beside the table", async () => {
+  await registerProject(paseo, { path: PROJECT, timeline: "off" }, setUpSeats);
+  const models = { seats: { supervisor: { provider: "pi-supervisor/zai/glm-5" } } };
+  const edited = { timeline: { mode: "shadow" }, instructions: ["docs/rules.md"] };
+  await registerProject(paseo, { path: PROJECT, models }, async (providers) => {
+    await setUpSeats(providers);
+    if (providers.length) writeFileSync(marker, JSON.stringify(edited));
+  });
+  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), { ...edited, models });
+});
+
 test("registering writes the project's law in its home and nothing into its repository, and a project with it is ready", async () => {
   rmSync(join(home, "law.md"), { force: true });
   const first = await registerProject(paseo, { path: PROJECT }, setUpSeats);
@@ -95,6 +106,22 @@ test("a project is not registered under a name another holds with other case, wh
       /the name demo already belongs to .*other-demo/,
     );
     assert.deepEqual(JSON.parse(readFileSync(registry, "utf8")).projects, [{ name: "Demo", cwd: other }]);
+  } finally {
+    rmSync(registry);
+  }
+});
+
+test("an unregistered project is shown the home it left, but not while another project holds its name in other case", async () => {
+  await registerProject(paseo, { path: PROJECT, law: "- Commits: one per task" }, setUpSeats);
+  await unregisterProject("demo", async () => [], noWords);
+  assert.match(await describeProjects(paseo), /^NOT registered \| demo \| .* \| law: yes \| /);
+  const other = join(PROJECT, "..", "other-demo");
+  const registry = join(ROOM_HOME, "projects.json");
+  writeFileSync(registry, JSON.stringify({ projects: [{ name: "Demo", cwd: other }] }));
+  try {
+    assert.match(await describeProjects(paseo), /^NOT registered \| demo \| .* \| law: no \| /);
+    await unregisterProject("Demo", async () => [], noWords);
+    assert.match(await describeProjects(paseo), /^NOT registered \| demo \| .* \| law: yes \| /);
   } finally {
     rmSync(registry);
   }

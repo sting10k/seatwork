@@ -40,7 +40,7 @@ export interface ScribeHost {
   narrators(root: string): string[];
 }
 
-/** What a narrator seat needs from the timeline: its numbers, the clock, a timer, the log, and what to do with a failure, an overflow and a prompt sent. */
+/** What a narrator seat needs from the timeline: its numbers, the clock, how long a wait begun at a time (ms) has run with the room awake, a timer, the log, and what to do with a failure, an overflow and a prompt sent. */
 export interface ScribeDeps {
   host: ScribeHost;
   title: string;
@@ -53,6 +53,7 @@ export interface ScribeDeps {
     promptChars: number;
   };
   now(): number;
+  waited(at: number): number;
   later(ms: number, run: () => void): () => void;
   log(line: string): void;
   prompt(job: Job): string;
@@ -272,7 +273,7 @@ export class ScribeSeat {
     const flight = this.flight;
     // episodes still gathering go when their batch is up
     if (!flight) return void (this.timer ? undefined : await this.pump());
-    if (this.deps.now() - flight.sentAt < this.deps.limits().answerMinutes * 60_000) return;
+    if (this.deps.waited(flight.sentAt) < this.deps.limits().answerMinutes * 60_000) return;
     this.flight = null;
     if (!flight.taken)
       this.fail(flight.job, `the narrator did not answer within ${this.deps.limits().answerMinutes} minutes`);

@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { narrates, rolesWhere, traits } from "../../shared/workflow";
 import { ROOM_SENDER } from "../coordination/address";
 import { WAKE } from "../signals";
+import type { Awake } from "../awake";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import type { Message } from "../coordination/store";
 import { isInside, realOrSelf } from "../files";
@@ -39,6 +40,7 @@ interface TimelineRoom {
   knowledge: Knowledge;
   operations: Operations;
   policy: RuntimePolicy;
+  awake: Awake;
   log(message: string): void;
   taskOf(seat: string): string;
 }
@@ -193,6 +195,7 @@ export function startTimeline(room: TimelineRoom): Timeline {
     policy: () => policy.timeline,
     log,
     busyTimeoutMs: policy.room.work.busyTimeoutMs,
+    waited: (at) => room.awake.waited(at),
     homeOf: projectHomeOf,
     projectName(root) {
       try {

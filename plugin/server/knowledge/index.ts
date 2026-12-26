@@ -4,15 +4,15 @@ import type { Message } from "../coordination/store";
 import type { TurnEvent } from "../host";
 import { redact } from "../redact";
 import { addressOf, ENTRY_KINDS, entriesOf, parseAddress, turnRef, type EntryKind } from "./record";
-import { DecisionBook, type DecisionsBlock } from "./decisions";
+import { DecisionBook, projectOfScope, type DecisionsBlock, type TurnMessages } from "./decisions";
 import { KnowledgeRefused } from "./refused";
 import { isoTime } from "./lint";
-import { ftsQueries, fuse, pack, QUERY_CHARS } from "./search";
-import { KnowledgeStore, type Filters, type Found, type Source } from "./store";
-import { DecisionStore, type Decision } from "./decisions-store";
+import { ftsQueries, fuse, pack, paragraphsOf, QUERY_CHARS } from "./search";
+import { KnowledgeStore, type Filters, type Found, type RestsOn, type Source } from "./store";
+import { DecisionStore, type Decision, type EndedDecision } from "./decisions-store";
 import { PROJECT_FILES } from "../paths";
 import type { OwnSwitches } from "../orchestration/registry";
-import { ROLES, shownAs, toldOf, unaware } from "../../shared/workflow";
+import { ROLES, shownAs, toldOf, traits, unaware } from "../../shared/workflow";
 import mailConfig from "../../shared/mail.json";
 import bounds from "../../shared/knowledge.json";
 
@@ -117,6 +117,21 @@ function shown(found: Found, text: string, reader: string) {
     text,
   };
 }
+
+/** Gives messages one after the other, each whole while it fits what is left of the bound of `read`, else its first line, with its size. */
+function fitter(): (text: string) => { chars: number; text: string; whole: boolean } {
+  let left: number = bounds.read.messagesChars;
+  return (text) => {
+    const whole = text.length <= left;
+    if (whole) left -= text.length;
+    const shown = whole ? text : text.split("\n", 1)[0].slice(0, bounds.read.firstLineChars);
+    return { chars: text.length, text: shown, whole };
+  };
+}
+
+/** What a hit says of its entry's paragraphs that hold a search word past those it shows. */
+const moreNote = (more: number): string =>
+  `${more} more paragraph${more > 1 ? "s" : ""} of this entry hold${more > 1 ? "" : "s"} a search word: do=view with its address gives the whole`;
 
 /** Why an address holds nothing: a mail the reader has not reached yet, one newer than the oldest mail kept that was never kept (a mail replaced before it was read), or what is past the store's days or size. */
 function absence(
@@ -287,6 +302,9 @@ export class Knowledge {
       projectsNamed: deps.projectsNamed,
       rootOf: deps.rootOf,
       decided: deps.decided,
+      recorderOf: (decision) => this.recorderOf(decision),
+      messagesOf: (decision, reader) => this.messagesOf(decision, reader),
+      messageAt: (agent, address, scopeKey) => this.messageAt(agent, address, scopeKey),
       open: (root) => this.refuseOff(root, true),
       isOn: (root) => this.decisionsOnAt(root),
       now: () => this.now(),
@@ -372,16 +390,19 @@ export class Knowledge {
     return this.deps.now?.() ?? new Date();
   }
 
-  /** The folder of a project's store, in its home; the room's for `null` or a project with no home. */
-  private dirOf(root: string | null): string {
-    const home = root ? this.deps.homeOf(root) : null;
-    return home ? join(home, PROJECT_FILES.knowledge) : this.deps.roomDir;
+  /** The folder of a project's store, in its home; the room's for `null`; null for a registered project with no home. */
+  private dirOf(root: string | null): string | null {
+    if (root === null) return this.deps.roomDir;
+    const home = this.deps.homeOf(root);
+    return home ? join(home, PROJECT_FILES.knowledge) : null;
   }
 
-  /** The store of a project, or of the room's own seats for `null`, made on first use; refused once the district is closed, so work still under way at a stop holds no file open. */
+  /** The store of a project, or of the room's own seats for `null`, made on first use; refused once the district is closed, so work still under way at a stop holds no file open, and for a registered project with no home. */
   private storeOf(root: string | null): KnowledgeStore {
     if (this.closed) throw new Error("knowledge: the district is closed: the room stopped");
     const dir = this.dirOf(root);
+    if (!dir)
+      throw new KnowledgeRefused(`the knowledge store for ${root} is unavailable: its project home cannot be resolved`);
     let store = this.stores.get(dir);
     if (!store) this.stores.set(dir, (store = new KnowledgeStore(dir, this.deps.busyTimeoutMs, () => this.now())));
     if (root && dir !== this.deps.roomDir) this.projectDirs.set(root, dir);
@@ -392,6 +413,7 @@ export class Knowledge {
   private existing(root: string | null): KnowledgeStore | null {
     if (this.closed) return null;
     const dir = this.dirOf(root);
+    if (!dir) return null;
     return this.stores.has(dir) || existsSync(join(dir, "knowledge.db")) ? this.storeOf(root) : null;
   }
 
@@ -419,6 +441,109 @@ export class Knowledge {
     }));
   }
 
+  /** The person's messages a decision names, or, of one that names none, those in the turn that recorded it, for the seat `reader` (null: the person, who reads every seat's turns), or why there are none: found in the record of the seat that recorded it by that seat and the decision's time, as the record keeps a person's words, whole within the bound of `read`; a record that cannot be read is logged, and said. */
+  messagesOf(decision: Decision, reader: string | null): TurnMessages {
+    return (
+      this.attempt(`the messages of decision ${decision.id} were not read`, () =>
+        decision.said.length > 0 ? { named: this.namedSaid(decision, reader) } : this.turnSaid(decision, reader),
+      ) ?? {
+        none: "unread",
+      }
+    );
+  }
+
+  /** The messages a decision names, in the order given, each from the record that holds it. */
+  private namedSaid(decision: Decision, reader: string | null): Extract<TurnMessages, { named: unknown }>["named"] {
+    const fit = fitter();
+    return decision.said.map((address) => {
+      const held = this.entryAt(address, reader, decision.scopeKey);
+      if ("none" in held) return { address, none: held.none };
+      if (!held.readable) return { address, none: "closed" };
+      return { address, root: held.root, at: held.found.source.startedAt, ...fit(held.found.text) };
+    });
+  }
+
+  /** An address a seat gives of a person's message for a decision of a scope, as the record writes it; refused where no record the seat may read holds it, or it is not the seat's to read, or not a person's words. */
+  private messageAt(agent: string, given: string, scopeKey: string): string {
+    const held = this.entryAt(given, agent, scopeKey);
+    const address = given.slice(0, ADDRESS_CHARS);
+    if ("none" in held)
+      throw new KnowledgeRefused(
+        `said: ${address} is no entry of a record you may read: give an address as seatwork_knowledge gives it`,
+      );
+    if (!held.readable) throw new KnowledgeRefused(`said: ${address} is not yours to read`);
+    const { kind, ordinal, source } = held.found;
+    if (kind !== "owner")
+      throw new KnowledgeRefused(`said: ${address} is not a person's message: its kind is ${kind}, not owner`);
+    return addressOf(source.kind, source.ref, ordinal);
+  }
+
+  /** The entry at an address, and whether it is `reader`'s to read (null: the person's, who reads all), in the first record that is on, that `view` would open to the reader and that holds it: its seat's, then the room's and each project's; or why none does, one the reader may not open said as one that holds nothing. */
+  private entryAt(
+    address: string,
+    reader: string | null,
+    scopeKey: string,
+  ): { root: string | null; found: Found; readable: boolean } | { none: "gone" | "off" } {
+    const at = parseAddress(address);
+    if (!at) return { none: "gone" };
+    const homes = this.homesOf(at.ref.split(":")[0], scopeKey);
+    for (const root of new Set([...homes, null, ...this.deps.projects()])) {
+      if (!this.onAt(root) || !this.opensTo(reader, root)) continue;
+      const [found] = this.existing(root)?.slice(at.kind, at.ref, at.ordinal, at.ordinal) ?? [];
+      if (!found) continue;
+      const seen = reader === null ? null : this.deps.seen(reader);
+      return { root, found, readable: !seen || found.source.audience.some((one) => seen.includes(one)) };
+    }
+    return { none: !this.onAt(homes[0]) && this.opensTo(reader, homes[0]) ? "off" : "gone" };
+  }
+
+  /** Whether `view` opens the record of `root` (the room's for null) to a seat that names it, or to the person (null). */
+  private opensTo(reader: string | null, root: string | null): boolean {
+    if (reader === null || root === null || root === this.deps.projectOf(reader)) return true;
+    return this.deps.projectsNamed(root).length > 0;
+  }
+
+  /** The records a seat's turns may be in, for a decision of a scope: its project's, or the room's (null); a seat the room let go names no home: its turns are in its project's, that of the scope, or, a room seat's, in the room's. */
+  private homesOf(agent: string, scopeKey: string): (string | null)[] {
+    return this.deps.roleOf(agent) === undefined ? [projectOfScope(scopeKey), null] : [this.deps.projectOf(agent)];
+  }
+
+  /** The person's messages in the turn that recorded a decision, of a record that can be read. */
+  private turnSaid(decision: Decision, reader: string | null): TurnMessages {
+    const { recordedBy, createdAt, scopeKey } = decision;
+    const began = this.started.get(recordedBy);
+    if (began !== undefined && began <= createdAt) return { none: "open" };
+    const homes = this.homesOf(recordedBy, scopeKey);
+    const kept = this.keptTurn(homes, recordedBy, createdAt, reader === null ? null : this.deps.seen(reader));
+    if (!kept) return { none: this.onAt(homes[0]) ? "gone" : "off" };
+    const { root, store, turn } = kept;
+    if (!turn.readable) return { none: "closed" };
+    const { found, all } = store.ofKind(turn.ref, "owner", bounds.read.messages);
+    if (found.length === 0) return { none: "silent" };
+    const fit = fitter();
+    const messages = found.map(({ ordinal, text }) => ({
+      address: addressOf("turn", turn.ref, ordinal),
+      ...fit(text),
+    }));
+    return { root, began: turn.start, messages, more: all - found.length };
+  }
+
+  /** The kept turn of a seat that holds `at`, with the record it is in: the first of `homes` that is on and holds it; null where none does. */
+  private keptTurn(homes: readonly (string | null)[], agent: string, at: string, seen: readonly string[] | null) {
+    for (const root of homes) {
+      const store = this.onAt(root) ? this.existing(root) : null;
+      const turn = store?.turnHolding(agent, at, seen);
+      if (store && turn) return { root, store, turn };
+    }
+    return null;
+  }
+
+  /** The role of the seat that recorded a decision, by its label; null where the room no longer holds the seat. */
+  private recorderOf(decision: Decision): string | null {
+    const role = this.deps.roleOf(decision.recordedBy);
+    return role === undefined ? null : traits(role).label || role;
+  }
+
   /** A project left the registry: its record's store, found where it was opened, as its home is no longer read from the registry, is closed, so no file of its home stays open. */
   retire(root: string): void {
     const dir = this.projectDirs.get(root);
@@ -433,7 +558,7 @@ export class Knowledge {
   decisionsAt(
     folder: string,
     ended: boolean,
-  ): { project: string | null; inForce: Decision[]; ended: number; endedList: Decision[] } {
+  ): { project: string | null; inForce: Decision[]; ended: number; endedList: EndedDecision[] } {
     const project = this.deps.rootOf(folder);
     const scopes = (project ? [`project:${project}`, "room"] : ["room"]).filter((scope) =>
       this.decisionsOnAt(scope === "room" ? null : project),
@@ -546,7 +671,9 @@ export class Knowledge {
   /** The block of decisions in force for a seat of `role` in `cwd` with its parts, null for none or while decisions are off; undefined where the store cannot be read now. */
   blockFor(cwd: string, role: string | undefined): DecisionsBlock | null | undefined {
     if (!this.decisionsOnAt(this.deps.rootOf(cwd))) return null;
-    return this.attempt("the decisions in force were not read", () => this.decisions.promptFor(cwd, toldOf(role)));
+    return this.attempt("the decisions in force were not read", () =>
+      this.decisions.promptFor(cwd, toldOf(role), traits(role).decides ?? []),
+    );
   }
 
   /** What a seat should be told now that `fits` its carrier, the call that marks it told, and the one that says it did not go, so it waits for the next; the knowledge notes, the notes of the decisions in force and what other districts tell, in that order, each whole while the text fits, the first that does not fit and all after it waiting for the next carrier, each marked told alone; one notice at a time, never in the way of the mail; nothing for a seat told nothing of the room; `opening`: it goes in the text that opens the seat's next turn. */
@@ -665,12 +792,8 @@ export class Knowledge {
   /** One call of the decisions tool: `decide` and `withdraw` checked and kept, `list` and `read` answered, each with what the seat should be told added; a room seat lists or reads one project's (`project`) or lists every scope's in force (`all`). */
   actDecisions(agent: string, args: Record<string, unknown>): unknown {
     const action = String(args.do ?? "");
-    if (action === "decide" || action === "withdraw") {
-      const before = this.attempt(`the decisions ${agent} reads were not read`, () => this.follow.laidOf(agent));
-      const recorded = this.decisions.record(agent, args, action);
-      this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent, before, recorded.id));
-      return this.withNotices(agent, recorded.receipt);
-    }
+    if (action === "decide" || action === "withdraw")
+      return this.withNotices(agent, this.record(agent, args, action).receipt);
     if (action !== "list" && action !== "read") throw new KnowledgeRefused("`do` is list, read, decide or withdraw");
     const named = typeof args.project === "string" && args.project.trim() !== "";
     if (action === "read")
@@ -685,6 +808,30 @@ export class Knowledge {
         all: args.all === true,
       }),
     );
+  }
+
+  /** One `decide` or `withdraw` of a seat, checked, kept and, where it changed anything, followed by the open seats it binds: its receipt, and whether it did. */
+  record(
+    agent: string,
+    args: Record<string, unknown>,
+    action: "decide" | "withdraw",
+  ): { receipt: Record<string, unknown>; changed: boolean } {
+    const before = this.attempt(`the decisions ${agent} reads were not read`, () => this.follow.laidOf(agent));
+    const { receipt, id, changed } = this.decisions.record(agent, args, action);
+    if (changed)
+      this.attempt(`the decision of ${agent} was not followed`, () => this.follow.decided(agent, before, id));
+    return { receipt, changed };
+  }
+
+  /** Why the words given for a project's decisions, by kind, would be refused by `decide`, or null; whether its scope has a place for them asked only of a `root`. */
+  unfit(root: string | null, given: readonly (readonly [kind: string, words: unknown])[]): string | null {
+    return this.decisions.unfit(root, given);
+  }
+
+  /** Ends a decision in force by another hand than a seat's call (`by`): every open seat that reads it is told as at a seat's `withdraw`, the one that recorded it too. */
+  strike(decision: Decision, by: string, reason: string): void {
+    this.decisions.withdraw(decision.scopeKey, decision.topic, by, reason);
+    this.attempt(`the end of decision ${decision.id} was not followed`, () => this.follow.decided(by));
   }
 
   /** What a seat reads in its next few calls after a search is kept beside that search: the hits that served it. */
@@ -815,7 +962,8 @@ export class Knowledge {
     const reader = this.deps.roleOf(agent) ?? "";
     const { phrases, filters, limit } = searchAsked(args, seen, reader, (word) => this.deps.seatNamed(word, agent));
     const understood: { phrase: string; query: string | null; matched: "all" | "any" | "none"; newest?: true }[] = [];
-    const lists: (Found & { snippet: string })[][] = [];
+    const lists: Found[][] = [];
+    const words: string[] = [];
     for (const phrase of phrases) {
       const queries = ftsQueries(phrase);
       if (!queries || !store) {
@@ -832,14 +980,27 @@ export class Knowledge {
       const query = matched === "any" ? queries.any : queries.all;
       understood.push({ phrase, query, matched, ...(found.capped ? { newest: true as const } : {}) });
       lists.push(found.hits);
+      words.push(queries.any);
     }
-    const found = fuse(lists, SEARCH.most).map((hit) => shown(hit, hit.snippet, reader));
+    const found = fuse(lists, SEARCH.most);
     if (store) this.logSearch(agent, store, understood, found, limit);
+    const hits = found.slice(0, limit);
+    // read for the hits shown alone, by every wording's words
+    const texts =
+      store && hits.length
+        ? store.marked(
+            words.join(" OR "),
+            hits.map((hit) => hit.id),
+          )
+        : new Map<number, string>();
     const capped = understood.some((one) => one.newest);
     return {
       store: store ? "kept" : "none yet",
       understood,
-      hits: found.slice(0, limit),
+      hits: hits.map((hit) => {
+        const { text, more } = paragraphsOf(texts.get(hit.id) ?? "");
+        return { ...shown(hit, text, reader), ...(more ? { more: moreNote(more) } : {}) };
+      }),
       ...(capped
         ? {
             note: "Some wordings match more entries than one search ranks: only the newest were read. Add a telling word.",
@@ -853,11 +1014,11 @@ export class Knowledge {
     agent: string,
     store: KnowledgeStore,
     understood: readonly { phrase: string; matched: string }[],
-    found: readonly { address: string }[],
+    found: readonly Found[],
     shown: number,
   ): void {
     this.attempt(`a search of ${agent} was not kept`, () => {
-      const hits = found.map((hit) => hit.address);
+      const hits = found.map((hit) => addressOf(hit.source.kind, hit.source.ref, hit.ordinal));
       const id = store.logSearch({
         seat: agent,
         task: this.deps.taskOf(agent),
@@ -899,11 +1060,27 @@ export class Knowledge {
     };
   }
 
-  /** Drops what is past the record's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads; the GC calls it. */
+  /** Drops what is past the record's days or size from every store of the room, a bounded part a pass, but what an open seat of `openSeats` still reads and a person's words a decision in force rests on; the GC calls it. */
   expire(openSeats: readonly string[]): number {
     const policy = this.kept;
     if (!policy) return 0;
-    return this.expireRecord(policy, this.now().getTime(), openSeats);
+    // what cannot be told unneeded is not dropped: with the decisions unread, the pass waits
+    const restsOn = this.attempt("the record was not swept, the decisions in force not read", () => this.recorded());
+    return restsOn ? this.expireRecord(policy, this.now().getTime(), openSeats, restsOn) : 0;
+  }
+
+  /** What each decision in force rests on: who recorded it, and when, and the turns of the messages it names, of the room and each of its projects, whether its decisions are on or off, as those off are kept for when they are on. */
+  private recorded(): RestsOn[] {
+    const book = this.existingDecisions();
+    if (!book) return [];
+    return ["room", ...this.deps.projects().map((root) => `project:${root}`)].flatMap((scope) =>
+      book
+        .activeIn([scope], book.countActive(scope))
+        .flatMap(({ recordedBy, createdAt, said }) => [
+          { agent: recordedBy, at: createdAt },
+          ...said.flatMap((address) => parseAddress(address) ?? []).map(({ ref }) => ({ ref })),
+        ]),
+    );
   }
 
   /** Drops the decisions closed past the decisions' days, and their day counts, then gives back a run of freed pages; the GC calls it. */
@@ -925,8 +1102,13 @@ export class Knowledge {
     }
   }
 
-  /** Drops the record's entries past its days or size from every store, but what an open seat still reads. */
-  private expireRecord(policy: KnowledgePolicy, now: number, openSeats: readonly string[]): number {
+  /** Drops the record's entries past its days or size from every store, but what an open seat still reads and a person's words in a turn of `restsOn`. */
+  private expireRecord(
+    policy: KnowledgePolicy,
+    now: number,
+    openSeats: readonly string[],
+    restsOn: readonly RestsOn[],
+  ): number {
     const before = new Date(now - policy.keepDays * 86_400_000);
     const byRoot = new Map<string | null, string[]>();
     for (const agent of openSeats) {
@@ -937,12 +1119,13 @@ export class Knowledge {
     // one store that fails is said and passed over: the others are still kept small
     for (const root of [null, ...this.deps.projects()]) {
       const dir = this.dirOf(root);
+      if (!dir) continue;
       const wasOpen = this.stores.has(dir);
       let store: KnowledgeStore | null = null;
       try {
         store = this.existing(root);
         if (!store) continue;
-        gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES, byRoot.get(root) ?? []);
+        gone += store.expire(before, policy.maxEntries ?? MAX_ENTRIES, byRoot.get(root) ?? [], restsOn);
         // a search lives as long as the entries it found
         gone += store.expireMeasures(before);
       } catch (error) {

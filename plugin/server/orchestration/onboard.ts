@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { beyondRoom, missingSeats, projectModels } from "./models";
 import {
   dropSwitchesCache,
@@ -12,7 +12,7 @@ import {
   readSettings,
   roomProjectDir,
   switchesOf,
-  switchFault,
+  settingsFault,
   twinFault,
   writeRegistryFile,
   type OwnSwitches,
@@ -23,8 +23,9 @@ import { rolesWhere } from "../../shared/workflow";
 import { isObject } from "../../shared/json";
 import { isInside, realOrSelf, samePath } from "../files";
 import { enabledSeats } from "./seats";
+import { availableLawPresets, lawPresetIds, lawPresets, lawPresetsFault } from "./packs";
 
-/** Registering projects with the room: the registry, and in each project's home its project.json, law and own model table. */
+/** Registering projects with the room: the registry, and in each project's home its project.json, law, law presets and own model table. */
 
 /** The projects the app knows, by name and folder. */
 type ProjectList = () => Promise<{ name: string; path: string }[]>;
@@ -37,6 +38,15 @@ async function appProjects(list: ProjectList) {
   return (await list()).map((p) => ({ name: p.name, path: realOrSelf(p.path) })).filter((p) => !samePath(p.path, own));
 }
 
+/** The project of the app a registration's `path` names, by folder or by its name there; undefined for none, or the room's own. */
+export async function appProjectOf(
+  list: ProjectList,
+  path: string,
+): Promise<{ name: string; path: string } | undefined> {
+  const wanted = realOrSelf(path.trim());
+  return (await appProjects(list)).find((p) => samePath(p.path, wanted) || p.name === path.trim());
+}
+
 /** A registry name: lower-case letters, digits and dashes, as it names the project's home. */
 function slug(name: string): string {
   return name
@@ -45,11 +55,13 @@ function slug(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** Writes a project's project.json, its home made first, and has its switches read again from it. */
+/** Writes a project's project.json atomically, its home made first, and has its switches read again from it. */
 function writeSettings(home: string, content: Record<string, unknown>): void {
   mkdirSync(home, { recursive: true });
   const file = homeFile(home, "settings");
-  writeFileSync(file, `${JSON.stringify(content, null, 2)}\n`);
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(content, null, 2)}\n`);
+  renameSync(tmp, file);
   dropSwitchesCache(file);
 }
 
@@ -65,14 +77,14 @@ function registryEntries(raw: Record<string, unknown>): ProjectEntry[] {
   return (Array.isArray(raw.projects) ? raw.projects : []) as ProjectEntry[];
 }
 
-/** Writes a project's own model table, or takes it out; returns the seats set up for it, and whether it names a model the room's table does not; the table is checked before it is written, since one naming a seat the room lacks would refuse every seat. */
+/** Writes a project's own model table, or takes it out; returns the seats set up for it, and whether it names a model the room's table does not; the table is checked before it is written, since one naming a seat the room lacks would refuse every seat, and project.json is read again after the seats are set up, so a write made meanwhile stays. */
 async function writeModels(
   home: string,
   models: unknown,
   setUpSeats: (providers: string[]) => Promise<void>,
 ): Promise<{ added: string[]; beyond: boolean }> {
-  const content = readSettings(home);
   if (noTable(models)) {
+    const content = readSettings(home);
     delete content.models;
     writeSettings(home, content);
     return { added: [], beyond: false };
@@ -80,6 +92,7 @@ async function writeModels(
   const added = missingSeats(models, enabledProviders(), "models");
   if (added.length) await setUpSeats(added);
   const table = projectModels(models, enabledProviders(), "models");
+  const content = readSettings(home);
   writeSettings(home, { ...content, models });
   return { added, beyond: beyondRoom(table).length > 0 };
 }
@@ -111,7 +124,7 @@ export function ownTables(): { file: string; models: unknown }[] {
   });
 }
 
-/** A registered project as the setup screen lists it; `file` is the project.json in its home that holds its own table and switches. */
+/** A registered project as the setup screen lists it; `file` is the project.json in its home that holds its own table, switches and law presets, `lawPresets` those it names, installed or not. */
 interface ProjectTable {
   name: string;
   root: string;
@@ -119,6 +132,7 @@ interface ProjectTable {
   own: boolean;
   models: Record<string, unknown>;
   switches: ProjectSwitches;
+  lawPresets: string[];
   error: string | null;
 }
 
@@ -134,14 +148,15 @@ function flatSwitches(settings: Record<string, unknown>): ProjectSwitches {
   return Object.fromEntries(Object.entries(flat).filter(([, value]) => value !== undefined));
 }
 
-/** Every registered project with the model table and switches of its own, if it has them, and what to fix where they cannot be read. */
+/** Every registered project with the model table, switches and law presets of its own, if it has them, and what to fix where they cannot be read. */
 export function projectTables(): ProjectTable[] {
   const providers = enabledProviders();
   const registry = loadRegistry();
   return (registry?.projects ?? []).map((entry): ProjectTable => {
     const { name, cwd: root } = entry;
     const twin = twinFault(registry!, entry);
-    if (twin) return { name, root, file: "project.json", own: false, models: {}, switches: {}, error: twin };
+    if (twin)
+      return { name, root, file: "project.json", own: false, models: {}, switches: {}, lawPresets: [], error: twin };
     let settings: Record<string, unknown>;
     let file = "project.json";
     try {
@@ -150,7 +165,8 @@ export function projectTables(): ProjectTable[] {
       settings = readSettings(home);
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
-      return { name, root, file, own: true, models: {}, switches: {}, error: `${file} cannot be read: ${why}` };
+      const unread = `${file} cannot be read: ${why}`;
+      return { name, root, file, own: true, models: {}, switches: {}, lawPresets: [], error: unread };
     }
     const { models } = settings;
     let error: string | null = null;
@@ -159,7 +175,7 @@ export function projectTables(): ProjectTable[] {
     } catch (thrown) {
       error = thrown instanceof Error ? thrown.message : String(thrown);
     }
-    error ??= switchFault(settings, file);
+    error ??= settingsFault(settings, file);
     const table = typeof models === "object" && models !== null && !Array.isArray(models) ? models : {};
     return {
       name,
@@ -168,39 +184,50 @@ export function projectTables(): ProjectTable[] {
       own: models !== undefined,
       models: table as Record<string, unknown>,
       switches: flatSwitches(settings),
+      lawPresets: lawPresetIds(settings),
       error,
     };
   });
 }
 
-/** What a write of a project's settings changed that the running room follows: its model table, its timeline's mode, and its knowledge and decisions switches before and after, from which the room tells whether either turned. */
+/** What a write of a project's settings changed that the running room follows: its model table, its timeline's mode, its law presets, and its knowledge and decisions switches before and after, from which the room tells whether either turned. */
 export interface SettingsChanged {
   models: boolean;
   timeline: boolean;
+  lawPresets: boolean;
   beforeKnowledge: OwnSwitches["knowledge"];
   afterKnowledge: OwnSwitches["knowledge"];
   beforeDecisions: OwnSwitches["decisions"];
   afterDecisions: OwnSwitches["decisions"];
 }
 
-/** A project's settings with the screen's choices laid in: its own table, or none, and the switches given, those not given left as they are. */
+/** A project's settings naming these law presets, none where the list is empty; as they are where none is given. */
+function withPresets(settings: Record<string, unknown>, ids: readonly string[] | undefined): Record<string, unknown> {
+  if (ids === undefined) return settings;
+  const { lawPresets: _was, ...rest } = settings;
+  return ids.length ? { ...rest, lawPresets: ids } : rest;
+}
+
+/** A project's settings with the screen's choices laid in: its own table, or none, and the switches and law presets given, those not given left as they are. */
 function withChoices(
   settings: Record<string, unknown>,
   models: Record<string, unknown> | null,
   switches: OwnWords | undefined,
+  presets: readonly string[] | undefined,
 ): Record<string, unknown> {
-  const laid = switches ? withOwn(settings, switches) : { ...settings };
+  const laid = { ...withPresets(switches ? withOwn(settings, switches) : settings, presets) };
   if (noTable(models)) delete laid.models;
   else laid.models = models;
   return laid;
 }
 
-/** The setup screen's way to a project's own table and switches, written into its project.json or taken out of it: every check is made before a seat is set up for the table, and the file is read again after, so a write made meanwhile stays; the answer says what changed. */
+/** The setup screen's way to a project's own table, switches and law presets, written into its project.json or taken out of it: every check is made before a seat is set up for the table, and the file is read again after, so a write made meanwhile stays; the answer says what changed. */
 export async function writeProjectModels(
   name: string,
   models: Record<string, unknown> | null,
   setUpSeats: (providers: string[]) => Promise<void>,
   switches?: OwnWords,
+  presets?: readonly string[],
 ): Promise<{ own: boolean; seats: string[]; root: string; changed: SettingsChanged }> {
   const registry = loadRegistry();
   const entry = registry?.projects.find((project) => project.name === name);
@@ -209,15 +236,15 @@ export async function writeProjectModels(
   if (twin) throw new Error(twin);
   const home = homeOf(entry.name);
   const file = homeFile(home, "settings");
-  const fault = switchFault(withChoices(readSettings(home), models, switches), file);
+  const fault = settingsFault(withChoices(readSettings(home), models, switches, presets), file);
   if (fault) throw new Error(fault);
   const none = noTable(models);
   const added = none ? [] : missingSeats(models, enabledProviders(), "models");
   if (added.length) await setUpSeats(added);
   const table = none ? null : projectModels(models, enabledProviders(), "models");
   const before = readSettings(home);
-  const next = withChoices(before, models, switches);
-  const late = switchFault(next, file);
+  const next = withChoices(before, models, switches, presets);
+  const late = settingsFault(next, file);
   if (late) throw new Error(late);
   writeSettings(home, next);
   // a model the room's table does not name joins its seat's list in Paseo as the room's seats are set up again with this table
@@ -232,6 +259,7 @@ export async function writeProjectModels(
         (before.models !== undefined) !== (next.models !== undefined) ||
         JSON.stringify(before.models ?? null) !== JSON.stringify(next.models ?? null),
       timeline: was.timeline?.mode !== now.timeline?.mode,
+      lawPresets: lawPresetIds(before).join() !== lawPresetIds(next).join(),
       beforeKnowledge: was.knowledge,
       afterKnowledge: now.knowledge,
       beforeDecisions: was.decisions,
@@ -240,7 +268,7 @@ export async function writeProjectModels(
   };
 }
 
-/** "default" or "custom", and the seats of one model the table in a project's home names, and the room's switches its own settings give; `default` for a project with no home. */
+/** "default" or "custom", and the seats of one model the table in a project's home names, and the room's switches and the law presets its own settings give, a preset not installed marked so; `default` for a project with no home. */
 function modelsLine(home: string | null): string {
   try {
     const marker = home ? readSettings(home) : {};
@@ -250,28 +278,40 @@ function modelsLine(home: string | null): string {
       return seat ? [`${role}: ${seat.provider} thinking ${seat.thinking}`] : [];
     });
     const switches = Object.entries(flatSwitches(marker)).map(([key, value]) => `${key}: ${value}`);
-    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...switches].join(" | ");
+    const ids = lawPresetIds(marker);
+    const installed = new Set(lawPresets(ids).map((preset) => preset.id));
+    const named = ids.map((id) => (installed.has(id) ? id : `${id} (not installed)`));
+    const presets = named.length ? [`lawPresets: ${named.join(", ")}`] : [];
+    return [`models: ${marker.models === undefined ? "default" : "custom"}`, ...seats, ...switches, ...presets].join(
+      " | ",
+    );
   } catch (error) {
     return `models: INVALID (${error instanceof Error ? error.message : String(error)})`;
   }
 }
 
-/** Every project of the app with what the room knows about it, one line each. */
+/** Whether a project's home holds a law: its own, or presets its settings name. */
+const hasLaw = (home: string): boolean =>
+  existsSync(homeFile(home, "law")) || lawPresetIds(readSettings(home)).length > 0;
+
+/** Every project of the app with what the room knows about it, one line each, then the law presets installed, if any. */
 export async function describeProjects(list: ProjectList): Promise<string> {
   const registry = loadRegistry();
   const projects = await appProjects(list);
   if (projects.length === 0)
     return "Paseo has no project besides the room's own: a workspace on a folder adds it to Paseo as a project.";
-  return projects
-    .map((p) => {
+  const presets = availableLawPresets().map(({ id, description }) => `${id}: ${description}`);
+  return [
+    ...projects.map((p) => {
       const entry = registry?.projects.find((e) => samePath(e.cwd, p.path));
       const name = entry?.name ?? slug(p.name);
       // an unregistered project's home is the one it left, unless another project holds its name now
-      const home = entry || !registry?.projects.some((e) => e.name === name) ? projectHome(name) : null;
-      const law = home && existsSync(homeFile(home, "law")) ? "yes" : "no";
+      const home = entry || !registry?.projects.some((e) => folded(e.name) === folded(name)) ? projectHome(name) : null;
+      const law = home && hasLaw(home) ? "yes" : "no";
       return `${entry ? `registered as ${entry.name}` : "NOT registered"} | ${p.name} | ${p.path} | law: ${law} | ${modelsLine(home)}`;
-    })
-    .join("\n");
+    }),
+    ...(presets.length ? ["Law presets a project may take (`lawPresets`):", ...presets] : []),
+  ].join("\n");
 }
 
 /** Refuses a project whose name another holds, case aside, that is listed under another name, or that the registry has no room for; returns its own entry, if any. */
@@ -319,15 +359,16 @@ function withOwn(settings: Record<string, unknown>, words: OwnWords): Record<str
   return laid;
 }
 
-/** Registers a project the app knows (its home's project.json, law, own table and switches, then its registry line), repeatably, `registered` told its root once it is in the registry; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
+/** Registers a project the app knows (its home's project.json, law, law presets, own table and switches, then its registry line), repeatably, `registered` told its root once it is in the registry; a name clash is refused before anything is written, and the registry is read and written in one step so concurrent registrations all stay; the answer says whether this registration turned the project guard on, which the registry's first write does. */
 export async function registerProject(
   list: ProjectList,
-  args: { path: string; name?: string; law?: string; models?: unknown } & OwnWords,
+  args: { path: string; name?: string; law?: string; lawPresets?: string[]; models?: unknown } & OwnWords,
   setUpSeats: (providers: string[]) => Promise<void>,
   registered?: (root: string) => Promise<void>,
 ): Promise<string> {
-  const wanted = realOrSelf(args.path.trim());
-  const project = (await appProjects(list)).find((p) => samePath(p.path, wanted) || p.name === args.path.trim());
+  const unfit = args.lawPresets === undefined ? null : lawPresetsFault(args.lawPresets, "`lawPresets`");
+  if (unfit) throw new Error(unfit);
+  const project = await appProjectOf(list, args.path);
   if (!project)
     throw new Error(`${args.path} names no project in Paseo (or is the room's own): give its folder's absolute path`);
   const name = slug(args.name?.trim() || project.name);
@@ -338,7 +379,8 @@ export async function registerProject(
 
   const { added, beyond } =
     args.models !== undefined ? await writeModels(home, args.models, setUpSeats) : { added: [], beyond: false };
-  if (OWN_WORDS.some(({ word }) => args[word] !== undefined)) writeSettings(home, withOwn(readSettings(home), args));
+  if (args.lawPresets !== undefined || OWN_WORDS.some(({ word }) => args[word] !== undefined))
+    writeSettings(home, withPresets(withOwn(readSettings(home), args), args.lawPresets));
   if (!existsSync(homeFile(home, "settings"))) writeSettings(home, {});
   const law = args.law?.trim();
   if (law) writeFileSync(homeFile(home, "law"), `${law}\n`);
@@ -350,7 +392,7 @@ export async function registerProject(
   if (beyond) await setUpSeats([]);
   await registered?.(project.path);
   const seats = added.length ? ` Seats set up for this table: ${added.join(", ")}.` : "";
-  const lawLine = existsSync(homeFile(home, "law"))
+  const lawLine = hasLaw(home)
     ? "Its law is in place."
     : `Still missing: law (${homeFile(home, "law")}: give \`law\`).`;
   const guard = guarded

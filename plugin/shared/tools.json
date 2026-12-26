@@ -157,7 +157,7 @@
     },
     "seatwork_register_project": {
       "callers": "room",
-      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `models` or a switch to replace them. Its purpose is a project decision, not a file. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
+      "description": "Register a project Paseo already has, with its law and model table. Call again with `law`, `lawPresets`, `models` or a switch to replace them. Its `purpose` and what `done` looks like are project decisions, not files: given here, each is in force after this call where the project's decisions are on, in place of any other. A switch (`timeline`, `acceptance`, `knowledge`, `decisions`) is this project's own value of the policy's timeline.mode, acceptance.mode, knowledge.mode or decisions.mode, in place of the room's; room: the room's again.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -173,9 +173,24 @@
             "type": "string",
             "description": "The project's law, markdown: standing rules every seat of the project obeys, Peers included. No repository state, which goes stale, and no room tool, whose use is the room's own law."
           },
+          "lawPresets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Law presets, by the names seatwork_projects lists: their rules open the project's law, in this order, before its `law`. The list replaces the one it had; [] takes them out."
+          },
           "models": {
             "type": "object",
             "description": "Only the differences from ROOM_DIR/models.json, same shape: objects merge except each custom seats.<role> row owns its alternatives (omitting alternatives leaves none), lists and values replace, null removes a key; {} takes the project's own table out. A role put on an agent CLI the room has no seat of that role for gets that seat set up by this call."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "What the project is for, as your Owner said it, nothing added: one English sentence, {{decide_statement_chars}} characters at most."
+          },
+          "done": {
+            "type": "string",
+            "description": "What done looks like, given the same way."
           },
           "timeline": { "type": "string", "enum": "{{project_timeline}}" },
           "acceptance": { "type": "string", "enum": "{{project_on_off}}" },
@@ -584,7 +599,7 @@
       "parts": [
         {
           "to": "recorders",
-          "description": "decide: record what a person set that later work follows, by its `kind`; what the product is lives in the project's own files. Only where your prompt says to; in force at once. To change one, decide again: a purpose or a done by its kind, a rule by its topic. withdraw: end one, named the same way.",
+          "description": "decide: record a word that later work follows, by its `kind` and `whose` it is; what the product is lives in the project's own files. Only where your prompt says to; in force at once. The seats it binds read its text as you write it, and the room itself tells them, so no mail need carry it. To change one, decide again: a purpose or a done by its kind, a rule by its topic. withdraw: end one, named the same way. read gives you with it the person's messages in the turn that recorded it, and its earlier versions.",
           "do": ["decide", "withdraw"],
           "properties": {
             "project": {
@@ -594,7 +609,12 @@
             "kind": {
               "type": "string",
               "enum": ["{{decide_purpose_kind}}", "{{decide_done_kind}}", "{{decide_rule_kind}}"],
-              "description": "decide, withdraw, read: what it is. {{decide_purpose_kind}}: what the project is for; {{decide_done_kind}}: what done looks like; a project has one of each, a new one replaces it, and neither takes a topic. {{decide_rule_kind}}: how the work is done (for example what a change must carry before it is merged, who reviews, which branch), never what the product is or does, which lives in the project's files."
+              "description": "decide, withdraw, read: what it is. {{decide_purpose_kind}}: what the project is for; {{decide_done_kind}}: what done looks like; a project has one of each, a new one replaces it, and neither takes a topic. {{decide_rule_kind}}: how the work is done (for example what a change must carry before it is merged, who reviews, which branch), never what the product is or does, which lives in the project's files; an order for one piece of work is a follow-up, not a rule."
+            },
+            "whose": {
+              "type": "string",
+              "enum": ["{{decide_by_owner}}", "{{decide_by_recorder}}"],
+              "description": "decide: always given. {{decide_by_owner}}: your Owner's word, as they said it; {{decide_by_recorder}}: a standing {{decide_rule_kind}} of your own that no file or check can hold, which you may change and your Owner may strike."
             },
             "scope": {
               "type": "string",
@@ -611,7 +631,16 @@
             },
             "detail": {
               "type": "string",
-              "description": "decide: what a seat needs to apply the statement (its cases, steps or list), lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it; a new version holds only what its call gives."
+              "description": "decide: the cases, steps or list of that same word, by that same author, lines allowed, {{decide_detail_chars}} characters at most as a prompt lays it; its history and whose it is are the room's to show (`read`); a new version holds only what its call gives."
+            },
+            "said": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "decide: where its words come from the person's messages in earlier turns, the addresses of those messages, as `seatwork_knowledge` gives them, {{decide_said_most}} at most; `read` then shows them in place of this turn's."
+            },
+            "version": {
+              "type": "integer",
+              "description": "read: an earlier version, by its number, whole."
             },
             "reason": {
               "type": "string",

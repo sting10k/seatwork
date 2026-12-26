@@ -125,6 +125,7 @@ test("HQ records a registered project's purpose before the project has a seat, a
   const decided = JSON.parse(
     await hq.call("seatwork_decisions", {
       do: "decide",
+      whose: "owner",
       scope: "project",
       project: "purpose-shop",
       kind: "purpose",
@@ -155,7 +156,7 @@ test("a project is named by the name it is registered under, though its folder i
   const folder = join(PROJECT, "..", "TeaCupsRepo");
   registerProject(folder, "tea-cups");
   const hq = await seat("hq-named", "claude-hq", null, "[HQ] room", roomProjectDir());
-  const decision = { do: "decide", scope: "project", project: "tea-cups", kind: "purpose" };
+  const decision = { do: "decide", whose: "owner", scope: "project", project: "tea-cups", kind: "purpose" };
   await call("agent.turn.before", { agent: hq.agent, turnId: "named-t1", turn: turnOf("named-t1") }, context);
   await hq.call("seatwork_decisions", { ...decision, statement: "The shop sells tea cups." });
   await hq.call("seatwork_knowledge", { do: "search", q: "tea cups", project: "Tea-Cups" });
@@ -196,6 +197,7 @@ test("a project's folder named in any form its platform takes for the same folde
       hq.call("seatwork_timeline", { do: "read", project }),
       supervisor.call("seatwork_decisions", {
         do: "decide",
+        whose: "owner",
         kind: "rule",
         scope: "project",
         project,

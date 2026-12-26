@@ -8,7 +8,7 @@ import { pluginRoom } from "./support/plugin";
 import { ownPath } from "./support/path";
 import { PLUGIN_DIR, ROOM_HOME } from "./support/room";
 
-/** A Paseo with S10, and an ACP agent's program of the test's own that counts its starts: its models are read from it only when its owner presses for them on the Seatwork screen, then offered and laid from this machine's policy with no start more. */
+/** A Paseo with the seam by which the room reads an ACP agent's models, and an ACP agent's program of the test's own that counts its starts: its models are read from it only when its owner presses for them on the Seatwork screen, then offered and laid from this machine's policy with no start more. */
 
 const agent = standInAgent();
 const patches: { providers?: Record<string, Record<string, unknown>> }[] = [];

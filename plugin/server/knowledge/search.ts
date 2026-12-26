@@ -1,5 +1,6 @@
 import { addressOf, type EntryKind } from "./record";
-import type { Found } from "./store";
+import { MARKS, type Found } from "./store";
+import bounds from "../../shared/knowledge.json";
 
 /** How the record is searched and packed: full-text queries, their fusion, and a task's evidence in a budget. */
 
@@ -33,6 +34,42 @@ export function ftsQueries(text: string): { all: string; any: string } | null {
   if (terms.length === 0) return null;
   const quoted = terms.map((term) => `"${term}"`);
   return { all: quoted.join(" "), any: quoted.join(" OR ") };
+}
+
+const marked = (line: string): boolean => line.includes(MARKS.open);
+
+/** A paragraph longer than `most`, cut to it around its first matching word. */
+function around(line: string, most: number): string {
+  const at = Math.max(0, line.indexOf(MARKS.open));
+  const start = Math.max(0, Math.min(at - Math.floor(most / 4), line.length - most));
+  return `${start > 0 ? "…" : ""}${line.slice(start, start + most)}${start + most < line.length ? "…" : ""}`;
+}
+
+/** What a hit shows of a marked text: each paragraph, a line of it, that holds a search word, in the text's order while they fit the hit's bound together, a gap as `…` and each word in brackets; the first alone, cut, where none fits; and how many more hold one. */
+export function paragraphsOf(text: string): { text: string; more: number } {
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  const holding = lines.filter(marked).length;
+  let room: number = bounds.search.hitChars;
+  let shown = 0;
+  const parts: string[] = [];
+  const skip = () => void (parts.at(-1) === "…" || parts.push("…"));
+  for (const line of lines) {
+    if (!marked(line) || line.length > room) {
+      skip();
+      continue;
+    }
+    room -= line.length;
+    shown += 1;
+    parts.push(line);
+  }
+  const first = lines.find(marked);
+  const cut = shown === 0 && first !== undefined;
+  return {
+    text: (cut ? around(first, bounds.search.hitChars) : parts.join("\n"))
+      .replaceAll(MARKS.open, "[")
+      .replaceAll(MARKS.close, "]"),
+    more: holding - (cut ? 1 : shown),
+  };
 }
 
 /** Several ranked lists as one, by reciprocal rank fusion: an entry high in many lists comes first. */

@@ -40,6 +40,7 @@ import {
   type Setup,
 } from "../server/paseo/setup/plan";
 import { registerProject } from "../server/orchestration/onboard";
+import { scratchOf } from "./support/scratch";
 import { Collector, sweepRemoved } from "../server/gc";
 import { MailEngine, type NewMail } from "../server/coordination/engine";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
@@ -131,7 +132,7 @@ test("the provider written for a seat starts it as the plugin does: the same env
     assert.deepEqual(flags, policy.launch[seat.harness as BuiltIn].extraArgs ?? {}, id);
     assert.equal(settings !== undefined, seat.harness === "claude", id);
     if (seat.harness === "claude")
-      for (const denied of [...claudeReadRules(posix.join(PASEO_HOME, "local-credential")), "Skill(skill:design)"])
+      for (const denied of [...claudeReadRules(posix.join(PASEO_HOME, "config.json")), "Skill(skill:design)"])
         assert.ok(provider.disallowedTools?.includes(denied), `${id} denies ${denied}`);
     if (seat.harness === "opencode")
       assert.deepEqual(
@@ -848,6 +849,7 @@ test("a room whose policy lost what GC clears from seats' homes stops until set 
       () => {},
       () => {},
       () => [],
+      scratchOf(),
     ).run();
   } finally {
     engine.close();
@@ -1225,7 +1227,7 @@ test("a room has no seat on an ACP agent until its owner chooses one for a role"
   );
 });
 
-test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's S9, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
+test("a Lead on Antigravity is written only once the home its seats share is signed in: then as Paseo's ACP provider running the program the owner named on that home, with its role by the fork's session options, no folder handed to its sessions beside its project, and the Paseo tools of the role's Claude seat", async (t) => {
   // a home with no login file is not signed in where the agent keeps its login only there
   loginStoreOn(t, []);
   await withAcpProgram("agy", "/opt/agy/agy");

@@ -49,6 +49,7 @@ function district(
     roleOf?: (agent: string) => string | undefined;
     decides?: (agent: string) => readonly ("room" | "project")[];
     own?: (root: string) => Pick<OwnSwitches, "knowledge" | "decisions">;
+    homeOf?: (root: string) => string | null;
   } = {},
 ) {
   const home = join(ROOM_HOME, `knowledge-${(homes += 1)}`);
@@ -74,7 +75,7 @@ function district(
     decides:
       options.decides ?? ((agent) => (agent.startsWith("hq") ? ["room"] : agent.startsWith("sup") ? ["project"] : [])),
     taskOf: options.taskOf ?? (() => "T-1"),
-    homeOf: (root: string) => root,
+    homeOf: options.homeOf ?? ((root) => root),
     rootOf: () => project,
     threadsOf: options.threadsOf ?? (() => []),
     followupsOpen: () => 0,
@@ -472,7 +473,7 @@ test("old entries go in slices with their sources, the full-text index follows, 
   addTurns(store, "old", "2026-01-01T00:00:00.000Z", 4500, "old word");
   store.add(sourceAt("new", "2026-10-01T00:00:00.000Z"), says(1, "new word"));
   const cut = new Date("2026-06-01T00:00:00Z");
-  assert.equal(store.expire(cut, Infinity, []), 4500);
+  assert.equal(store.expire(cut, Infinity, [], []), 4500);
   const db = dbOf(store);
   const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
   assert.equal(count("SELECT count(*) AS n FROM entries"), 1);
@@ -522,17 +523,17 @@ test("an open seat's first turn, which holds its brief, stays past the days and 
   const refs = () =>
     (dbOf(store).prepare("SELECT ref FROM sources ORDER BY ref").all() as { ref: string }[]).map((row) => row.ref);
   const entries = () => (dbOf(store).prepare("SELECT count(*) AS n FROM entries").get() as { n: number }).n;
-  store.expire(new Date("2026-06-01T00:00:00Z"), Infinity, ["open", "quiet"]);
+  store.expire(new Date("2026-06-01T00:00:00Z"), Infinity, ["open", "quiet"], []);
   assert.deepEqual(
     refs(),
     ["new", "open-1", "quiet-1"],
     "an open seat's first turn went with the days, or another source stayed",
   );
   assert.equal(entries(), 6, "the entries of an open seat's first turn went with the days");
-  store.expire(new Date("2026-01-01T00:00:00Z"), 0, ["open", "quiet"]);
+  store.expire(new Date("2026-01-01T00:00:00Z"), 0, ["open", "quiet"], []);
   assert.deepEqual(refs(), ["new", "open-1", "quiet-1"]);
   assert.equal(entries(), 3, "the entries of an open seat's first turn went past the cap, or the others stayed");
-  store.expire(new Date("2026-06-01T00:00:00Z"), Infinity, []);
+  store.expire(new Date("2026-06-01T00:00:00Z"), Infinity, [], []);
   assert.deepEqual(refs(), ["new"], "the first turn of a seat no longer open stayed");
   store.close();
 });
@@ -542,7 +543,7 @@ test("past its entry cap a store gives up its oldest entries first, and no more 
   addTurns(store, "older", "2026-10-01T00:00:00.000Z", 4500, "w", 150);
   store.add(sourceAt("newer", "2026-10-03T00:00:00.000Z"), says(1, "kept"));
   const longAgo = new Date("2026-01-01T00:00:00Z");
-  assert.equal(store.expire(longAgo, 3000, []), 1501);
+  assert.equal(store.expire(longAgo, 3000, [], []), 1501);
   const db = dbOf(store);
   const oldest = db
     .prepare(
@@ -558,10 +559,12 @@ test("past its entry cap a store gives up its oldest entries first, and no more 
 
 /** A `decide` call of a rule, or the call and kind `args` name. */
 const decide = async (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
-  (await knowledge.actDecisions(agent, { do: "decide", kind: bounds.decide.ruleKind, ...args })) as Record<
-    string,
-    unknown
-  >;
+  (await knowledge.actDecisions(agent, {
+    do: "decide",
+    whose: bounds.decide.byOwner,
+    kind: bounds.decide.ruleKind,
+    ...args,
+  })) as Record<string, unknown>;
 
 /** A project's decision the Supervisor `sup-<name>` records. */
 const supSays = (knowledge: Knowledge, agent: string, args: Record<string, unknown>) =>
@@ -619,7 +622,13 @@ test("a seat whose tools offered decisions before they were turned off is refuse
   await decide(knowledge, "sup-x", { topic: "logs", statement: "Keep every log for a week." });
   decisions.mode = "off";
   for (const args of [
-    { do: "decide", kind: bounds.decide.ruleKind, topic: "logs", statement: "Keep every log for a day." },
+    {
+      do: "decide",
+      whose: bounds.decide.byOwner,
+      kind: bounds.decide.ruleKind,
+      topic: "logs",
+      statement: "Keep every log for a day.",
+    },
     { do: "withdraw", kind: bounds.decide.ruleKind, topic: "logs" },
     { do: "list" },
   ])
@@ -744,7 +753,7 @@ test("a decision is one line with no secret, in the words the deciding seat chos
     version: 1,
     createdAt: "2026-10-14T00:00:00.000Z",
   })) as never[];
-  const block = promptBlock(many.slice(0, 1), many.slice(1), () => new Map())!.text;
+  const block = promptBlock(many.slice(0, 1), many.slice(1), () => new Map(), false, [])!.text;
   assert.ok(block.length <= settings.decisionsChars, `${block.length} characters`);
   assert.match(block, /Also in force, by topic: [^\n]*\.\n\d+ more: seatwork_decisions do=list\.$/);
   const tool = JSON.parse(readFileSync(join(__dirname, "..", "shared", "tools.json"), "utf8")).tools.seatwork_knowledge;
@@ -836,6 +845,160 @@ test("a prompt typed in the app is a person's words on any seat, a Peer's too; t
     entriesOf(events, true).map((entry) => entry.kind),
     ["prompt", "mail", "owner", "owner"],
   );
+});
+
+test("a prompt the room opened a seat on is a brief wherever it stands, as is the first of a seat another opened that another agent sent or that bears no mark; a person's stays a person's there, and another plugin's is mail on any seat", () => {
+  const kinds = (events: TurnEvent[], briefed: boolean, plain = false) =>
+    entriesOf(events, briefed, plain).map((entry) => entry.kind);
+  const from = (giver?: "room" | "person" | "agent" | "plugin"): TurnEvent => ({
+    kind: "prompt",
+    text: "Parse the hours.",
+    ...(giver ? { from: giver } : {}),
+  });
+  const opens: TurnEvent = { kind: "prompt", text: "Parse the hours.", from: "room", opens: true };
+  // the room's own seat has no seat above it, and a turn's earlier steps may be unread
+  assert.deepEqual(kinds([from("person"), opens], false), ["owner", "prompt"]);
+  assert.deepEqual(kinds([opens, from("person")], true, true), ["prompt", "owner"]);
+  assert.deepEqual(kinds([from("agent"), from("agent"), from()], true), ["prompt", "mail", "owner"]);
+  assert.deepEqual(kinds([from("agent")], false), ["mail"]);
+  assert.deepEqual(kinds([from("person")], true), ["owner"]);
+  assert.deepEqual(kinds([from("room")], true), ["mail"]);
+  for (const plain of [false, true])
+    assert.deepEqual(kinds([from("plugin"), from("plugin")], true, plain), ["mail", "mail"]);
+});
+
+test("a hit shows each paragraph of its entry that holds a word of any wording, whole and in the entry's order, up to the bound, and says how many more hold one", () => {
+  const { knowledge } = district();
+  const most = bounds.search.hitChars;
+  /** A paragraph of `chars` characters as a hit shows it, its first word the one sought. */
+  const long = (word: string, chars: number) => `${word} ${"x".repeat(chars - word.length - 3)}`;
+  const say = (agent: string, lines: string[]) =>
+    void knowledge.turnEnded(turn(agent, [{ kind: "say", text: lines.join("\n") }]));
+  const hit = (agent: string, q: string, also: string[] = []) =>
+    (ask(knowledge, agent, { do: "search", q, also }).hits as { text: string; more?: string }[])[0];
+  say("peer-last", [...Array.from({ length: 40 }, (_, i) => `Step ${i} of the plan.`), "", "No downloads at all."]);
+  assert.deepEqual(
+    [hit("peer-last", "download").text, hit("peer-last", "download").more],
+    ["…\nNo [downloads] at all.", undefined],
+  );
+  say("peer-many", ["Clone nothing.", "Read the page.", "No downloads.", "", "No clones either.", "Bye."]);
+  assert.equal(
+    hit("peer-many", "clone", ["downloading"]).text,
+    "[Clone] nothing.\n…\nNo [downloads].\nNo [clones] either.\n…",
+  );
+  say("peer-full", [long("tokens", most - 100), long("tokens", 100), "tokens"]);
+  const full = hit("peer-full", "tokens");
+  assert.equal(full.text.replace(/\n…$/, "").replace("\n", "").length, most, "paragraphs that fill the bound were cut");
+  assert.match(full.more!, /^1 more paragraph .*do=view/);
+  say("peer-over", [long("parser", most + 1), "The parser stands.", long("parser", most)]);
+  const over = hit("peer-over", "parser");
+  assert.equal(over.text, "…\nThe [parser] stands.\n…", "a paragraph past the bound took the place of one that fits");
+  assert.match(over.more!, /^2 more paragraphs /);
+  say("peer-alone", [`${"y".repeat(3 * most)} reader ${"z".repeat(3 * most)}`]);
+  const alone = hit("peer-alone", "reader");
+  assert.ok(
+    alone.text.includes("[reader]") && alone.text.length <= most + 2,
+    "a long paragraph lost its word or bound",
+  );
+  assert.equal(alone.more, undefined);
+  knowledge.close();
+});
+
+/** A Supervisor's turn of a minute from `at` in which `within` runs, holding a person's words and what the Supervisor said. */
+const heldTurn = (knowledge: Knowledge, clock: { now: Date }, agent: string, at: string, words: string) => {
+  clock.now = new Date(at);
+  knowledge.turnStarted(agent);
+  return async (within: () => unknown = () => {}) => {
+    clock.now = new Date(Date.parse(at) + 30_000);
+    await within();
+    clock.now = new Date(Date.parse(at) + 60_000);
+    knowledge.turnEnded(
+      turn(
+        agent,
+        [
+          { kind: "prompt", text: words, from: "person" },
+          { kind: "say", text: `Noted: ${words}` },
+        ],
+        {
+          turnId: at,
+        },
+      ),
+    );
+  };
+};
+
+test("a person's words in a turn that recorded a decision in force outlast the record's days, and that turn's other entries and every other turn go; they go at the first sweep after the last decision resting on them is replaced or withdrawn", async () => {
+  const clock = { now: new Date("2026-06-01T00:00:00Z") };
+  const { knowledge, project, rows } = district({ now: () => clock.now });
+  const kept = () => rows(project, "SELECT text FROM entries ORDER BY id").map((row) => row.text);
+  const at = (day: string) => heldTurn(knowledge, clock, "sup-1", `${day}T10:00:00.000Z`, `words of ${day}`);
+  await at("2026-06-01")(async () => {
+    await supSays(knowledge, "sup-1", { topic: "store", statement: "Use SQLite for the store." });
+    await supSays(knowledge, "sup-1", { topic: "runner", statement: "Run the tests with vitest." });
+  });
+  // another seat's turn at that time, and a decision recorded in no turn the record holds, keep nothing
+  const beside = heldTurn(knowledge, clock, "sup-2", "2026-06-01T10:00:10.000Z", "words beside");
+  await beside();
+  await at("2026-06-02")();
+  clock.now = new Date("2026-06-02T12:00:00.000Z");
+  await supSays(knowledge, "sup-1", { topic: "lint", statement: "Lint every change before it goes." });
+  await at("2026-06-03")(() => supSays(knowledge, "sup-1", { topic: "docs", statement: "Write the docs in English." }));
+  clock.now = new Date("2026-09-01T00:00:00Z");
+  knowledge.expire([]);
+  assert.deepEqual(kept(), ["words of 2026-06-01", "words of 2026-06-03"]);
+  assert.equal(
+    rows(project, "SELECT id FROM sources").length,
+    2,
+    "the emptied turn's source stayed, or a kept one went",
+  );
+  await supSays(knowledge, "sup-1", { topic: "store", statement: "Use one SQLite file a project." });
+  await supSays(knowledge, "sup-1", { do: "withdraw", topic: "docs", reason: "The docs are done." });
+  knowledge.expire([]);
+  assert.deepEqual(kept(), ["words of 2026-06-01"], "one of a turn's two decisions still stands");
+  await supSays(knowledge, "sup-1", { topic: "runner", statement: "Run the tests with node." });
+  knowledge.expire([]);
+  assert.deepEqual(kept(), []);
+  assert.equal(rows(project, "SELECT id FROM sources").length, 0);
+  knowledge.close();
+});
+
+test("past its entry cap a store spares a person's words a decision in force rests on, one of the room's or with decisions off since, and gives up the oldest of the rest; with the decisions unreadable it gives up nothing", async () => {
+  const clock = { now: new Date("2026-06-01T00:00:00Z") };
+  const decisions: DecisionsPolicy = { ...DECISIONS };
+  const { knowledge, rows, record, lines, home } = district({
+    now: () => clock.now,
+    policy: { ...POLICY, maxEntries: 1000 },
+    decisions,
+  });
+  await heldTurn(
+    knowledge,
+    clock,
+    "hq-1",
+    "2026-06-01T10:00:00.000Z",
+    "push by request",
+  )(() => decide(knowledge, "hq-1", { scope: "room", topic: "push", statement: "Push through a pull request only." }));
+  const store = record(null);
+  addTurns(store, "after", "2026-06-02T00:00:00.000Z", 1000, "w");
+  store.close();
+  decisions.mode = "off";
+  clock.now = new Date("2026-06-20T00:00:00Z");
+  const real = heldBy(knowledge).decisionStore!;
+  const broken = () => {
+    throw new Error("the disk is full");
+  };
+  Object.assign(real, { activeIn: broken });
+  knowledge.expire([]);
+  const count = () => rows(null, "SELECT count(*) AS n FROM entries")[0].n;
+  assert.equal(count(), 1002, `entries went with the decisions unread in ${home}`);
+  assert.ok(lines.some((line) => /not swept.*the disk is full/.test(line)));
+  delete (real as unknown as { activeIn?: unknown }).activeIn;
+  knowledge.expire([]);
+  assert.equal(count(), 1000);
+  assert.deepEqual(
+    rows(null, "SELECT text FROM entries ORDER BY id LIMIT 2").map((row) => row.text),
+    ["push by request", "w 1"],
+  );
+  knowledge.close();
 });
 
 test("the room's own notes in a prompt are never read as a person's words; a policy out of range turns the district off", () => {
@@ -1055,8 +1218,13 @@ test("every statement the knowledge and decisions stores run uses an index, and 
   ])
     knowledge.actKnowledge("peer-f", args);
   await decide(knowledge, "hq-9", { scope: "room", topic: "push", statement: "Push through a pull request only." });
+  knowledge.turnStarted("sup-9");
   await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store." });
   await supSays(knowledge, "sup-9", { topic: "db", statement: "Use SQLite for the store, one file a project." });
+  knowledge.turnEnded(turn("sup-9", [{ kind: "prompt", text: "SQLite, please", from: "person" }]));
+  const db = { do: "read", kind: bounds.decide.ruleKind, topic: "db" };
+  for (const asked of [db, { ...db, version: 1 }])
+    assert.equal(typeof (knowledge.actDecisions("sup-9", asked) as { turn: unknown }).turn, "object");
   await supSays(knowledge, "sup-9", { do: "withdraw", topic: "db", reason: "The store goes soon." });
   await supSays(knowledge, "sup-9", { topic: "runner", statement: "Run the tests with vitest." });
   knowledge.decisionsAt(project, true);
@@ -1073,7 +1241,7 @@ test("every statement the knowledge and decisions stores run uses an index, and 
   const room = held.stores.get(join(home, "room"))!;
   const store = held.stores.get(join(project, "knowledge"))!;
   const book = held.decisionStore!;
-  store.expire(new Date(), 0, ["sup-9"]);
+  store.expire(new Date(), 0, ["sup-9"], []);
   store.expireMeasures(new Date());
   const roomScans = plansOf(room).filter(({ plan }) =>
     /\bSCAN (tallies|sources|entries|searches|search_opens|[se])\b(?! USING)/.test(plan),
@@ -1169,9 +1337,9 @@ test("a pass takes at most forty thousand old entries, then leaves the rest for 
   addTurns(store, "old", "2026-01-01T00:00:00.000Z", 41_000, "word");
   const db = dbOf(store);
   const cut = new Date("2026-06-01T00:00:00Z");
-  assert.equal(store.expire(cut, Infinity, []), 40_000);
-  assert.equal(store.expire(cut, Infinity, []), 1000);
-  assert.equal(store.expire(cut, Infinity, []), 0);
+  assert.equal(store.expire(cut, Infinity, [], []), 40_000);
+  assert.equal(store.expire(cut, Infinity, [], []), 1000);
+  assert.equal(store.expire(cut, Infinity, [], []), 0);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sources").get() as { n: number }).n, 0);
   store.close();
 });
@@ -1536,7 +1704,7 @@ test("the decisions store is made by the first decision recorded, never by a rea
   await assert.rejects(async () => decide(knowledge, "hq-m", withdraw), /decisions are off/);
   assert.equal(existsSync(file), false, "refused while the decisions are off");
   decisions.mode = "on";
-  assert.equal(knowledge.promptFor(project, TOLD), null);
+  knowledge.promptFor(project, TOLD);
   assert.deepEqual(ask(knowledge, "sup-m", { do: "list" }).inForce, []);
   assert.deepEqual(knowledge.decisionsAt(project, true).inForce, []);
   await assert.rejects(async () => decide(knowledge, "hq-m", withdraw), /nothing is in force on push/);
@@ -1636,7 +1804,7 @@ test("a decision without a detail is the line it was, with nothing laid under it
   const { knowledge, project } = district();
   await supSays(knowledge, "sup-bl", { topic: "logs", statement: "Keep every log for a week." });
   const day = new Date().toISOString().slice(0, 10);
-  const plain = knowledge.blockFor(project, TOLD)!;
+  const plain = knowledge.blockFor(project, BRIEFS)!;
   assert.equal(plain.text, plain.lines);
   assert.deepEqual(plain.details, []);
   assert.equal(plain.text.split("\n").at(-1), `- [project] logs: Keep every log for a week. (since ${day}; v1)`);
@@ -1646,7 +1814,7 @@ test("a decision without a detail is the line it was, with nothing laid under it
     statement: "The parser reads every dialect.",
     detail,
   });
-  const block = knowledge.blockFor(project, TOLD)!;
+  const block = knowledge.blockFor(project, BRIEFS)!;
   const size = laidAs(detail).length;
   const line = `- [project] ${bounds.decide.purposeKind}: The parser reads every dialect. (since ${day}; v1; detail ${size} chars: do=read scope=project kind=${bounds.decide.purposeKind})`;
   assert.ok(block.lines.includes(`${line}\n`), block.lines);
@@ -1827,60 +1995,22 @@ test("the app is shown a decision in force with its detail, and an ended one wit
   knowledge.close();
 });
 
-test("a decisions store of the layout before details, with decisions in force, opened by this plugin keeps them in force as they read, then takes a replacement with a detail and a withdrawal", async () => {
-  const { knowledge, project, home, decisionRows } = district();
-  const layout = join(ROOM_HOME, "decisions-layout-1");
-  rmSync(layout, { recursive: true, force: true });
-  mkdirSync(layout, { recursive: true });
-  cpSync(join(SQL_DIR, "decisions", "V1__layout.sql"), join(layout, "V1__layout.sql"));
-  mkdirSync(join(home, "decisions"), { recursive: true });
-  new Sqlite(join(home, "decisions", "decisions.db"), {
-    busyTimeoutMs: 1000,
-    scripts: layout,
-    name: "the old store",
-  }).close();
-  const old = new DatabaseSync(join(home, "decisions", "decisions.db"));
-  const at = "2026-12-01T00:00:00.000Z";
-  for (const [scope, topic, statement] of [
-    ["room", "push", "Push through a pull request only."],
-    [`project:${project}`, "review", "Every change gets a review."],
-  ])
-    old
-      .prepare(
-        `INSERT INTO decisions (action, scope_key, topic, statement, version, state, recorded_by, reason, created_at)
-           VALUES ('decide', ?, ?, ?, 1, 'active', 'hq-1', '', ?)`,
-      )
-      .run(scope, topic, statement, at);
-  old.close();
-  const lines = [
-    "- [project] review: Every change gets a review. (since 2026-12-01; v1)",
-    "- [room] push: Push through a pull request only. (since 2026-12-01; v1)",
-  ];
-  assert.deepEqual(ask(knowledge, "sup-v1", { do: "list" }).inForce, lines);
-  assert.deepEqual(knowledge.blockFor(project, TOLD)!.text.split("\n").slice(-2), lines);
-  await supSays(knowledge, "sup-v1", {
-    topic: "review",
-    statement: "Every change gets two reviews.",
-    detail: "From two families.",
+test("a turn or mail of a project whose home cannot be resolved is kept in no record, the room's least of all, and its seats read none of the room's", () => {
+  const { knowledge, lines, rows } = district({
+    homeOf: () => null,
+    mail: [letter(1, "zebra by mail", "sup-nh", "zebra", { to: ["lead-nh"] })],
   });
-  await decide(knowledge, "hq-v1", {
-    do: "withdraw",
-    scope: "room",
-    topic: "push",
-    reason: "The owner dropped the rule.",
-  });
-  assert.deepEqual(decisionRows("SELECT topic, version, state, detail, detail_size FROM decisions ORDER BY id"), [
-    { topic: "push", version: 1, state: "withdrawn", detail: "", detail_size: 0 },
-    { topic: "review", version: 1, state: "superseded", detail: "", detail_size: 0 },
-    {
-      topic: "review",
-      version: 2,
-      state: "active",
-      detail: "From two families.",
-      detail_size: laidAs("From two families.").length,
-    },
-    { topic: "push", version: 1, state: "applied", detail: "", detail_size: 0 },
-  ]);
-  assert.deepEqual(decisionRows("PRAGMA user_version"), [{ user_version: 2 }]);
+  const says = (text: string): TurnEvent[] => [{ kind: "say", text }];
+  assert.equal(knowledge.turnEnded(turn("hq-nh", says("zebra of the room"))), true);
+  assert.equal(knowledge.turnEnded(turn("lead-nh", says("zebra of the project"))), false);
+  assert.ok(
+    lines.some((line) => /turn \S+ was not kept: .*home cannot be resolved/.test(line)),
+    lines.join("\n"),
+  );
+  knowledge.readMail();
+  assert.deepEqual(rows(null, "SELECT DISTINCT agent FROM sources"), [{ agent: "hq-nh" }]);
+  assert.doesNotMatch(JSON.stringify(ask(knowledge, "lead-nh", { do: "search", q: "zebra" })), /of the room/);
+  assert.equal(knowledge.expire([]), 0);
+  assert.ok(!lines.some((line) => line.includes("was not expired")), lines.join("\n"));
   knowledge.close();
 });

@@ -49,6 +49,7 @@ test("with the room's decisions off, as it is shipped, no seat is told to record
   await assert.rejects(
     supervisor.call("seatwork_decisions", {
       do: "decide",
+      whose: bounds.decide.byOwner,
       kind: bounds.decide.ruleKind,
       topic: "review depth",
       statement: "Every change gets one review.",
@@ -67,6 +68,7 @@ test("decisions kept while the key is off are in force again, in the open seats'
   await call("agent.turn.before", { agent: supervisor.agent, turnId: "rule", turn: turnOf("rule") }, context);
   await supervisor.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: bounds.decide.ruleKind,
     topic: "merge proof",
     statement: "Every change carries a passing test run before it is merged.",
@@ -133,6 +135,7 @@ test("with the record off and the decisions on in the room's policy, no seat is 
   await call("agent.turn.before", { agent: hq.agent, turnId: "rule", turn: turnOf("rule") }, context);
   await hq.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: bounds.decide.ruleKind,
     scope: "room",
     topic: "merge proof",
@@ -144,6 +147,7 @@ test("with the record off and the decisions on in the room's policy, no seat is 
   await call("agent.turn.before", { agent: supervisor.agent, turnId: "own", turn: turnOf("own") }, context);
   await supervisor.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: bounds.decide.ruleKind,
     topic: "review depth",
     statement: "Every change gets one review before it is merged.",

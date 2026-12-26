@@ -120,6 +120,7 @@ async function replay(run: Run, name: string): Promise<Replayed> {
     log: () => {},
     busyTimeoutMs: 1000,
     now: () => new Date(now),
+    waited: (at) => now - at,
     later: (wait, run) => {
       const timer = { due: now + wait, run };
       timers.push(timer);

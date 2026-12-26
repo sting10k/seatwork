@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { deliveryId, eventOf, eventsOf, otherPlugins } from "../server/paseo/timeline";
+import { deliveryId, eventOf, eventsOf, openingId, otherPlugins } from "../server/paseo/timeline";
 import room from "../shared/host.json";
 import { PaseoHost } from "../server/paseo/host";
 import { ROOM_HOME } from "./support/room";
@@ -102,13 +102,16 @@ test("a text the room handed a seat reads as the room's in its history, by the i
   );
 });
 
-test("in a turn's result, a text another plugin handed the seat is neither the room's nor a person's, as the result names its source, and the room's own carries the id it handed the text under", () => {
+test("in a turn's result, a text another plugin handed the seat is that plugin's, under an id or none, as the result names its source; the room's own carries the id it handed the text under, and the prompt it opened the seat on says so, though the result calls that one a person's; one with no id the result calls a person's bears no giver", () => {
+  const [at, later] = ["2026-10-25T00:00:00.000Z", "2026-10-25T00:00:01.000Z"];
   const items = [
     { item: deliveredRow(deliveryId("a1b2"), "Round the hours down.") },
     { item: deliveredRow("typed-1", "Keep the old reader.") },
     { item: deliveredRow("x-1", "Lint passed.") },
+    { item: { type: "user_message", text: "Types passed." }, timestamp: later },
+    { item: deliveredRow(openingId("k-1"), "Outcome: parse hours."), timestamp: at },
+    { item: { type: "user_message", text: "Go on." }, timestamp: at },
   ];
-  const at = "2026-10-25T00:00:00.000Z";
   const prompts = [
     {
       text: "Round the hours down.",
@@ -118,14 +121,20 @@ test("in a turn's result, a text another plugin handed the seat is neither the r
     },
     { text: "Keep the old reader.", messageId: "typed-1", source: { kind: "person" }, timestamp: at },
     { text: "Lint passed.", messageId: "x-1", source: { kind: "plugin", pluginId: "another" }, timestamp: at },
+    { text: "Types passed.", messageId: null, source: { kind: "plugin", pluginId: "another" }, timestamp: later },
+    { text: "Outcome: parse hours.", messageId: openingId("k-1"), source: { kind: "person" }, timestamp: at },
+    { text: "Go on.", messageId: null, source: { kind: "person" }, timestamp: at },
   ];
   assert.deepEqual(
     eventsOf(items, false, otherPlugins(prompts)).map((event) =>
-      event.kind === "prompt" ? [event.from ?? "unmarked", event.id ?? null] : null,
+      event.kind === "prompt" ? [event.from ?? "unmarked", event.opens ? "opens" : (event.id ?? null)] : null,
     ),
     [
       ["room", "a1b2"],
       ["person", null],
+      ["plugin", null],
+      ["plugin", null],
+      ["room", "opens"],
       ["unmarked", null],
     ],
   );
@@ -151,7 +160,7 @@ test("a command Claude Code's Monitor starts is kept with its call, which shows 
   });
 });
 
-test("a prompt with no id on it, as Paseo keeps the brief of a seat the room created and as a CLI's own history gives one, is neither the room's nor a person's", () => {
+test("a prompt with no id on it, as a CLI's own history gives one, is neither the room's nor a person's", () => {
   assert.deepEqual(eventOf({ type: "user_message", text: "words" }), { kind: "prompt", text: "words" });
 });
 

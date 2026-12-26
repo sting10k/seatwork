@@ -1116,6 +1116,118 @@ test("a seat that reads every project searches another project's mail, or all of
   );
 });
 
+test("mail of a project whose home cannot be resolved is refused, never kept in the room's own store, and a read of that project shows none of the room's", async () => {
+  const id = names("hq", "lead", "peer", "roomy");
+  const homeless = join(ROOM_HOME, `homeless-${id.lead}`);
+  const lead = listener();
+  const engine = engineOver(
+    { [id.lead]: lead.handle, [id.peer]: IDLE, [id.roomy]: listener().handle },
+    { homeOf: () => null, projectsAt: () => [homeless] },
+  );
+  engine.rememberSeat(seat(id.hq, "hq"));
+  engine.rememberSeat(seat(id.roomy, "lead"));
+  engine.rememberSeat(seat(id.lead, "lead", null, homeless, homeless));
+  engine.rememberSeat(seat(id.peer, "peer", id.lead, homeless, homeless));
+  const kept = await engine.post(mail(id.roomy, "zebra of the room"));
+  const before = engine.mailStoreOf(null)!.count();
+
+  const up = { from: { agentId: id.peer, role: "peer" } };
+  const unavailable = (error: unknown) => error instanceof MailError && error.code === "STORE_UNAVAILABLE";
+  await assert.rejects(engine.post(mail(id.lead, "zebra of the project", up)), unavailable);
+  assert.throws(() => engine.keepReport(mail(id.lead, "zebra kept", up)), unavailable);
+  assert.throws(() => engine.setWakeUp(id.lead, id.lead, { inMinutes: 5, note: "look again" }), unavailable);
+  assert.equal(engine.mailStoreOf(null)!.count(), before, "the room's store took the project's mail");
+  assert.deepEqual(engine.wakeUpsOf(id.lead, 5), []);
+  assert.deepEqual(lead.got, []);
+
+  assert.deepEqual(engine.mailAfter(homeless, kept.id - 1, 50), []);
+  assert.equal(engine.mailStoreOf(homeless), null);
+  assert.equal(engine.storeOf(id.lead, false), null);
+  assert.equal(inbox(engine, id.lead, {}, Date.now()), "inbox empty");
+  const found = inbox(engine, id.hq, { view: "search", q: "zebra", project: homeless }, Date.now());
+  assert.match(found, new RegExp(`^\\[${escaped(homeless)}\\] could not be read: `));
+  assert.doesNotMatch(found, /zebra of the room/);
+  engine.close();
+});
+
+test("a seat is adopted from an Owner whose project's home cannot be resolved, and that Owner's mail in the room's store stays as it was", async () => {
+  const id = names("old", "next", "lead");
+  const [homeless, root] = [join(ROOM_HOME, `homeless-${id.old}`), join(ROOM_HOME, `homed-${id.next}`)];
+  mkdirSync(root, { recursive: true });
+  const next = listener();
+  const engine = engineOver(
+    { [id.next]: next.handle, [id.lead]: IDLE },
+    { homeOf: (at) => (at === root ? root : null) },
+  );
+  engine.rememberSeat(seat(id.old, "supervisor"));
+  const up = { from: { agentId: id.lead, role: "lead" }, quiet: true };
+  const roomMail = await engine.post(mail(id.old, "kept in the room's store", up));
+  const waiting = () => engine.mailStoreOf(null)!.queued(id.old);
+  const before = waiting();
+  assert.deepEqual(
+    before.map((one) => one.id),
+    [roomMail.id],
+  );
+  engine.rememberSeat(seat(id.old, "supervisor", null, homeless, homeless));
+  engine.rememberSeat(seat(id.next, "supervisor", null, root, root));
+  engine.rememberSeat(seat(id.lead, "lead", id.old, undefined, root));
+  assert.deepEqual(await engine.adopt(id.next, id.lead), { ok: true, previous: id.old, linkMoved: true, handed: [] });
+  assert.deepEqual(next.got, []);
+  assert.deepEqual(waiting(), before);
+  engine.close();
+});
+
+for (const { which, adopterRole, childRole, adopterHomed, childHomed } of [
+  {
+    which: "a room seat's of a child whose project has no home",
+    adopterRole: "hq",
+    childRole: "supervisor",
+    adopterHomed: null,
+    childHomed: false,
+  },
+  {
+    which: "a project seat's whose own project, the child's from then on, has no home",
+    adopterRole: "supervisor",
+    childRole: "lead",
+    adopterHomed: false,
+    childHomed: true,
+  },
+  {
+    which: "a room seat's whose own project has no home",
+    adopterRole: "hq",
+    childRole: "supervisor",
+    adopterHomed: false,
+    childHomed: true,
+  },
+])
+  test(`an adoption that leaves a seat without a mail store is refused and changes nothing: ${which}`, async () => {
+    const id = names("old", "adopter", "child");
+    const [homeless, root] = [join(ROOM_HOME, `homeless-${id.child}`), join(ROOM_HOME, `homed-${id.child}`)];
+    mkdirSync(root, { recursive: true });
+    const projectAt = (homed: boolean | null) => (homed === null ? null : homed ? root : homeless);
+    const relinked: unknown[] = [];
+    const child = { ...IDLE, update: async (change: unknown) => void relinked.push(change) };
+    const engine = engineOver(
+      { [id.adopter]: IDLE, [id.child]: child },
+      { homeOf: (at) => (at === root ? root : null) },
+    );
+    engine.rememberSeat(seat(id.old, adopterRole));
+    engine.rememberSeat(seat(id.adopter, adopterRole, null, undefined, projectAt(adopterHomed)));
+    engine.rememberSeat(seat(id.child, childRole, id.old, undefined, projectAt(childHomed)));
+    const file = join(ROOM_HOME, "mail", "adoptions.json");
+    const adoptions = () => (existsSync(file) ? readFileSync(file, "utf8") : null);
+    const before = { seat: { ...engine.seat(id.child)! }, adoptions: adoptions() };
+
+    const result = await engine.adopt(id.adopter, id.child);
+    assert.ok(!result.ok, "the adoption went through");
+    assert.match(result.reason, /project home cannot be resolved/);
+    assert.equal(engine.parentOf(id.child), id.old);
+    assert.deepEqual(engine.seat(id.child), before.seat);
+    assert.equal(adoptions(), before.adoptions);
+    assert.deepEqual(relinked, []);
+    engine.close();
+  });
+
 test("a reader of the mail sees a report only once it went out, as it went out, and never a draft that was replaced", async () => {
   const id = names("lead", "peer");
   const engine = engineOver({ [id.lead]: listener().handle, [id.peer]: IDLE });

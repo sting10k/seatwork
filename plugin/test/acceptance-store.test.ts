@@ -209,6 +209,28 @@ test("a hand-in no verdict judged that went up to an open seat's task outlives t
   store.close();
 });
 
+test("a writer awaits a verdict while any hand-in of its own without one is on record, whoever it went up to, and no longer once it is judged or has left the record", () => {
+  let now = Date.parse("2026-11-01T00:00:00Z");
+  const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-awaits"), 1000, () => new Date(now));
+  const most = table.unjudgedMost;
+  assert.equal(store.awaitsVerdict("peer-a"), false, "a store with no hand-in");
+  store.handedUp({ task: "t-other", report: 1, writer: "peer-other", owner: "lead-1" }, most);
+  store.handedUp({ task: "t-a", report: 2, writer: "peer-a", owner: "lead-3" }, most);
+  store.handedUp({ task: "t-b", report: 3, writer: "peer-b", owner: "lead-2" }, most);
+  assert.deepEqual(
+    ["peer-a", "peer-b", "peer-none"].map((writer) => store.awaitsVerdict(writer)),
+    [true, true, false],
+  );
+  store.judgeHandIns("t-a", "returned", []);
+  assert.equal(store.awaitsVerdict("peer-a"), false, "a judged hand-in still waits");
+  store.handedUp({ task: "t-a", report: 4, writer: "peer-a", owner: "lead-1" }, most);
+  assert.equal(store.awaitsVerdict("peer-a"), true, "a later hand-in beside a judged one");
+  now += (table.keepDays + 1) * DAY;
+  store.expireGates(new Date(now - table.keepDays * DAY), table.openMost, []);
+  assert.equal(store.awaitsVerdict("peer-a"), false, "a hand-in that left the record");
+  store.close();
+});
+
 test("the start of a gone writer a verdict may still take stays past the sweep's days, as last seen; once it is no longer so kept it goes at the next sweep", () => {
   let now = Date.parse("2026-11-01T00:00:00Z");
   const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-retained"), 1000, () => new Date(now));
@@ -249,10 +271,15 @@ test("the statements the gates and the sweep ask of the acceptance store read by
   store.closeAccepts("lead");
   store.forgetSeat("peer9");
   store.unjudgedWriters(["lead9"]);
+  store.awaitsVerdict("peer");
   store.expireGates(new Date(0), 0, ["lead9"]);
   store.expire(new Date(0), [], []);
   store.expire(new Date(0), ["peer"], ["peer9"]);
-  const wholeReads = plansOf(store).filter(({ plan }) => plan.split(" | ").some((step) => /^SCAN \w+$/.test(step)));
+  const tables = (store as unknown as { db: import("node:sqlite").DatabaseSync }).db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as { name: string }[];
+  const whole = tables.map(({ name }) => `SCAN ${name}`);
+  const wholeReads = plansOf(store).filter(({ plan }) => plan.split(" | ").some((step) => whole.includes(step)));
   assert.deepEqual(wholeReads, [], "no table is read whole");
   const plans = plansOf(store).map(({ plan }) => plan);
   const indexes = (store as unknown as { db: import("node:sqlite").DatabaseSync }).db

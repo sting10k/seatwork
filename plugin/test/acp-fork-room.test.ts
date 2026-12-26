@@ -6,12 +6,16 @@ import { pluginRoom } from "./support/plugin";
 import { ownPath } from "./support/path";
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { agentCreate, FORK_SEAMS } from "./support/server";
+import { acpAgent } from "../shared/harness";
+import fork from "../shared/seams.json";
 
-/** A Paseo without the seam an ACP agent's profile needs (S9 for Antigravity): only the seats on that agent are refused. */
+/** A Paseo without a seam an ACP agent's profile needs beyond the room's and the models read: only the seats on that agent are refused. */
+
+const lacked = acpAgent("agy")!.seams.find((id) => id !== fork.acpModels)!;
 
 ownPath();
 const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead", "agy-lead"], {
-  seams: FORK_SEAMS.filter((id) => id !== "S9"),
+  seams: FORK_SEAMS.filter((id) => id !== lacked),
   policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy" }),
   before: () => {
     const table = join(ROOM_HOME, "room", "models.json");
@@ -38,14 +42,13 @@ const screen = async () => {
 const create = (provider: string) =>
   call("agent.create.before", agentCreate({ provider, cwd: PROJECT, title: "[Lead] mesh" }), context);
 
-test("on a Paseo without S9 a seat on Antigravity is refused, naming it, a Claude seat is not, the screen offers Antigravity as not ready for it, and names S9 in its checks only while an Antigravity seat is chosen", async () => {
-  const said =
-    "This Paseo lacks S9, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+test("on a Paseo without a seam Antigravity's profile needs a seat on Antigravity is refused, naming it, a Claude seat is not, the screen offers Antigravity as not ready for it, and names the seam in its checks only while an Antigravity seat is chosen", async () => {
+  const said = `This Paseo lacks ${lacked}, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/nghiant0704/seatwork#install`;
   await assert.rejects(create("agy-lead"), { message: `seatwork: agy-lead refused: ${said}` });
   await create("claude-lead");
   const agy = (await screen()).harnesses.find((one) => one.id === "agy");
-  assert.equal(agy?.available, false, "Antigravity offered as ready on a Paseo without S9");
-  assert.match(agy?.why ?? "", /\bS9\b/);
+  assert.equal(agy?.available, false, "Antigravity offered as ready on a Paseo without the seam");
+  assert.match(agy?.why ?? "", new RegExp(`\\b${lacked}\\b`));
   const check = (await screen()).checks.find((one) => one.id === "paseo-fork-acp");
   assert.equal(check?.ok, false);
   assert.equal(check?.detail, said);

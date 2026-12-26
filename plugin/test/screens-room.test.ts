@@ -54,6 +54,7 @@ test("each open screen is told once of what it shows that changed, however many 
       await call("agent.turn.before", { agent: sup.agent, turnId: "t-rule", turn: turnOf("t-rule") }, context);
       await sup.call("seatwork_decisions", {
         do: "decide",
+        whose: "owner",
         kind: "rule",
         topic: "review depth",
         statement: "Every change gets one review from another family.",
@@ -71,7 +72,13 @@ test("each open screen is told once of what it shows that changed, however many 
       const other = await seat("sup-screens-there", "claude-supervisor", null, "[Supervisor] there", there);
       await call("agent.turn.before", { agent: other.agent, turnId: "t-there", turn: turnOf("t-there") }, context);
       await other.call("seatwork_followups", { do: "create", kind: "finding", title: "There", text: "There: all." });
-      await other.call("seatwork_decisions", { do: "decide", kind: "rule", topic: "there", statement: "There only." });
+      await other.call("seatwork_decisions", {
+        do: "decide",
+        whose: "owner",
+        kind: "rule",
+        topic: "there",
+        statement: "There only.",
+      });
       mock.timers.tick(MARK_MS);
       await until("the other project's marks", () => theirs.events.length > 1 && unruled.events.length > 1);
       assert.equal(room.events.length, 3, "a mark came with nothing changed");
@@ -155,7 +162,9 @@ test("each change an open screen shows reaches it as one mark within the bound, 
         context,
       );
       const rule = { kind: "rule", topic: "review each", statement: "Every change gets one review." };
-      await marked("a decision recorded", ruled, () => sup.call("seatwork_decisions", { do: "decide", ...rule }));
+      await marked("a decision recorded", ruled, () =>
+        sup.call("seatwork_decisions", { do: "decide", whose: "owner", ...rule }),
+      );
       await marked("a decision withdrawn", ruled, () =>
         sup.call("seatwork_decisions", {
           do: "withdraw",
@@ -193,7 +202,7 @@ test("what the room's clean-up drops reaches an open screen that shows it as one
   await sup.mail({ to: lead.agent.id, signal: "NOTED", subject: "noted", body: "Noted." });
   await call("agent.turn.before", { agent: sup.agent, turnId: "t-clean", turn: turnOf("t-clean") }, context);
   const rule = { kind: "rule", topic: "clean each", statement: "Every change is cleaned." };
-  await sup.call("seatwork_decisions", { do: "decide", ...rule });
+  await sup.call("seatwork_decisions", { do: "decide", whose: "owner", ...rule });
   await sup.call("seatwork_decisions", { do: "withdraw", kind: "rule", topic: rule.topic, reason: "Dropped." });
   const made = JSON.parse(
     await sup.call("seatwork_followups", { do: "create", kind: "finding", title: "Clean", text: "Clean: all." }),
@@ -239,6 +248,7 @@ test("what the room's clean-up drops reaches an open screen that shows it as one
       await asks(lead, "r-clean");
       await sup.call("seatwork_decisions", {
         do: "decide",
+        whose: "owner",
         kind: "rule",
         topic: "clean last",
         statement: "Every last change is cleaned too.",

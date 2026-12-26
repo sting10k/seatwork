@@ -17,8 +17,10 @@ Only your Owner gives what the disk and Paseo do not hold: which folder, the law
    - the test command, and any area seats must not touch.
 
    The law holds no repository state (what is committed, which branches exist, what is empty): that goes stale while the law stays. It names no room tool: how seats use the room's tools is the room's own law.
+
+   Where `seatwork_projects` lists law presets, offer your Owner those that fit, by name and description; the law you write then holds only what the ones they take leave out.
 3. **Models**: the room's table, or one of its own for this project. Its own → show the room's table (`ROOM_DIR/models.json`) as a short list, take the changes, pass only the differences in `models`. Never propose a change yourself.
-4. `seatwork_register_project` with `path`, `name`, `law`, and `models` when it has its own. Tell your Owner once: the project's table is `models` in `project.json` of its home, `ROOM_HOME/projects/<name>/`, beside its law; a seat on a model it does not list is refused.
+4. `seatwork_register_project` with `path`, `name`, `law`, `lawPresets` where your Owner took any, and `models` when it has its own. Tell your Owner once: the project's table is `models` in `project.json` of its home, `ROOM_HOME/projects/<name>/`, beside its law; a seat on a model it does not list is refused.
 5. **Purpose**: what the project is for and what done looks like, in your Owner's words, for its Supervisor's brief. A goal they did not state is theirs to give, not yours to draft.
 6. **Supervisor**: `seatwork_open` with `role` `supervisor`, `project` the name it is registered under and that name as its `title` (the room writes the role before it), with what your Owner said of the project in its brief, its purpose and what done looks like among it. The room opens it in the project's workspace. Its prompt carries the project's law. It reports to your Owner in the app, not to you.
 7. Report: registered, law, the purpose given or not, the Supervisor's id, and that the project is ready for its first request. Where `seatwork_register_project` answered that this registration turned the room's project guard on, say so once.

@@ -1,5 +1,6 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import bounds from "./knowledge.json";
 import work from "./work.json";
 
 /** What the open app asks the room: what waits on the Owner, the room's seats, its decisions and follow-ups, and the seats of each project. */
@@ -22,6 +23,7 @@ export const roomWaiting = defineRpc({
   }),
 });
 
+/** A decision as the app shows it. whose: whose word it is, by the words of knowledge.json's `decide`. toldTo: the label of the role that recorded it, null where the room no longer holds the seat. withdrawn: how one that was withdrawn ended, null for one in force or replaced: `by` the seat as a sentence names it, null where a person struck it (byPerson) or the room no longer holds the seat; reason null for none. */
 const decision = z.object({
   id: z.number(),
   scope: z.enum(["room", "project"]),
@@ -29,10 +31,14 @@ const decision = z.object({
   statement: z.string(),
   detail: z.string(),
   detailSize: z.number(),
+  whose: z.string(),
   version: z.number(),
   since: z.string(),
   toldTo: z.string().nullable(),
   state: z.string(),
+  withdrawn: z
+    .object({ at: z.string(), by: z.string().nullable(), byPerson: z.boolean(), reason: z.string().nullable() })
+    .nullable(),
 });
 
 export const roomDecisions = defineRpc({
@@ -46,6 +52,39 @@ export const roomDecisions = defineRpc({
     earlier: z.number(),
     closed: z.array(decision),
   }),
+});
+
+/** A person's message as the tab shows it: whole, or its first line, with its size. */
+const message = z.object({ text: z.string(), chars: z.number(), whole: z.boolean() });
+
+/** The person's messages a decision the tab of a folder shows names (`named`), each with when its turn began or why it cannot be shown; or, of one that names none, those in the turn that recorded it: when that turn began, each message whole or, past the bound of `read`, its size and first line, and how many more follow; or why there are none, by the reasons the record gives. */
+export const roomDecisionMessages = defineRpc({
+  name: "room.decision-messages",
+  input: z.object({ folder: z.string().max(4096), id: z.number().int() }),
+  output: z.union([
+    z.object({
+      named: z.array(
+        z.union([message.extend({ began: z.string() }), z.object({ none: z.enum(["off", "gone", "closed"]) })]),
+      ),
+    }),
+    z.object({
+      began: z.string(),
+      messages: z.array(message),
+      more: z.number(),
+    }),
+    z.object({ none: z.enum(["open", "off", "gone", "closed", "silent", "unread"]) }),
+  ]),
+});
+
+/** The person strikes a decision in force that the tab of a folder shows, with a reason or none. */
+export const roomDecisionStrike = defineRpc({
+  name: "room.decision-strike",
+  input: z.object({
+    folder: z.string().max(4096),
+    id: z.number().int(),
+    reason: z.string().trim().max(bounds.decide.statementChars).default(""),
+  }),
+  output: z.object({}),
 });
 
 /** A follow-up as the app shows it. from, closedBy: the seat as a sentence names it, null where the room no longer holds it, closedBy null too where a person closed it (byPerson). at, closedAt: ISO times. reason: null for a close a person gave none for. */

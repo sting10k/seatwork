@@ -54,6 +54,7 @@ async function records(who: TestSeat, statement: string): Promise<void> {
   await call("agent.turn.before", { agent: who.agent, turnId, turn: turnOf(turnId) }, context);
   await who.call("seatwork_decisions", {
     do: "decide",
+    whose: bounds.decide.byOwner,
     kind: bounds.decide.ruleKind,
     topic: statement.slice(0, 12),
     statement,
@@ -124,6 +125,7 @@ test("a Lead on an agent whose hooks carry nothing, reading a mail that takes mo
   ] as const)
     await supervisor.call("seatwork_decisions", {
       do: "decide",
+      whose: bounds.decide.byOwner,
       kind: bounds.decide.ruleKind,
       topic,
       statement: `The ${topic} holds.`,

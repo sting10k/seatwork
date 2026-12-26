@@ -62,11 +62,17 @@ const tableReadBy = (record: SeatRecord): string | undefined => record.table?.to
 const TABLE_NOW =
   "The model table of your project changed. What your page lists of it now reads as follows, in place of what it says:";
 
+/** Whether a seat works in the project at `root`. */
+export const worksIn =
+  (root: string) =>
+  (record: SeatRecord): boolean =>
+    record.project != null && samePath(record.project, root);
+
 /** Whether a seat's tools and prompt follow the switches of the project at `root`: one of that project, or one at home in the room, which is offered a tool where any project's switch turns it on. */
 export const followsSwitchesOf =
   (root: string) =>
   (record: SeatRecord): boolean =>
-    (record.project != null && samePath(record.project, root)) || inRoom(record.role);
+    worksIn(root)(record) || inRoom(record.role);
 
 export class PromptReloads {
   private readonly waiting = new Map<string, "running" | "failed">();
@@ -292,7 +298,7 @@ export class PromptReloads {
     if (behind) behind.compacted = behind.reload;
   }
 
-  /** A project's knowledge or decisions switch turned: each open seat that `follows` it whose prompt in force moved is laid it and its tools now, at once where it rests and at its turn's end where it runs, the app asked for its open seats only where one moved and the caller holds none (`live`); every open seat is marked again on what it reads. */
+  /** A project's knowledge or decisions switch turned, or its law presets changed: each open seat that `follows` it whose prompt in force moved is laid it and its tools now, at once where it rests and at its turn's end where it runs, the app asked for its open seats only where one moved and the caller holds none (`live`); every open seat is marked again on what it reads. */
   async switchesChanged(follows: (record: SeatRecord) => boolean, live?: ReadonlySet<string>): Promise<void> {
     const { engine, log } = this.deps;
     const change = (this.changes += 1);
@@ -308,11 +314,11 @@ export class PromptReloads {
         );
       const open = moved.length ? (live ?? new Set((await this.deps.host.live()).keys())) : new Set<string>();
       for (const { agentId } of moved)
-        if (open.has(agentId) && (await this.reload(agentId))) log(`reloaded ${agentId} on its project's switches`);
+        if (open.has(agentId) && (await this.reload(agentId))) log(`reloaded ${agentId} on its project's settings`);
       for (const record of engine.allSeats())
         if (!record.archived) this.mark(engine.seat(record.agentId) ?? record, change, false);
     } catch (error) {
-      log(`the open seats were not laid their switched tools: ${errorText(error)}`);
+      log(`the open seats were not laid their project's changed settings: ${errorText(error)}`);
     }
   }
 

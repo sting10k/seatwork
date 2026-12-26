@@ -40,7 +40,6 @@ export type Call =
   | "projects"
   | "workspace"
   | "reload"
-  | "delete"
   | "config"
   | "notify";
 
@@ -136,6 +135,11 @@ export class StandInApp {
   readonly hang = new Set<Call>();
   readonly refuse = new Set<Call>();
   readonly late = new Map<Call, number[]>();
+  /** The warnings by which the app refuses to archive a workspace, by its id: as upstream's archive answers a check or a plugin that warns (server session.ts, handleArchiveWorkspaceRequest, its blocked outcome), before it changes anything. */
+  readonly archiveWarnings = new Map<
+    string,
+    { message: string; code?: string; plugin?: { id: string; name: string } }[]
+  >();
   /** Each prompt the app reloaded a seat on, in order. */
   readonly reloads: { agentId: string; systemPrompt: string }[] = [];
   /** Every text a plugin asked to deliver, as asked, also those the app refused or kept as one it holds. */
@@ -329,15 +333,6 @@ export class StandInApp {
           this.waiting.delete(id);
           this.dispatched.delete(id);
           return { archivedAt: this.agent(id)!.archivedAt! };
-        }),
-      delete: () =>
-        this.answer("delete", () => {
-          rmSync(this.fileOf(id), { force: true });
-          this.ids.delete(id);
-          this.history.delete(id);
-          this.waiting.delete(id);
-          this.dispatched.delete(id);
-          seen = null;
         }),
       timeline: timeline as Handle["timeline"],
     });
@@ -591,6 +586,8 @@ export class StandInApp {
             });
             return this.workspace(id);
           }
+          if (source.kind === "managed_directory")
+            throw new Error("the stand-in makes no managed directory: the room asks for none");
           if (!source.cwd) throw new Error("cwd or projectId is required for a worktree-backed workspace");
           const id = `ws-${this.workspaces.size + 1}`;
           const branch = source.branchName ?? `worktree-${id}`;
@@ -605,6 +602,16 @@ export class StandInApp {
       archive: (workspace) =>
         this.answer("workspace", () => {
           const id = typeof workspace === "string" ? workspace : workspace.id;
+          const warnings = this.archiveWarnings.get(id);
+          if (warnings?.length)
+            return {
+              requestId: "r",
+              workspaceId: id,
+              archivedAt: null,
+              // upstream's formatArchiveWarningsSummary (workspace-archive/internal/checks.ts)
+              error: `${warnings[0].plugin ? `${warnings[0].plugin.name}: ` : ""}${warnings[0].message}${warnings.length > 1 ? ` (+${warnings.length - 1} more warning${warnings.length === 2 ? "" : "s"})` : ""}`,
+              warnings,
+            };
           const one = this.workspaces.get(id);
           if (one) one.archived = true;
           // Paseo removes a worktree it made before it answers, and keeps its folder for the project

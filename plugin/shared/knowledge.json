@@ -1,16 +1,20 @@
 {
-  "$comment": "What seatwork_knowledge and seatwork_decisions hold a seat's words to, quoted in the tools' descriptions as {{<section>_<key>}}, so a seat knows each bound before a refusal. decide: statementChars, the most characters of a decision's statement and of a withdrawal's reason; detailChars, of its detail as a prompt lays it (a line end before it and a prefix on each of its lines counted), so one detail fits a hook's note alone; topicChars, of its topic, the rest cut, so two topics alike in their first characters are one; purposeKind, doneKind, ruleKind, the words of decide's `kind`: a project's purpose and what done looks like, one of each, which lead every prompt's decisions whole, and a rule for how the work is done; purposeTopic, doneTopic, the topics a purpose and a done are kept under, so a row's kind follows from its topic. search: hits by default, hitsMost at most; also, the other wordings read. expand: around, the entries on each side by default, aroundMost at most. pack: chars of evidence by default, charsMost at most.",
+  "$comment": "What seatwork_knowledge and seatwork_decisions hold a seat's words to, quoted in the tools' descriptions as {{<section>_<key>}}, so a seat knows each bound before a refusal. decide: statementChars, the most characters of a decision's statement and of a withdrawal's reason; detailChars, of its detail as a prompt lays it (a line end before it and a prefix on each of its lines counted), so one detail fits a hook's note alone; topicChars, of its topic, the rest cut, so two topics alike in their first characters are one; saidMost, the most of a person's messages `said` names; purposeKind, doneKind, ruleKind, the words of decide's `kind`: a project's purpose and what done looks like, one of each, which lead every prompt's decisions whole, and a rule for how the work is done; purposeTopic, doneTopic, the topics a purpose and a done are kept under, so a row's kind follows from its topic; byOwner, byRecorder, the words of decide's `whose`, kept with each decision: the word of the Owner of the seat that records it, or that seat's own, named for the recorder and not `own`, as another seat reads it too. read: what `read` of a decision holds for a seat that records, so its answer fits one delivery beside the longest detail: messagesChars, the characters of the person's messages given whole, those past it by address, size and first line; messages, how many it names; firstLineChars, of such a first line; versions, how many earlier versions it lists. search: hits by default, hitsMost at most; also, the other wordings read; hitChars, the most characters of its paragraphs with a search word a hit shows, so one long entry does not crowd out the other hits. expand: around, the entries on each side by default, aroundMost at most. pack: chars of evidence by default, charsMost at most.",
   "decide": {
     "statementChars": 600,
     "detailChars": 8000,
     "topicChars": 60,
+    "saidMost": 5,
     "purposeTopic": "project-purpose",
     "doneTopic": "project-done",
     "purposeKind": "purpose",
     "doneKind": "done",
-    "ruleKind": "rule"
+    "ruleKind": "rule",
+    "byOwner": "owner",
+    "byRecorder": "recorder"
   },
-  "search": { "hits": 10, "hitsMost": 50, "also": 4 },
+  "read": { "messagesChars": 12000, "messages": 20, "firstLineChars": 200, "versions": 20 },
+  "search": { "hits": 10, "hitsMost": 50, "also": 4, "hitChars": 800 },
   "expand": { "around": 5, "aroundMost": 20 },
   "pack": { "chars": 6000, "charsMost": 20000 }
 }

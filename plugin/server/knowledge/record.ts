@@ -52,23 +52,21 @@ function textOf(event: TurnEvent): string {
   }
 }
 
-/** A turn's entries, numbered by place so a turn always numbers alike; `briefed`: its first prompt, where it has no `from`, as the prompt a seat was created with has none, is a start brief; any other prompt is a person's words when the app marks it typed, mail when the room or another agent sent it, and with no mark a person's words unless `plain`: its seat is told nothing of the room, so its Owner's mail comes in plain words. */
+/** Whose words a prompt is: a brief where the room opened the seat on it, or where it is the `opening` one of a seat another opened and no person's or room's mark is on it; a person's when the app marks it typed; mail when the room, another agent or another plugin sent it; and with no mark a person's unless `plain`. */
+function promptKind(event: TurnEvent & { kind: "prompt" }, opening: boolean, plain: boolean): EntryKind {
+  if (event.opens || (opening && (event.from === undefined || event.from === "agent"))) return "prompt";
+  if (event.from === "person") return "owner";
+  return event.from !== undefined || plain ? "mail" : "owner";
+}
+
+/** A turn's entries, numbered by place so a turn always numbers alike; `briefed`: the turn is the first to end of a seat another opened; `plain`: its seat is told nothing of the room, so its Owner's mail comes in plain words. */
 export function entriesOf(events: readonly TurnEvent[], briefed: boolean, plain = false): Entry[] {
   const entries: Entry[] = [];
   let firstPrompt = true;
   events.forEach((event, ordinal) => {
     if (event.kind === "think" || event.kind === "compaction") return;
     const text = textOf(event).normalize("NFC").trim();
-    const kind: EntryKind =
-      event.kind !== "prompt"
-        ? event.kind
-        : firstPrompt && briefed && event.from === undefined
-          ? "prompt"
-          : event.from === "person"
-            ? "owner"
-            : event.from === "room" || event.from === "agent" || plain
-              ? "mail"
-              : "owner";
+    const kind: EntryKind = event.kind === "prompt" ? promptKind(event, firstPrompt && briefed, plain) : event.kind;
     if (event.kind === "prompt") firstPrompt = false;
     if (!text) return;
     entries.push({

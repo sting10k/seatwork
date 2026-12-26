@@ -15,8 +15,10 @@ import {
   traits,
   unaware,
 } from "../../shared/workflow";
+import { Awake } from "../awake";
 import { INBOX_TOOL, MailEngine, ROOM_MAIL, type Mail, type SeatRecord } from "../coordination/engine";
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
+import { Scratch } from "../scratch";
 import { toolNamesOf } from "./tool-table";
 import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut } from "../host";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
@@ -54,22 +56,14 @@ import {
 } from "../orchestration/runtimes";
 import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
 import { capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
-import {
-  HOOK_DIR,
-  KNOWLEDGE_DIR,
-  DECISIONS_DIR,
-  OPERATIONS_DIR,
-  ROOM_HOME,
-  ACCEPTANCE_DIR,
-  SEAT_TMP_DIR,
-} from "../paths";
+import { HOOK_DIR, KNOWLEDGE_DIR, DECISIONS_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR } from "../paths";
 import { decisionsOn, followOwned, knowledgeOn, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
 import { Operations, OperationsRefused, writePolicyKey } from "../operations/index";
 import { addSkill, listSkills, removeSkill, SkillRefused, type SkillSource } from "../orchestration/local-skills";
 import { timed, Vitals } from "../operations/vitals";
 import { OwedList, roomStatus } from "./status";
-import { folderDecisions, folderFollowups, personClose, seatShown } from "./owner";
+import { decisionMessages, folderDecisions, folderFollowups, personClose, personStrike, seatShown } from "./owner";
 import type { Changed } from "../screens";
 import { Knowledge } from "../knowledge/index";
 import { notesOf, type DecisionsBlock } from "../knowledge/decisions";
@@ -95,7 +89,7 @@ import {
   type Launched,
   type SeatLaunch,
 } from "./launch";
-import { followsSwitchesOf, PromptReloads } from "./reloads";
+import { followsSwitchesOf, PromptReloads, worksIn } from "./reloads";
 import { mailHealth, openSeatsText, roomTools, type ToolCall } from "./tools";
 import { CutOpens } from "./open-cut";
 import {
@@ -116,6 +110,7 @@ import {
 import { startTimeline } from "./timeline";
 import { notifyFailed } from "./notify";
 import { finishWorktrees } from "./worktrees";
+import { archiveWarnings } from "./archive-check";
 
 /** The running room: it wires the districts, answers the seats' calls of its tools, and reacts to the app's events. */
 
@@ -157,7 +152,7 @@ export interface Room {
   turnEnded(end: TurnEnd, startedAt: string, begun: boolean, prompts: RoomPrompt[]): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
   turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null, startedAt?: string | null): Promise<void>;
-  archived(seat: SeatEvent): Promise<void>;
+  archived(seat: SeatEvent, archivedAt: string): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
   olderSeats(): Promise<string[]>;
@@ -170,12 +165,16 @@ export interface Room {
     seats: string[];
   }>;
   decisions(folder: string, ended: boolean): ReturnType<typeof folderDecisions>;
+  decisionMessages(folder: string, id: number): ReturnType<typeof decisionMessages>;
+  strikeDecision(folder: string, id: number, reason: string): ReturnType<typeof personStrike>;
   followups(folder: string, closed: boolean): ReturnType<typeof folderFollowups>;
   closeFollowup(folder: string, id: string, reason: string): ReturnType<typeof personClose>;
   status(): ReturnType<typeof roomStatus>;
   clean(): Promise<string[] | null>;
   /** The gone seats the room still needs: writers whose hand-in no verdict judged, while their Owner is open. */
   retainedSeats(): string[];
+  /** What a person reads before archiving the app's workspace `workspaceId`: the seats of the room open in it, none once the room stops. */
+  archiveWarnings(workspaceId: string, signal: AbortSignal): Promise<string[]>;
   stop(): Promise<void>;
 }
 
@@ -513,7 +512,7 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
   const minutes = room.policy.room.recovery.silentMinutes ?? 0;
   if (minutes <= 0) return;
   for (const id of told.keys()) if (!room.running.has(id)) told.delete(id);
-  const quiet = (heardAt: number) => Date.now() - heardAt >= minutes * 60_000;
+  const quiet = (heardAt: number) => room.awake.waited(heardAt) >= minutes * 60_000;
   const due = [...room.running.all()].filter(([, turn]) => quiet(turn.heardAt));
   if (!due.length) return;
   const live = await room.host.live();
@@ -523,7 +522,14 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
     const record = room.engine.seat(id);
     const owner = room.engine.parentOf(id);
     if (!record || !owner || told.get(id) === turn.heardAt || !quiet(turn.heardAt)) continue;
-    const silent = now - turn.heardAt;
+    const waited = room.awake.waited(turn.heardAt);
+    const since = (at: number) => Math.max(now - at, waited);
+    const silent = since(turn.heardAt);
+    const awakeMinutes = Math.round(waited / 60_000);
+    const gap =
+      waited < silent && awakeMinutes > 0
+        ? `, the last ${awakeMinutes} min of it since a gap in the room's clock, as when the computer sleeps`
+        : "";
     told.set(id, turn.heardAt);
     await room.engine.post({
       from: fromRoom,
@@ -532,7 +538,7 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
       signal: "QUIET",
       about: id,
       subject: `QUIET: ${seatLabel(record)}: nothing new from it for ${Math.round(silent / 60_000)} min`,
-      body: `No tool call, message or thought has come from its turn for that long; the turn began ${Math.round((now - Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or ${STOP} it.`,
+      body: `No tool call, message or thought has come from its turn for that long${gap}; the turn began ${Math.round(since(Date.parse(turn.startedAt)) / 60_000)} min ago. It may be stuck, or in one long command. ${lookAt(room, owner)}, then let it run, or ${STOP} it.`,
       needs: "nothing",
     });
   }
@@ -586,6 +592,7 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
         provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider,
         fit: fitAt,
         folder: roomProjectDir(),
+        waited: (at) => room.awake.waited(at),
         log,
       },
       room.operators,
@@ -624,7 +631,9 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
         (error) => log(`the running seats were not listed: ${String(error)}`),
       );
     void nameSilentSeats(room, named).catch((error) => log(`silent seats were not looked at: ${String(error)}`));
-    for (const [seat, asked] of room.rotations.expired(Date.now(), policy.room.rotation.answerMinutes)) {
+    room.awake.waited(0);
+    const expired = room.rotations.expired((at) => room.awake.waited(at), policy.room.rotation.answerMinutes);
+    for (const [seat, asked] of expired) {
       const record = engine.seat(seat);
       if (record)
         void rotationFailed(room, asked.by, record, "it did not answer the handoff request in time").catch((error) =>
@@ -1087,12 +1096,14 @@ export function startRoom(input: {
   };
   // a seat waiting on the model service or cut off takes only the room's resume until a turn of it works: a turn that fails would spend its mail, and its kept report waits for that turn's end
   engine.waits = (seat) => room.recovery.holding(seat);
+  const awake = new Awake();
   const timeline = startTimeline({
     host,
     engine,
     knowledge,
     operations,
     policy,
+    awake,
     log,
     taskOf: (seat) => taskOf(room, seat),
   });
@@ -1140,6 +1151,7 @@ export function startRoom(input: {
     ),
     quota: input.quota,
     running,
+    awake,
     finishes,
     rotations: new Rotations(join(ROOM_HOME, "rotations.json")),
     draws: new Draws(),
@@ -1246,6 +1258,12 @@ export function startRoom(input: {
     finishes.forget(agentId);
     engine.unmarkWaiting(agentId);
   };
+  const scratch = new Scratch({
+    host,
+    awaitsVerdict: (seat) => acceptance.awaitsVerdict(seat),
+    floorGiB: policy.gc.scratchFreeFloorGiB,
+    log,
+  });
   const gc = new Collector(
     host,
     engine,
@@ -1253,6 +1271,7 @@ export function startRoom(input: {
     log,
     forget,
     retainedWriters,
+    scratch,
     policy.mail.keepDays,
     policy.mail.expireUnreadDays,
     [
@@ -1358,11 +1377,9 @@ export function startRoom(input: {
           room.log(`the local exclude of ${cwd} was not written for ${agentId}: ${errorText(error)}`);
         }
       // a temporary directory per seat: one seat's cleanup cannot take another seat's files
-      const tmp = join(SEAT_TMP_DIR, agentId.slice(0, 8));
-      mkdirSync(tmp, { recursive: true, mode: 0o700 });
       const env = {
         ...envFor(seat, policy),
-        ...tempEnv(tmp),
+        ...tempEnv(scratch.folderFor(agentId)),
         ...(seat.harness === "claude" ? { [SKILLS_ENV]: claudeSkillsList(seat.role) } : {}),
         ...hook.env(agentId, served.routes.routeUrl(served.port(), "gate")),
       };
@@ -1431,9 +1448,10 @@ export function startRoom(input: {
         log(`a turn cut off in ${agentId} was not mended: ${String(error)}`),
       );
     },
-    archived(seat) {
+    archived(seat, archivedAt) {
       running.ended(seat.id);
       finishes.drop(seat.id);
+      scratch.archived(seat.id, archivedAt);
       return seatArchived(room, gc, seat);
     },
     permissionAsked: (agent, request) => permissionAsked(room, agent, request),
@@ -1446,6 +1464,7 @@ export function startRoom(input: {
         {
           host,
           provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider,
+          waited: (at) => room.awake.waited(at),
           stopped: (id) => room.owed.hasFailedTurn(id),
         },
         timers.keeping,
@@ -1460,12 +1479,13 @@ export function startRoom(input: {
     },
     /** A project's table of models changed with no restart of the room. */
     tableChanged: () => reloads.tableChanged(),
-    /** A project's own switches changed with no restart of the room: where its knowledge or decisions turned, its open seats and the room's own are laid the tools and prompt in force now, a seat in a turn at its end, and where its decisions turned, they reach its open seats as a recorded decision does and its open Decisions screens; its timeline follows its mode now. */
+    /** A project's own switches changed with no restart of the room: where its knowledge or decisions turned, its open seats and the room's own are laid the tools and prompt in force now, a seat in a turn at its end, and where its decisions turned, they reach its open seats as a recorded decision does and its open Decisions screens; where its law presets changed, its open seats alone are laid the prompt in force the same way; its timeline follows its mode now. */
     async switchesChanged(root, change) {
       const turned = (on: boolean, off: boolean) => on !== off;
       const knowledge = turned(knowledgeOn(policy, change.beforeKnowledge), knowledgeOn(policy, change.afterKnowledge));
       const decisions = turned(decisionsOn(policy, change.beforeDecisions), decisionsOn(policy, change.afterDecisions));
       if (knowledge || decisions) await reloads.switchesChanged(followsSwitchesOf(root));
+      else if (change.lawPresets) await reloads.switchesChanged(worksIn(root));
       if (decisions) {
         reloads.changed("");
         input.changed("decisions", root);
@@ -1491,11 +1511,14 @@ export function startRoom(input: {
       };
     },
     decisions: (folder, ended) => folderDecisions(room, folder, ended),
+    decisionMessages: (folder, id) => decisionMessages(room, folder, id),
+    strikeDecision: (folder, id, reason) => personStrike(room, folder, id, reason),
     followups: (folder, closed) => folderFollowups(room, folder, closed),
     closeFollowup: (folder, id, reason) => personClose(room, folder, id, reason),
     status: async () => roomStatus(await host.live(), engine, room.owed),
     clean: () => gc.run(),
     retainedSeats: () => retainedWriters(),
+    archiveWarnings: (workspaceId, signal) => archiveWarnings(room, workspaceId, signal, () => stopping),
     async stop() {
       stopping = true;
       timers.stop();

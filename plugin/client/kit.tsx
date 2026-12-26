@@ -12,18 +12,19 @@ export type Colors = PluginTheme["colors"];
 export type Inside = unknown;
 type Style = Record<string, unknown>;
 
-/** The folder of the workspace a panel is opened in, read from the app's list of workspaces; null until it is read. */
+/** The folder of the workspace a panel is opened in, read from the app's list of workspaces: its directory, else its project's root; null until it is read, and for a workspace that names neither or that the list does not hold. */
 export function useWorkspaceFolder(client: PluginClientContext, workspaceId: string): string | null {
   const [folder, setFolder] = useState(null as string | null);
   useEffect(() => {
     let gone = false;
+    setFolder(null);
     void client.paseo.workspaces
       .list()
       .then(({ entries }) => {
-        const found = (entries as { id: string; projectRootPath: string; workspaceDirectory?: string }[]).find(
-          (entry) => entry.id === workspaceId,
-        );
-        if (!gone && found) setFolder(found.workspaceDirectory ?? found.projectRootPath);
+        const found = (
+          entries as { id: string; projectRootPath?: string | null; workspaceDirectory?: string | null }[]
+        ).find((entry) => entry.id === workspaceId);
+        if (!gone) setFolder(found?.workspaceDirectory || found?.projectRootPath || null);
       })
       .catch(() => undefined);
     return () => void (gone = true);
@@ -201,7 +202,7 @@ export function Chip(props: {
 }
 
 /** A short word about a row: whose table it follows, how many there are. */
-export function Badge(props: { text: string; tone?: "own" | "warn"; colors: Colors }) {
+export function Badge(props: { text: string; tone?: "own" | "warn"; colors: Colors; key?: string }) {
   const c = props.colors;
   const color = props.tone === "own" ? c.statusSuccess : props.tone === "warn" ? c.statusWarning : c.foregroundMuted;
   return (

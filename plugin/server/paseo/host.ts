@@ -7,6 +7,7 @@ import { SPEC_LABEL } from "../../shared/workflow";
 import {
   HandRefused,
   MaybeTaken,
+  type ArchiveBlock,
   type Dropped,
   type Handed,
   type Host,
@@ -17,13 +18,14 @@ import {
   type SeatState,
   type SeatUsage,
 } from "../host";
-import { agentMessageOf, deliveryId, type TurnEntry } from "./timeline";
+import { agentMessageOf, deliveryId, openingId, type TurnEntry } from "./timeline";
 import { PASEO_HOME, USER_HOME } from "../paths";
 import type { PaseoApi } from "./api";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { parseJson } from "../persisted";
 import { savedServers } from "./agent-record";
 import { realOrSelf, samePath } from "../files";
+import { clip } from "../excerpt";
 
 /** The room's Host on Paseo: the plugin's own client, which Paseo hands it at start. */
 
@@ -36,6 +38,7 @@ interface Agent {
   status?: string;
   updatedAt?: string;
   archivedAt?: string | null;
+  providerUnavailable?: boolean;
   pendingPermissions?: unknown[] | null;
   activeTurn?: { startedAt?: string | null } | null;
   lastError?: string | null;
@@ -87,6 +90,11 @@ type HostLimits = Pick<typeof callLimits, "readSeconds" | "historySeconds" | "wr
 
 /** A call the app did not answer in its time. */
 class Late extends Error {}
+
+const BLOCKS: Record<string, "uncommitted" | "running"> = {
+  "worktree.uncommitted_changes": "uncommitted",
+  "agents.running": "running",
+};
 
 /** How Paseo 0.13 names the folder that holds one project's worktrees: the first 8 base-36 digits of a hash of the project. */
 const PROJECT_WORKTREES = /^[0-9a-z]{8}$/;
@@ -204,8 +212,27 @@ function oneLine(text: string): string {
   return text.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
 }
 
+/** What blocks an archive, from the warnings the app refused it with: its own for changes not committed and for running agents by their code, any other, a plugin's named by the plugin, as the app shows it. */
+function blockOf(warnings: readonly { message: string; code?: string; plugin?: { name: string } }[]): ArchiveBlock {
+  const block: ArchiveBlock = { uncommitted: false, running: false, other: [], more: 0 };
+  for (const warning of warnings) {
+    const own = !warning.plugin && warning.code !== undefined && Object.hasOwn(BLOCKS, warning.code);
+    if (own) block[BLOCKS[warning.code!]] = true;
+    else if (block.other.length === callLimits.archiveBlockShown) block.more += 1;
+    else
+      block.other.push(
+        clip(
+          oneLine(warning.plugin ? `${warning.plugin.name}: ${warning.message}` : warning.message),
+          callLimits.archiveBlockChars,
+        ),
+      );
+  }
+  return block;
+}
+
 export class PaseoHost implements Host {
   private configuring: Promise<void> | null = null;
+  private readonly ownArchives = new Map<string, number>();
   private readonly readers = new Set<Promise<unknown>>();
 
   constructor(
@@ -396,15 +423,23 @@ export class PaseoHost implements Host {
 
   async dropWorktree(workspaceId: string, directory: string, project: string): Promise<Dropped> {
     const paseo = this.paseo;
-    // Paseo 0.13 removes the folder before it answers, trying a held one for a few seconds and only logging one it could not
-    const result = await within(this.limits.writeSeconds, `the archive of workspace ${workspaceId}`, () =>
-      paseo.workspaces.archive(workspaceId),
-    ).catch((error) => {
-      if (error instanceof Late) return null;
-      throw error;
-    });
-    if (result?.error) throw new Error(`the app did not archive workspace ${workspaceId}: ${result.error}`);
-    if (!result) return "late";
+    this.ownArchives.set(workspaceId, (this.ownArchives.get(workspaceId) ?? 0) + 1);
+    try {
+      // Paseo removes the folder before it answers, trying a held one for a few seconds and only logging one it could not; it refuses before it changes anything where a check or a plugin warns
+      const result = await within(this.limits.writeSeconds, `the archive of workspace ${workspaceId}`, () =>
+        paseo.workspaces.archive(workspaceId),
+      ).catch((error) => {
+        if (error instanceof Late) return null;
+        throw error;
+      });
+      if (!result) return "unknown";
+      if (result.warnings?.length) return { blocked: blockOf(result.warnings) };
+      if (result.error) throw new Error(`the app did not archive workspace ${workspaceId}: ${result.error}`);
+    } finally {
+      const left = (this.ownArchives.get(workspaceId) ?? 1) - 1;
+      if (left) this.ownArchives.set(workspaceId, left);
+      else this.ownArchives.delete(workspaceId);
+    }
     if (existsSync(directory)) return "left";
     // Paseo keeps each project's worktrees in a folder of their own, which it makes and never removes
     const emptied = projectWorktreesOf(directory, project);
@@ -414,6 +449,10 @@ export class PaseoHost implements Host {
       // another worktree of the project is still in it
     }
     return "gone";
+  }
+
+  archiving(workspaceId: string): boolean {
+    return this.ownArchives.has(workspaceId);
   }
 
   /** Follows the open agents, background ones too, through the daemon's own stream of agent updates, the one the app follows: its snapshot at the start and after each reconnect of the plugin's client, then each upsert, and a removal for an agent archived or deleted; a list or a subscription after a reconnect the daemon refuses ends it, which the client has released, with one line in the log; stopped, the subscription is released, also one still being opened. */
@@ -503,6 +542,14 @@ export class PaseoHost implements Host {
     return agent && !agent.archivedAt ? liveSeat(agent) : null;
   }
 
+  /** Paseo answers a short id with the one agent it begins, so the answer's own id is checked. */
+  async archivedAt(agentId: string): Promise<string | null> {
+    const handle = this.paseo.agents.ref(agentId);
+    await within(this.limits.readSeconds, `the archive of ${agentId}`, () => handle.refresh());
+    const agent = handle.current() as Agent | null;
+    return agent?.id === agentId && !agent.providerUnavailable ? (agent.archivedAt ?? null) : null;
+  }
+
   /** A start cut off is asked once more under its key, the same request: the app hands back the seat it was starting, never a second; a create hook's refusal is its own sentence, without the app's words around it. The parent is named by Paseo's parent label, not as the create's caller, so Paseo writes no sender into the brief. */
   async create(seat: NewSeat): Promise<string> {
     const labels = {
@@ -521,6 +568,7 @@ export class PaseoHost implements Host {
       ...(Object.keys(labels).length > 0 ? { labels } : {}),
       ...(seat.background ? { background: true } : {}),
       prompt: withoutPaseoTags(seat.prompt),
+      clientMessageId: openingId(seat.key),
     };
     const start = () =>
       within(this.limits.startSeconds, `the start of "${seat.title}"`, () => {

@@ -37,7 +37,8 @@ What the plugin adds to Paseo:
   and the project's law; with `decisions.mode` on in the policy (off
   as shipped, and switched on the Seatwork screen), a Supervisor also gets the room's and the project's
   decisions in force and a Lead the project's, the project's purpose and
-  what done looks like first; the workspace's Decisions tab shows them. A Peer is told
+  what done looks like first; the workspace's Decisions tab shows them, yours
+  apart from those a seat added, and lets you strike one. A Peer is told
   nothing of the room: it gets its agent CLI's own prompt, a short role page,
   the project's law and your instruction files, but none of the room's law
   or tools, so it takes its Lead for the person it works for.
@@ -269,9 +270,12 @@ archived.
   holds the turn caps and the room's other settings:
   what you change there stays through Apply and plugin updates. Nothing
   there grows without end: logs and what seats leave behind go after three
-  days; finished mail, the operations log, the timeline and closed
+  days; a closed seat's temporary files after six hours, or sooner while the
+  volume has less free than `gc.scratchFreeFloorGiB` asks, but not while its
+  hand-in waits for a verdict; finished mail, the operations log, the timeline and closed
   follow-ups after thirty; the record of every turn and mail after sixty
-  (`knowledge.keepDays`).
+  (`knowledge.keepDays`), but your words in a turn that recorded a decision,
+  or that holds a message it names, kept while it is in force.
 - For each project you register, a home in
   `~/.config/seatwork/projects/<name>/`: its law, model table and
   instruction list (`project.json`), long review reports, rotation

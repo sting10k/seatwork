@@ -639,7 +639,13 @@ test("a project's knowledge the screen turns off, on or back to the room's holds
   }
 });
 
-const rule = (statement: string) => ({ do: "decide", kind: bounds.decide.ruleKind, topic: "merge proof", statement });
+const rule = (statement: string) => ({
+  do: "decide",
+  whose: bounds.decide.byOwner,
+  kind: bounds.decide.ruleKind,
+  topic: "merge proof",
+  statement,
+});
 
 /** The Decisions tab of `folder`. */
 const tab = async (folder: string) =>
