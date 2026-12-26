@@ -675,9 +675,16 @@ export class PaseoHost implements Host {
       await within(this.limits.readSeconds, `the seat request for ${agentId}`, () => handle.refresh());
       const before = look();
       const open = !!before && !before.archivedAt;
-      const none: Past = { turns: [], through: null, unread: false, seat: before && liveSeat(before), open };
+      const none: Past = {
+        turns: [],
+        through: null,
+        skipped: null,
+        unread: false,
+        seat: before && liveSeat(before),
+        open,
+      };
       if (!before || (!open && !after)) return none;
-      const { rows, epoch, end, replaced, unread } = await this.rowsAfter(agentId, handle, after);
+      const { rows, epoch, end, replaced, unread, skipped } = await this.rowsAfter(agentId, handle, after);
       if (replaced)
         return { ...none, unread: true, through: end && { epoch, seq: end.seq, turn: rows.at(-1)?.turnId ?? "" } };
       const now = look() ?? before;
@@ -698,11 +705,18 @@ export class PaseoHost implements Host {
       });
       const told = until === null ? undefined : rows.findLast((row) => row.turnId === until);
       const through = told ? { epoch, seq: told.seqEnd ?? told.seqStart ?? 0, turn: until! } : null;
-      return { turns, through, unread: unread !== null, seat, open };
+      return {
+        turns,
+        through,
+        skipped: skipped === null ? null : { epoch, seq: skipped, turn: "" },
+        unread: unread !== null,
+        seat,
+        open,
+      };
     }
   }
 
-  /** The rows of a seat's history past `after`, PAST_PAGES pages at most and then its last page: `unread` the seq after which some were left out, null for none; `replaced` with the last rows only where the history is no longer the one `after` was in. */
+  /** The rows of a seat's history past `after`, PAST_PAGES pages at most and then its last page: `unread` the seq after which some were left out and `skipped` the one before the last page, null for none; `replaced` with the last rows only where the history is no longer the one `after` was in. */
   private async rowsAfter(agentId: string, handle: ReturnType<PaseoApi["agents"]["ref"]>, after: HeardPlace | null) {
     const rows: HistoryRow[] = [];
     let cursor = after && { epoch: after.epoch, seq: after.seq };
@@ -714,15 +728,17 @@ export class PaseoHost implements Host {
       });
       const epoch = page.epoch ?? "";
       const end = page.endCursor ?? null;
-      if (page.reset) return { rows: page.entries, epoch, end, replaced: true, unread: null };
+      if (page.reset) return { rows: page.entries, epoch, end, replaced: true, unread: null, skipped: null };
       const from = cursor?.seq ?? 0;
       rows.push(...page.entries.filter((row) => (row.seqStart ?? 0) > from));
-      if (!page.hasNewer || !end || end.seq <= from) return { rows, epoch, end, replaced: false, unread: null };
+      if (!page.hasNewer || !end || end.seq <= from)
+        return { rows, epoch, end, replaced: false, unread: null, skipped: null };
       cursor = { epoch, seq: end.seq };
       if (read < PAST_PAGES) continue;
       const last = await this.page(agentId, handle, { direction: "tail", limit: TURN_PAGE });
       const newer = last.entries.filter((row) => (row.seqStart ?? 0) > end.seq);
-      return { rows: [...rows, ...newer], epoch, end, replaced: false, unread: end.seq };
+      const skipped = newer.length ? (newer[0].seqStart ?? 0) - 1 : end.seq;
+      return { rows: [...rows, ...newer], epoch, end, replaced: false, unread: end.seq, skipped };
     }
   }
 

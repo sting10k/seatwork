@@ -142,7 +142,7 @@ async function minute(watched: string): Promise<void> {
   await until("the report of the seat looked at last", () => told(watched) > 0);
 }
 
-/** What each seat does while no instance of the plugin runs: the tool of a turn of `quiet` heard before its last ends late there, and `unkept` is made a seat whose place the room never kept. */
+/** What each seat does while no instance of the plugin runs: the tool of a turn of `quiet` heard before its last ends late there, and `unkept` is made a seat whose place the room never kept, its history refused to every read. */
 async function gap(): Promise<void> {
   const { held, several, begun, minute, ended, work, woken, stopped, failed, died, archived, late, watch } = peers;
   await typed(supervisor, "Commit no hours by hand.");
@@ -226,6 +226,9 @@ before(async () => {
     throw new Error("the daemon is busy");
   };
   answers = () => void (timeline.refetch = refetch);
+  Object.assign((agents[peers.unkept.agent.id] as { timeline: object }).timeline, {
+    refetch: () => Promise.reject(new Error("the daemon is busy")),
+  });
   lead.inbox.length = 0;
   lines = await logged(async () => {
     await restart(gap);

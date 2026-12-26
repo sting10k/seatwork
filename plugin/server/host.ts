@@ -131,10 +131,11 @@ export interface PastTurn {
   place: TurnPlace;
 }
 
-/** What a seat's history holds past a place in it: the turns that ended, oldest first; `through` where the turn asked for ends, or, for a history the app replaced, where the new one does; `unread` when some of it could not be read; `seat` as the app showed it once it was read, null for one the app does not have, and `open` false for one archived. */
+/** What a seat's history holds past a place in it: the turns that ended, oldest first; `through` where the turn asked for ends, or, for a history the app replaced, where the new one does; `unread` when some of it could not be read, and `skipped` where in the history what was passed over in its middle ends, null for none; `seat` as the app showed it once it was read, null for one the app does not have, and `open` false for one archived. */
 export interface Past {
   turns: PastTurn[];
   through: TurnPlace | null;
+  skipped: TurnPlace | null;
   unread: boolean;
   seat: LiveSeat | null;
   open: boolean;

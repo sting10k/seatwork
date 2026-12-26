@@ -1,5 +1,5 @@
 import type { SeatState as Liveness, TurnCut } from "../host";
-import { readJson, writeJson } from "../persisted";
+import { claimed, readJson, writeJson } from "../persisted";
 import { ROOM_SENDER } from "../coordination/address";
 import { seatTime } from "../coordination/envelope";
 import { unaware } from "../../shared/workflow";
@@ -258,6 +258,7 @@ export class Recovery {
 
   private readonly inspecting = new Set<string>();
   private closed = false;
+  private readonly owned: () => boolean;
 
   constructor(
     private readonly file: string,
@@ -265,6 +266,7 @@ export class Recovery {
     private readonly withdraw: (told: Told) => void,
     private readonly waitingChanged?: () => void,
   ) {
+    this.owned = claimed(file);
     for (const [agentId, state] of Object.entries(readJson<Record<string, SeatState>>(file, {}))) {
       if (state.checking && !state.retry) state.retry = state.checking;
       delete state.checking;
@@ -688,7 +690,7 @@ export class Recovery {
   }
 
   private save(): void {
-    writeJson(this.file, Object.fromEntries(this.seats));
+    if (this.owned()) writeJson(this.file, Object.fromEntries(this.seats));
   }
 }
 

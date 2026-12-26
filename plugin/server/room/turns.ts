@@ -549,14 +549,16 @@ export function startersOf(room: RoomContext, id: string, ids: readonly number[]
 /** How a seat came to rest, in the words of a turn's end: a Stop, a person's or a seat's cancel alike, as a turn canceled, an error as a failed turn, and a rest as its last turn ended. */
 export type Finish = { kind: "idle" } | { kind: "stopped" } | { kind: "error"; error: string };
 
-/** A seat finished, as the app reports once its turns and the work they left running are over: the review rounds its run opened take no more members, and what its turns since the last finish owe is set going once, the report up, a hand-in sent back once, a review round, a rotation, built from the mail that started them and the last one's words. What a stop of the room cuts of it is left to the next start, which finds the turns as they were. */
+/** A seat finished, as the app reports once its turns and the work they left running are over: the review rounds its run opened take no more members, and what its turns since the last finish owe is set going once, the report up, a hand-in sent back once, a review round, a rotation, built from the mail that started them and the last one's words. What a stop of the room cuts of it is left to the next start, which finds the turns as they were, and what fails before its mail is stored is kept for a later finish. */
 export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: Finish): Promise<void> {
   const taken = room.finishes.take(seat.id);
   try {
     await finishOf(room, seat, finish, taken);
-  } finally {
-    if (taken) room.finishes.over(taken);
+  } catch (error) {
+    if (taken) room.finishes.failed(taken);
+    throw error;
   }
+  if (taken) room.finishes.over(taken);
 }
 
 /** What a seat's finish owes, `taken` its turns since the last one: null where the room kept none. */

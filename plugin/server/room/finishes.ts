@@ -2,7 +2,7 @@ import mailConfig from "../../shared/mail.json";
 import type { Mail } from "../coordination/engine";
 import type { TurnEvent, TurnOutcome } from "../host";
 import type { Failure } from "../orchestration/recovery";
-import { readJson, writeJson } from "../persisted";
+import { claimed, readJson, writeJson } from "../persisted";
 import type { RecordEntry } from "../timeline/episodes";
 
 /** The turns each room seat ended since the app last reported it finished: a seat whose turn ends with work still running in the background stays at work, and what its finish sends is built once, from all of them. Kept on disk but their steps until what the finish sends is stored, so a restart neither loses a finish, one under way among them, nor reports one twice. */
@@ -102,12 +102,14 @@ export class Finishes {
   private readonly lefts = new Map<string, Left>();
   private readonly finishing = new Set<Finishing>();
   private shut = false;
+  private readonly owned: () => boolean;
 
   constructor(
     private readonly file: string,
     private readonly atWorkFile: string,
     private readonly leftFile: string,
   ) {
+    this.owned = claimed(file);
     const kept = readJson<unknown>(atWorkFile, []);
     this.leftAtWork = new Set(Array.isArray(kept) ? kept.filter((id): id is string => typeof id === "string") : []);
     for (const [agentId, left] of Object.entries(readJson<Record<string, unknown>>(leftFile, {}))) {
@@ -122,18 +124,16 @@ export class Finishes {
     for (const [agentId, { before, ...run }] of runs) {
       this.runs.set(agentId, before ? { ...run, unheard: true } : run);
       this.working.add(agentId);
-      if (!before) continue;
-      const { atWork, ...left } = before;
-      this.left(agentId, atWork === true);
-      this.keepLeft(agentId, left);
+      if (before) this.leftBefore(agentId, before);
     }
     if (runs.some(([, { before }]) => before)) this.save();
   }
 
   /** A turn of the seat began; true when it opens the seat's work, no turn having ended since its last finish. */
   began(agentId: string): boolean {
+    const goesOn = this.working.has(agentId) && this.runs.has(agentId);
     this.working.add(agentId);
-    if (this.runs.has(agentId)) return false;
+    if (goesOn) return false;
     if (!this.opened.has(agentId)) this.opened.set(agentId, new Date().toISOString());
     return true;
   }
@@ -224,6 +224,18 @@ export class Finishes {
     finish.rest?.();
   }
 
+  /** A finish failed on its way: one whose mail is stored is over, and any other's turns are kept again toward the seat's next finish, or a later try of this one, as no finish told them, the seat at work no more for it. */
+  failed(finish: Finishing): void {
+    if (finish.rest) return this.over(finish);
+    if (this.shut || !this.finishing.delete(finish)) return;
+    const { agentId, run, before } = finish;
+    const later = this.runs.get(agentId);
+    const again = { ...run, unheard: true };
+    this.runs.set(agentId, later ? joined(again, later) : again);
+    this.leftBefore(agentId, before);
+    this.save();
+  }
+
   /** The room's stores close: what is left of each finish whose mail is stored is done, and the others stay on disk for the next start, which begins them again. */
   close(): void {
     for (const finish of [...this.finishing]) if (finish.rest) this.over(finish);
@@ -240,7 +252,7 @@ export class Finishes {
     if (atWork === this.leftAtWork.has(agentId)) return;
     if (atWork) this.leftAtWork.add(agentId);
     else this.leftAtWork.delete(agentId);
-    writeJson(this.atWorkFile, [...this.leftAtWork]);
+    if (this.owned()) writeJson(this.atWorkFile, [...this.leftAtWork]);
   }
 
   /** The signal the seat's last finish ended with, as the seat above read it; undefined for none. */
@@ -279,6 +291,12 @@ export class Finishes {
     if (this.runs.delete(agentId)) this.save();
   }
 
+  /** Puts back what the seat's last finish had left it before the one begun now. */
+  private leftBefore(agentId: string, { atWork, ...left }: Finishing["before"]): void {
+    this.left(agentId, atWork === true);
+    this.keepLeft(agentId, left);
+  }
+
   /** Keeps what the seat's last finish left, its unset fields dropped and the seat's entry with them where none is left; the file is written only when it changes. */
   private keepLeft(agentId: string, left: Left): void {
     const kept: Left = {
@@ -289,7 +307,7 @@ export class Finishes {
     if (JSON.stringify(had ?? {}) === JSON.stringify(kept)) return;
     if (Object.keys(kept).length > 0) this.lefts.set(agentId, kept);
     else this.lefts.delete(agentId);
-    writeJson(this.leftFile, Object.fromEntries(this.lefts));
+    if (this.owned()) writeJson(this.leftFile, Object.fromEntries(this.lefts));
   }
 
   /** Writes the runs, each finish under way whose mail is not stored among them, a seat's later turns joined to it. */
@@ -299,6 +317,6 @@ export class Finishes {
       if (!rest) kept.set(agentId, kept.has(agentId) ? joined(kept.get(agentId)!, run) : { ...run, before });
     for (const [agentId, run] of this.runs)
       kept.set(agentId, kept.has(agentId) ? joined(kept.get(agentId)!, run) : run);
-    writeJson(this.file, Object.fromEntries(kept));
+    if (this.owned()) writeJson(this.file, Object.fromEntries(kept));
   }
 }

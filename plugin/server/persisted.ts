@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -46,6 +47,14 @@ export function renameRetrying(from: string, to: string, platform: NodeJS.Platfo
 export function writeJson(file: string, value: unknown, mode?: number): void {
   writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 1)}\n`, mode === undefined ? {} : { mode });
   renameRetrying(`${file}.tmp`, file);
+}
+
+/** Takes a store's `file`, and those kept with it, for the instance of the room that asks, by a mark beside it; answers whether they are still its own: an instance stopped may write what ended as it stopped, until the next one takes them, and nothing after, which would put its own older state over that one's. A mark that cannot be read takes them from nobody. */
+export function claimed(file: string): () => boolean {
+  const mark = `${file}.owner`;
+  const own: string = randomUUID();
+  writeJson(mark, own);
+  return () => [own, null].includes(readJson<string | null>(mark, null));
 }
 
 /** Renames as renameSync does; on Windows, where a program that holds a file under either path fails it, it tries again for up to `waitMs` without blocking. */
