@@ -240,7 +240,7 @@ export class Finishes {
     if (atWork === this.leftAtWork.has(agentId)) return;
     if (atWork) this.leftAtWork.add(agentId);
     else this.leftAtWork.delete(agentId);
-    this.write(this.atWorkFile, [...this.leftAtWork]);
+    writeJson(this.atWorkFile, [...this.leftAtWork]);
   }
 
   /** The signal the seat's last finish ended with, as the seat above read it; undefined for none. */
@@ -289,7 +289,7 @@ export class Finishes {
     if (JSON.stringify(had ?? {}) === JSON.stringify(kept)) return;
     if (Object.keys(kept).length > 0) this.lefts.set(agentId, kept);
     else this.lefts.delete(agentId);
-    this.write(this.leftFile, Object.fromEntries(this.lefts));
+    writeJson(this.leftFile, Object.fromEntries(this.lefts));
   }
 
   /** Writes the runs, each finish under way whose mail is not stored among them, a seat's later turns joined to it. */
@@ -299,11 +299,6 @@ export class Finishes {
       if (!rest) kept.set(agentId, kept.has(agentId) ? joined(kept.get(agentId)!, run) : { ...run, before });
     for (const [agentId, run] of this.runs)
       kept.set(agentId, kept.has(agentId) ? joined(kept.get(agentId)!, run) : run);
-    this.write(this.file, Object.fromEntries(kept));
-  }
-
-  /** Writes a file of the room's while its stores are open: once they close, the files are the next start's. */
-  private write(file: string, value: unknown): void {
-    if (!this.shut) writeJson(file, value);
+    writeJson(this.file, Object.fromEntries(kept));
   }
 }
