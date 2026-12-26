@@ -997,20 +997,23 @@ test("on a Paseo without a seam the room calls, the set-up room does not start: 
   }
 });
 
-test("on a Paseo whose failed Claude turns carry no kind of error, one without S8, the room does not start, and the screen names S8", async () => {
-  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S8"));
-  const output = { log: console.log, error: console.error };
-  console.log = console.error = () => {};
-  const dispose = contribute(lacking.server);
-  try {
-    const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
-    await assert.rejects(lacking.call("agent.create.before", peer, context), /\bS8\b/);
-    const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
-    assert.ok(screen.checks.some((check) => check.id === "paseo-fork" && /\bS8\b/.test(check.detail ?? "")));
-  } finally {
-    await dispose();
-    Object.assign(console, output);
-  }
+test("on a daemon whose plugin API has no check before an archive, as one before upstream 0.22, the plugin fails at its start before it reads its settings, serves a screen or hooks a seat", () => {
+  const older = fakeServer();
+  const server = older.server as unknown as {
+    addHook(name: string, hook: unknown): unknown;
+    registerSettings(...args: unknown[]): unknown;
+  };
+  const add = server.addHook;
+  const register = server.registerSettings;
+  let settings = 0;
+  // as such a daemon's plugin API refuses a hook name it does not know (packages/plugin/src/server/lifecycle.ts, addHook, at v0.21.6-sw.1)
+  server.addHook = (name, hook) => {
+    if (name === "workspace.archive.before") throw new Error(`Unknown lifecycle hook: ${name}`);
+    return add(name, hook);
+  };
+  server.registerSettings = (...args) => ((settings += 1), register(...args));
+  assert.throws(() => contribute(older.server), /Unknown lifecycle hook: workspace\.archive\.before/);
+  assert.deepEqual([older.names(), settings], [[], 0]);
 });
 
 test("the screen names the room's seats and profiles Paseo lacks, as an uninstall cut off midway left them, and Apply puts them back", async () => {

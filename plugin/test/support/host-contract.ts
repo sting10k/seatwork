@@ -334,7 +334,7 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
   ],
   dropWorktree: [
     {
-      says: "a worktree's workspace is archived and its folder gone; one the app refuses fails with its reason",
+      says: "a worktree's workspace is archived and its folder gone; one the app does not find fails with its reason",
       async run({ host, app }) {
         const project = join(app.dir, "proj");
         const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
@@ -348,12 +348,79 @@ export const HOST_CONTRACT: { [M in keyof Host]: Clause[] } = {
       },
     },
     {
-      says: "an archive the app does not answer in time is left to the app, which goes on removing the folder: the call says so and does not fail",
+      says: "an archive the app does not answer in time is one whose outcome is unknown: the call says so and does not fail",
       async run({ host, app }) {
         const project = join(app.dir, "proj");
         const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
         app.hang.add("workspace");
-        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "late");
+        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "unknown");
+      },
+    },
+    {
+      says: "an archive the app refuses with warnings changes nothing and says what blocks it: changes not committed and running agents by the app's codes, any other warning on one line, a plugin's named by the plugin, the first few cut short, with how many more",
+      async run({ host, app }) {
+        const project = join(app.dir, "proj");
+        const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
+        const plugin = { id: "other", name: "Other plugin" };
+        const long = "x".repeat(limits.archiveBlockChars * 2);
+        // the codes and words of upstream's own checks (workspace-archive/internal: worktree-inspection.ts, checks.ts) and a plugin's warning as its runtime carries it (plugins/runtime.ts, checkPluginWorkspaceArchive)
+        app.archiveWarnings.set(made.workspaceId, [
+          { code: "worktree.uncommitted_changes", message: "1 file has uncommitted changes that will be deleted." },
+          { code: "agents.running", message: "1 agent is still running and will be stopped." },
+          { code: "agents.running", message: "a plugin's own words", plugin },
+          { message: "first\nline" },
+          { code: "check_failed", message: long, plugin },
+          { message: "fourth" },
+          { message: "fifth" },
+        ]);
+        const dropped = await host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.deepEqual(dropped, {
+          blocked: {
+            uncommitted: true,
+            running: true,
+            other: [
+              "Other plugin: a plugin's own words",
+              "first line",
+              `Other plugin: ${long}`.slice(0, limits.archiveBlockChars) + "…",
+            ],
+            more: 2,
+          },
+        });
+        assert.equal(
+          app.workspaces.get(made.workspaceId)?.archived,
+          undefined,
+          "a refused archive changed the workspace",
+        );
+        assert.ok(existsSync(made.directory), "a refused archive removed the folder");
+        app.archiveWarnings.delete(made.workspaceId);
+        assert.equal(await host.dropWorktree(made.workspaceId, made.directory, project), "gone");
+      },
+    },
+  ],
+  archiving: [
+    {
+      says: "the room's own archive of a workspace is under way from its call to its answer, whatever the answer, and of no other workspace",
+      async run({ host, app }) {
+        const project = join(app.dir, "proj");
+        const made = await host.makeWorktree(project, "seatwork/ab12", "parse hours");
+        assert.equal(host.archiving(made.workspaceId), false);
+        app.hang.add("workspace");
+        const unknown = host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.equal(host.archiving(made.workspaceId), true);
+        assert.equal(host.archiving("ws-other"), false);
+        assert.equal(await unknown, "unknown");
+        assert.equal(host.archiving(made.workspaceId), false, "an archive with no answer stayed under way");
+        app.hang.delete("workspace");
+        app.archiveWarnings.set(made.workspaceId, [{ message: "held" }]);
+        const blocked = host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.equal(host.archiving(made.workspaceId), true);
+        await blocked;
+        assert.equal(host.archiving(made.workspaceId), false, "a refused archive stayed under way");
+        app.refuse.add("workspace");
+        const failed = host.dropWorktree(made.workspaceId, made.directory, project);
+        assert.equal(host.archiving(made.workspaceId), true);
+        await assert.rejects(failed);
+        assert.equal(host.archiving(made.workspaceId), false, "a failed archive stayed under way");
       },
     },
   ],

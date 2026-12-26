@@ -116,6 +116,7 @@ import {
 import { startTimeline } from "./timeline";
 import { notifyFailed } from "./notify";
 import { finishWorktrees } from "./worktrees";
+import { archiveWarnings } from "./archive-check";
 
 /** The running room: it wires the districts, answers the seats' calls of its tools, and reacts to the app's events. */
 
@@ -176,6 +177,8 @@ export interface Room {
   clean(): Promise<string[] | null>;
   /** The gone seats the room still needs: writers whose hand-in no verdict judged, while their Owner is open. */
   retainedSeats(): string[];
+  /** What a person reads before archiving the app's workspace `workspaceId`: the seats of the room open in it, none once the room stops. */
+  archiveWarnings(workspaceId: string, signal: AbortSignal): Promise<string[]>;
   stop(): Promise<void>;
 }
 
@@ -1496,6 +1499,7 @@ export function startRoom(input: {
     status: async () => roomStatus(await host.live(), engine, room.owed),
     clean: () => gc.run(),
     retainedSeats: () => retainedWriters(),
+    archiveWarnings: (workspaceId, signal) => archiveWarnings(room, workspaceId, signal, () => stopping),
     async stop() {
       stopping = true;
       timers.stop();

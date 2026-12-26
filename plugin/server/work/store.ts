@@ -293,7 +293,7 @@ export class WorkStore extends Sqlite {
         throw new WorkError(
           "VALIDATION_FAILED",
           held.made_by === null
-            ? `the room is still removing ${held.folder}, the worktree named ${held.name}: ask again once it is gone, or give another name`
+            ? `the worktree named ${held.name} was let go and its folder ${held.folder} is still on disk: give another name, or ask again once it is gone`
             : `${held.name} names the worktree ${held.folder} already: give another name`,
         );
       this.run(
@@ -354,10 +354,12 @@ export class WorkStore extends Sqlite {
     this.run("DELETE FROM worktrees WHERE folder = ? AND made_by IS NULL", folder);
   }
 
-  /** The worktrees let go whose folder the app left on disk, at most `most`. */
-  worktreesOnDisk(most: number): Worktree[] {
-    return this.rows<Worktree>(
-      "SELECT * FROM worktrees INDEXED BY worktrees_on_disk WHERE made_by IS NULL AND workspace IS NOT NULL LIMIT ?",
+  /** The worktrees let go whose folder the app left on disk, with their workspace, by folder past `after`, at most `most`. */
+  worktreesOnDisk(after: string, most: number): (Worktree & { workspace: string })[] {
+    return this.rows<Worktree & { workspace: string }>(
+      `SELECT * FROM worktrees INDEXED BY worktrees_on_disk
+       WHERE made_by IS NULL AND workspace IS NOT NULL AND folder > ?1 ORDER BY folder LIMIT ?2`,
+      after,
       most,
     );
   }

@@ -7,8 +7,9 @@ import { ownPath } from "./support/path";
 import { PLUGIN_DIR, PROJECT, ROOM_HOME } from "./support/room";
 import { agentCreate, FORK_SEAMS } from "./support/server";
 import { until } from "./support/until";
+import fork from "../shared/seams.json";
 
-/** A Paseo with S9 and without S10: nothing of the room lays a provider of Antigravity, whose profile needs S10, so Paseo has no provider of the room's to run its program for, to list it or to check its version. */
+/** A Paseo without the seam by which the room reads an ACP agent's models, which Antigravity's profile needs too: nothing of the room lays a provider of Antigravity, so Paseo has no provider of the room's to run its program for, to list it or to check its version. */
 
 const patches: { providers?: Record<string, unknown> }[] = [];
 const probes: number[] = [];
@@ -20,7 +21,7 @@ const config: Record<string, any> = {
 
 ownPath();
 const { call, client, context } = pluginRoom(["claude-supervisor", "claude-lead"], {
-  seams: FORK_SEAMS.filter((id) => id !== "S10"),
+  seams: FORK_SEAMS.filter((id) => id !== fork.acpModels),
   policy: (policy) => void (policy.acp.agents.agy = { command: "/opt/agy/agy" }),
   before: () => {
     // its home signed in, so only the seam is lacking
@@ -49,7 +50,7 @@ Object.assign(client, {
   providers: {
     refresh: async () => {},
     waitForReady: async () => ({ entries: [] }),
-    // as a daemon without S10 takes the call: never answered, the client giving up after 60 s
+    // as a daemon without that seam takes the call: never answered, the client giving up after 60 s
     probeAcp: () => (probes.push(1), new Promise(() => {})),
   },
 });
@@ -58,10 +59,9 @@ Object.assign(client, {
 const agyLaid = () =>
   patches.flatMap((patch) => Object.keys(patch.providers ?? {}).filter((id) => id.startsWith("agy-")));
 
-const said =
-  "This Paseo lacks S10, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+const said = `This Paseo lacks ${fork.acpModels}, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/nghiant0704/seatwork#install`;
 
-test("on a Paseo without S10 the room lays no provider of Antigravity at its start, at Apply or at a create: the screen offers it as not ready, naming S10, the Lead keeps the seat it ran on, and a seat on it is refused in the same words", async () => {
+test("on a Paseo without the models seam the room lays no provider of Antigravity at its start, at Apply or at a create: the screen offers it as not ready, naming the seam, the Lead keeps the seat it ran on, and a seat on it is refused in the same words", async () => {
   await until("the room's start laying its seats", () => patches.some((patch) => patch.providers));
   assert.deepEqual(agyLaid(), [], "the room's start laid a provider of Antigravity");
 
@@ -69,7 +69,7 @@ test("on a Paseo without S10 the room lays no provider of Antigravity at its sta
     harnesses: { id: string; available: boolean; why: string }[];
   };
   const agy = state.harnesses.find((one) => one.id === "agy");
-  assert.equal(agy?.available, false, "Antigravity offered as ready on a Paseo without S10");
+  assert.equal(agy?.available, false, "Antigravity offered as ready on a Paseo without the models seam");
   assert.equal(agy?.why, said);
 
   const { notes } = (await call(
@@ -96,12 +96,12 @@ test("on a Paseo without S10 the room lays no provider of Antigravity at its sta
 });
 
 test(
-  "on a Paseo without S10 a press for Antigravity's models is refused at once in the room's words, naming S10, and starts nothing",
+  "on a Paseo without the models seam a press for Antigravity's models is refused at once in the room's words, naming the seam, and starts nothing",
   { timeout: 10_000 },
   async () => {
     await assert.rejects(call("rpc setup.acp-models", { agent: "agy" }, context), (error: Error) =>
-      error.message.startsWith("This Paseo lacks S10"),
+      error.message.startsWith(`This Paseo lacks ${fork.acpModels},`),
     );
-    assert.equal(probes.length, 0, "the room asked a Paseo without S10 to read the models");
+    assert.equal(probes.length, 0, "the room asked a Paseo without the models seam to read the models");
   },
 );
