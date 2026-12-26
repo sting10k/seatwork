@@ -26,6 +26,10 @@ export interface Keeping {
   failed: string | null;
 }
 
+/** Whether a start of the room's own seat may still be on its way: one was made, and the room was not awake for its minutes since. */
+const onItsWay = (deps: Pick<OperatorDeps, "waited">, starting: Keeping) =>
+  starting.at > 0 && deps.waited(starting.at) < WAIT_MS;
+
 /** Notes which of the room's own seats are open, and starts one when none is and none was started in the last minutes (a start can take minutes to show in the app's list). */
 export async function keepOperator(deps: OperatorDeps, open: Set<string>, starting: Keeping): Promise<string | null> {
   if (!ROOM_ROLE) return null;
@@ -33,7 +37,7 @@ export async function keepOperator(deps: OperatorDeps, open: Set<string>, starti
   open.clear();
   for (const seat of seats) open.add(seat.id);
   if (seats.length > 0) starting.failed = null;
-  if (seats.length > 0 || (starting.at > 0 && deps.waited(starting.at) < WAIT_MS)) return null;
+  if (seats.length > 0 || onItsWay(deps, starting)) return null;
   const provider = deps.provider();
   if (!provider) return null;
   starting.at = Date.now();
@@ -63,7 +67,7 @@ export async function keepOperator(deps: OperatorDeps, open: Set<string>, starti
 
 /** Whether the room's own seat runs, as the person's screen says it: yes, just started (null), or why not; `stopped` says whether a seat's last turn failed for good. */
 export async function operatorState(
-  deps: Pick<OperatorDeps, "host" | "provider"> & { stopped(agentId: string): boolean },
+  deps: Pick<OperatorDeps, "host" | "provider" | "waited"> & { stopped(agentId: string): boolean },
   starting: Keeping,
 ): Promise<{ label: string; ok: boolean | null; detail: string } | null> {
   if (!ROOM_ROLE) return null;
@@ -88,7 +92,7 @@ export async function operatorState(
       ok: false,
       detail: `${label} is not running, and the room could not start it: ${cleanError(starting.failed)}`,
     };
-  if (Date.now() - starting.at < WAIT_MS)
+  if (onItsWay(deps, starting))
     return { label, ok: null, detail: `${label} was started again and can take a few minutes to show.` };
   return {
     label,

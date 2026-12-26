@@ -150,9 +150,9 @@ export class Rotations {
     if (this.items.delete(seat)) this.save();
   }
 
-  /** The rotations asked longer than `minutes` ago and never answered; each is handed out once. */
-  expired(now: number, minutes: number): [string, Asked][] {
-    const out = [...this.items].filter(([, asked]) => asked.state === "asked" && now - asked.at > minutes * 60_000);
+  /** The rotations never answered whose wait, `waited` from when each was asked (ms), has run `minutes`; each is handed out once. */
+  expired(waited: (at: number) => number, minutes: number): [string, Asked][] {
+    const out = [...this.items].filter(([, asked]) => asked.state === "asked" && waited(asked.at) >= minutes * 60_000);
     for (const [seat] of out) this.items.delete(seat);
     if (out.length > 0) this.save();
     return out;

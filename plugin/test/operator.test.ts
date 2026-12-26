@@ -135,23 +135,67 @@ test("the room's own seat whose last turn failed for good is said stopped, by it
   assert.deepEqual([mending?.ok, mending?.detail], [true, "[HQ] room runs the room."]);
 });
 
-test("a clock set back while the room runs leaves its own seat's next start waiting only its usual minutes, counted from there", async () => {
+/** A room whose own seat is started and never shows: `keep` looks for it as the room does, `minute` passes one awake minute on the clock, and `untilNext` says how many of them pass before another is started. */
+function neverShows() {
+  const awake = new Awake();
+  const gone = app({});
+  const starting = { at: 0, failed: null };
+  const on = deps(gone.host, "claude-hq", [], awake);
+  const keep = () => keepOperator(on, new Set(), starting);
+  const minute = () => {
+    mock.timers.tick(60_000);
+    awake.waited(0);
+  };
+  const untilNext = async () => {
+    const before = gone.started.length;
+    for (let minutes = 0; minutes < 24 * 60; minutes += 1) {
+      await keep();
+      if (gone.started.length > before) return minutes;
+      minute();
+    }
+    return assert.fail("no other start came in a day");
+  };
+  return { keep, minute, untilNext, said: () => operatorState(on, starting) };
+}
+
+test("a clock set back leaves the wait for a start of the room's own seat its usual length, counted from there, whether the start came before or after and however far back it was set", async () => {
   mock.timers.enable({ apis: ["Date"], now: Date.now() });
   try {
-    const awake = new Awake();
-    const gone = app({});
-    const keep = () => keepOperator(deps(gone.host, "claude-hq", [], awake), new Set(), starting);
-    const starting = { at: 0, failed: null };
-    mock.timers.setTime(Date.now() - 3 * 3_600_000);
-    assert.equal(await keep(), "new-1");
-    let minutes = 0;
-    while (gone.started.length < 2 && minutes < 30) {
-      minutes += 1;
-      mock.timers.tick(60_000);
-      awake.waited(0);
-      await keep();
+    const plain = neverShows();
+    await plain.keep();
+    const usual = await plain.untilNext();
+    assert.ok(usual > 0, "a start is waited for");
+    for (const { ran, back, first } of [
+      { ran: 0, back: 180, first: "start" },
+      { ran: 120, back: 30, first: "start" },
+      { ran: 0, back: 180, first: "set back" },
+      { ran: 120, back: 30, first: "set back" },
+    ]) {
+      const room = neverShows();
+      for (let minutes = 0; minutes < ran; minutes += 1) room.minute();
+      if (first === "start") await room.keep();
+      mock.timers.setTime(Date.now() - back * 60_000);
+      if (first === "set back") await room.keep();
+      assert.equal(await room.untilNext(), usual, `run ${ran} minutes, set back ${back}, ${first} first`);
     }
-    assert.ok(minutes >= 10 && minutes < 15, `started again after ${minutes} minutes`);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("the person's screen says a start of the room's own seat is on its way, across a computer's sleep too, until the room would start another", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    const room = neverShows();
+    assert.equal((await room.said())?.ok, false, "none was started");
+    await room.keep();
+    const usual = await room.untilNext();
+    mock.timers.setTime(Date.now() + 8 * 3_600_000);
+    for (let minutes = 0; minutes < usual; minutes += 1) {
+      assert.equal((await room.said())?.ok, null, `${minutes} minutes after the wake`);
+      room.minute();
+    }
+    assert.equal((await room.said())?.ok, false);
   } finally {
     mock.timers.reset();
   }

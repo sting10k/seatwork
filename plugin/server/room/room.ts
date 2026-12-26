@@ -524,9 +524,10 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
     if (!record || !owner || told.get(id) === turn.heardAt || !quiet(turn.heardAt)) continue;
     const silent = now - turn.heardAt;
     const waited = room.awake.waited(turn.heardAt);
+    const awakeMinutes = Math.round(waited / 60_000);
     const gap =
-      waited < silent
-        ? `, the last ${Math.round(waited / 60_000)} min of it since a gap in the room's clock, as when the computer sleeps`
+      waited < silent && awakeMinutes > 0
+        ? `, the last ${awakeMinutes} min of it since a gap in the room's clock, as when the computer sleeps`
         : "";
     told.set(id, turn.heardAt);
     await room.engine.post({
@@ -629,9 +630,8 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
         (error) => log(`the running seats were not listed: ${String(error)}`),
       );
     void nameSilentSeats(room, named).catch((error) => log(`silent seats were not looked at: ${String(error)}`));
-    const awake = room.awake.waited(0);
-    const { answerMinutes } = policy.room.rotation;
-    const expired = awake >= answerMinutes * 60_000 ? room.rotations.expired(Date.now(), answerMinutes) : [];
+    room.awake.waited(0);
+    const expired = room.rotations.expired((at) => room.awake.waited(at), policy.room.rotation.answerMinutes);
     for (const [seat, asked] of expired) {
       const record = engine.seat(seat);
       if (record)
@@ -1463,6 +1463,7 @@ export function startRoom(input: {
         {
           host,
           provider: () => enabledSeats().find((seat) => inRoom(seat.role))?.provider,
+          waited: (at) => room.awake.waited(at),
           stopped: (id) => room.owed.hasFailedTurn(id),
         },
         timers.keeping,

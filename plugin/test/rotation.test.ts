@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { REGISTRY_LOG } from "../server/paths";
 import { BRIEF } from "./support/timeline";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import { Awake } from "../server/awake";
 import { join } from "node:path";
 import { nextTitle, handoffOf, rotate, Rotations, successorPrompt } from "../server/orchestration/rotation";
 import type { Host, NewSeat } from "../server/host";
@@ -240,12 +241,33 @@ test("a rotation asked for outlives a restart; one the room was starting is said
   );
   assert.equal(after.get("lead-b"), undefined);
   assert.deepEqual(new Rotations(file).interrupted, [], "an interrupted rotation was said twice");
-  assert.deepEqual(after.expired(1000 + 119 * 60_000, 120), []);
   assert.deepEqual(
-    after.expired(1000 + 121 * 60_000, 120).map(([seat]) => seat),
+    after.expired((at) => 1000 + 119 * 60_000 - at, 120),
+    [],
+  );
+  assert.deepEqual(
+    after.expired((at) => 1000 + 121 * 60_000 - at, 120).map(([seat]) => seat),
     ["lead-a"],
   );
   assert.equal(new Rotations(file).get("lead-a"), undefined);
+});
+
+test("a handoff asked before the clock was set back is waited for its minutes from there, not until the clock is back at the time it was asked", () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    const awake = new Awake();
+    const rotations = new Rotations(join(ROOM_HOME, "rotations-set-back.json"));
+    rotations.ask("lead-back", "sup-back", 1, Date.now());
+    mock.timers.setTime(Date.now() - 3 * 3_600_000);
+    const expired = () => rotations.expired((at) => awake.waited(at), 5).map(([seat]) => seat);
+    for (let minute = 0; minute < 5; minute += 1) {
+      assert.deepEqual(expired(), [], `given up ${minute} minutes after the clock was set back`);
+      mock.timers.tick(60_000);
+    }
+    assert.deepEqual(expired(), ["lead-back"]);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("a successor is given what the room kept for its task", () => {

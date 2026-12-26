@@ -8,8 +8,8 @@ import { until } from "./support/until";
 
 /** The room's waits for a sign of life across a computer's sleep: each starts again at the wake, and runs out only once the room was awake for its whole length. */
 
-const SLEEP_MS = 8 * 3_600_000;
-const HQ_MINUTES = 10;
+const SLEEP_MINUTES = 8 * 60;
+const LOOPS = 100;
 let silentMinutes = 0;
 let handoffMinutes = 0;
 
@@ -26,24 +26,29 @@ const { agents, call, context, moves, seat, startsSeats, turnEnds } = pluginRoom
   },
 );
 
-/** One of the room's minutes passes on its clock, and what it starts gets its time to run. */
+/** One of the room's minutes passes on its clock, and what it starts runs out. */
 async function minute(): Promise<void> {
   mock.timers.tick(60_000);
-  for (const end = performance.now() + 15; performance.now() < end;)
-    await new Promise((resolve) => setImmediate(resolve));
+  for (let loop = 0; loop < LOOPS; loop += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** The room's minutes pass until `holds` does: how many it took; past `most` the test fails, saying `what` never came. */
-async function minutesUntil(what: string, most: number, holds: () => boolean): Promise<number> {
-  for (let count = 1; count <= most; count += 1) {
+/** `what`, which `came` tells, comes once `minutes` of the room's have passed and at none before; `each` runs after each of those before. */
+async function comesAfter(what: string, minutes: number, came: () => boolean, each = () => {}): Promise<void> {
+  for (let passed = 1; passed < minutes; passed += 1) {
     await minute();
-    if (holds()) return count;
+    assert.ok(!came(), `${what} came after ${passed} of ${minutes} minutes`);
+    each();
   }
-  return assert.fail(`${what} did not come in ${most} minutes awake`);
+  mock.timers.tick(60_000);
+  await until(`${what} after ${minutes} minutes`, came);
 }
 
-/** The computer sleeps: the wall clock goes on while no timer of the room runs. */
-const sleeps = () => mock.timers.setTime(Date.now() + SLEEP_MS);
+/** The computer sleeps `minutes` of the wall clock, no timer of the room running, and wakes: the room's first minute after it passes, and `came` has not come of the sleep. */
+async function sleeps(what: string, came: () => boolean, minutes = SLEEP_MINUTES): Promise<void> {
+  mock.timers.setTime(Date.now() + (minutes - 1) * 60_000);
+  await minute();
+  assert.ok(!came(), `${what} came at the wake`);
+}
 
 /** The mails `who` got whose subject starts with `signal`. */
 const got = (who: TestSeat, signal: string) => who.inbox.filter((mail) => mail.includes(`subject="${signal}`));
@@ -68,14 +73,17 @@ test("the room's own seat is started at the room's first minute, and a start on 
   const hqs = () => startsOnce().filter((one) => providerOf(one) === "claude-hq");
   startsOnce();
   try {
-    assert.equal(await minutesUntil("the first start", 5, () => hqs().length === 1), 1);
-    sleeps();
-    const took = await minutesUntil("another start", HQ_MINUTES * 3, () => hqs().length > 1);
-    assert.ok(took >= HQ_MINUTES, `another was started ${took} minutes after the wake`);
+    await comesAfter("the first start", 1, () => hqs().length === 1);
+    let usual = 0;
+    for (; hqs().length < 2 && usual < 60; usual += 1) await minute();
+    assert.equal(hqs().length, 2, "a start that never showed was not followed by another");
+    // asleep for a whole number of those waits, so that the room looks for its seat at the wake as it did at the start
+    await sleeps("another start", () => hqs().length > 2, usual * 48);
+    await comesAfter("another start", usual, () => hqs().length > 2);
   } finally {
     letHqStand();
   }
-  await until("both seats", () => hqs().every((one) => one.seat));
+  await until("the seats", () => hqs().every((one) => one.seat));
 });
 
 test("a seat at work across the computer's sleep is not named silent, and one that stays silent is once it was so for silentMinutes since the wake, which its word says", async () => {
@@ -85,19 +93,16 @@ test("a seat at work across the computer's sleep is not named silent, and one th
   await begins(working, "t-work");
   await begins(stuck, "t-dead");
   await minute();
-  sleeps();
-  const took = await minutesUntil("the silent seat named", silentMinutes * 3, () => {
-    const named = got(lead, "QUIET").length > 0;
-    moves(working);
-    return named;
-  });
-  assert.ok(took >= silentMinutes, `named ${took} minutes after the wake`);
+  const named = () => got(lead, "QUIET").length > 0;
+  await sleeps("a word of a silent seat", named);
+  moves(working);
+  await comesAfter("a word of a silent seat", silentMinutes, named, () => moves(working));
   await minute();
   const quiet = got(lead, "QUIET");
   assert.equal(quiet.length, 1, quiet.join("\n"));
   assert.match(quiet[0], /subject="QUIET: [^"]*dead-sle/);
   const since = Number(/for that long, the last (\d+) min of it since a gap in the room's clock/.exec(quiet[0])?.[1]);
-  assert.ok(since >= silentMinutes && since <= took, quiet[0]);
+  assert.equal(since, silentMinutes, quiet[0]);
   await turnEnds(working, "Built.");
   await turnEnds(stuck, "Stored.");
 });
@@ -112,9 +117,9 @@ test("a narrator whose prompt was in flight as the computer slept keeps its time
   const archived: string[] = [];
   const narrator = narrators()[before].seat!.agent.id;
   Object.assign(agents[narrator], { archive: async () => void archived.push(narrator) });
-  sleeps();
-  const took = await minutesUntil("the narrator let go", bounds.answerMinutes * 3, () => archived.length > 0);
-  assert.ok(took >= bounds.answerMinutes, `let go ${took} minutes after the wake`);
+  const letGo = () => archived.length > 0;
+  await sleeps("the narrator's end", letGo);
+  await comesAfter("the narrator's end", bounds.answerMinutes, letGo);
 });
 
 test("a handoff asked before the computer slept is waited for from the wake, and its asker is told once that ran out", async () => {
@@ -125,8 +130,7 @@ test("a handoff asked before the computer slept is waited for from the wake, and
   handle.current = () => ({ ...shown(), model: "claude-opus-5-5" });
   await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id });
   await minute();
-  sleeps();
   const failed = () => got(supervisor, "ROTATION FAILED").length > 0;
-  const took = await minutesUntil("the word of the handoff", handoffMinutes * 2, failed);
-  assert.ok(took >= handoffMinutes, `told ${took} minutes after the wake`);
+  await sleeps("the word of the handoff", failed);
+  await comesAfter("the word of the handoff", handoffMinutes, failed);
 });
