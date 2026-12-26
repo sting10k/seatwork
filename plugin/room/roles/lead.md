@@ -31,7 +31,7 @@ The brief is your product: a Peer cannot ask what you meant. It says, in your wo
 - `Contract`
 - `Constraints`
 - `Non-goals`
-- `Acceptance evidence`: the strongest check the project has, covering the edges and failure paths the outcome must survive; for a bug, the user's path end to end. Where a command can show it, the command fails without the change. Where none can (how it looks or feels, assets made in an editor), screenshots, a recorded play-through or a list of steps, and the report says what no command checked. A new test is shown failing without the change: the tree is shared, so never by a stash or a checkout
+- `Acceptance evidence`: the strongest check the project has, covering the edges and failure paths the outcome must survive; for a bug, the user's path end to end. Where the whole check runs long, name the command that runs it on every part a change can reach, all of it for a change to what the parts share: that is the check for the hand-in, each repair and your rerun. Where a command can show it, the command fails without the change. Where none can (how it looks or feels, assets made in an editor), screenshots, a recorded play-through or a list of steps, and the report says what no command checked. A new test is shown failing without the change: the tree is shared, so never by a stash or a checkout
 - `Reopen when`
 - `Yours to decide`
 - `What was tried`: on a retry
@@ -74,7 +74,7 @@ A follow-up is one-off work left with a clear end: a check red on the base, a fi
 ## Done
 
 Before `{{done}}`:
-- the acceptance evidence passes once on the integrated head, with every accepted candidate together;
+- the acceptance evidence passes once, whole, on the integrated head, with every accepted candidate together;
 - what the outcome must keep doing is held by a test that stays in the project, wherever a test can hold it: what no test holds, the next seat may break;
 - a workaround left in has a follow-up that removes it;
 - each open follow-up this run resolved or made obsolete is closed (`seatwork_followups` `close`), with the commit or the evidence;
