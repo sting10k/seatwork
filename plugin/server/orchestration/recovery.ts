@@ -75,7 +75,7 @@ export interface CutCause {
 }
 
 /** What the room does after a failed or cut turn: the retry it plans, `began` where that failure began the seat's wait on its quota and `told` where the seat above was mailed of the wait it is in, or after how many tries it gave the seat up, with `abandoned` the cut turn's cause when giving up on a cut. */
-type Outcome =
+export type Failure =
   | { retry: Retry; began?: boolean; told?: boolean }
   | { gaveUpAfter: number; kind: FailureKind | "cut"; abandoned?: CutCause };
 
@@ -204,7 +204,7 @@ interface StoppedQuota {
   settlement?: string;
 }
 
-/** `resuming`: its resume went out, or its quota is being read, and no turn has worked since; `cut`: what opened or cut into a cut turn; for a quota, `failedAt` when its last turn failed on it, `step` how many marks of the list have passed, `floor` the earliest its next resume may go, `reset` and `by` the latest reset a reading named and who named it, `told` the word that told the seat above of the outage; each absent, as at the outage's start. */
+/** `checking`: the retry handed out, until its resume is stored; `resuming`: its resume went out, or its quota is being read, and no turn has worked since; `cut`: what opened or cut into a cut turn; for a quota, `failedAt` when its last turn failed on it, `step` how many marks of the list have passed, `floor` the earliest its next resume may go, `reset` and `by` the latest reset a reading named and who named it, `told` the word that told the seat above of the outage; each absent, as at the outage's start. */
 interface SeatState {
   stopped?: StoppedQuota;
   episodeSince?: number;
@@ -257,6 +257,7 @@ export class Recovery {
   private readonly seats = new Map<string, SeatState>();
 
   private readonly inspecting = new Set<string>();
+  private closed = false;
 
   constructor(
     private readonly file: string,
@@ -272,7 +273,7 @@ export class Recovery {
   }
 
   /** A turn of a seat on `provider` failed with `message` and, where its harness names one, the kind of error `code`, read by its ACP agent's profile where it runs on one: the retry the room plans, or after how many tries it gives the seat up. A quota is planned a mark: a read of the quota, or a resume at the time its failure names where nothing reads it; a seat whose quota nothing reads and whose failure names no time within the outage is given up at once. */
-  failed(agentId: string, provider: string, message: string, now: number, code?: string): Outcome {
+  failed(agentId: string, provider: string, message: string, now: number, code?: string): Failure {
     const state = this.seats.get(agentId) ?? { attempts: 0 };
     const { kind, liftsAt: lifts } = classify(message, now, code, failureWords(provider));
     const of = this.policy.delaysSeconds.length;
@@ -374,10 +375,11 @@ export class Recovery {
     return Math.min(Math.max(at, now + 60_000, state.floor ?? 0), end);
   }
 
-  /** The seat's recovery state as a due retry handed out found it, while it is still that one and nothing was planned since: no turn worked, no other failure or cut came. */
+  /** The seat's recovery state as a due retry handed out found it, while it is still that one and nothing was planned since: no turn worked, no other failure or cut came, and the room has not stopped. */
   private same(retry: Retry): SeatState | undefined {
     const state = this.seats.get(retry.agentId);
-    return state &&
+    return !this.closed &&
+      state &&
       state.resuming &&
       !state.retry &&
       state.attempts === retry.attempt &&
@@ -587,7 +589,7 @@ export class Recovery {
   }
 
   /** The app cut a turn of the seat: one that stopped its work (its session closed under the turn, the app restarted, or a reloaded session took it) is resumed like a passing fault, keeping `cause` for the resumed turn, or given up after the tries; null for a cut that left it working, a turn another superseded going on in that one. */
-  cut(agentId: string, cut: TurnCut, now: number, cause?: CutCause): Outcome | null {
+  cut(agentId: string, cut: TurnCut, now: number, cause?: CutCause): Failure | null {
     if (!STOPS.has(cut)) return null;
     if (this.stopped(agentId)) {
       this.canceled(agentId, now);
@@ -618,11 +620,12 @@ export class Recovery {
     return { retry: state.retry };
   }
 
-  /** Records the RESUME mail stored for a due cut retry before delivery runs, so only the turn that mail opens inherits the cut turn's cause. */
-  resumedCut(retry: Retry, mailId: number): void {
+  /** The RESUME mail of a retry handed out is stored, before its delivery runs: the retry needs keeping no more, and only the turn that mail opens inherits a cut turn's cause. */
+  sent(retry: Retry, mailId: number): void {
     const state = this.same(retry);
-    if (!state?.cut) return;
-    state.cut = { ...state.cut, resumeMailId: mailId };
+    if (!state) return;
+    delete state.checking;
+    if (state.cut && retry.kind === "cut") state.cut = { ...state.cut, resumeMailId: mailId };
     this.save();
   }
 
@@ -661,7 +664,7 @@ export class Recovery {
     for (const state of this.seats.values()) {
       if (!state.retry || state.retry.at > now) continue;
       out.push(state.retry);
-      if (state.retry.kind === "limited") state.checking = state.retry;
+      state.checking = state.retry;
       delete state.retry;
       state.resuming = true;
     }
@@ -677,6 +680,11 @@ export class Recovery {
     const misses = (retry.misses ?? 0) + 1;
     state.retry = { ...retry, misses, at: now + Math.min(MISS_WAIT_MS * 2 ** (misses - 1), MISS_WAIT_MAX_MS) };
     this.save();
+  }
+
+  /** The room's stores close: a retry handed out whose resume was not stored is the next start's to hand out again, as it stands. */
+  close(): void {
+    this.closed = true;
   }
 
   private save(): void {
@@ -779,11 +787,11 @@ async function markDue(recovery: Recovery, mail: Resumes, retry: Retry, now: num
 async function resumeOne(recovery: Recovery, mail: Resumes, retry: Retry, now: number): Promise<void> {
   const status = await mail.recipientStatus(retry.agentId);
   if (!recovery.waitsAsLeft(retry)) return;
-  if (status === "unknown") recovery.postpone(retry, now);
+  if (status === "unknown") return recovery.postpone(retry, now);
   // a seat that is gone needs no resume, and nothing is kept for it
-  if (status === "gone") recovery.forget(retry.agentId);
+  if (status === "gone") return recovery.forget(retry.agentId);
   if (status !== "idle") return;
-  await post(mail, retry, retry.kind === "cut" ? ({ id }) => recovery.resumedCut(retry, id) : undefined);
+  await post(mail, retry, ({ id }) => recovery.sent(retry, id));
 }
 
 /** The resume itself: it goes alone, past the mail held for the seat, so if the service still refuses nothing more is spent on a turn that fails. */

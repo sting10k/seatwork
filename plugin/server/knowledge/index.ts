@@ -58,7 +58,7 @@ interface KnowledgeDeps {
   log(line: string): void;
 }
 
-/** A seat's turn as it ends: whose, how it ended, what it did, when the app says it began (ISO), and who wrote the prompt the seat was opened with where this is its first turn to end (null otherwise). */
+/** A seat's turn as it ends: whose, how it ended, what it did, when the app says it began (ISO), when it ended (ISO) where that is not now, and who wrote the prompt the seat was opened with where this is its first turn to end (null otherwise). */
 interface EndedTurn {
   agent: string;
   opener: string | null;
@@ -68,6 +68,7 @@ interface EndedTurn {
   outcome: string;
   events: readonly TurnEvent[];
   startedAt: string;
+  endedAt?: string;
 }
 
 const MAIL = { batch: 500, batches: 5, chars: 32_000 } as const;
@@ -586,11 +587,12 @@ export class Knowledge {
   ): boolean {
     const startedAt = this.started.get(turn.agent) ?? turn.startedAt;
     this.started.delete(turn.agent);
+    const endedAt = turn.endedAt ?? this.now().toISOString();
     const ref = turnRef(turn.agent, turn.turnId, turn.events, startedAt);
     const compacted = turn.events.some((event) => event.kind === "compaction");
     if (!this.onFor(turn.agent)) {
       try {
-        unkept?.(ref, startedAt, this.now().toISOString());
+        unkept?.(ref, startedAt, endedAt);
       } finally {
         if (compacted) this.compacted(turn.agent);
       }
@@ -599,7 +601,6 @@ export class Knowledge {
     try {
       const store = this.storeOf(this.deps.projectOf(turn.agent));
       const entries = entriesOf(turn.events, turn.opener !== null, unaware(turn.role));
-      const endedAt = this.now().toISOString();
       const source: Source = {
         kind: "turn",
         ref,

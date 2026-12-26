@@ -1,10 +1,11 @@
 import mailConfig from "../../shared/mail.json";
 import type { Mail } from "../coordination/engine";
 import type { TurnEvent, TurnOutcome } from "../host";
+import type { Failure } from "../orchestration/recovery";
 import { readJson, writeJson } from "../persisted";
 import type { RecordEntry } from "../timeline/episodes";
 
-/** The turns each room seat ended since the app last reported it finished: a seat whose turn ends with work still running in the background stays at work, and what its finish sends is built once, from all of them. Kept on disk but their steps, so a restart neither loses a finish nor reports one twice. */
+/** The turns each room seat ended since the app last reported it finished: a seat whose turn ends with work still running in the background stays at work, and what its finish sends is built once, from all of them. Kept on disk but their steps until what the finish sends is stored, so a restart neither loses a finish, one under way among them, nor reports one twice. */
 
 const STEPS_MOST = 4000;
 const RECORDS_KEPT = 20;
@@ -18,7 +19,7 @@ export interface TurnRecord {
   opener?: string;
 }
 
-/** A seat's turns since its last finish: when the first began (ISO, null where the room saw no start of it), the last one's id, words, outcome and the task its seat held then, the final words of each, oldest first and no more than one delivery holds, where the record keeps each, oldest first, since they were last handed to the timeline, the mail that started them, how many ended, whether one of them no mail started (`bare`: its brief, a person's words, its own background work), whether mail its sender marked for now came inside one (`cutIn`) and who sent such mail that starts a turn (`cutInFrom`), and whether the first of them is the seat's first turn and a seat wrote the prompt it was opened with (`briefed`). */
+/** A seat's turns since its last finish: when the first began (ISO, null where the room saw no start of it), the last one's id, words, outcome and the task its seat held then, the final words of each, oldest first and no more than one delivery holds, where the record keeps each, oldest first, since they were last handed to the timeline, the mail that started them, how many ended, whether one of them no mail started (`bare`: its brief, a person's words, its own background work), whether mail its sender marked for now came inside one (`cutIn`) and who sent such mail that starts a turn (`cutInFrom`), whether the first of them is the seat's first turn and a seat wrote the prompt it was opened with (`briefed`), and whether the room did not hear one of them end, nor so a finish of its own (`unheard`); of a finish that a stop of the room cut, also what it had worked out, which is worked out once: whether the turns changed the work (`moved`) and what the room does after the last one's failure (`failure`). */
 export interface Run {
   startedAt: string | null;
   turnId: string | null;
@@ -33,9 +34,20 @@ export interface Run {
   cutIn?: boolean;
   cutInFrom?: string[];
   briefed?: boolean;
+  unheard?: boolean;
+  moved?: boolean;
+  failure?: Failure;
 }
 
-/** One ended turn as the room keeps it toward the finish; `cutIn`: mail its sender marked for now came inside it; `cutInFrom`: who sent such mail that starts a turn; `briefed`: it is the seat's first turn, and a seat wrote the prompt it was opened with. */
+/** A finish under way: the seat's run, with what the finish worked out of it, what the seat's last finish had left it (`before`), and, once its mail is stored, what it does when that mail is out (`rest`). */
+export interface Finishing {
+  agentId: string;
+  run: Run;
+  before: Left & { atWork?: true };
+  rest?: () => void;
+}
+
+/** One ended turn as the room keeps it toward the finish; `cutIn`: mail its sender marked for now came inside it; `cutInFrom`: who sent such mail that starts a turn; `briefed`: it is the seat's first turn, and a seat wrote the prompt it was opened with; `unheard`: it ended while no instance of the room ran. */
 export interface EndedTurn {
   turnId: string | null;
   text: string;
@@ -46,6 +58,7 @@ export interface EndedTurn {
   cutIn: boolean;
   cutInFrom: readonly string[];
   briefed: boolean;
+  unheard: boolean;
   events: readonly TurnEvent[];
 }
 
@@ -53,6 +66,21 @@ export interface EndedTurn {
 interface Left {
   signal?: string;
   briefed?: true;
+}
+
+/** The turns of `run` with those of `later` after them, as one run: what was worked out of the earlier ones' failure goes with it. */
+function joined<T extends Run>({ failure: _, ...run }: T, later: Run): Omit<T, "failure"> {
+  const cutInFrom = [...new Set([...(run.cutInFrom ?? []), ...(later.cutInFrom ?? [])])];
+  return {
+    ...run,
+    ...later,
+    startedAt: run.startedAt ?? later.startedAt,
+    texts: kept([...run.texts, ...later.texts]),
+    records: [...run.records, ...later.records],
+    wake: [...run.wake, ...later.wake],
+    turns: run.turns + later.turns,
+    ...(cutInFrom.length > 0 ? { cutInFrom } : {}),
+  };
 }
 
 /** The final words of turns worth keeping, the newest that one delivery holds. */
@@ -64,7 +92,7 @@ function kept(texts: readonly string[]): string[] {
   return said.slice(Math.min(from, Math.max(said.length - 1, 0)));
 }
 
-/** The turns of each seat toward its finish, kept in `file`, the seats whose last finish left work of theirs going (a seat under them at work, a wake-up set, mail waiting to start them), kept in `atWorkFile`, and what each seat's last finish leaves to its next, kept in `leftFile`, an entry a seat until it is forgotten. */
+/** The turns of each seat toward its finish, kept in `file`, the seats whose last finish left work of theirs going (a seat under them at work, a wake-up set, mail waiting to start them), kept in `atWorkFile`, and what each seat's last finish leaves to its next, kept in `leftFile`, an entry a seat until it is forgotten; a finish the room's stop cut is read back as it began, to be begun again. */
 export class Finishes {
   private readonly runs = new Map<string, Run>();
   private readonly leftAtWork: Set<string>;
@@ -72,16 +100,14 @@ export class Finishes {
   private readonly working = new Set<string>();
   private readonly opened = new Map<string, string>();
   private readonly lefts = new Map<string, Left>();
+  private readonly finishing = new Set<Finishing>();
+  private shut = false;
 
   constructor(
     private readonly file: string,
     private readonly atWorkFile: string,
     private readonly leftFile: string,
   ) {
-    for (const [agentId, run] of Object.entries(readJson<Record<string, Run>>(file, {}))) {
-      this.runs.set(agentId, run);
-      this.working.add(agentId);
-    }
     const kept = readJson<unknown>(atWorkFile, []);
     this.leftAtWork = new Set(Array.isArray(kept) ? kept.filter((id): id is string => typeof id === "string") : []);
     for (const [agentId, left] of Object.entries(readJson<Record<string, unknown>>(leftFile, {}))) {
@@ -92,6 +118,16 @@ export class Finishes {
       };
       if (Object.keys(read).length > 0) this.lefts.set(agentId, read);
     }
+    const runs = Object.entries(readJson<Record<string, Run & Pick<Partial<Finishing>, "before">>>(file, {}));
+    for (const [agentId, { before, ...run }] of runs) {
+      this.runs.set(agentId, before ? { ...run, unheard: true } : run);
+      this.working.add(agentId);
+      if (!before) continue;
+      const { atWork, ...left } = before;
+      this.left(agentId, atWork === true);
+      this.keepLeft(agentId, left);
+    }
+    if (runs.some(([, { before }]) => before)) this.save();
   }
 
   /** A turn of the seat began; true when it opens the seat's work, no turn having ended since its last finish. */
@@ -104,26 +140,26 @@ export class Finishes {
 
   /** A turn of the seat ended: kept toward its finish, the seat still at work until the app says it finished; the first turn of a finish after one the room tries again for a first turn on a seat's brief takes that brief's mark. */
   ended(agentId: string, turn: EndedTurn): void {
-    const run = this.runs.get(agentId) ?? this.empty();
+    const run = this.runs.get(agentId);
     const owed = this.lefts.get(agentId)?.briefed === true;
     if (owed) this.keepLeft(agentId, { signal: this.lastSignal(agentId) });
-    this.runs.set(agentId, {
-      startedAt: run.startedAt ?? turn.record?.startedAt ?? this.opened.get(agentId) ?? null,
+    const ended: Run = {
+      startedAt: turn.record?.startedAt ?? this.opened.get(agentId) ?? null,
       turnId: turn.turnId,
       text: turn.text,
-      texts: kept([...run.texts, turn.text]),
+      texts: kept([turn.text]),
       outcome: turn.outcome,
-      records: turn.record ? [...run.records, turn.record] : run.records,
+      records: turn.record ? [turn.record] : [],
       task: turn.task,
-      wake: [...run.wake, ...turn.wake],
-      turns: run.turns + 1,
-      ...(run.bare || turn.wake.length === 0 ? { bare: true } : {}),
-      ...(run.cutIn || turn.cutIn ? { cutIn: true } : {}),
-      ...(run.cutInFrom || turn.cutInFrom.length > 0
-        ? { cutInFrom: [...new Set([...(run.cutInFrom ?? []), ...turn.cutInFrom])] }
-        : {}),
-      ...(run.briefed || turn.briefed || owed ? { briefed: true } : {}),
-    });
+      wake: [...turn.wake],
+      turns: 1,
+      ...(turn.wake.length === 0 ? { bare: true } : {}),
+      ...(turn.cutIn ? { cutIn: true } : {}),
+      ...(turn.cutInFrom.length > 0 ? { cutInFrom: [...new Set(turn.cutInFrom)] } : {}),
+      ...(turn.briefed || owed ? { briefed: true } : {}),
+      ...(turn.unheard ? { unheard: true } : {}),
+    };
+    this.runs.set(agentId, run ? joined(run, ended) : ended);
     const steps = [...(this.steps.get(agentId) ?? []), ...turn.events];
     this.steps.set(agentId, steps.length > STEPS_MOST ? steps.slice(-STEPS_MOST) : steps);
     this.working.add(agentId);
@@ -155,14 +191,48 @@ export class Finishes {
     return this.runs.get(agentId);
   }
 
-  /** The seat finished: its turns since the last finish and their steps, and whether its finish before them left work of its going, taken once; null where no turn was kept. */
-  take(agentId: string): (Run & { events: TurnEvent[]; atWorkBefore: boolean }) | null {
+  /** The seat finished: its turns since the last finish and their steps, taken once, and what that finish left it; the disk lets go of them once they are `stored` or `over`. Null where no turn was kept. */
+  take(agentId: string): (Finishing & { events: TurnEvent[] }) | null {
     const run = this.runs.get(agentId);
     const events = this.steps.get(agentId) ?? [];
-    const atWorkBefore = this.leftAtWork.has(agentId);
+    const before = { ...this.lefts.get(agentId), ...(this.leftAtWork.has(agentId) ? { atWork: true as const } : {}) };
+    const taken = run && { agentId, run, before, events };
+    if (taken) this.finishing.add(taken);
     this.left(agentId, false);
     this.drop(agentId);
-    return run ? { ...run, events, atWorkBefore } : null;
+    return taken ?? null;
+  }
+
+  /** What a finish under way worked out of its run, kept with it. */
+  workedOut(finish: Finishing, part: Partial<Run>): void {
+    if (this.shut) return;
+    finish.run = { ...finish.run, ...part };
+    this.save();
+  }
+
+  /** What a finish sends is stored, `rest` being all that is left of it: a stop does that first. */
+  stored(finish: Finishing, rest: () => void): void {
+    if (this.shut) return;
+    finish.rest = rest;
+    this.save();
+  }
+
+  /** A finish is over, however it went: what is left of one whose mail is stored is done, once. */
+  over(finish: Finishing): void {
+    if (this.shut || !this.finishing.delete(finish)) return;
+    this.save();
+    finish.rest?.();
+  }
+
+  /** The room's stores close: what is left of each finish whose mail is stored is done, and the others stay on disk for the next start, which begins them again. */
+  close(): void {
+    for (const finish of [...this.finishing]) if (finish.rest) this.over(finish);
+    this.shut = true;
+  }
+
+  /** Whether the room has closed its stores, so that nothing a finish sends would be kept. */
+  get closed(): boolean {
+    return this.shut;
   }
 
   /** What the seat's finish left: work of its still going, or the seat at rest for good. */
@@ -209,21 +279,6 @@ export class Finishes {
     if (this.runs.delete(agentId)) this.save();
   }
 
-  /** A seat's work with no turn kept yet. */
-  private empty(): Run {
-    return {
-      startedAt: null,
-      turnId: null,
-      text: "",
-      texts: [],
-      outcome: { kind: "completed" },
-      records: [],
-      task: "",
-      wake: [],
-      turns: 0,
-    };
-  }
-
   /** Keeps what the seat's last finish left, its unset fields dropped and the seat's entry with them where none is left; the file is written only when it changes. */
   private keepLeft(agentId: string, left: Left): void {
     const kept: Left = {
@@ -237,7 +292,13 @@ export class Finishes {
     writeJson(this.leftFile, Object.fromEntries(this.lefts));
   }
 
+  /** Writes the runs, each finish under way whose mail is not stored among them, a seat's later turns joined to it. */
   private save(): void {
-    writeJson(this.file, Object.fromEntries(this.runs));
+    const kept = new Map<string, Run & Pick<Partial<Finishing>, "before">>();
+    for (const { agentId, run, before, rest } of this.finishing)
+      if (!rest) kept.set(agentId, kept.has(agentId) ? joined(kept.get(agentId)!, run) : { ...run, before });
+    for (const [agentId, run] of this.runs)
+      kept.set(agentId, kept.has(agentId) ? joined(kept.get(agentId)!, run) : run);
+    writeJson(this.file, Object.fromEntries(kept));
   }
 }
