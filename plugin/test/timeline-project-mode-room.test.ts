@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
+import { minutes } from "./support/idle";
 import { editPolicy, pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { roomProjectDir } from "../server/orchestration/registry";
@@ -94,14 +95,6 @@ const timelineMail = (who: TestSeat) => who.inbox.filter((text) => /subject="TIM
 
 /** The mail a seat got but the timeline's. */
 const reports = (who: TestSeat) => who.inbox.filter((text) => !/subject="TIMELINE: /.test(text));
-
-/** The room's minute passes `count` times. */
-async function minutes(count: number): Promise<void> {
-  for (let minute = 0; minute < count; minute += 1) {
-    mock.timers.tick(60_000);
-    await settle(() => false, 100);
-  }
-}
 
 /** The wakes and digests the timeline of the project whose home is `at` recorded and did not send. */
 function recorded(at: string): number {

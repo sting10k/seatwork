@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
+import { idle, minutes } from "./support/idle";
 import { pluginRoom } from "./support/plugin";
 import { parserRepo, turnOf, type SeatStart, type TestSeat } from "./support/seats";
 import { roomProjectDir } from "../server/orchestration/registry";
@@ -161,7 +162,7 @@ const wakesItselfSoon = (supervisor: TestSeat) =>
 async function reachedPast(supervisor: TestSeat, seen: number): Promise<string> {
   for (let minute = 0; minute < 3 && supervisor.inbox.length === seen; minute += 1) {
     mock.timers.tick(60_000);
-    await settle(() => supervisor.inbox.length > seen, 250);
+    await idle();
   }
   assert.ok(supervisor.inbox.length > seen, "nothing opened the Supervisor's turn");
   return supervisor.inbox.slice(seen).join("\n");
@@ -248,14 +249,6 @@ function keptIn(at: string): { line: number; shadow: number } {
   } finally {
     db.close();
     store.close();
-  }
-}
-
-/** The room's minute passes `minutes` times. */
-async function minutes(count: number): Promise<void> {
-  for (let minute = 0; minute < count; minute += 1) {
-    mock.timers.tick(60_000);
-    await settle(() => false, 100);
   }
 }
 
@@ -583,7 +576,7 @@ test("a Lead's report marks only itself known to the Supervisor it reached: a li
 async function promptsPast(who: TestSeat, seen: number, most = 3): Promise<string[]> {
   for (let minute = 0; minute < most && who.inbox.length === seen; minute += 1) {
     mock.timers.tick(60_000);
-    await settle(() => who.inbox.length > seen, 250);
+    await idle();
   }
   return who.inbox.slice(seen);
 }
@@ -975,7 +968,7 @@ test("a DONE a Lead kept, its turns handed to the narrator while its background 
   const ending = turnEnds(lead, "The bench is done.");
   await settle(() => held);
   assert.ok(held, "the finish handed the Lead no mail");
-  await minutes(1);
+  await minutes(1, 1);
   release();
   await ending;
   handle.deliver = deliver;
@@ -1117,7 +1110,7 @@ test("a line told only by a Lead's quiet report still waiting, though a note of 
   // a note up of the same turn tells the Supervisor nothing of the plan its report states
   const noted = supervisor.inbox.length;
   await lead.mail({ to: supervisor.agent.id, subject: "orders table", body: "The orders table has no date index." });
-  await settle(() => supervisor.inbox.length > noted, 500);
+  await idle();
   if (supervisor.inbox.length > noted) await turnEnds(supervisor, "Noted.");
   const report = "I build the JSON export on the streaming writer, then its tests.";
   await endsAsProgress(lead, report);

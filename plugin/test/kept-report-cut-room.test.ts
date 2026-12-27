@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
+import { idle, minutes } from "./support/idle";
 import { pluginRoom } from "./support/plugin";
 import { deferred, ROOM_HOME } from "./support/room";
 import { turnOf, type TestSeat } from "./support/seats";
@@ -11,20 +12,6 @@ import { turnOf, type TestSeat } from "./support/seats";
 const { agents, call, context, cutTurn, restart, seat, turnEnds } = pluginRoom(["claude-supervisor", "claude-lead"], {
   timers: "clock",
 });
-
-/** Turns the event loop until `until` holds or `ms` pass on a clock the mocked Date does not stop. */
-const settle = async (until: () => boolean, ms: number) => {
-  for (const end = performance.now() + ms; !until() && performance.now() < end;)
-    await new Promise((resolve) => setImmediate(resolve));
-};
-
-/** The room's minute passes `count` times on its clock, each given its time to run. */
-async function minutes(count: number): Promise<void> {
-  for (let minute = 0; minute < count; minute += 1) {
-    mock.timers.tick(60_000);
-    await settle(() => false, 100);
-  }
-}
 
 /** A turn of `who` begins. */
 const startTurn = (who: TestSeat, turnId: string) =>
@@ -128,7 +115,7 @@ test("a Lead's kept DONE whose turn closes while the minute's sweep reads its st
   await reading.promise;
   await cutTurn(lead, "agent_closed");
   release.resolve();
-  await settle(() => got(supervisor, seen, "DONE").length > 0, 100);
+  await idle();
   assert.equal(got(supervisor, seen, "DONE").length, 0, "the sweep sent the DONE after the turn was cut");
 
   await minutes(3);
@@ -201,7 +188,7 @@ test("a Lead's kept DONE stays with its normal finish when the minute's sweep ru
   try {
     const ending = turnEnds(lead, "The parser is merged.");
     await inSpent.promise;
-    await minutes(1);
+    await minutes(1, 1);
     assert.equal(got(supervisor, seen, "DONE").length, 0, "the sweep stole the kept DONE mid-finish");
     release.resolve();
     await ending;
@@ -254,7 +241,7 @@ test("a stale idle state read from the minute's sweep does not steal a newer kep
     await lead.mail({ to: "owner", signal: "DONE", subject: "new work", body: "NEW DONE WHILE RUNNING." });
     handle.current = () => ({ ...current(), status: "idle" });
     release.resolve();
-    await settle(() => got(supervisor, seen, "DONE").length > 0, 100);
+    await idle();
     assert.equal(got(supervisor, seen, "DONE").length, 0, "the sweep stole the new running turn's kept DONE");
   } finally {
     handle.refresh = refresh;

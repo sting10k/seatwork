@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { roomProjectDir } from "../server/orchestration/registry";
+import { minutes } from "./support/idle";
 import { pluginRoom } from "./support/plugin";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
 
@@ -16,14 +17,6 @@ const settle = async (until: () => boolean, ms = 100) => {
   for (const end = performance.now() + ms; !until() && performance.now() < end;)
     await new Promise((resolve) => setImmediate(resolve));
 };
-
-/** The room's minute passes `count` times on its clock, each given its time to run. */
-async function minutes(count: number): Promise<void> {
-  for (let minute = 0; minute < count; minute += 1) {
-    mock.timers.tick(60_000);
-    await settle(() => false, 40);
-  }
-}
 
 let starts: SeatStart[] | null = null;
 /** Has the app start successors as seats of the room, returning the index where this test's starts begin. */

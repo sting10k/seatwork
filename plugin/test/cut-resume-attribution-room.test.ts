@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import { MailStore } from "../server/coordination/store";
 import { PROJECT_FILES } from "../server/paths";
+import { idle, minutes } from "./support/idle";
 import { pluginRoom } from "./support/plugin";
 import { deferred, PROJECT, registerProject, ROOM_HOME } from "./support/room";
 import { turnOf, type SeatStart, type TestSeat } from "./support/seats";
@@ -27,14 +28,6 @@ const settle = async (until: () => boolean, ms = 1_500) => {
   for (const end = performance.now() + ms; !until() && performance.now() < end;)
     await new Promise((resolve) => setImmediate(resolve));
 };
-
-/** The room's minute passes `count` times on its clock, each given its time to run. */
-async function minutes(count: number): Promise<void> {
-  for (let minute = 0; minute < count; minute += 1) {
-    mock.timers.tick(60_000);
-    await settle(() => false, 40);
-  }
-}
 
 let starts: SeatStart[] | null = null;
 /** Has the app start the narrator as a seat of the room when the timeline asks for one. */
@@ -475,7 +468,7 @@ test("stale retries and service or quota RESUMEs do not misbind a saved cut caus
       await reading.promise;
       await turnEnds(lead, "Handled before resume status check returned.");
       release.resolve();
-      await settle(() => false, 100);
+      await idle();
     } finally {
       handle.refresh = refresh;
     }
