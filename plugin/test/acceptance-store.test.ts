@@ -18,6 +18,7 @@ import fs, {
 } from "node:fs";
 import childProcess, { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, mock, test, type TestContext } from "node:test";
 import { Acceptance } from "../server/acceptance/index";
 import { CONTROLS_BESIDE, readControls } from "../server/acceptance/copy";
@@ -81,7 +82,15 @@ test("an ACCEPT no DONE covers outlives every keep; covered ones keep days of th
   acceptance.expireGates(new Date(Date.now() + (table.keepDays + 1) * DAY), []);
   assert.deepEqual(keptHeads(store), ["b1"], "past it only the open ACCEPT stands");
 
-  for (let i = 0; i < table.openMost; i += 1) store.noteAccept(accepted("lead-c", `t${i}`));
+  const raw = new DatabaseSync(databaseIn(join(ROOM_HOME, "gate-keep")));
+  const insert = raw.prepare("INSERT INTO accepts (at, accepter, task, writer, base, head) VALUES (?, ?, ?, ?, ?, ?)");
+  raw.exec("BEGIN");
+  for (let i = 0; i < table.openMost; i += 1) {
+    const { accepter, task, writer, base, head } = accepted("lead-c", `t${i}`);
+    insert.run(new Date().toISOString(), accepter, task, writer, base, head);
+  }
+  raw.exec("COMMIT");
+  raw.close();
   acceptance.expireGates(new Date(), []);
   assert.deepEqual(store.openTaken("lead-a", 5), [], "the oldest open ACCEPT went first");
   assert.equal(store.openTaken("lead-c", table.openMost + 1).length, table.openMost);

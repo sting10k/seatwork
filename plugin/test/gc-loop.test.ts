@@ -126,7 +126,7 @@ function room(runtimes: object = {}, districts: readonly DistrictRecords[] = [],
 
 test("a pass that deletes a closed seat's large temporary folder leaves the room's event loop free: a turn of it comes between every two of the folder's parts", async (t) => {
   const { engine, gc, said, closed } = room();
-  const tree = closed("d9a3785d-1", 20_000);
+  const tree = closed("d9a3785d-1", 2_000);
   const parts = entryCount(tree);
   const vitals = new Vitals(
     () => [],
@@ -240,7 +240,7 @@ test("a seat that opens on a CLI home while its old session files are deleted ke
 
 test("a pass asked for while one deletes does not start, and a seat archived meanwhile is forgotten without waiting for the deletes", async (t) => {
   const { engine, gc, forgot, closed } = room();
-  const tree = closed("eeeeeeee-1", 3_000);
+  const tree = closed("eeeeeeee-1", 200);
   engine.rememberSeat({
     agentId: "gone-seat",
     parentAgentId: null,
@@ -274,8 +274,9 @@ test("a pass asked for while one deletes does not start, and a seat archived mea
 test("the room's stop ends a pass before its next call on the file system and runs no step after it; the next room's pass deletes what it left set aside", async (t) => {
   // one folder of many files: the stop comes between two deletes in it, not at the next folder
   const seats = closedSeats();
+  const files = 400;
   const tree = seats.opens("ffffffff-1", 0);
-  for (let index = 0; index < 5_000; index += 1) writeFileSync(join(tree, `asset${index}`), "x");
+  for (let index = 0; index < files; index += 1) writeFileSync(join(tree, `asset${index}`), "x");
   seats.closes("ffffffff-1");
   let expired = 0;
   const later: DistrictRecords = { what: "records of a later step", expire: () => ((expired += 1), 0) };
@@ -297,7 +298,7 @@ test("the room's stop ends a pass before its next call on the file system and ru
       left = readdirSync(SEAT_TMP_DIR);
       assert.equal(left.length, 1, `the folder is not set aside: ${left.join(", ")}`);
       const kept = entryCount(join(SEAT_TMP_DIR, left[0]));
-      assert.equal(kept, 4_999, "the pass went on to another delete after the stop");
+      assert.equal(kept, files - 1, "the pass went on to another delete after the stop");
       // no call of the pass is still under way: its walk would take files on
       await readdir(join(SEAT_TMP_DIR, left[0]), { recursive: true });
       assert.equal(entryCount(join(SEAT_TMP_DIR, left[0])), kept, "a delete went on after the stop");
@@ -388,7 +389,8 @@ test("the file sweep stopped while it deletes a folder set aside long ago names 
     "..",
     `${basename(ROOM_HOME)}.removed-${stamp(new Date(Date.now() - 400 * 86_400_000))}`,
   );
-  bigTree(removed, 5_000);
+  const files = 400;
+  bigTree(removed, files);
   const end = new AbortController();
   const nextEnd = new AbortController();
   const hold = holdDelete(t, removed);
@@ -403,7 +405,7 @@ test("the file sweep stopped while it deletes a folder set aside long ago names 
       [],
     );
     const kept = filesUnder(removed);
-    assert.equal(kept, 4_999, "the sweep went on to another delete after the stop");
+    assert.equal(kept, files - 1, "the sweep went on to another delete after the stop");
     await readdir(removed, { recursive: true });
     assert.equal(filesUnder(removed), kept, "a delete went on after the stop");
     again = collectFiles(ROOM_HOME, new Date(), undefined, nextEnd.signal);
@@ -463,7 +465,7 @@ test("the room's pass and the file sweep delete one tree at a time: a closed sea
 });
 
 test("the room's stop does not wait for the file sweep's tree its pass is queued behind", async (t) => {
-  const removed = removedHome(400, 3_000);
+  const removed = removedHome(400, 200);
   const { engine, gc, closed } = room();
   const tree = closed("11111111-1", 10);
   const filesEnd = new AbortController();

@@ -1586,7 +1586,7 @@ test("with the record off, a compaction is still followed, whatever the seat's d
 
 test("with the record's policy out of range, the decisions closed past their own days still go, the day counts with them, and their pages go back", async () => {
   let now = new Date("2026-10-15T00:00:00.000Z");
-  const { knowledge, lines, decisionRows, decisionStore } = district({
+  const { knowledge, home, lines, decisionRows, decisionStore } = district({
     policy: { ...POLICY, keepDays: -1 },
     now: () => now,
   });
@@ -1595,7 +1595,13 @@ test("with the record's policy out of range, the decisions closed past their own
   await decide(knowledge, "hq-r", { scope: "room", topic: "pm", statement: "Use pnpm for every install." });
   // enough day counts that their going frees whole pages
   const counts = decisionStore();
-  for (let n = 0; n < 2000; n += 1) counts.tally(`decision-active-${n}-${"x".repeat(80)}`);
+  const raw = new DatabaseSync(join(home, "decisions", "decisions.db"));
+  const insert = raw.prepare("INSERT INTO tallies (day, name, n) VALUES (?, ?, 1)");
+  raw.exec("BEGIN");
+  for (let n = 0; n < 2000; n += 1)
+    insert.run(now.toISOString().slice(0, 10), `decision-active-${n}-${"x".repeat(80)}`);
+  raw.exec("COMMIT");
+  raw.close();
   knowledge.expire([]);
   assert.ok(lines.some((line) => /knowledge: off, the policy's knowledge\.keepDays is out of range/.test(line)));
   now = new Date(Date.parse("2026-10-15T00:00:00.000Z") + (DECISIONS.keepDays + 1) * 86_400_000);
