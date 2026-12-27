@@ -10,10 +10,12 @@ const HELD_TURNS = 2_000;
 /** What stands open with nothing under way: the room's server, the connections a client of it keeps for its next request, and the terminal this process runs in. */
 const STANDING = new Set(["TCPServerWrap", "TCPSocketWrap", "TTYWrap"]);
 
-/** How many open pipes are this process's own input and output, by the descriptor Node keeps on each: read anew at each look, as Node opens one at its first use, and without asking for a stream, which would open it. Node's list of names does not tell them from a child process's. */
+/** How many open pipes are this process's own input and output, by the descriptor and the kind of handle Node keeps on each, as a socket or a terminal may stand there too: read anew at each look, as Node opens one at its first use, and without asking for a stream, which would open it. Node's list of names does not tell them from a child process's. */
 function ownPipes(): number {
-  const { _getActiveHandles } = process as unknown as { _getActiveHandles(): { fd?: number; isTTY?: boolean }[] };
-  return _getActiveHandles().filter(({ fd, isTTY }) => !isTTY && [0, 1, 2].includes(fd ?? -1)).length;
+  const { _getActiveHandles } = process as unknown as { _getActiveHandles(): { fd?: number; _handle?: object }[] };
+  return _getActiveHandles().filter(
+    ({ fd, _handle }) => [0, 1, 2].includes(fd ?? -1) && _handle?.constructor.name === "Pipe",
+  ).length;
 }
 
 /** What is under way by Node's names: file requests, child processes and their pipes, immediates, and timers that hold the process, as the bound of each call to the app does until its answer, less `held` of those. */
