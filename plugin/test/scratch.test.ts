@@ -18,7 +18,8 @@ import fs, {
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, mock, test, type TestContext } from "node:test";
 import { MailEngine } from "../server/coordination/engine";
-import { collectFiles, Collector, KEEP_LOG_DAYS, stamp } from "../server/gc";
+import { collectFiles, Collector, KEEP_LOG_DAYS } from "../server/gc";
+import { stamp } from "../server/stamp";
 import { incidentOf } from "../server/operations/lines";
 import { SCRATCH_FILE, SEAT_TMP_DIR } from "../server/paths";
 import { Scratch, type ScratchDeps } from "../server/scratch";
@@ -419,13 +420,24 @@ test("a record that cannot be read for a while is not begun anew: its folders go
   await room.gc.run();
   assert.deepEqual(left(), ["bbbbbbbb"]);
 
-  writeFileSync(SCRATCH_FILE, "[{");
-  const anew = roomOn(app);
-  anew.opens("cccccccc-1");
-  anew.closes("cccccccc-1");
-  await anew.gc.run();
-  assert.deepEqual(left(), ["bbbbbbbb"]);
-  assert.deepEqual([...room.said, ...anew.said].map(incidentOf).filter(Boolean), []);
+  const said = [...room.said];
+  for (const text of ["[{", "{}", "null"]) {
+    writeFileSync(SCRATCH_FILE, text);
+    const anew = roomOn(app);
+    anew.opens("cccccccc-1");
+    anew.closes("cccccccc-1");
+    await anew.gc.run();
+    assert.deepEqual(left(), ["bbbbbbbb"]);
+    const aside = readdirSync(ROOM_HOME).filter((name) => name.startsWith("scratch.json.corrupt-"));
+    assert.deepEqual(
+      aside.map((name) => readFileSync(join(ROOM_HOME, name), "utf8")),
+      [text],
+    );
+    assert.equal(anew.said.filter((line) => aside.some((name) => line.includes(name))).length, 1, text);
+    for (const name of aside) rmSync(join(ROOM_HOME, name));
+    said.push(...anew.said);
+  }
+  assert.deepEqual(said.map(incidentOf).filter(Boolean), []);
 });
 
 test("an archive the room did not hear counts from the pass that first reads it", async () => {
@@ -655,6 +667,23 @@ test("a hand-in without a verdict keeps its writer's folder, however short the v
   assert.deepEqual(left(), both);
   assert.deepEqual(room.stays().map(incidentOf), [null, null], room.said.join("\n"));
   answer = () => false;
+  await room.gc.run();
+  assert.deepEqual(left(), []);
+});
+
+test("a hand-in keeps its writer's folder while a seat that may judge it is open to the pass: one the app lists and the room does not hold, or one that opens while the app is asked", async () => {
+  const app = appOf();
+  const room = roomOn(app, { awaitsVerdict: (_seat, open) => open.includes("judge-1") });
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  app.open.add("judge-1");
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"], "the seat the app lists was not counted");
+  app.open.delete("judge-1");
+  app.before = () => room.gc.seatOpens("judge-1", "codex-peer");
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"], "the seat that opened during the pass was not counted");
+  app.before = undefined;
   await room.gc.run();
   assert.deepEqual(left(), []);
 });

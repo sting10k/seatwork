@@ -1,5 +1,5 @@
 import type { SeatState as Liveness, TurnCut } from "../host";
-import { claimed, readJson, writeJson } from "../persisted";
+import { claimed, isObject, readEntries, writeJson } from "../persisted";
 import { ROOM_SENDER } from "../coordination/address";
 import { seatTime } from "../coordination/envelope";
 import { unaware } from "../../shared/workflow";
@@ -222,6 +222,21 @@ interface SeatState {
   cut?: CutCause;
 }
 
+/** Whether a value read from the file is a seat's state, each part it holds of its own kind. */
+function isSeatState(value: unknown): value is SeatState {
+  if (!isObject(value) || typeof value.attempts !== "number") return false;
+  const holds = (part: unknown, fits: (part: Record<string, unknown>) => boolean) =>
+    part === undefined || (isObject(part) && fits(part));
+  const isRetry = (retry: Record<string, unknown>) => typeof retry.agentId === "string" && typeof retry.at === "number";
+  return (
+    holds(value.retry, isRetry) &&
+    holds(value.checking, isRetry) &&
+    holds(value.told, ({ to, mail }) => typeof to === "string" && typeof mail === "number") &&
+    holds(value.stopped, ({ checkAt, tryAfter }) => typeof checkAt === "number" && typeof tryAfter === "number") &&
+    holds(value.cut, ({ wakeIds }) => Array.isArray(wakeIds) && wakeIds.every((id) => typeof id === "number"))
+  );
+}
+
 /** A seat that waits on a quota: since when, and when its last turn failed on it (ms). */
 export interface Outage {
   agentId: string;
@@ -252,7 +267,7 @@ function mergeCut(previous: CutCause | undefined, next: CutCause): CutCause {
   return { wakeIds, ...(cutInFrom.length ? { cutInFrom } : {}), ...(since ? { since } : {}) };
 }
 
-/** The resumes the room plans for seats whose turn failed or was cut off, kept on disk across restarts; an unreadable file starts empty, a seat left failed being seen by its Owner's next look; the word to the seat above of an outage is handed to `withdraw` when the outage ends, to be taken back while unread. */
+/** The resumes the room plans for seats whose turn failed or was cut off, kept on disk across restarts; a damaged file starts empty, a seat left failed being seen by its Owner's next look; the word to the seat above of an outage is handed to `withdraw` when the outage ends, to be taken back while unread. */
 export class Recovery {
   private readonly seats = new Map<string, SeatState>();
 
@@ -265,9 +280,10 @@ export class Recovery {
     private readonly policy: RecoveryPolicy,
     private readonly withdraw: (told: Told) => void,
     private readonly waitingChanged?: () => void,
+    log?: (line: string) => void,
   ) {
     this.owned = claimed(file);
-    for (const [agentId, state] of Object.entries(readJson<Record<string, SeatState>>(file, {}))) {
+    for (const [agentId, state] of readEntries(file, isSeatState, log)) {
       if (state.checking && !state.retry) state.retry = state.checking;
       delete state.checking;
       this.seats.set(agentId, state);

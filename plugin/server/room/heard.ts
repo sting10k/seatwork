@@ -1,7 +1,7 @@
 import type { HeardPlace, Host, Past, PastTurn, TurnPlace } from "../host";
 import { lastTurnFailed } from "../host";
 import { parseSeat } from "../orchestration/seats";
-import { claimed, readJson, writeJson } from "../persisted";
+import { claimed, isObject, readEntries, writeJson } from "../persisted";
 import type { RoomContext } from "./context";
 import { errorText } from "./context";
 import type { Finish, SeatEvent, TurnEnd } from "./turns";
@@ -10,16 +10,27 @@ import type { Finish, SeatEvent, TurnEnd } from "./turns";
 
 const EARLIER_KEPT = 8;
 
+/** Whether a value read from the file is a seat's place, null for a seat none of whose turns has ended. */
+const isPlace = (value: unknown): value is HeardPlace | null =>
+  value === null ||
+  (isObject(value) &&
+    typeof value.epoch === "string" &&
+    typeof value.seq === "number" &&
+    typeof value.turn === "string" &&
+    Array.isArray(value.earlier));
+
 /** Where in its history the last turn of each open seat the room heard end is, null for a seat none has ended of, kept in `file` so the next start knows what it missed. */
 export class HeardTurns {
   private readonly places = new Map<string, HeardPlace | null>();
   private readonly seeded = new Set<string>();
   private readonly owned: () => boolean;
 
-  constructor(private readonly file: string) {
+  constructor(
+    private readonly file: string,
+    log?: (line: string) => void,
+  ) {
     this.owned = claimed(file);
-    for (const [agentId, kept] of Object.entries(readJson<Record<string, HeardPlace | null>>(file, {})))
-      this.places.set(agentId, typeof kept?.seq === "number" ? kept : null);
+    for (const [agentId, kept] of readEntries(file, isPlace, log)) this.places.set(agentId, kept);
   }
 
   /** The seats kept. */

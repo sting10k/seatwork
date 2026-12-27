@@ -1,10 +1,10 @@
 import { ROOM_HOME, shipSql } from "./support/room";
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
-import { Operations, OperationsRefused } from "../server/operations/index";
+import { Operations, OperationsRefused, writePolicyKey } from "../server/operations/index";
 import { DOWN, LOCKED, NO_CARDS, operationsAt } from "./support/operations";
 import { districtOf, incidentOf } from "../server/operations/lines";
 import { OperationsStore } from "../server/operations/store";
@@ -1033,4 +1033,96 @@ test("the floor of what is news is kept once, at the close of the card closed la
   );
   assert.equal(old.leadCardsSummary(["lead-a"]).latestClosed, null, "the card went, and its mark stayed");
   old.close();
+});
+
+const KEPT_DAYS = "knowledge.keepDays";
+
+/** An operations district that keeps its changes in a policy file of its own, which starts as the policy it holds. */
+function operationsOnFile() {
+  const name = `operations-file-${(homes += 1)}`;
+  const file = join(ROOM_HOME, `${name}.json`);
+  const policy = { knowledge: { keepDays: 60 } };
+  writeFileSync(file, JSON.stringify({ ...policy, mail: { port: 7 } }));
+  const rig = operationsAt(name, {
+    start: "2026-10-15T00:00:00.000Z",
+    policy,
+    deps: {
+      readings: { knowledge: () => ({ entries: 2 }) },
+      persist: (path, value) => writePolicyKey(file, path, value),
+    },
+  });
+  readKnowledge(rig.ops);
+  const tune = (value: number) => rig.ops.act("hq-1", { do: "tune", path: KEPT_DAYS, value, ...GROUNDS });
+  return { ...rig, policy, file, tune };
+}
+
+const UNREADABLE: [string, string | null][] = [
+  ["a trailing comma", '{ "knowledge": { "keepDays": 60 }, }'],
+  ["null", "null"],
+  ["a list", "[]"],
+  ["a number", "7"],
+  ["no file", null],
+];
+
+for (const [what, text] of UNREADABLE)
+  test(`a policy file that holds no policy (${what}) refuses a change and an undoing, and stays as it is, as does the policy in force`, () => {
+    const { ops, policy, file, tune } = operationsOnFile();
+    const made = tune(30) as { id: number };
+    if (text === null) rmSync(file);
+    else writeFileSync(file, text);
+    assert.throws(() => writePolicyKey(file, KEPT_DAYS, 20), OperationsRefused);
+    assert.throws(() => tune(20), OperationsRefused);
+    assert.throws(() => ops.act("hq-1", { do: "revert", id: made.id, ...GROUNDS }), OperationsRefused);
+    assert.equal(readOr(file), text, "the file was written over");
+    assert.equal(policy.knowledge.keepDays, 30, "the policy in force changed");
+    assert.equal((ops.act("hq-1", { do: "policy" }) as { changes: string[] }).changes.length, 1);
+    ops.close();
+  });
+
+/** A file's text, null where there is none. */
+function readOr(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+test("a policy file that cannot be written refuses the change and leaves the policy in force", () => {
+  const { ops, policy, file, tune } = operationsOnFile();
+  const before = readFileSync(file, "utf8");
+  mkdirSync(`${file}.tmp`);
+  assert.throws(() => tune(30), OperationsRefused);
+  assert.equal(readFileSync(file, "utf8"), before);
+  assert.equal(policy.knowledge.keepDays, 60);
+  ops.close();
+});
+
+test("a change made to a policy file an editor saved with a byte order mark keeps its other keys", () => {
+  const { ops, policy, file, tune } = operationsOnFile();
+  writeFileSync(file, `\uFEFF${readFileSync(file, "utf8")}`);
+  tune(30);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { knowledge: { keepDays: 30 }, mail: { port: 7 } });
+  assert.equal(policy.knowledge.keepDays, 30);
+  ops.close();
+});
+
+test("a change or an undoing the record cannot keep is taken back, on disk and in force", () => {
+  const { ops, dir, policy, file, tune } = operationsOnFile();
+  const made = tune(30) as { id: number };
+  const blocker = new DatabaseSync(join(dir, "operations.db"));
+  blocker.exec("BEGIN IMMEDIATE");
+  const days = () => [JSON.parse(readFileSync(file, "utf8")).knowledge.keepDays, policy.knowledge.keepDays];
+  try {
+    assert.throws(() => tune(20));
+    assert.deepEqual(days(), [30, 30]);
+    assert.throws(() => ops.act("hq-1", { do: "revert", id: made.id, ...GROUNDS }));
+    assert.deepEqual(days(), [30, 30]);
+  } finally {
+    blocker.exec("ROLLBACK");
+    blocker.close();
+  }
+  tune(20);
+  assert.deepEqual(days(), [20, 20]);
+  ops.close();
 });

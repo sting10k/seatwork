@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { realPath } from "./files";
 import type { Host } from "./host";
 import { SCRATCH_FILE, SEAT_TMP_DIR } from "./paths";
-import { parseJson, writeJson } from "./persisted";
+import { parseJson, setDamagedAside, writeJson } from "./persisted";
 import { deleteTree, errnoOf, oneTree, SET_ASIDE, setAside } from "./trees";
 
 /** The seats' temporary folders: one for each seat, made at its opening, and a record of those the room made itself, the only ones it deletes, some hours after their seat was archived or sooner while their volume is short of space. */
@@ -54,10 +54,10 @@ interface Pass {
   say: (line: string) => void;
 }
 
-/** What the record needs of the room: the app's word on a seat's archive, whether a hand-in of a seat waits for its verdict, the machine's floor of free space as its policy has it, and the log. */
+/** What the record needs of the room: the app's word on a seat's archive, whether a hand-in of a seat waits for a verdict one of the `open` seats may still bring, the machine's floor of free space as its policy has it, and the log. */
 export interface ScratchDeps {
   host: Pick<Host, "archivedAt">;
-  awaitsVerdict: (seat: string) => boolean;
+  awaitsVerdict: (seat: string, open: readonly string[]) => boolean;
   floorGiB: unknown;
   log: (line: string) => void;
 }
@@ -157,7 +157,7 @@ export class Scratch {
     this.save();
   }
 
-  /** Deletes the folders on record of seats the app says are archived and no hand-in of theirs waits for a verdict: those closed for the keep, then, while the volume has less free than the machine's floor, the others, the longest closed first; what a sweep cut short left is settled before. */
+  /** Deletes the folders on record of seats the app says are archived and no hand-in of theirs waits for a verdict an open seat may still bring: those closed for the keep, then, while the volume has less free than the machine's floor, the others, the longest closed first; what a sweep cut short left is settled before. */
   async sweep(open: () => readonly string[], signal: AbortSignal, say: (line: string) => void): Promise<void> {
     const record = this.record();
     const root = this.root();
@@ -272,7 +272,7 @@ export class Scratch {
     if (standing === "unread" || beside === "unread") return UNREAD;
     if (standing !== "own" || beside !== "absent") return REPLACED;
     try {
-      return this.deps.awaitsVerdict(one.seat) ? "" : null;
+      return this.deps.awaitsVerdict(one.seat, open()) ? "" : null;
     } catch {
       return NO_VERDICTS;
     }
@@ -406,10 +406,10 @@ export class Scratch {
     this.changed = true;
   }
 
-  /** The record, read at its first use; null while its file is there and cannot be read. */
+  /** The record, read at its first use; null while its file is there and cannot be read; one that holds no list is set aside, and a new one begun. */
   private record(): Map<string, Allocation> | null {
     if (this.held) return this.held;
-    let rows: unknown = [];
+    let rows: unknown;
     try {
       rows = parseJson(readFileSync(SCRATCH_FILE, "utf8"));
     } catch (error) {
@@ -417,9 +417,16 @@ export class Scratch {
         this.trouble(`gc: the record of seats' temporary folders is held (${codeOf(error)}): those folders stay`);
         return null;
       }
-      if (!errnoOf(error)) this.trouble("gc: scratch.json holds no record: the temporary folders it named stay");
+      if (errnoOf(error)) rows = [];
     }
-    const whole = (Array.isArray(rows) ? rows : []).flatMap((row) => allocationOf(row) ?? []);
+    if (!Array.isArray(rows)) {
+      const aside = setDamagedAside(SCRATCH_FILE);
+      this.trouble(
+        `gc: scratch.json holds no record${aside ? ` and is set aside as ${aside}` : " and could not be set aside"}: the temporary folders it named stay`,
+      );
+      rows = [];
+    }
+    const whole = (rows as unknown[]).flatMap((row) => allocationOf(row) ?? []);
     this.held = new Map(whole.map((one) => [one.id, one]));
     return this.held;
   }

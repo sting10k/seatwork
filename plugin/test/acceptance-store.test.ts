@@ -209,25 +209,27 @@ test("a hand-in no verdict judged that went up to an open seat's task outlives t
   store.close();
 });
 
-test("a writer awaits a verdict while any hand-in of its own without one is on record, whoever it went up to, and no longer once it is judged or has left the record", () => {
+test("a writer awaits a verdict while a hand-in of its own without one went up to an open seat's task or is of one, and no longer once it is judged or has left the record", () => {
   let now = Date.parse("2026-11-01T00:00:00Z");
   const store = new AcceptanceStore(join(ROOM_HOME, "acceptance-awaits"), 1000, () => new Date(now));
   const most = table.unjudgedMost;
-  assert.equal(store.awaitsVerdict("peer-a"), false, "a store with no hand-in");
+  const awaiting = (...open: string[]) =>
+    ["peer-a", "peer-b", "peer-none"].filter((writer) => store.awaitsVerdict(writer, open));
+  assert.deepEqual(awaiting("lead-1"), [], "a store with no hand-in");
   store.handedUp({ task: "t-other", report: 1, writer: "peer-other", owner: "lead-1" }, most);
   store.handedUp({ task: "t-a", report: 2, writer: "peer-a", owner: "lead-3" }, most);
   store.handedUp({ task: "t-b", report: 3, writer: "peer-b", owner: "lead-2" }, most);
-  assert.deepEqual(
-    ["peer-a", "peer-b", "peer-none"].map((writer) => store.awaitsVerdict(writer)),
-    [true, true, false],
-  );
+  assert.deepEqual(awaiting("lead-0", "lead-3"), ["peer-a"], "the task it went up to has an open seat");
+  assert.deepEqual(awaiting("t-b", "t-z"), ["peer-b"], "its own task has an open seat");
+  assert.deepEqual(awaiting("lead-1", "t-other", "peer-a", "peer-b"), [], "the open seats are of other tasks");
+  assert.deepEqual(awaiting(), [], "no seat is open");
   store.judgeHandIns("t-a", "returned", []);
-  assert.equal(store.awaitsVerdict("peer-a"), false, "a judged hand-in still waits");
+  assert.deepEqual(awaiting("lead-3", "t-a"), [], "a judged hand-in still waits");
   store.handedUp({ task: "t-a", report: 4, writer: "peer-a", owner: "lead-1" }, most);
-  assert.equal(store.awaitsVerdict("peer-a"), true, "a later hand-in beside a judged one");
+  assert.deepEqual(awaiting("lead-1"), ["peer-a"], "a later hand-in beside a judged one");
   now += (table.keepDays + 1) * DAY;
   store.expireGates(new Date(now - table.keepDays * DAY), table.openMost, []);
-  assert.equal(store.awaitsVerdict("peer-a"), false, "a hand-in that left the record");
+  assert.deepEqual(awaiting("lead-1", "lead-2", "t-a", "t-b"), [], "a hand-in that left the record");
   store.close();
 });
 
@@ -271,7 +273,7 @@ test("the statements the gates and the sweep ask of the acceptance store read by
   store.closeAccepts("lead");
   store.forgetSeat("peer9");
   store.unjudgedWriters(["lead9"]);
-  store.awaitsVerdict("peer");
+  store.awaitsVerdict("peer", ["lead9", "t"]);
   store.expireGates(new Date(0), 0, ["lead9"]);
   store.expire(new Date(0), [], []);
   store.expire(new Date(0), ["peer"], ["peer9"]);
@@ -281,6 +283,10 @@ test("the statements the gates and the sweep ask of the acceptance store read by
   const whole = tables.map(({ name }) => `SCAN ${name}`);
   const wholeReads = plansOf(store).filter(({ plan }) => plan.split(" | ").some((step) => whole.includes(step)));
   assert.deepEqual(wholeReads, [], "no table is read whole");
+  const overHandIns = plansOf(store).filter(({ plan }) =>
+    plan.split(" | ").some((step) => /^SCAN handins\b/.test(step)),
+  );
+  assert.deepEqual(overHandIns, [], "the hand-ins are searched, never read through an index whole");
   const plans = plansOf(store).map(({ plan }) => plan);
   const indexes = (store as unknown as { db: import("node:sqlite").DatabaseSync }).db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'")

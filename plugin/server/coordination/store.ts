@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import config from "../../shared/mail.json";
 import { SQL_DIR } from "../paths";
-import { readJson, writeJson } from "../persisted";
+import { readPersisted, writeJson } from "../persisted";
 import { Sqlite, keptOutOfGit, type Row } from "../sqlite";
 import { noteSettled, type Settled, type SettledLine } from "./archive";
 import { keptNote } from "./header";
@@ -1024,9 +1024,9 @@ export class MailStore extends Sqlite {
     }
   }
 
-  /** Puts back, in a store that was started anew, the wake-ups of the copy beside its database; returns how many. */
-  restoreWakeUps(): number {
-    const copy = readJson<{ after?: unknown; wakeups?: unknown }>(join(this.folder, WAKE_COPY), {});
+  /** Puts back, in a store that was started anew, the wake-ups of the copy beside its database; returns how many; a damaged copy is said in `log`. */
+  restoreWakeUps(log?: (line: string) => void): number {
+    const copy = readPersisted<{ after?: unknown; wakeups?: unknown }>(join(this.folder, WAKE_COPY), {}, log);
     const text = (value: unknown) => typeof value === "string" && value !== "";
     const wakes = (Array.isArray(copy.wakeups) ? copy.wakeups : []).filter(
       (wake): wake is WakeUp =>

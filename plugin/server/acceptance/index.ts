@@ -194,9 +194,9 @@ export class Acceptance {
     return this.existing()?.unjudgedWriters(owners) ?? [];
   }
 
-  /** Whether a hand-in a seat wrote is on record with no verdict, whoever it went up to and open or not; throws where the record cannot be read. */
-  awaitsVerdict(writer: string): boolean {
-    return this.existing()?.awaitsVerdict(writer) ?? false;
+  /** Whether a hand-in a seat wrote has no verdict while the task it went up to or its own is one of `openTasks`, the tasks of open seats; throws where the record cannot be read. */
+  awaitsVerdict(writer: string, openTasks: readonly string[]): boolean {
+    return this.existing()?.awaitsVerdict(writer, openTasks) ?? false;
   }
 
   /** The seat of the task `task` was adopted by a seat of the task `owner`: its hand-ins with no verdict go up to that one's DONE. */

@@ -1,4 +1,4 @@
-import { readJson, writeJson } from "../persisted";
+import { readEntries, writeJson } from "../persisted";
 import { verdictOf } from "../signals";
 
 /** The rounds of a task, its candidates and the rejections they met, and the rejections each seat met. */
@@ -16,9 +16,11 @@ const isTask = (value: unknown): value is Task =>
 export class Rounds {
   private readonly tasks = new Map<string, Task>();
 
-  constructor(private readonly file: string) {
-    for (const [key, task] of Object.entries(readJson<Record<string, unknown>>(file, {})))
-      if (isTask(task)) this.tasks.set(key, task);
+  constructor(
+    private readonly file: string,
+    log?: (line: string) => void,
+  ) {
+    for (const [key, task] of readEntries(file, isTask, log)) this.tasks.set(key, task);
   }
 
   private save(): void {
@@ -113,9 +115,11 @@ const isSeat = (value: unknown): value is Seat =>
 export class SeatRounds {
   private readonly seats = new Map<string, Seat>();
 
-  constructor(private readonly file: string) {
-    for (const [id, seat] of Object.entries(readJson<Record<string, unknown>>(file, {})))
-      if (isSeat(seat)) this.seats.set(id, seat);
+  constructor(
+    private readonly file: string,
+    log?: (line: string) => void,
+  ) {
+    for (const [id, seat] of readEntries(file, isSeat, log)) this.seats.set(id, seat);
   }
 
   private save(): void {

@@ -7,12 +7,12 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { editPolicy, pluginRoom } from "./support/plugin";
-import { parserRepo } from "./support/seats";
+import { parserRepo, turnOf, type TestSeat } from "./support/seats";
 import { startsNoted } from "./support/start";
 import { ahead, fill, KEEP_MS } from "./support/scratch";
-import { KEEP_LOG_DAYS, stamp } from "../server/gc";
-import { AcceptanceStore } from "../server/acceptance/store";
-import { ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../server/paths";
+import { KEEP_LOG_DAYS } from "../server/gc";
+import { stamp } from "../server/stamp";
+import { SEAT_TMP_DIR } from "../server/paths";
 
 /** The room's sweep of closed seats' folders, as the plugin runs it: a seat that opens meanwhile, and a restart in the middle of a delete. */
 
@@ -83,7 +83,11 @@ function filesUnder(dir: string): number {
 }
 
 const archives = new Map<string, string>();
-const { agents, call, client, context, handsIn, restart, seat, stop } = pluginRoom(["claude-lead", "claude-peer"]);
+const { agents, call, client, context, handsIn, restart, rotatable, seat, stop, turnEnds } = pluginRoom([
+  "claude-supervisor",
+  "claude-lead",
+  "claude-peer",
+]);
 const handles = client.agents.ref;
 client.agents.ref = (id: string) =>
   archives.has(id)
@@ -177,39 +181,97 @@ test("a restart of the plugin in the middle of a delete ends it, and the restart
   }
 });
 
-test("a closed writer's folder stays while its hand-in has no verdict, though its Owner is archived too", async () => {
-  const repo = parserRepo("hands");
-  const lead = await seat("lead-hands", "claude-lead", null, "[Lead] hands", repo);
-  const peer = await seat("d3333333-1", "claude-peer", lead.agent.id, "[Peer] hands", repo);
+/** A Peer whose hand-in no verdict judged, with a file in its temporary folder, its Lead, and the Lead's Supervisor. */
+async function unjudged(name: string, writer: string) {
+  const repo = parserRepo(name);
+  const sup = await seat(`sup-${name}`, "claude-supervisor", null, `[Supervisor] ${name}`, repo);
+  const lead = await seat(`lead-${name}`, "claude-lead", sup.agent.id, `[Lead] ${name}`, repo);
+  const peer = await seat(writer, "claude-peer", lead.agent.id, `[Peer] ${name}`, repo);
   await startsNoted(lead.agent.id, peer.agent.id);
-  const dir = join(SEAT_TMP_DIR, "d3333333");
+  const dir = join(SEAT_TMP_DIR, writer.slice(0, 8));
   fill(dir, 1);
   await handsIn(peer, "abc1: one more constant.", repo);
-  for (const one of [peer, lead]) {
-    delete agents[one.agent.id];
-    await closes(one.agent.id);
-  }
+  return { repo, sup, lead, peer, dir };
+}
+
+/** The app archives a seat of the room `ms` ago, and lists it no more. */
+async function gone(who: TestSeat, ms?: number): Promise<void> {
+  delete agents[who.agent.id];
+  await closes(who.agent.id, ms);
+}
+
+/** The room replaces `who`, as `asker` asks; the successor, `who` left for the test to archive. */
+async function replaced(asker: TestSeat, who: TestSeat, repo: string): Promise<TestSeat> {
+  const successor = rotatable(who, repo);
+  await asker.call("seatwork_rotate", { agent_id: who.agent.id });
+  await turnEnds(who, "HANDOFF\nCURRENT TASK: the parser\nPROGRESS: a hand-in waits\nBLOCKERS: none");
+  return successor() ?? assert.fail(`${who.agent.id} was not replaced`);
+}
+
+/** Whether a folder still stands after a clean-up of the room. */
+async function staysPast(dir: string): Promise<boolean> {
   await clean();
-  assert.equal(filesUnder(dir), 1);
-  // the same hand-in judged, as its Owner's verdict would leave it
-  const store = new AcceptanceStore(ACCEPTANCE_DIR, 5000);
-  store.judgeHandIns("d3333333-1", "accepted", []);
-  store.close();
-  await clean();
-  assert.equal(existsSync(dir), false, "nothing but the hand-in kept it");
+  return existsSync(dir);
+}
+
+test("a closed writer's folder stays while its hand-in has no verdict and its Owner is open, at rest or in a turn, and goes once its Owner is archived too", async () => {
+  const { lead, peer, dir } = await unjudged("hands", "d3333333-1");
+  await gone(peer);
+  assert.equal(await staysPast(dir), true, "its Owner at rest may still judge it");
+  const turn = turnOf("hands-turn");
+  await call("agent.turn.before", { agent: lead.agent, turnId: turn.id, turn }, context);
+  assert.equal(await staysPast(dir), true, "its Owner in a turn may still judge it");
+  await gone(lead);
+  assert.equal(await staysPast(dir), false, "no open seat may judge it");
 });
 
-test("the policy's floor of free space takes a closed seat's folder before its keep", async () => {
+test("a closed writer's folder stays while a successor of its archived Owner is open, though the writer closed before the Owner was replaced", async () => {
+  const { repo, sup, lead, peer, dir } = await unjudged("owner-replaced", "f5555555-1");
+  await gone(peer);
+  const next = await replaced(sup, lead, repo);
+  await gone(lead);
+  assert.equal(await staysPast(dir), true, "the Owner's successor may still judge it");
+  await gone(next);
+  assert.equal(await staysPast(dir), false, "no open seat may judge it");
+});
+
+test("a replaced writer's folder stays while its successor is open under an archived Owner, as the seat that adopts the successor may judge its hand-in", async () => {
+  const { repo, lead, peer, dir } = await unjudged("writer-replaced", "a6666666-1");
+  const next = await replaced(lead, peer, repo);
+  await gone(peer);
+  await gone(lead);
+  assert.equal(await staysPast(dir), true, "the seat that adopts the successor may still judge it");
+  await gone(next);
+  assert.equal(await staysPast(dir), false, "no open seat may judge it");
+});
+
+test("a closed writer's folder stays while the app lists its Owner, though the room lost its record of seats", async () => {
+  const { lead, peer, dir } = await unjudged("record-lost", "b7777777-1");
+  const turn = turnOf("record-lost-turn");
+  await call("agent.turn.before", { agent: lead.agent, turnId: turn.id, turn }, context);
+  await restart(() => rmSync(join(ROOM_HOME, "registry-log.jsonl")));
+  await gone(peer);
+  assert.equal(await staysPast(dir), true, "the Owner the app lists may still judge it");
+  await gone(lead);
+  assert.equal(await staysPast(dir), false, "no open seat may judge it");
+});
+
+test("the policy's floor of free space takes a closed seat's folder before its keep, an unjudged writer's only once its Owner is archived too", async () => {
   const dir = await opens("e4444444-1");
   fill(dir, 1);
   await closes("e4444444-1", 60_000);
+  const writer = await unjudged("floor", "c8888888-1");
   await clean();
   assert.equal(filesUnder(dir), 1);
   const volume = statfsSync(SEAT_TMP_DIR);
   editPolicy((policy) => (policy.gc.scratchFreeFloorGiB = (2 * volume.bavail * volume.bsize) / 2 ** 30));
   await restart();
+  await gone(writer.peer, 60_000);
   await clean();
   assert.equal(existsSync(dir), false);
+  assert.equal(existsSync(writer.dir), true, "its Owner may still judge it");
+  await gone(writer.lead, 60_000);
+  assert.equal(await staysPast(writer.dir), false, "no open seat may judge it");
 });
 
 test("the plugin's stop ends the file sweep's delete under way, and leaves the rest of the tree for a later sweep", async () => {

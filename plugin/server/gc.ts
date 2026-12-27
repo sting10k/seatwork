@@ -15,8 +15,18 @@ import { basename, dirname, join } from "node:path";
 import type { Host, LiveSeat } from "./host";
 import type { MailEngine, SeatRecord } from "./coordination/engine";
 import { timed } from "./operations/vitals";
-import { ACP_DIR, PROJECT_FILES, ROOM_HANDOFFS, ROOM_REVIEWS, RUNTIMES_DIR } from "./paths";
+import {
+  ACCEPTANCE_DIR,
+  ACP_DIR,
+  PROJECT_FILES,
+  PROJECTS_DIR,
+  ROOM_HANDOFFS,
+  ROOM_REVIEWS,
+  RUNTIMES_DIR,
+} from "./paths";
+import { CORRUPT } from "./persisted";
 import type { Scratch } from "./scratch";
+import { stampedAt } from "./stamp";
 import {
   asideOf,
   deleteTree,
@@ -363,7 +373,7 @@ export async function seatsListed(
   return { open: new Set(live.keys()), configured: new Set([...before].filter((provider) => after.has(provider))) };
 }
 
-/** Clears old log lines, retired files, set-aside folders and taken-out local skills; the seat records too once `seats` names the open seats and the providers in the app's config. A folder is deleted off the event loop and one that cannot be is named; nothing more once `signal` is aborted. */
+/** Clears old log lines, retired files, set-aside folders, damaged files set aside and taken-out local skills; the seat records too once `seats` names the open seats and the providers in the app's config. A folder is deleted off the event loop and one that cannot be is named; nothing more once `signal` is aborted. */
 export async function collectFiles(
   roomHome: string,
   now: Date,
@@ -381,28 +391,47 @@ export async function collectFiles(
   done.push(
     ...(await dropStamped(
       join(roomHome, "skills-local", "removed"),
-      "",
+      stampAfter(""),
       KEEP_REMOVED_DAYS,
       now,
       `local skills taken out more than ${KEEP_REMOVED_DAYS} days ago`,
       signal,
     )),
   );
+  for (const folder of keptIn(roomHome))
+    done.push(
+      ...(await dropStamped(
+        folder,
+        (entry) => CORRUPT_FILE.exec(entry)?.[1] ?? "",
+        KEEP_REMOVED_DAYS,
+        now,
+        `a damaged file set aside more than ${KEEP_REMOVED_DAYS} days ago`,
+        signal,
+      )),
+    );
   return done;
 }
 
-const STAMP = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/;
+const CORRUPT_FILE = new RegExp(`^[^.]+\\.json${CORRUPT.replace(".", "\\.")}(.+)$`);
 
-/** A local date and time for a file name, the one GC reads back: 20261012-145625. */
-export function stamp(now = new Date()): string {
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+/** The folders of a room home whose files the room keeps across restarts, where it sets a damaged one aside: its own, its mail's, its acceptance record's and each project's mail. */
+function keptIn(roomHome: string): string[] {
+  const projects = join(roomHome, basename(PROJECTS_DIR));
+  const homes = existsSync(projects) ? readdirSync(projects).map((name) => join(projects, name)) : [];
+  return [
+    roomHome,
+    join(roomHome, basename(ACCEPTANCE_DIR)),
+    ...[roomHome, ...homes].map((home) => join(home, PROJECT_FILES.mail)),
+  ];
 }
 
-/** Deletes entries named `<prefix><stamp>` older than `days`, `what` naming them in its lines. */
+/** What an entry's name holds after `prefix`; nothing where it does not begin with it. */
+const stampAfter = (prefix: string) => (entry: string) => (entry.startsWith(prefix) ? entry.slice(prefix.length) : "");
+
+/** Deletes the entries of `dir` older than `days` by the stamp `stampOf` finds in their name, `what` naming them in its lines. */
 async function dropStamped(
   dir: string,
-  prefix: string,
+  stampOf: (entry: string) => string,
   days: number,
   now: Date,
   what: string,
@@ -411,12 +440,8 @@ async function dropStamped(
   if (signal.aborted || !existsSync(dir)) return [];
   const dated: { path: string; at: number }[] = [];
   for (const entry of readdirSync(dir)) {
-    const at = entry.startsWith(prefix) ? STAMP.exec(entry.slice(prefix.length)) : null;
-    if (at)
-      dated.push({
-        path: join(dir, entry),
-        at: new Date(+at[1], +at[2] - 1, +at[3], +at[4], +at[5], +at[6]).getTime(),
-      });
+    const at = stampedAt(stampOf(entry));
+    if (at !== null) dated.push({ path: join(dir, entry), at });
   }
   dated.sort((a, b) => b.at - a.at);
   const gone = dated.filter((entry) => now.getTime() - entry.at >= days * DAY_MS).map((entry) => entry.path);
@@ -574,7 +599,7 @@ export async function sweepRuntimes(
 export function sweepRemoved(roomHome: string, days: number, now: Date, signal: AbortSignal): Promise<string[]> {
   return dropStamped(
     dirname(roomHome),
-    `${basename(roomHome)}.removed-`,
+    stampAfter(`${basename(roomHome)}.removed-`),
     days,
     now,
     `set aside more than ${days} days ago`,

@@ -1047,8 +1047,13 @@ export function startRoom(input: {
   mkdirSync(roomProjectDir(), { recursive: true });
   const policy = loadPolicy();
   let operations: Operations | undefined;
-  // every line of the room's log goes through its operations once they stand, to be kept and read for trouble
-  const log = (message: string) => (operations ? operations.log(message) : console.log(`seatwork: ${message}`));
+  // every line of the room's log goes through its operations, to be kept and read for trouble; one said before they stand waits for them
+  const early: string[] = [];
+  const log = (message: string) => {
+    if (operations) return operations.log(message);
+    console.log(`seatwork: ${message}`);
+    early.push(message);
+  };
   const made = buildRuntimes(policy, version);
   if (made.length) input.reread(made);
 
@@ -1110,6 +1115,7 @@ export function startRoom(input: {
   const hook = startHook(engine, policy, log);
   const operators = new Set<string>();
   operations = startOperations(policy, version, input.seams, operators, () => room);
+  for (const line of early.splice(0)) operations.log(line);
   engine.holds = (seat) => operations.holds(seat);
   engine.stored = (mail, deliveries, about) => {
     operations.cards.posted({ sender: mail.sender, signal: mail.signal, about, deliveries });
@@ -1123,8 +1129,9 @@ export function startRoom(input: {
     join(ROOM_HOME, "finishes.json"),
     join(ROOM_HOME, "finishes-at-work.json"),
     join(ROOM_HOME, "finishes-left.json"),
+    log,
   );
-  const heard = new HeardTurns(join(ROOM_HOME, "heard-turns.json"));
+  const heard = new HeardTurns(join(ROOM_HOME, "heard-turns.json"), log);
   engine.runs = (seat) => running.has(seat) || finishes.atWork(seat);
   engine.steers = (seat) => {
     // the app's send into a turn denies the permission the turn waits on
@@ -1170,8 +1177,8 @@ export function startRoom(input: {
         ),
       (root) => input.changed("followups", root),
     ),
-    rounds: new Rounds(join(ROOM_HOME, "rounds.json")),
-    seatRounds: new SeatRounds(join(ROOM_HOME, "seat-rounds.json")),
+    rounds: new Rounds(join(ROOM_HOME, "rounds.json"), log),
+    seatRounds: new SeatRounds(join(ROOM_HOME, "seat-rounds.json"), log),
     taskKeys: new TaskKeys(join(ROOM_HOME, "task-keys.json"), log),
     gate: new ReviewGate(),
     // the word to the seat above of a seat's outage is taken back unread when the outage ends first
@@ -1186,14 +1193,15 @@ export function startRoom(input: {
         }
       },
       waitingChanged,
+      log,
     ),
     quota: input.quota,
     running,
     awake,
     finishes,
-    rotations: new Rotations(join(ROOM_HOME, "rotations.json")),
+    rotations: new Rotations(join(ROOM_HOME, "rotations.json"), log),
     draws: new Draws(),
-    owed: new OwedList(join(ROOM_HOME, "owed.json"), waitingChanged, (id) => room.recovery.stoppedReset(id)),
+    owed: new OwedList(join(ROOM_HOME, "owed.json"), waitingChanged, (id) => room.recovery.stoppedReset(id), log),
     acceptance,
     knowledge,
     operations,
@@ -1299,7 +1307,7 @@ export function startRoom(input: {
   };
   const scratch = new Scratch({
     host,
-    awaitsVerdict: (seat) => acceptance.awaitsVerdict(seat),
+    awaitsVerdict: (seat, open) => acceptance.awaitsVerdict(seat, [...new Set(open.map((id) => room.taskKeys.of(id)))]),
     floorGiB: policy.gc.scratchFreeFloorGiB,
     log,
   });
