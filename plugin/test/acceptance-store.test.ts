@@ -978,29 +978,34 @@ test("GC retires the control worktrees idle past the keep, held ones once let go
   // let go, it is moved aside and git's list pruned at once; a deletion cut short is finished by the next sweep
   const rm = fs.promises.rm;
   let cut = true;
+  let aside = "";
+  const samples = () => folders.map((folder, i) => join(aside, "tree", folder, `${i}.bin`));
+  let [turns, partly] = [0, 0];
   t.mock.method(fs.promises, "rm", async (...args: Parameters<typeof rm>) => {
     if (cut) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
-    return rm(...args);
+    if (args[0] !== aside) return rm(...args);
+    // only while this folder is deleted: each turn of the loop looks for files gone from a tree still there
+    let turn = setImmediate(function look() {
+      turns += 1;
+      if (existsSync(join(aside, "tree")) && samples().some((file) => !existsSync(file))) partly += 1;
+      turn = setImmediate(look);
+    });
+    try {
+      return await rm(...args);
+    } finally {
+      clearImmediate(turn);
+    }
   });
   assert.equal(await acceptance.expireControls(new Date(0)), 0);
   assert.equal(existsSync(idle), false, "the control worktree was not moved aside");
   assert.ok(!worktreeList(repo).includes(idle), "git still lists it");
-  const aside = slots()[0].slotDir;
+  aside = slots()[0].slotDir;
+  assert.ok(samples().every((file) => existsSync(file)));
   assert.equal(await acceptance.expireControls(new Date(0)), 0);
   assert.equal(slots()[0].slotDir, aside, "a folder set aside was moved again");
   cut = false;
-  let partly = 0;
-  // one file of each folder, which a deletion off the event loop is seen to take one by one
-  const samples = folders.map((folder, i) => join(aside, "tree", folder, `${i}.bin`));
-  const clock = setInterval(() => {
-    const standing = samples.filter((file) => existsSync(file)).length;
-    if (standing > 0 && standing < samples.length) partly += 1;
-  }, 1);
-  try {
-    assert.equal(await acceptance.expireControls(new Date(0)), 1);
-  } finally {
-    clearInterval(clock);
-  }
+  assert.equal(await acceptance.expireControls(new Date(0)), 1);
+  t.diagnostic(`${partly} of ${turns} turns during the deletion saw the folder partly gone`);
   assert.ok(partly > 0, "the deletion held the event loop from its start to its end");
   assert.deepEqual(slots(), []);
   assert.equal(existsSync(CONTROLS_DIR), false, "the emptied control folder stayed");

@@ -4,7 +4,7 @@ import { until } from "./support/until";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -15,11 +15,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { basename, join } from "node:path";
-import { test } from "node:test";
+import { basename, join, sep } from "node:path";
+import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import operations from "../shared/operations.json";
 import { collectFiles, Collector, KEEP_LOG_DAYS, sweepRuntimes, type DistrictRecords } from "../server/gc";
+import { realPath } from "../server/files";
 import { stamp } from "../server/stamp";
 import { MailEngine } from "../server/coordination/engine";
 import { incidentOf } from "../server/operations/lines";
@@ -29,15 +29,28 @@ import { RUNTIMES_DIR, SEAT_TMP_DIR } from "../server/paths";
 shipSql();
 
 const OLD = new Date(Date.now() - (KEEP_LOG_DAYS + 1) * 86_400_000);
-const POLL_MS = 10;
 
-/** Waits for a file-system claim with a short pause between checks so polling yields to asynchronous deletes. */
-function untilFs(what: string, holds: () => boolean): Promise<void> {
-  return until(what, async () => {
-    if (holds()) return true;
-    await sleep(POLL_MS);
-    return false;
+/** Holds the first delete of a file under `dir` once the file is gone, its call not yet back to the sweep, until `release`; every delete is the real one. */
+function holdDelete(t: TestContext, dir: string) {
+  const unlink = fs.promises.unlink;
+  const gate = deferred();
+  let held = false;
+  t.mock.method(fs.promises, "unlink", async (path: string) => {
+    await unlink(path);
+    if (held || !path.startsWith(join(dir, sep))) return;
+    held = true;
+    await gate.promise;
   });
+  return { reached: () => until(`the first delete under ${dir}`, () => held), release: gate.resolve };
+}
+
+/** What `work` gives, or a failure where it never ends: while a delete is held, what wrongly waits for it would wait for good. */
+async function ended<T>(what: string, work: Promise<T>): Promise<T> {
+  let over = false;
+  const end = () => void (over = true);
+  work.then(end, end);
+  await until(`the end of ${what}`, () => over);
+  return work;
 }
 
 /** How many entries sit directly in `dir`, none when it is gone. */
@@ -111,30 +124,37 @@ function room(runtimes: object = {}, districts: readonly DistrictRecords[] = [],
   return { engine, gc, said, forgot, seats, closed };
 }
 
-test("a pass that deletes a closed seat's large temporary folder leaves the room's event loop free: the room's own vitals see no hold of heldMs", async (t) => {
+test("a pass that deletes a closed seat's large temporary folder leaves the room's event loop free: a turn of it comes between every two of the folder's parts", async (t) => {
   const { engine, gc, said, closed } = room();
   const tree = closed("d9a3785d-1", 20_000);
+  const parts = entryCount(tree);
   const vitals = new Vitals(
     () => [],
     () => ({}),
     undefined,
     () => 0,
   );
+  // each turn of the loop counts the parts still there: a delete that holds the loop takes many between two turns
+  let [left, mostAtOnce, turns] = [parts, 0, 0];
+  let turn = setImmediate(function look() {
+    const now = readdirSync(SEAT_TMP_DIR).reduce((sum, name) => sum + entryCount(join(SEAT_TMP_DIR, name)), 0);
+    if (now > 0 && now < parts) turns += 1;
+    mostAtOnce = Math.max(mostAtOnce, left - now);
+    left = now;
+    turn = setImmediate(look);
+  });
   try {
     await gc.run();
     // the vitals' timer ticks every tenth of a second, late behind a hold: one has come by then
     await sleep(250);
-    const lines = vitals.minute().map((one) => one.line);
+    vitals.minute();
     const held = (vitals.reading().loop as { maxMs: number }).maxMs;
-    t.diagnostic(`the pass held the loop up to ${held} ms`);
+    t.diagnostic(`${turns} turns saw the folder partly gone; the vitals saw the loop held up to ${held} ms`);
     assert.equal(existsSync(tree), false, "the folder stayed");
     assert.ok(said.includes(`gc: deleted ${tree}, a closed seat's`), said.join("\n"));
-    assert.deepEqual(
-      lines.filter((line) => line.includes("event loop")),
-      [],
-      `held ${held} ms against the room's ${operations.vitals.heldMs}`,
-    );
+    assert.equal(mostAtOnce, 1, `${mostAtOnce} of the folder's ${parts} parts went with no turn of the event loop`);
   } finally {
+    clearImmediate(turn);
     vitals.close();
     engine.close();
   }
@@ -145,26 +165,26 @@ test("a pass that deletes a closed seat's large temporary folder leaves the room
   );
 });
 
-test("a closed seat that opens while the sweep deletes another's folder keeps its own, and one that opens just after its folder was judged finds a new folder whose files stay", async () => {
+test("a closed seat that opens while the sweep deletes another's folder keeps its own, and one that opens just after its folder was judged finds a new folder whose files stay", async (t) => {
   const [first, again, after] = ["aaaaaaaa-1", "bbbbbbbb-1", "cccccccc-1"];
-  const seats = closedSeats({
-    host: {
-      archivedAt: async (seat) => {
-        // the seat opens the moment after the folder asked about was judged and set aside
-        if (seat === first) setImmediate(() => opens(again));
-        if (seat === after) setImmediate(() => opens(after));
-        return seats.archives.get(seat) ?? null;
-      },
-    },
-  });
-  const { engine, gc, said, closed } = room({}, [], seats);
+  const { engine, gc, said, seats, closed } = room();
+  const opened: string[] = [];
   const opens = (seat: string) => {
+    opened.push(seat);
     gc.seatOpens(seat, "codex-peer");
     writeFileSync(join(seats.scratch.folderFor(seat), "new.txt"), "x");
   };
   const folders = [closed(first, 2_000), closed(again, 1), closed(after, 1)];
+  // the seat opens as soon as the folder was judged and set aside, before any of it is read or deleted
+  const rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    rename(from, to);
+    if (basename(from) === basename(folders[0])) opens(again);
+    if (basename(from) === basename(folders[2])) opens(after);
+  });
   try {
     await gc.run();
+    assert.deepEqual(opened, [again, after], "a folder was not set aside: the test proves nothing");
     assert.equal(existsSync(folders[0]), false);
     assert.equal(filesUnder(folders[1]), 2, "the folder of the seat that opened went");
     assert.deepEqual(readdirSync(folders[2]), ["new.txt"], "what the seat wrote went with its old folder");
@@ -175,24 +195,23 @@ test("a closed seat that opens while the sweep deletes another's folder keeps it
   }
 });
 
-test("a seat that opens on a CLI home while the pass clears it keeps what its CLI writes there and the home's sessions", async () => {
+test("a seat that opens on a CLI home while the pass clears it keeps what its CLI writes there and the home's sessions", async (t) => {
   const home = (role: string) => join(RUNTIMES_DIR, "codex", role);
   bigTree(join(home("lens"), "tmp"), 2_000);
   bigTree(join(home("lens"), "sessions"), 200, true);
   bigTree(join(home("peer"), "sessions"), 200, true);
   const { engine, gc, said } = room({ codex: { rebuilt: ["tmp"], sessions: ["sessions"] } });
+  const hold = holdDelete(t, home("lens"));
   let pass: Promise<unknown> | undefined;
   try {
     pass = gc.run();
-    await untilFs(
-      "the deletion of the lens home's scratch folder",
-      () => !existsSync(join(home("lens"), "tmp")) || entryCount(join(home("lens"), "tmp")) < 40,
-    );
+    await hold.reached();
     // a seat opens on each home, and the lens seat's CLI makes its scratch folder again
     gc.seatOpens("lens-seat", "codex-lens");
     gc.seatOpens("peer-seat", "codex-peer");
     mkdirSync(join(home("lens"), "tmp"), { recursive: true });
     writeFileSync(join(home("lens"), "tmp", "fresh"), "x");
+    hold.release();
     await pass;
     assert.deepEqual(readdirSync(join(home("lens"), "tmp")), ["fresh"], "what the new CLI wrote went");
     assert.deepEqual(readdirSync(home("lens")).sort(), ["sessions", "tmp"], "something was left aside");
@@ -200,6 +219,7 @@ test("a seat that opens on a CLI home while the pass clears it keeps what its CL
     assert.equal(filesUnder(join(home("peer"), "sessions")), 200, "a session of an open seat's home went");
     assert.ok(said.includes(`gc: deleted ${join(home("lens"), "tmp")}, which codex makes again`), said.join("\n"));
   } finally {
+    hold.release();
     await gc.stop();
     await pass?.catch(() => undefined);
     engine.close();
@@ -218,7 +238,7 @@ test("a seat that opens on a CLI home while its old session files are deleted ke
   assert.ok(kept > 0 && kept < 1_000, `the home kept ${kept} of its sessions' files`);
 });
 
-test("a pass asked for while one deletes does not start, and a seat archived meanwhile is forgotten without waiting for the deletes", async () => {
+test("a pass asked for while one deletes does not start, and a seat archived meanwhile is forgotten without waiting for the deletes", async (t) => {
   const { engine, gc, forgot, closed } = room();
   const tree = closed("eeeeeeee-1", 3_000);
   engine.rememberSeat({
@@ -230,18 +250,20 @@ test("a pass asked for while one deletes does not start, and a seat archived mea
     cwd: PROJECT,
     project: PROJECT,
   });
+  const hold = holdDelete(t, realPath(SEAT_TMP_DIR));
   let pass: Promise<unknown> | undefined;
   try {
-    let ended = false;
-    pass = gc.run().finally(() => (ended = true));
-    await untilFs("the deletion of the folder", () => !existsSync(tree) || entryCount(tree) < 40);
-    assert.equal(await gc.run(), null, "a second pass started beside the first");
-    await gc.onArchived("gone-seat");
+    pass = gc.run();
+    await hold.reached();
+    assert.equal(await ended("a second pass", gc.run()), null, "a second pass started beside the first");
+    await ended("the archived seat's clean-up", gc.onArchived("gone-seat"));
     assert.deepEqual(forgot, ["gone-seat"]);
-    assert.equal(ended, false, "the folder went before the archived seat was forgotten: the test proves nothing");
+    hold.release();
     await pass;
     assert.equal(existsSync(tree), false);
+    assert.deepEqual(readdirSync(SEAT_TMP_DIR), []);
   } finally {
+    hold.release();
     await gc.stop();
     await pass?.catch(() => undefined);
     engine.close();
@@ -249,7 +271,7 @@ test("a pass asked for while one deletes does not start, and a seat archived mea
   }
 });
 
-test("the room's stop ends a pass before its next call on the file system and runs no step after it; the next room's pass deletes what it left set aside", async () => {
+test("the room's stop ends a pass before its next call on the file system and runs no step after it; the next room's pass deletes what it left set aside", async (t) => {
   // one folder of many files: the stop comes between two deletes in it, not at the next folder
   const seats = closedSeats();
   const tree = seats.opens("ffffffff-1", 0);
@@ -258,23 +280,24 @@ test("the room's stop ends a pass before its next call on the file system and ru
   let expired = 0;
   const later: DistrictRecords = { what: "records of a later step", expire: () => ((expired += 1), 0) };
   const { engine, gc, said } = room({}, [later], seats);
+  const hold = holdDelete(t, realPath(SEAT_TMP_DIR));
   try {
     let left: string[];
     let pass: Promise<unknown> | undefined;
     try {
-      let ended = false;
-      pass = gc.run().finally(() => (ended = true));
-      await untilFs("the deletion of the folder set aside", () => {
-        const names = readdirSync(SEAT_TMP_DIR);
-        return names.length === 1 && names[0] !== "ffffffff" && entryCount(join(SEAT_TMP_DIR, names[0])) < 5_000;
-      });
-      await gc.stop();
-      assert.equal(ended, true, "the stop came back before the pass ended");
+      pass = gc.run();
+      await hold.reached();
+      let stopped = false;
+      const stopping = gc.stop().then(() => (stopped = true));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(stopped, false, "the stop came back before the pass ended");
+      hold.release();
+      await stopping;
       await pass;
       left = readdirSync(SEAT_TMP_DIR);
       assert.equal(left.length, 1, `the folder is not set aside: ${left.join(", ")}`);
       const kept = entryCount(join(SEAT_TMP_DIR, left[0]));
-      assert.ok(kept > 0, "the delete ran to its end after the stop");
+      assert.equal(kept, 4_999, "the pass went on to another delete after the stop");
       // no call of the pass is still under way: its walk would take files on
       await readdir(join(SEAT_TMP_DIR, left[0]), { recursive: true });
       assert.equal(entryCount(join(SEAT_TMP_DIR, left[0])), kept, "a delete went on after the stop");
@@ -285,6 +308,7 @@ test("the room's stop ends a pass before its next call on the file system and ru
       );
       assert.equal(await gc.run(), null, "a pass started after the stop");
     } finally {
+      hold.release();
       await gc.stop();
       await pass?.catch(() => undefined);
       engine.close();
@@ -358,7 +382,7 @@ test(
   },
 );
 
-test("the file sweep stopped while it deletes a folder set aside long ago names nothing of it and leaves the rest of it, and the next sweep deletes it", async () => {
+test("the file sweep stopped while it deletes a folder set aside long ago names nothing of it and leaves the rest of it, and the next sweep deletes it", async (t) => {
   const removed = join(
     ROOM_HOME,
     "..",
@@ -367,17 +391,19 @@ test("the file sweep stopped while it deletes a folder set aside long ago names 
   bigTree(removed, 5_000);
   const end = new AbortController();
   const nextEnd = new AbortController();
+  const hold = holdDelete(t, removed);
   const sweep = collectFiles(ROOM_HOME, new Date(), undefined, end.signal);
   let again: Promise<string[]> | undefined;
   try {
-    await untilFs("the deletion of the folder", () => entryCount(removed) < 40);
+    await hold.reached();
     end.abort();
+    hold.release();
     assert.deepEqual(
       (await sweep).filter((line) => line.includes(removed)),
       [],
     );
     const kept = filesUnder(removed);
-    assert.ok(kept > 0, "the delete ran to its end after the stop");
+    assert.equal(kept, 4_999, "the sweep went on to another delete after the stop");
     await readdir(removed, { recursive: true });
     assert.equal(filesUnder(removed), kept, "a delete went on after the stop");
     again = collectFiles(ROOM_HOME, new Date(), undefined, nextEnd.signal);
@@ -388,6 +414,7 @@ test("the file sweep stopped while it deletes a folder set aside long ago names 
       lines.join("\n"),
     );
   } finally {
+    hold.release();
     end.abort();
     nextEnd.abort();
     await Promise.allSettled([sweep, again]);
@@ -406,21 +433,26 @@ function removedHome(days: number, files: number): string {
   return removed;
 }
 
-test("the room's pass and the file sweep delete one tree at a time: a closed seat's folder waits while a removed room home goes", async () => {
+test("the room's pass and the file sweep delete one tree at a time: a closed seat's folder waits while a removed room home goes", async (t) => {
   const removed = removedHome(400, 2_000);
   const { engine, gc, closed } = room();
-  closed("dddddddd-1", 1_000);
+  const tree = closed("dddddddd-1", 1_000);
   const end = new AbortController();
+  const hold = holdDelete(t, removed);
   const files = collectFiles(ROOM_HOME, new Date(), undefined, end.signal);
   const seats = gc.run();
   try {
-    await untilFs("the deletion of the removed home", () => entryCount(removed) <= 30);
-    assert.ok(entryCount(removed) > 0, "the removed home went before the seat's folder was checked");
+    await hold.reached();
+    await until("the seat's folder set aside, its delete waiting its turn", () => !existsSync(tree));
+    // a delete that did not wait would take files on during this walk
+    await readdir(removed, { recursive: true });
     assert.equal(filesUnder(SEAT_TMP_DIR), 1_000, "the seat's folder was deleted beside the removed home");
+    hold.release();
     await Promise.all([files, seats]);
     assert.equal(existsSync(removed), false);
     assert.deepEqual(readdirSync(SEAT_TMP_DIR), []);
   } finally {
+    hold.release();
     end.abort();
     await gc.stop();
     await Promise.allSettled([files, seats]);
@@ -430,22 +462,27 @@ test("the room's pass and the file sweep delete one tree at a time: a closed sea
   }
 });
 
-test("the room's stop does not wait for the file sweep's tree its pass is queued behind", async () => {
+test("the room's stop does not wait for the file sweep's tree its pass is queued behind", async (t) => {
   const removed = removedHome(400, 3_000);
   const { engine, gc, closed } = room();
   const tree = closed("11111111-1", 10);
   const filesEnd = new AbortController();
+  const hold = holdDelete(t, removed);
   const files = collectFiles(ROOM_HOME, new Date(), undefined, filesEnd.signal);
   let pass: Promise<unknown> | undefined;
   try {
-    await untilFs("the deletion of the removed home", () => entryCount(removed) < 40);
+    await hold.reached();
     pass = gc.run();
-    await untilFs("the seat's folder set aside, its delete waiting its turn", () => !existsSync(tree));
-    await gc.stop();
+    await until("the seat's folder set aside, its delete waiting its turn", () => !existsSync(tree));
+    // the file sweep's delete is held until after the stop came back
+    await ended("the stop", gc.stop());
     await pass;
-    assert.ok(entryCount(removed) > 0, "the stop waited for the file sweep's tree");
+    assert.equal(filesUnder(SEAT_TMP_DIR), 10, "the stopped pass deleted the folder it was queued with");
+    hold.release();
     await files;
+    assert.equal(existsSync(removed), false);
   } finally {
+    hold.release();
     await gc.stop();
     await pass?.catch(() => undefined);
     filesEnd.abort();
@@ -456,25 +493,30 @@ test("the room's stop does not wait for the file sweep's tree its pass is queued
   }
 });
 
-test("what the CLI makes again, set aside by a sweep cut short, goes at the next sweep of its home", async () => {
+test("what the CLI makes again, set aside by a sweep cut short, goes at the next sweep of its home", async (t) => {
   const runtimes = join(ROOM_HOME, "runtimes-cut");
   const home = join(runtimes, "codex", "lens");
   bigTree(join(home, "tmp"), 2_000);
   const table = { codex: { rebuilt: ["tmp"], sessions: [] } };
   const end = new AbortController();
   const nextEnd = new AbortController();
+  const hold = holdDelete(t, home);
   const cut = sweepRuntimes(runtimes, () => new Set(), table, end.signal);
   let next: Promise<string[]> | undefined;
   try {
-    await untilFs("the scratch folder set aside", () => !existsSync(join(home, "tmp")));
+    await hold.reached();
+    assert.equal(existsSync(join(home, "tmp")), false, "the scratch folder was not set aside");
     end.abort();
+    hold.release();
     assert.deepEqual(await cut, []);
-    assert.equal(readdirSync(home).length, 1, "the cut delete left nothing aside: the test proves nothing");
+    assert.equal(readdirSync(home).length, 1);
+    assert.equal(filesUnder(home), 1_999, "the sweep went on to another delete after it was cut short");
     next = sweepRuntimes(runtimes, () => new Set(), table, nextEnd.signal);
     const done = await next;
     assert.deepEqual(readdirSync(home), []);
     assert.equal(done.length, 1, done.join("\n"));
   } finally {
+    hold.release();
     end.abort();
     nextEnd.abort();
     await Promise.allSettled([cut, next]);
