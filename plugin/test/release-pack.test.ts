@@ -231,6 +231,7 @@ test("a release is named only by a version that stays one file name, so no archi
   };
   for (const version of ["9.8.7", "9.8.7-rc.1+build.5"]) assert.doesNotThrow(() => packAs(version), version);
   for (const version of [
+    "..",
     "../../escape",
     "x/../../../escape",
     "/escape",

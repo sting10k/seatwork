@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { git } from "./support/git";
@@ -45,20 +45,12 @@ const tracked = git(REPO, "ls-files", "-z").split("\0").filter(Boolean);
 /** The private words a text holds. */
 const namesIn = (text: string) => PRIVATE_NAMES.filter((name) => text.toLowerCase().includes(name.toLowerCase()));
 
-/** Each line of the tracked files that holds one of `names`, as `path:line`, with its text. */
-function linesWith(names: string[]): { at: string; text: string }[] {
-  const patterns = names.flatMap((name) => ["-e", name]);
-  const found = spawnSync("git", ["grep", "-n", "-z", "-i", "-a", "-F", ...patterns], { cwd: REPO, encoding: "utf8" });
-  // git grep ends with 1 where nothing is found and with more where it could not look
-  assert.ok(found.status === 0 || found.status === 1, found.stderr);
-  return found.stdout
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const [file, number, ...text] = line.split("\0");
-      return { at: `${file}:${number}`, text: text.join("\0") };
-    });
-}
+/** Every line of the tracked files, as `path:line` counted from 1, with its text. */
+const lines = tracked.flatMap((file) =>
+  readFileSync(join(REPO, file), "utf8")
+    .split(/\r?\n/)
+    .map((text, i) => ({ at: `${file}:${i + 1}`, text })),
+);
 
 test("no file of a private part of the project is tracked", () => {
   assert.ok(tracked.includes("plugin/package.json"), "the repository's files are listed");
@@ -69,9 +61,8 @@ test("no file of a private part of the project is tracked", () => {
 });
 
 test("no line of a tracked file names a private part of the project, but the plain word in the headers of two applied migrations", () => {
-  assert.notDeepEqual(linesWith(['"name": "seatwork"']), [], "the files are searched");
   assert.deepEqual(
-    linesWith(PRIVATE_NAMES).filter(({ at, text }) => !FROZEN.includes(at) || namesIn(text).some((n) => n !== KIT)),
+    lines.filter(({ at, text }) => namesIn(text).some((name) => name !== KIT || !FROZEN.includes(at))),
     [],
   );
 });
