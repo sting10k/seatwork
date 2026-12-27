@@ -16,7 +16,7 @@ import {
 } from "./shared/room";
 import { roomSettings, setupAcpModels, setupInit, setupProject, setupRemove, setupState } from "./shared/setup";
 
-const VERSION = "2.20.0";
+const VERSION = "2.20.1";
 
 /** Seatwork on Paseo: the setup screen first; the room once it is set up, hooked to Paseo's events only while it runs; a seat's create and its sessions' openings are hooked from the start, so a session Paseo opens again after a reload gets the room's tools; the check before a workspace is archived is hooked before anything else, so a daemon that has no such hook refuses the plugin before the room writes a file. */
 export default function contribute(server: PluginServerContext) {
