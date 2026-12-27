@@ -201,7 +201,9 @@ test("a store closes even when another connection holds the write lock while it 
     "V1__t.sql": "CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT); CREATE INDEX t_k ON t (k);",
   });
   const store = new Probe(file, dir, 50);
+  store.raw("BEGIN");
   for (let i = 0; i < 500; i += 1) store.raw(`INSERT INTO t (k) VALUES ('k${i % 7}')`);
+  store.raw("COMMIT");
   store.ask("SELECT id FROM t WHERE k = 'k1'");
   const other = new DatabaseSync(file);
   other.exec("PRAGMA busy_timeout = 50; BEGIN IMMEDIATE");
