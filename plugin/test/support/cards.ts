@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ROOM_HOME } from "./room";
 
-/** The run cards of the test room, read from its operations store as the Maintainer's measures read them. */
+/** The run cards of the test room, read from its operations store as offline run measures read them. */
 
 /** A card as the store keeps it, with the seats and counts under it. */
 export interface Card {

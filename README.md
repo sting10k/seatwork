@@ -82,7 +82,7 @@ developers**), which lets the room link folders; seats there run on Claude
 Code or Codex, and a Codex seat needs Git for Windows on PATH.
 
 The room runs only on the fork,
-[github.com/nghiant0704/paseo](https://github.com/nghiant0704/paseo): its
+[github.com/sting10k/seatwork-paseo-fork](https://github.com/sting10k/seatwork-paseo-fork): its
 plugin API gives the room what upstream Paseo's does not, and the
 Seatwork screen names what an upstream daemon lacks. Only the daemon is
 forked; the official Paseo app is the client. A fork release is the tag
@@ -174,8 +174,7 @@ With the fork running:
 
    On Windows, verify `Get-FileHash -Algorithm SHA256` against the `.sha256`
    file and `SHA256SUMS`, unpack into `<root>\releases\<id>`, and create an
-   NTFS directory junction `<root>\current` pointing to `<root>\releases\<id>`
-   (or use `scripts/hotpatch/plugin-unpack.mjs` and `plugin-swap.mjs`).
+   NTFS directory junction `<root>\current` pointing to `<root>\releases\<id>`.
 
 2. In Paseo open **Settings → Plugins**. Paste the full path of the stable
    `current` pointer into **Plugin source** (`/home/<you>/seatwork-plugin/current`;
@@ -308,10 +307,6 @@ made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
   build leaves the room down until a reload of one that does.
 - `main` holds releases only. The work, the tests and the evals are on the
   `dev/main` branch: `npm test` in `plugin/` there (Node 22.15 or later).
-- `maintainer/`, on `dev/main` only, holds the Maintainer's kit: the role
-  of the agent that keeps the room working from outside it, its standing
-  rules, playbooks, the fixed evaluation and the ledger of changes. Start
-  at `maintainer/ROLE.md`.
 - Logs: `paseo plugin logs seatwork`.
 
 ## Sources

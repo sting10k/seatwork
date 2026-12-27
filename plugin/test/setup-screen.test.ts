@@ -979,7 +979,7 @@ test("on a Paseo without a seam the room calls, the set-up room does not start: 
   const dispose = contribute(lacking.server);
   try {
     const said =
-      "This Paseo lacks S3: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+      "This Paseo lacks S3: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/sting10k/seatwork#install";
     const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
     await assert.rejects(lacking.call("agent.create.before", peer, context), {
       message: `seatwork: claude-peer refused: ${said}`,

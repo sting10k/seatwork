@@ -91,7 +91,7 @@ test("a seat's spec is the label its create names, refused there when the room h
   assert.match(lead.inbox.at(-1)!, /subject="reply: peer/, "a title's tag makes no reviewer");
 });
 
-test("Paseo keeps a seat's own homes and the room's hook address with it, so one reopened while the room is down runs on its homes and, once the room is back, with its hook (hotpatch C)", async () => {
+test("Paseo keeps a seat's own homes and the room's hook address with it, so one reopened while the room is down runs on its homes and, once the room is back, with its hook", async () => {
   const open = async (agentId: string, provider: string) =>
     (await call("agent.open.before", {
       request: {

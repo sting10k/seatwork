@@ -3,7 +3,7 @@ import { rolesWhere, traits } from "../../shared/workflow";
 import { isInside } from "../files";
 import type { CardTurn, OperationsStore } from "./store";
 
-/** Run cards: the work of each Lead run and how it ended, counted by code from facts the room holds as they happen, for the Maintainer's measures. */
+/** Run cards: the work of each Lead run and how it ended, counted by code from facts the room holds as they happen, for offline run measures. */
 
 /** A seat as the cards read it: its role, the seat above it, its project (the folder it works in where it is in no registered one), and its stamp: provider, spec and the mark of its prompt. */
 export interface CardSeatInfo {

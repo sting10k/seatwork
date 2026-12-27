@@ -5,11 +5,11 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const pack = require("./hotpatch/pack.cjs");
+const pack = require("./lib/pack.cjs");
 
 const SOURCE = "dev/main";
 const TARGET = "main";
-const DROP = ["plugin/test", "evals", "scripts", "maintainer"];
+const DROP = ["plugin/test", "evals", "scripts"];
 
 /** Runs git; what it printed, trimmed. */
 const git = (args, env = process.env, cwd = undefined) =>

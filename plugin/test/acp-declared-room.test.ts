@@ -59,7 +59,7 @@ Object.assign(client, {
 const agyLaid = () =>
   patches.flatMap((patch) => Object.keys(patch.providers ?? {}).filter((id) => id.startsWith("agy-")));
 
-const said = `This Paseo lacks ${fork.acpModels}, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/nghiant0704/seatwork#install`;
+const said = `This Paseo lacks ${fork.acpModels}, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/sting10k/seatwork#install`;
 
 test("on a Paseo without the models seam the room lays no provider of Antigravity at its start, at Apply or at a create: the screen offers it as not ready, naming the seam, the Lead keeps the seat it ran on, and a seat on it is refused in the same words", async () => {
   await until("the room's start laying its seats", () => patches.some((patch) => patch.providers));

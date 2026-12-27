@@ -5,7 +5,7 @@ import { acpLaunch } from "./plan";
 
 /** Reads an ACP agent's models from the agent itself, on its owner's press on the Seatwork screen: nothing else of the room makes this call. */
 
-export const GET_FORK = "See Install in the plugin's README: github.com/nghiant0704/seatwork#install";
+export const GET_FORK = "See Install in the plugin's README: github.com/sting10k/seatwork#install";
 
 /** What the Owner reads of a reading that failed, by Paseo's code for it, the agent's or Paseo's own message last, as it came. */
 function failure(agent: string, program: string, code: string, error: string | null): string {

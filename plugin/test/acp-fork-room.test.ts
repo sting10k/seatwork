@@ -43,7 +43,7 @@ const create = (provider: string) =>
   call("agent.create.before", agentCreate({ provider, cwd: PROJECT, title: "[Lead] mesh" }), context);
 
 test("on a Paseo without a seam Antigravity's profile needs a seat on Antigravity is refused, naming it, a Claude seat is not, the screen offers Antigravity as not ready for it, and names the seam in its checks only while an Antigravity seat is chosen", async () => {
-  const said = `This Paseo lacks ${lacked}, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/nghiant0704/seatwork#install`;
+  const said = `This Paseo lacks ${lacked}, which the room's seats on Antigravity need; they are refused until it runs a Seatwork fork build that has it. See Install in the plugin's README: github.com/sting10k/seatwork#install`;
   await assert.rejects(create("agy-lead"), { message: `seatwork: agy-lead refused: ${said}` });
   await create("claude-lead");
   const agy = (await screen()).harnesses.find((one) => one.id === "agy");
