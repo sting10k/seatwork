@@ -90,4 +90,4 @@ function createTarGz(entries) {
   return gz;
 }
 
-module.exports = { compareNames, createTar, createTarGz };
+module.exports = { compareNames, createTarGz };

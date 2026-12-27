@@ -122,4 +122,4 @@ function writePacked(packed, dir) {
   return { archivePath, shaPath };
 }
 
-module.exports = { readPluginTree, packPluginTree, writePacked };
+module.exports = { packPluginTree, writePacked };

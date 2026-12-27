@@ -41,7 +41,7 @@ From 2.0.0 the plugin runs only on the owner's fork of Paseo, where the plugin A
 | `plugin/room/` | What seats read, among them `harness/`, `roles/`, `specs/`, `skills/`, `models.json`, and `sql/` migrations. Copied whole to `~/.config/seatwork/room/` |
 | `evals/` | Eval cases and runners: on `dev/main` only |
 | `scripts/release.cjs` | Makes a release on `main` (and with `--pack <dir>` emits a deterministic release `.tar.gz` + `.sha256`): like every script, on `dev/main` only |
-| `scripts/lib/` | The packer of a release archive, which `scripts/release.cjs` calls, and the verifier of an archive or an unpacked release |
+| `scripts/lib/` | The packer of a release archive, which `scripts/release.cjs` calls |
 
 ## Checks
 
