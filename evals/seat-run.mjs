@@ -119,7 +119,7 @@ function roomNow(script, created, seats) {
       `SELECT m.id, m.sender AS "from", m.sender_role AS fromRole, m.signal, m.subject, m.body, m.needs, m.reply_to AS replyTo,
               (SELECT json_group_array(d.seat) FROM deliveries d WHERE d.message_id = m.id) AS "to"
        FROM messages m ORDER BY m.id`,
-    ).map((one) => ({ ...one, to: JSON.parse(one.to) }));
+    ).map((one) => ({ ...one, to: JSON.parse(String(one.to)) }));
   const work = (sql) => homesOf.flatMap((home) => rows(join(home, "work", "work.db"), sql));
   const sent = {};
   for (const turn of script.turns) if (turn.prompt) (sent[turn.agentId] ??= []).push({ text: turn.prompt });
@@ -182,7 +182,8 @@ function dryEndpoint() {
   });
   return new Promise((done) =>
     server.listen(0, "127.0.0.1", () => {
-      endpoint.url = `http://127.0.0.1:${server.address().port}`;
+      const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+      endpoint.url = `http://127.0.0.1:${port}`;
       endpoint.close = () => server.close();
       done(endpoint);
     }),
@@ -266,8 +267,8 @@ class Routed {
         provider: this.provider,
         prompt: promptText(prompt),
         head: git("rev-parse", "HEAD"),
+        startedAt: Date.now(),
       };
-      turn.startedAt = Date.now();
       Object.assign(turn, { endedAt: null, outcome: null, finalText: null, real: true });
       script.turns.push(turn);
       script.changed();
@@ -349,12 +350,12 @@ async function main() {
   const harness = scripted ? "claude" : run.harness;
   const provider = `${harness}-${c.role}`;
   const underId = randomUUID();
-  let routed = null;
+  const taken = { routed: null };
   const { daemon, client, logger } = await startDaemon({
     homes,
     script,
     log: join(outDir, "daemon.log"),
-    route: (one) => (!scripted && one.provider === provider ? (routed = new Routed(one, script, underId)) : one),
+    route: (one) => (!scripted && one.provider === provider ? (taken.routed = new Routed(one, script, underId)) : one),
   });
   const seats = {};
   const opened = {};
@@ -367,7 +368,7 @@ async function main() {
       const done = await seatCall(seat.session.mcpServers.paseo, "seatwork_register_project", { path: PROJECT });
       if (done.error) throw new Error(`the room did not register the project: ${done.text}`);
     };
-    if (routed) {
+    if (taken.routed) {
       const dist = join(FORK, "packages", "server", "dist", "server", "server");
       const { buildProviderRegistry } = await import(pathToFileURL(join(dist, "agent", "provider-registry.js")).href);
       const { config } = await client.getDaemonConfig();
@@ -377,7 +378,9 @@ async function main() {
         const options = (providers[provider].options ??= {});
         options.extraArgs = { ...options.extraArgs, "no-session-persistence": null };
       }
-      routed.real = buildProviderRegistry(logger, { providerOverrides: providers })[provider].createClient(logger);
+      taken.routed.real = buildProviderRegistry(logger, { providerOverrides: providers })[provider].createClient(
+        logger,
+      );
     }
 
     /** A seat of the room, created through the daemon as the app creates one, its session opened by the room's hooks. */
@@ -488,8 +491,8 @@ async function main() {
       room: roomNow(script, await createdBy(client, script, underId), seats),
       project: projectNow(turnBase),
     };
-    outcome.grades = grade(c.grades, outcome);
-    outcome.passed = outcome.finished && outcome.grades.every((one) => one.ok);
+    const grades = grade(c.grades, outcome);
+    Object.assign(outcome, { grades, passed: outcome.finished && grades.every((one) => one.ok) });
     write(join(outDir, "final.md"), outcome.final);
     write(join(outDir, "outcome.json"), JSON.stringify(outcome, null, 2));
   } finally {

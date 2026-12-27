@@ -15,6 +15,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "posttypecheck": "tsc --noEmit -p ../scripts/tsconfig.json",
     "test": "node --require ./test/register.cjs --require ./test/isolate.cjs --test \"test/*.test.ts\"",
     "format": "prettier --write \"**/*.{ts,tsx,cjs,mjs,json}\""
   },
