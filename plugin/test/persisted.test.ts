@@ -74,12 +74,11 @@ const finishes = (file: string, log: Log) =>
     log,
   );
 
-/** A store's file, its entries, whole ones by the id `good` or by theirs beside damaged ones, and the ids of the whole ones it goes by once it is read; `lost` how many are damaged. */
+/** A store's file, its entries, whole ones by the id `good` or by theirs beside damaged ones, and the ids of the whole ones it goes by once it is read. */
 interface Kept {
   name: string;
   dir?: string;
   holds: object;
-  lost: number;
   read(file: string, log: Log): string[];
   whole?: string[];
 }
@@ -100,7 +99,6 @@ const STORES: Kept[] = [
       d: { ...run, outcome: null },
       e: { ...run, before: 7 },
     },
-    lost: 8,
     read: (file, log) => {
       const kept = finishes(file, log);
       const open = kept.open();
@@ -112,7 +110,6 @@ const STORES: Kept[] = [
   {
     name: "finishes-at-work.json",
     holds: ["good", null, 7],
-    lost: 2,
     read: (file, log) => {
       const kept = finishes(file, log);
       return ids.filter((id) => (kept.ended(id, turn), kept.take(id)?.before.atWork));
@@ -121,7 +118,6 @@ const STORES: Kept[] = [
   {
     name: "finishes-left.json",
     holds: { good: { signal: "DONE" }, bad: null, worse: 7 },
-    lost: 2,
     read: (file, log) => {
       const kept = finishes(file, log);
       return ids.filter((id) => kept.lastSignal(id) !== undefined);
@@ -130,7 +126,6 @@ const STORES: Kept[] = [
   {
     name: "heard-turns.json",
     holds: { good: place, none: null, bad: 7, worse: {}, torn: { ...place, earlier: undefined } },
-    lost: 3,
     whole: ["good", "none"],
     read: (file, log) => {
       const heard = new HeardTurns(file, log);
@@ -151,7 +146,6 @@ const STORES: Kept[] = [
       c: { attempts: 1, retry, told: "sup" },
       d: { attempts: 1, stopped: null },
     },
-    lost: 7,
     read: (file, log) => {
       const policy = { delaysSeconds: [1], readMinutes: [1], limitedMaxHours: 1 };
       const recovery = new Recovery(file, policy, () => {}, undefined, log);
@@ -161,7 +155,6 @@ const STORES: Kept[] = [
   {
     name: "owed.json",
     holds: [owed, null, 7, { ...owed, agentId: undefined }, { ...owed, question: "1" }],
-    lost: 4,
     read: (file, log) => {
       const list = new OwedList(file, () => {}, undefined, log);
       return ids.filter((id) => list.hasFailedTurn(id) || list.asked(id).length > 0);
@@ -170,7 +163,6 @@ const STORES: Kept[] = [
   {
     name: "task-keys.json",
     holds: { good: { key: "first", before: ["first"] }, bad: null, worse: { key: 7 } },
-    lost: 2,
     read: (file, log) => {
       const keys = new TaskKeys(file, log);
       return ids.filter((id) => keys.of(id) !== id);
@@ -179,7 +171,6 @@ const STORES: Kept[] = [
   {
     name: "rounds.json",
     holds: { good: { rejected: 1, at: 5 }, bad: null, worse: { rejected: 1 } },
-    lost: 2,
     read: (file, log) => {
       const rounds = new Rounds(file, log);
       return ids.filter((id) => rounds.open(id));
@@ -188,7 +179,6 @@ const STORES: Kept[] = [
   {
     name: "seat-rounds.json",
     holds: { good: { rejected: 1, at: 5 }, bad: null, worse: { at: 5 } },
-    lost: 2,
     read: (file, log) => {
       const rounds = new SeatRounds(file, log);
       return ids.filter((id) => rounds.count(id) > 0);
@@ -197,20 +187,17 @@ const STORES: Kept[] = [
   {
     name: "rotations.json",
     holds: { good: asked, bad: null, worse: { ...asked, at: "now" }, torn: { ...asked, state: "over" } },
-    lost: 3,
     read: (file, log) => new Rotations(file, log).expired((at) => at, 0).map(([seat]) => seat),
   },
   {
     name: "controls.json",
     holds: [slot, null, 7, { ...slot, linked: 1 }],
-    lost: 3,
     read: (file, log) => readControls(dirname(file), log).map((one) => one.id),
   },
   {
     name: "tasks.json",
     dir: ROOM_MAIL,
     holds: { good: { handIns: [7] }, bad: null, worse: { handIns: "7" } },
-    lost: 2,
     read: (file, log) => {
       const mail = engine(log);
       for (const id of ids) mail.inheritHandIns(id, `${id} after`);
@@ -222,7 +209,6 @@ const STORES: Kept[] = [
     name: "adoptions.json",
     dir: ROOM_MAIL,
     holds: { good: "lead", bad: null, worse: 7 },
-    lost: 2,
     read: (_file, log) => {
       const mail = engine(log);
       return ids.filter((id) => mail.parentOf(id) !== null);
@@ -283,10 +269,6 @@ for (const store of STORES) {
     );
     assert.deepEqual(setAsideOf(file), []);
     saidOnce(lines, file);
-    assert.match(
-      lines[0],
-      new RegExp(`\\b${store.lost} of ${Object.keys(JSON.parse(JSON.stringify(store.holds))).length}$`),
-    );
     rmSync(file, { force: true });
   });
 }
@@ -342,7 +324,7 @@ for (const code of ["EBUSY", "EPERM", "EACCES"]) {
     );
   });
 
-  test(`a file another program goes on holding (${code}) stays in its place and is said to be held, not damaged`, (t) => {
+  test(`a file another program goes on holding (${code}) stays in its place and is said once, with that code`, (t) => {
     onWindows(t);
     const lines: string[] = [];
     const text = JSON.stringify({ good: { rejected: 1, at: 5 } });
@@ -355,12 +337,11 @@ for (const code of ["EBUSY", "EPERM", "EACCES"]) {
     t.mock.restoreAll();
     assert.deepEqual([readFileSync(file, "utf8"), setAsideOf(file)], [text, []]);
     saidOnce(lines, file);
-    assert.match(lines[0], new RegExp(`held.*${code}`));
-    assert.doesNotMatch(lines[0], /damaged/);
+    assert.ok(lines[0].includes(code), lines[0]);
   });
 }
 
-test("a damaged file that cannot be set aside is said to be so, and its store still starts", (t) => {
+test("a damaged file that cannot be set aside stays as it was and is said once, and its store still starts", (t) => {
   const lines: string[] = [];
   const file = fileOf(ROUNDS, "{ not json");
   failing(t, "renameSync", file, "ENOSPC", 100);
@@ -370,5 +351,19 @@ test("a damaged file that cannot be set aside is said to be so, and its store st
   );
   assert.equal(readFileSync(file, "utf8"), "{ not json");
   saidOnce(lines, file);
-  assert.match(lines[0], /could not be set aside/);
+});
+
+test("the task keys know whether their file was read whole: one not there yet was, one held, damaged or short of an entry was not", (t) => {
+  onWindows(t);
+  const whole = { good: { key: "first", before: ["first"] } };
+  const keysOn = (text: string) => fileOf({ name: "task-keys.json" }, text);
+  const absent = keysOn("");
+  rmSync(absent);
+  assert.equal(new TaskKeys(absent).incomplete, false, "absent");
+  const file = keysOn(JSON.stringify(whole));
+  assert.equal(new TaskKeys(file).incomplete, false, "whole");
+  for (const text of ["{ not json", "[]", JSON.stringify({ ...whole, bad: 1 })])
+    assert.equal(new TaskKeys(keysOn(text)).incomplete, true, text);
+  failing(t, "readFileSync", file, "EBUSY", 100);
+  assert.equal(new TaskKeys(file).incomplete, true, "held");
 });

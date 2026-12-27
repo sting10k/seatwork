@@ -235,6 +235,24 @@ test("a closed writer's folder stays while a successor of its archived Owner is 
   assert.equal(await staysPast(dir), false, "no open seat may judge it");
 });
 
+test("a closed writer's folder stays while the room could not read whole which task its Owner's successor took over, and goes at the next start that reads it whole, the successor archived", async () => {
+  const { repo, sup, lead, peer, dir } = await unjudged("keys-lost", "d9999999-1");
+  const next = await replaced(sup, lead, repo);
+  const keys = join(ROOM_HOME, "task-keys.json");
+  const startsOn = async (text: string | null, ...closed: TestSeat[]) => {
+    await restart(() => text !== null && writeFileSync(keys, text));
+    // the stand-in app opens each seat again at a restart, the archived ones too
+    for (const who of closed) await gone(who);
+  };
+  await startsOn("{ not json", peer, lead);
+  assert.equal(await staysPast(dir), true, "the Owner's successor, its task lost with the file, may still judge it");
+  const other = { key: "first", before: ["first"] };
+  await startsOn(JSON.stringify({ [next.agent.id]: 1, other }), peer, lead);
+  assert.equal(await staysPast(dir), true, "the Owner's successor, its task lost with its entry, may still judge it");
+  await startsOn(null, peer, lead, next);
+  assert.equal(await staysPast(dir), false, "no open seat may judge it");
+});
+
 test("a replaced writer's folder stays while its successor is open under an archived Owner, as the seat that adopts the successor may judge its hand-in", async () => {
   const { repo, lead, peer, dir } = await unjudged("writer-replaced", "a6666666-1");
   const next = await replaced(lead, peer, repo);

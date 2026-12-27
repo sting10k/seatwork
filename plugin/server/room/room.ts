@@ -1307,7 +1307,11 @@ export function startRoom(input: {
   };
   const scratch = new Scratch({
     host,
-    awaitsVerdict: (seat, open) => acceptance.awaitsVerdict(seat, [...new Set(open.map((id) => room.taskKeys.of(id)))]),
+    awaitsVerdict: (seat, open) => {
+      // an open seat whose key is lost would be asked for under the wrong task
+      if (room.taskKeys.incomplete) throw new Error("task keys were not read whole");
+      return acceptance.awaitsVerdict(seat, [...new Set(open.map((id) => room.taskKeys.of(id)))]);
+    },
     floorGiB: policy.gc.scratchFreeFloorGiB,
     log,
   });

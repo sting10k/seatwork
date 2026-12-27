@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isObject } from "../shared/json";
 import { stamp } from "./stamp";
+
+export { isObject };
 
 const HELD_TRIES = 5;
 const HELD_WAIT_MS = 20;
@@ -38,10 +41,6 @@ type Log = (line: string) => void;
 const onConsole: Log = (line) => console.error(`seatwork: ${line}`);
 
 const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? "";
-
-/** Whether a value read from a file is an object, and no list. */
-export const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** What the room keeps across restarts in `file`, an object or a list as `empty` is; `empty` where there is no file. A file that holds no JSON of that kind is set aside, where GC ends it, and one that cannot be read stays; `log` hears of either by the file's base name, as its folder may name a project. */
 export function readPersisted<T extends object>(file: string, empty: T, log: Log = onConsole): T {

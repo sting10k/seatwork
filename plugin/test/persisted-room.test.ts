@@ -51,13 +51,18 @@ const asideOf = (file: string): string[] =>
     .filter((name) => name.startsWith(`${basename(file)}.corrupt-`))
     .map((name) => readFileSync(join(dirname(file), name), "utf8"));
 
-/** How often each file's damage came to the room's operator, by the file. */
+/** How often one of the files came to the room's operator as trouble, by the file. */
 function told(): Record<string, number> {
+  const counts: Record<string, number> = {};
   const store = new OperationsStore(OPERATIONS_DIR, 5000);
   try {
-    const incidents = store.incidents("", 100).filter((one) => one.line.includes(" was damaged "));
-    for (const { line } of incidents) assert.ok(!line.includes(ROOM_HOME), line);
-    return Object.fromEntries(incidents.map((one) => [/[\w-]+\.json/.exec(one.line)![0], one.count]));
+    for (const { line, count } of store.incidents("", 100)) {
+      const name = /[\w-]+\.json/.exec(line)?.[0];
+      if (!name || !FILES.some((file) => basename(file) === name)) continue;
+      assert.ok(!line.includes(ROOM_HOME), line);
+      counts[name] = (counts[name] ?? 0) + count;
+    }
+    return counts;
   } finally {
     store.close();
   }
