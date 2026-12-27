@@ -1348,7 +1348,7 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
   }
 });
 
-/** Every seat setup writes on a made-up ACP agent, by its id: its role goes in Paseo's system prompt and its profile asks the hold, so the hold is its one option. */
+/** The seats setup writes on a made-up ACP agent chosen for every role, one for each, by id: its role goes in Paseo's system prompt and its profile asks the hold, so the hold is its one option. */
 async function heldSeats(): Promise<RoomPlan["providers"]> {
   const agents = ACP_AGENTS as Record<string, AcpAgent>;
   agents.kite = {
@@ -1372,8 +1372,8 @@ async function heldSeats(): Promise<RoomPlan["providers"]> {
     writeFileSync(join(home, "auth", "kite.json"), "{}");
     const seats = Object.keys(workflow.roles).map((role) => `kite-${role}`);
     const { providers } = await setUpRoom(source, { seats: ["claude-lead", ...seats] }, paseoAccepts);
-    const laid = Object.fromEntries(Object.entries(providers).filter(([id]) => seats.includes(id)));
-    assert.ok(Object.keys(laid).length > 1, Object.keys(laid).join(", "));
+    const laid = Object.fromEntries(Object.entries(providers).filter(([id]) => id.startsWith("kite-")));
+    assert.deepEqual(Object.keys(laid).sort(), seats.sort(), "the seats chosen are not the seats written");
     return laid;
   } finally {
     delete agents.kite;

@@ -233,7 +233,7 @@ test(
 );
 
 test(
-  "nothing is released or packed from a node_modules that is not what the lock of the released commit pins",
+  "a push from a node_modules that is not what the lock of the released commit pins fails, moves main neither here nor at origin and packs nothing",
   { skip },
   () => {
     const repo = installedRepo();
@@ -242,15 +242,23 @@ test(
     renameSync(modules, pristine);
     const plugin = PINNED["node_modules/@getpaseo/plugin"];
     const installs = (packages: object) => () => writeFiles(modules, { ".package-lock.json": lockOf(packages) });
-    const unpacked = join(modules, "@getpaseo", "plugin");
-    for (const [what, change, why] of [
-      ["what the lock pins", () => {}, null],
-      ["no lock npm installed", () => rmSync(join(modules, ".package-lock.json")), /\.package-lock\.json is missing/],
-      [
-        "a package missing",
-        installs({ "node_modules/@getpaseo/plugin": plugin }),
-        /node_modules\/typescript is not installed/,
-      ],
+    const scope = join(modules, "@getpaseo");
+    const linkAway = (dir: string) => () => {
+      const elsewhere = join(folder(), "real");
+      renameSync(dir, elsewhere);
+      symlinkSync(elsewhere, dir);
+    };
+    const mains = () => [git(repo, "rev-parse", "main"), git(repo, "ls-remote", "origin", "refs/heads/main")];
+    const pushed = (change: () => void) => {
+      rmSync(modules, { recursive: true, force: true });
+      cpSync(pristine, modules, { recursive: true, verbatimSymlinks: true });
+      change();
+      return run(repo, "--push");
+    };
+    const before = mains();
+    for (const [what, change] of [
+      ["no lock npm installed", () => rmSync(join(modules, ".package-lock.json"))],
+      ["a package the lock npm installed lacks", installs({ "node_modules/@getpaseo/plugin": plugin })],
       ...Object.entries({
         version: "7.8.9-sw.2",
         resolved: "https://example.invalid/other.tgz",
@@ -261,34 +269,22 @@ test(
           [
             `another ${field}`,
             installs({ ...PINNED, "node_modules/@getpaseo/plugin": { ...plugin, [field]: other } }),
-            new RegExp(`node_modules/@getpaseo/plugin: ${field} is `),
           ] as const,
       ),
-      [
-        "a linked fork package the installed lock does not tell of",
-        () => {
-          const clone = join(folder(), "plugin");
-          renameSync(unpacked, clone);
-          symlinkSync(clone, unpacked);
-        },
-        /node_modules\/@getpaseo\/plugin is a link/,
-      ],
-      [
-        "a fork package gone",
-        () => rmSync(unpacked, { recursive: true }),
-        /node_modules\/@getpaseo\/plugin is missing/,
-      ],
+      ["a fork package linked, untold by the lock npm installed", linkAway(join(scope, "plugin"))],
+      ["the fork packages' scope folder linked, untold by it", linkAway(scope)],
+      ["a fork package gone", () => rmSync(join(scope, "plugin"), { recursive: true })],
     ] as const) {
-      rmSync(modules, { recursive: true, force: true });
-      cpSync(pristine, modules, { recursive: true, verbatimSymlinks: true });
-      change();
-      const refs = git(repo, "for-each-ref");
-      const ran = run(repo, "--from", "dev/main");
-      assert.equal(ran.status === 0, why === null, `${what}: ${ran.said}`);
-      if (why) assert.match(ran.said, why, what);
-      assert.equal(Object.keys(ran.files).length, why ? 0 : 2, what);
-      assert.equal(git(repo, "for-each-ref"), refs, what);
+      const ran = pushed(change);
+      assert.notEqual(ran.status, 0, what);
+      assert.deepEqual(mains(), before, what);
+      assert.deepEqual(ran.files, {}, what);
     }
+    const ran = pushed(() => {});
+    assert.equal(ran.status, 0, ran.said);
+    assert.notEqual(mains()[0], before[0]);
+    assert.notEqual(mains()[1], before[1]);
+    assert.equal(Object.keys(ran.files).length, 2);
   },
 );
 

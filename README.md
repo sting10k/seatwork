@@ -299,8 +299,13 @@ made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
   schemas need a daemon: set `SEATWORK_FORK` to a clone of
   [the fork](https://github.com/sting10k/seatwork-paseo-fork) at that
   release, built (`npm ci`, then `npm run build:server`), or to a daemon's
-  folder Install made. Without it they are skipped and say so; with one of
-  another release they fail. The evals need the built clone.
+  folder Install made. Unset, they read the built server that sits beside
+  the installed `@getpaseo/protocol`, as in a linked clone, and are skipped,
+  saying so, where there is none. A daemon of another version fails them. A
+  daemon's folder must match the pinned release whole, its `-sw.<n>` too; a
+  clone's packages carry only the upstream version, so two fork releases on
+  one upstream version cannot be told apart there: check out the right tag.
+  The evals need the built clone.
 - To try a fork candidate before its release, link its built packages for
   the moment: `npm install --no-save
   <fork>/packages/{plugin,protocol,client,relay}` in `plugin/`. Do not commit

@@ -21,17 +21,19 @@ function lockGaps(wanted, installed) {
   return gaps;
 }
 
-/** Stops unless `modulesDir` holds what the lock `wanted` pins; a fork package that is a link is refused too, whatever the installed lock says of it. */
+/** Stops unless `modulesDir` holds what the lock `wanted` pins; a fork package that is a link, or sits in a scope folder that is one, is refused too, whatever the installed lock says of it. */
 function verifyInstalledLock(wanted, modulesDir) {
   const file = path.join(modulesDir, ".package-lock.json");
   const fix = `run npm ci in ${path.dirname(modulesDir)}`;
   if (!fs.existsSync(file)) throw new Error(`${file} is missing: ${fix}`);
   const gaps = lockGaps(wanted, JSON.parse(fs.readFileSync(file, "utf8")));
-  for (const name of Object.keys(wanted.packages ?? {}).filter((key) => FORK.test(key))) {
+  const forks = Object.keys(wanted.packages ?? {}).filter((name) => FORK.test(name));
+  for (const name of new Set(forks.flatMap((fork) => [path.posix.dirname(fork), fork]))) {
     const stat = fs.lstatSync(path.join(path.dirname(modulesDir), name), { throwIfNoEntry: false });
-    if (!stat?.isDirectory()) gaps.push(`${name} is ${stat ? "a link" : "missing"}, not an unpacked package`);
+    if (!stat?.isDirectory())
+      gaps.push(`${name} is ${stat ? "a link or a file" : "missing"}, not a folder npm unpacked`);
   }
   if (gaps.length) throw new Error(`${modulesDir} is not what the lock pins: ${fix}\n  ${gaps.join("\n  ")}`);
 }
 
-module.exports = { LOCK_FIELDS, lockGaps, verifyInstalledLock };
+module.exports = { verifyInstalledLock };

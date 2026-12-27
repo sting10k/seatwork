@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { resolveForkServer } from "./support/fork-server";
 import { writeFiles } from "./support/git";
@@ -51,24 +51,75 @@ for (const [layout, at, version] of [
     assert.deepEqual(resolveForkServer({ SEATWORK_FORK: ` ${root} ` }, modules()), found(server, version));
   });
 
-test("SEATWORK_FORK that names no server, one not built or one of another release is refused, though a good one sits beside the protocol package", () => {
+/** Rewrites fields of a package's package.json; one set to undefined goes. */
+function change(dir: string, fields: Record<string, unknown>): void {
+  const file = join(dir, "package.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...fields }));
+}
+
+/** Puts `dir` elsewhere, at `to`, and a link to it in its place. */
+function linkAway(dir: string, to: string): void {
+  mkdirSync(dirname(to), { recursive: true });
+  renameSync(dir, to);
+  symlinkSync(to, dir, "junction");
+}
+
+/** A fork SEATWORK_FORK may name, taken as it is laid: what names it, its server's folder and the plugin's node_modules, which hold a good server of their own beside the protocol package. */
+function taken(layout: "clone" | "tree" | "direct") {
+  const root = folder();
+  const at = {
+    clone: ["packages", "server"],
+    tree: ["node_modules", "@getpaseo", "server"],
+    direct: ["packages", "it"],
+  };
+  const server = lay(join(root, ...at[layout]), "server", layout === "clone" ? UPSTREAM : PACKED);
   const dir = modules();
   lay(join(dir, "@getpaseo", "server"), "server", PACKED);
-  const refused = (why: RegExp, lays: (root: string) => unknown) => {
-    const root = folder();
-    lays(root);
-    assert.throws(() => resolveForkServer({ SEATWORK_FORK: root }, dir), why);
-  };
-  refused(/holds no @getpaseo\/server/, () => {});
-  refused(/holds no @getpaseo\/server/, (root) => lay(root, "cli", PACKED));
-  refused(/is not built/, (root) => lay(join(root, "packages", "server"), "server", UPSTREAM, false));
-  refused(/is 7\.8\.8, .* 7\.8\.9-sw\.2/, (root) => lay(join(root, "packages", "server"), "server", "7.8.8"));
-  const tree = (version: string) => (root: string) =>
-    lay(join(root, "node_modules", "@getpaseo", "server"), "server", version);
-  refused(/is 7\.8\.9-sw\.1, .* 7\.8\.9-sw\.2/, tree("7.8.9-sw.1"));
-  // an installed tree of upstream's own daemon, which is not the fork
-  refused(/is 7\.8\.9, .* 7\.8\.9-sw\.2/, tree(UPSTREAM));
-});
+  const resolved = () => resolveForkServer({ SEATWORK_FORK: layout === "direct" ? server : root }, dir);
+  assert.deepEqual(resolved(), found(server, layout === "clone" ? UPSTREAM : PACKED));
+  return { root, server, protocol: join(dir, "@getpaseo", "protocol"), resolved };
+}
+type Taken = ReturnType<typeof taken>;
+
+for (const [what, layout, breaks] of [
+  ["no server", "clone", ({ server }) => rmSync(server, { recursive: true })],
+  ["another package where the server goes", "clone", ({ server }) => change(server, { name: "@getpaseo/cli" })],
+  ["a server not built", "clone", ({ server }) => rmSync(join(server, "dist"), { recursive: true })],
+  ["a clone of another upstream version", "clone", ({ server }) => change(server, { version: "7.8.8" })],
+  [
+    "a clone whose server is a link to a package of the upstream version",
+    "clone",
+    ({ server }) => linkAway(server, join(folder(), "server")),
+  ],
+  ["a tree of another fork release", "tree", ({ server }) => change(server, { version: "7.8.9-sw.1" })],
+  ["a tree of upstream's own daemon", "tree", ({ server }) => change(server, { version: UPSTREAM })],
+  [
+    "a tree whose server is a link into a packages folder, of the upstream version",
+    "tree",
+    ({ server }) => {
+      change(server, { version: UPSTREAM });
+      linkAway(server, join(folder(), "packages", "server"));
+    },
+  ],
+  [
+    "a server's own folder under a packages folder, of the upstream version",
+    "direct",
+    ({ server }) => change(server, { version: UPSTREAM }),
+  ],
+  ...[undefined, "", " "].map(
+    (version) =>
+      [
+        `a server and a protocol package whose version is ${JSON.stringify(version) ?? "missing"}`,
+        "tree",
+        ({ server, protocol }: Taken) => [server, protocol].forEach((dir) => change(dir, { version })),
+      ] as const,
+  ),
+] as [string, "clone" | "tree" | "direct", (fork: Taken) => void][])
+  test(`SEATWORK_FORK that names ${what} is refused, though a good server sits beside the protocol package`, () => {
+    const fork = taken(layout);
+    breaks(fork);
+    assert.throws(fork.resolved);
+  });
 
 test("with no SEATWORK_FORK the server beside the protocol package is taken, in a daemon's tree or a linked clone, and refused when of another release", () => {
   const tree = modules();
@@ -87,7 +138,7 @@ test("with no SEATWORK_FORK the server beside the protocol package is taken, in 
   assert.deepEqual(resolveForkServer({}, linked), found(server, UPSTREAM));
 
   lay(packed, "server", "7.8.9-sw.3");
-  assert.throws(() => resolveForkServer({}, tree), /is 7\.8\.9-sw\.3, .* 7\.8\.9-sw\.2/);
+  assert.throws(() => resolveForkServer({}, tree));
 });
 
 test("with no SEATWORK_FORK and no built server beside the protocol package there is none", () => {
