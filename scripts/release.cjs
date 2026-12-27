@@ -10,7 +10,7 @@ const pack = require("./lib/pack.cjs");
 
 const SOURCE = "dev/main";
 const TARGET = "main";
-const DROP = ["plugin/test", "evals", "scripts"];
+const DROP = [".github", "plugin/test", "evals", "scripts"];
 
 /** Runs git; what it printed, trimmed. */
 const git = (args, env = process.env, cwd = undefined) =>

@@ -62,6 +62,7 @@ function folder(): string {
 function devRepo(): string {
   const repo = repoWith(folder(), {
     ".gitignore": "node_modules\n",
+    ".github/workflows/ci.yml": "name: ci\n",
     "README.md": "readme\n",
     "evals/cases.cjs": "module.exports = [];\n",
     "scripts/release.cjs": "// dev only\n",
