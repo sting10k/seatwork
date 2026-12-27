@@ -1177,17 +1177,25 @@ test("the copy beside the database holds every wake-up waiting, however many, an
 });
 
 test("a one-minute repeating wake-up on a clock that moves inside a pass sends each WAKE once, numbered once, whatever the pass's offset from its due times", async () => {
-  // a second passes at each read of the clock, so a due time falls between two reads of one pass at one of these offsets; one seat throughout keeps the reads before them the same
+  // a second passes at each read of the clock, so a due time falls between two reads of one pass at one of these offsets; the passes start a second earlier each time, until each has sent what is due before the next due time; one seat throughout keeps the reads before them the same
   const step = 1000;
   const id = names("lead");
-  for (let offset = 0; offset < MINUTE; offset += step) {
+  for (let offset = MINUTE - step, crosses = true; crosses; offset -= step) {
+    assert.ok(offset >= 0, "every pass ends before the next due time at some offset");
+    crosses = false;
     const r = rig([[id.lead, "lead", null]]);
     const set = await r.call(id.lead, { action: "wake", every_minutes: 1, times: 3, note: "race" });
+    // the first look opens every store of the room, which reads the clock once a store
+    await r.look();
     r.clock.step = step;
     for (let pass = 0; pass < 8; pass += 1) {
-      r.clock.ms = Date.parse(set.at) + pass * MINUTE + offset;
-      await r.look();
+      const due = Date.parse(set.at) + pass * MINUTE;
+      r.clock.ms = due + offset;
+      await r.engine.wakeDue();
+      crosses ||= r.clock.ms >= due + MINUTE;
+      await r.engine.sweep();
     }
+    assert.ok(crosses || offset < MINUTE - step, "a pass that starts a second before a due time reaches it");
     const counts = got(r, id.lead).map((text) => lineOf(text).match(/\d of 3/)?.[0]);
     assert.deepEqual(counts, ["1 of 3", "2 of 3", "3 of 3"], `offset ${offset} ms`);
     assert.deepEqual((await r.call(id.lead, { action: "wakes" })).wakes, [], `offset ${offset} ms: over at its times`);
