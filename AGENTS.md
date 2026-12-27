@@ -81,7 +81,7 @@ One line, at the head of a file, class or function. Fields, constants and variab
 
 ## Tests
 
-- Run them only through `npm test`. `test/isolate.cjs` sets throwaway homes before any module loads, because `server/paths.ts` reads the environment on import.
+- Run them only through `npm test`, or, where CI splits them, `node --require ./test/register.cjs --require ./test/isolate.cjs --test --test-shard=… "test/*.test.ts"`, the shard before the pattern. `test/isolate.cjs` sets throwaway homes before any module loads, because `server/paths.ts` reads the environment on import.
 - After touching test support, prove the real homes untouched: touch a marker, run the suite, and `find ~/.config/seatwork ~/.paseo/config.json -newer <marker>` prints nothing.
 - A new test protects a named claim and is seen red with that claim broken: a fix's test against the code before the fix; a new behaviour's test by breaking, alone, each condition the change rests on. A test a newer one supersedes is deleted.
 - A test is judged by `plugin/room/skills/peer/test-audit/SKILL.md` (with its `references/audit.md`). In short:
