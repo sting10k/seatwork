@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 import { git, GIT_ENV, repoWith, writeFiles } from "./support/git";
 
 /** What the release script puts on `main` and in its archive, read back with git and the system's tar, and what the packer refuses to pack. */
@@ -20,7 +21,7 @@ const skip = process.platform === "win32" && "the release script runs the POSIX 
 /** A path past the 100 bytes a tar header's name field holds. */
 const DEEP = `server/${"deep-folder/".repeat(8)}module.ts`;
 /** The plugin's files a release of `devRepo` holds. */
-const SHIPPED = ["index.server.ts", "package.json", "server/a.ts", DEEP, "tsconfig.json"];
+const SHIPPED = ["index.server.ts", "package.json", "room/page.md", "server/a.ts", DEEP, "tsconfig.json"];
 
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -49,6 +50,7 @@ function devRepo(): string {
     "plugin/index.server.ts": 'export { a } from "./server/a";\n',
     "plugin/server/a.ts": "export const a: number = 1;\n",
     [`plugin/${DEEP}`]: "export {};\n",
+    "plugin/room/page.md": "\n a page whose blanks count \r\n\n\t",
     "plugin/test/a.test.ts": "export {};\n",
   });
   git(repo, "branch", "-M", "dev/main");
@@ -60,6 +62,34 @@ function devRepo(): string {
   git(repo, "push", "-q", "origin", "main");
   symlinkSync(join(PLUGIN, "node_modules"), join(repo, "plugin", "node_modules"), "junction");
   return repo;
+}
+
+/** The bytes git holds of a file at `rev`. */
+const blobOf = (repo: string, rev: string) => execFileSync("git", ["cat-file", "blob", rev], { cwd: repo });
+
+/** The tree `base` of `repo` with one more entry, or one put in place of another of its name. */
+function treeWith(repo: string, base: string, entry: string): string {
+  const name = entry.slice(entry.indexOf("\t"));
+  const others = git(repo, "ls-tree", base)
+    .split("\n")
+    .filter((line) => !line.endsWith(name));
+  return execFileSync("git", ["mktree"], {
+    cwd: repo,
+    input: `${[...others, entry].join("\n")}\n`,
+    encoding: "utf8",
+  }).trim();
+}
+
+/** The mode and type fields of each header in a gzipped tar. */
+function headersOf(archive: Buffer): string[][] {
+  const tar = gunzipSync(archive);
+  const headers: string[][] = [];
+  for (let at = 0; tar[at] !== 0;) {
+    const field = (from: number, to: number) => tar.toString("latin1", at + from, at + to);
+    headers.push([field(100, 108), field(156, 157)]);
+    at += 512 + Math.ceil(parseInt(field(124, 136), 8) / 512) * 512;
+  }
+  return headers;
 }
 
 /** Runs the release script in `repo`, packing into a new folder: how it ended, what it printed and what it packed. */
@@ -102,7 +132,7 @@ test(
 );
 
 test(
-  "an archive holds the release's plugin whole, with the checksum of each file, the release's name and a checksum of its own beside it",
+  "an archive holds the release's plugin byte for byte, each file a regular one of mode 0644, with the checksum of each file, the release's name and a checksum of its own beside it",
   { skip },
   () => {
     const repo = devRepo();
@@ -121,7 +151,11 @@ test(
       .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1));
     assert.deepEqual(unpacked.sort(), [...SHIPPED, "SHA256SUMS", "seatwork-release.json"].sort());
     for (const name of SHIPPED)
-      assert.equal(readFileSync(join(dir, name), "utf8").trim(), git(repo, "show", `main:plugin/${name}`), name);
+      assert.ok(readFileSync(join(dir, name)).equals(blobOf(repo, `main:plugin/${name}`)), name);
+    assert.deepEqual(
+      headersOf(ran.files[archive]),
+      unpacked.map(() => ["0000644\0", "0"]),
+    );
     const sums = readFileSync(join(dir, "SHA256SUMS"), "utf8");
     assert.deepEqual(
       sums.trimEnd().split("\n").sort(),
@@ -179,11 +213,32 @@ test("only regular files that unpack inside the plugin on every system are packe
     [`100644 blob ${blob}\tSHA256SUMS`, /SHA256SUMS/],
     [`100644 blob ${blob}\tseatwork-release.json`, /seatwork-release\.json/],
   ] as const) {
-    const pluginTree = execFileSync("git", ["mktree"], {
-      cwd: repo,
-      input: `${git(repo, "ls-tree", plain)}\n${entry}\n`,
-      encoding: "utf8",
-    }).trim();
+    const pluginTree = treeWith(repo, plain, entry);
     assert.throws(() => pack.packPluginTree({ repo, pluginTree }), why, entry);
   }
+});
+
+test("a release is named only by a version that stays one file name, so no archive is written outside the folder it is asked into", () => {
+  const repo = devRepo();
+  const packAs = (version: string) => {
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: repo,
+      input: json({ name: "seatwork", version }),
+      encoding: "utf8",
+    }).trim();
+    const pluginTree = treeWith(repo, "dev/main:plugin", `100644 blob ${blob}\tpackage.json`);
+    return pack.packPluginTree({ repo, pluginTree, version });
+  };
+  for (const version of ["9.8.7", "9.8.7-rc.1+build.5"]) assert.doesNotThrow(() => packAs(version), version);
+  for (const version of [
+    "../../escape",
+    "x/../../../escape",
+    "/escape",
+    "9.8.7/escape",
+    "9.8.7\\escape",
+    "9..8",
+    ".9",
+    "",
+  ])
+    assert.throws(() => packAs(version), /invalid version/, version);
 });

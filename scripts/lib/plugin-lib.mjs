@@ -12,6 +12,7 @@ export const META_FILE = "seatwork-release.json";
 export const SUMS_FILE = "SHA256SUMS";
 export const SCHEMA = 1;
 export const HEX40 = /^[0-9a-f]{40}$/;
+const VERSION = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const WIN_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const FORBIDDEN_CHARS = /[\x00-\x1f\x7f\\:*?"<>|]/;
 const RESERVED_META_LOWER = new Set([SUMS_FILE.toLowerCase(), META_FILE.toLowerCase()]);
@@ -19,9 +20,10 @@ const RESERVED_META_LOWER = new Set([SUMS_FILE.toLowerCase(), META_FILE.toLowerC
 /** Lowercase SHA-256 hex digest of a Buffer or UTF-8 string. */
 export const sha256Hex = (data) => createHash("sha256").update(data).digest("hex");
 
-/** The name of a release's folder: its version and the first 8 of its plugin tree. */
+/** The name of a release's folder and archive: its version, refused where it could lead out of the folder the archive is written to, and the first 8 of its plugin tree. */
 export function releaseId(version, pluginTree) {
-  if (!version || typeof version !== "string") throw new Error(`invalid version: ${version}`);
+  if (typeof version !== "string" || !VERSION.test(version))
+    throw new Error(`invalid version: ${JSON.stringify(version)}`);
   if (!HEX40.test(pluginTree ?? "")) throw new Error(`invalid pluginTree: ${pluginTree}`);
   return `${version}-${pluginTree.slice(0, 8)}`;
 }

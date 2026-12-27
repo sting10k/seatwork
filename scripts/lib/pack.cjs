@@ -94,7 +94,6 @@ function packPluginTree({ repo, pluginTree, version = null }) {
   const shaName = `${archiveName}.sha256`;
   const archiveSha256 = sha256Hex(gzBuffer);
   const shaText = `${archiveSha256}  ${archiveName}\n`;
-  const maxRelPath = files.reduce((max, f) => Math.max(max, f.name.length), 0);
   return {
     id,
     version: ver,
@@ -108,7 +107,6 @@ function packPluginTree({ repo, pluginTree, version = null }) {
     archiveSha256,
     shaText,
     gzBuffer,
-    maxRelPath,
   };
 }
 
