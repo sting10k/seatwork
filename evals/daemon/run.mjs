@@ -142,12 +142,14 @@ async function mailAfterTurn(script) {
       initialPrompt: "Scan the project and report.",
     });
     await script.until("the Peer's turn end", () => script.turnsOf(peer.id).find((turn) => turn.outcome) ?? undefined);
-    let waiting = null;
-    await poll("the room to hold the Peer's report for the Lead", async () => {
-      waiting = await mailWaits(lead.id, `PEER-REPORT-${TOKEN}`);
-      return waiting.held + waiting.queued > 0 ? waiting : undefined;
+    const looked = [];
+    const waiting = await poll("the room to hold the Peer's report for the Lead", async () => {
+      const found = await mailWaits(lead.id, `PEER-REPORT-${TOKEN}`);
+      looked.push(found);
+      return found.held + found.queued > 0 ? found : undefined;
     }).catch((error) => {
-      throw new Error(`${error.message}; the room holds ${waiting?.held} mail, the daemon queues ${waiting?.queued}`);
+      const last = looked.at(-1);
+      throw new Error(`${error.message}; the room holds ${last?.held} mail, the daemon queues ${last?.queued}`);
     });
     const during = script.turnsOf(lead.id).filter((turn) => turn !== held);
     expect(held.outcome === null, `the held turn ended before its release (${held.outcome})`);

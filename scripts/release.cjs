@@ -101,7 +101,12 @@ function buildTree(from, { compile = true, root = null } = {}) {
   try {
     git(["read-tree", source], env, repoRoot);
     git(["rm", "-r", "--cached", "--force", "--quiet", "--ignore-unmatch", "--", ...DROP], env, repoRoot);
-    stage(env, "plugin/package.json", trimmed(source, "plugin/package.json", /^\s*"test":/, repoRoot), repoRoot);
+    stage(
+      env,
+      "plugin/package.json",
+      trimmed(source, "plugin/package.json", /^\s*"(test|posttypecheck)":/, repoRoot),
+      repoRoot,
+    );
     stage(
       env,
       "plugin/tsconfig.json",
