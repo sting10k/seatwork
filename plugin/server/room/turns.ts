@@ -1,6 +1,6 @@
 import { handsIn, inRoom, narrates, reviews, REVIEW_STALL, routeOpen, traits, unaware } from "../../shared/workflow";
 import type { Mail, NewMail, Needs, Priority, SeatRecord } from "../coordination/engine";
-import type { RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
+import type { LiveSeat, RoomPrompt, SeatUsage, TurnEvent, TurnOutcome } from "../host";
 import { contextFell } from "../orchestration/compaction";
 
 import {
@@ -10,6 +10,7 @@ import {
   retryNote,
   rowOf,
   type CutCause,
+  type Failure,
   type Retry,
 } from "../orchestration/recovery";
 import { handoffOf, nextTitle, rotate } from "../orchestration/rotation";
@@ -27,7 +28,7 @@ import { ROOM_SENDER } from "../coordination/address";
 import { worktreesLine } from "./worktrees";
 import { notifyDone, notifyFailed, notifyQuota, rowWaits } from "./notify";
 import { cleanError, redact } from "../redact";
-import type { Run, TurnRecord } from "./finishes";
+import type { Finishes, TurnRecord } from "./finishes";
 import { entriesOf } from "../knowledge/record";
 import { NARRATED_KINDS } from "../timeline/episodes";
 
@@ -42,14 +43,19 @@ export interface SeatEvent {
   parentId: string | null;
 }
 
-/** A turn that ended: its seat, how it ended, and the seat's final message. */
+/** A turn that ended: its seat, how it ended, and the seat's final message; `past` one the room did not hear end, with when it ended (ISO) and whether the seat has run none since. */
 export interface TurnEnd {
   seat: SeatEvent;
   turnId: string | null;
   outcome: TurnOutcome;
   text: string;
   events: TurnEvent[];
+  past?: { endedAt: string; latest: boolean };
 }
+
+/** The seat's usage as `end`'s turn left it: none of a turn the seat ran another after, whose usage the app shows instead. */
+const usageAfter = (end: TurnEnd, usage: SeatUsage | null | undefined): SeatUsage | null =>
+  (end.past?.latest === false ? null : usage) ?? null;
 
 /** A room seat's turn as the room read it before it decides what goes up: its task key, who reads it by mail, the mail it ended with, a failure being mended, the context it filled, for a writer told nothing of the room whether it changed its work in this turn, beyond what the room last checked, where the record keeps each turn since the seat's last finish or the timeline was last handed them, the final words of each turn since the seat's last finish, when the first of them began (ISO, null where unknown), whether one of them no mail started, whether mail marked for now came inside one and who sent such mail that starts a turn, whether the first of them is the seat's first turn and a seat wrote its opening prompt, and whether the finish before them left work of the seat's going. */
 interface Gathered {
@@ -73,8 +79,6 @@ interface Gathered {
   atWorkBefore: boolean;
 }
 
-type Failure = ReturnType<RoomContext["recovery"]["failed"]>;
-
 /** What a turn's end sends: the report the seat kept and the one the room wrote; `handedIn`: the report going up hands work in; `member`: for a seat its round waits for, whether its turn failed and its model family. */
 interface Outgoing {
   kept: NewMail | null;
@@ -83,6 +87,17 @@ interface Outgoing {
   closes: boolean;
   member: { failed: boolean; family: string } | null;
 }
+
+/** The mail a finish sent up, by id, null for none: the one that carries the seat's word (`up`), and the one the room wrote (`report`). */
+interface Sent {
+  up: number | null;
+  report: number | null;
+}
+
+/** A seat's turns as its finish took them. */
+type Taken = NonNullable<ReturnType<Finishes["take"]>>;
+
+const NOTHING_SENT: Sent = { up: null, report: null };
 
 /** The kinds of report a turn's end sends up. */
 type ReportKind = "failed" | "review" | "again" | "stands" | "progress" | "rests" | "said" | "reply";
@@ -484,13 +499,14 @@ function spreadOf(families: readonly string[]): string {
     .join(", ");
 }
 
-/** A turn of a seat ended: what each turn owes is done now, the turn counted and, for a seat that is no narrator, its record kept and the skills it loaded counted; the turn, the task its seat holds and the mail of the room's texts the app reports among its `prompts` are kept toward the seat's finish. */
-export async function turnEnded(
+/** A turn of a seat ended: what each turn owes is done now, the turn counted and, for a seat that is no narrator, its record kept and the skills it loaded counted; the turn, the task its seat holds and the mail of the room's texts the app reports among its `prompts` are kept toward the seat's finish, all with no wait between, so that a room that stops leaves no turn half kept; `live` is the seat as the app shows it. */
+export function turnEnded(
   room: RoomContext,
   end: TurnEnd,
   startedAt: string,
   prompts: RoomPrompt[],
-): Promise<void> {
+  live: LiveSeat | null,
+): void {
   const id = end.seat.id;
   const role = parseSeat(end.seat.provider)?.role;
   const wake = room.engine.takeWake(id, prompts);
@@ -498,13 +514,12 @@ export async function turnEnded(
   let task = "";
   let opener: string | null = null;
   if (role && narrates(role)) {
-    const usage = (await room.host.seat(id).catch(() => null))?.usage ?? null;
-    room.operations.spent(id, role, usage?.outputTokens);
+    room.operations.spent(id, role, usageAfter(end, live?.usage)?.outputTokens);
   } else if (role) {
     task = taskOf(room, id);
     opener = room.engine.takeOpener(id);
     record = noteTurn(room, end, role, task, startedAt, opener);
-    await spent(room, end, role);
+    spent(room, end, role, live);
   }
   const cut = room.engine.takeCutIn(id);
   room.finishes.ended(id, {
@@ -517,6 +532,7 @@ export async function turnEnded(
     cutIn: cut.length > 0,
     cutInFrom: startersOf(room, id, cut),
     briefed: opener !== null && opener !== ROOM_SENDER.agentId,
+    unheard: end.past !== undefined,
     events: end.events,
   });
 }
@@ -533,15 +549,27 @@ export function startersOf(room: RoomContext, id: string, ids: readonly number[]
 /** How a seat came to rest, in the words of a turn's end: a Stop, a person's or a seat's cancel alike, as a turn canceled, an error as a failed turn, and a rest as its last turn ended. */
 export type Finish = { kind: "idle" } | { kind: "stopped" } | { kind: "error"; error: string };
 
-/** A seat finished, as the app reports once its turns and the work they left running are over: the review rounds its run opened take no more members, and what its turns since the last finish owe is set going once, the report up, a hand-in sent back once, a review round, a rotation, built from the mail that started them and the last one's words. */
+/** A seat finished, as the app reports once its turns and the work they left running are over: the review rounds its run opened take no more members, and what its turns since the last finish owe is set going once, the report up, a hand-in sent back once, a review round, a rotation, built from the mail that started them and the last one's words. What a stop of the room cuts of it is left to the next start, which finds the turns as they were, and what fails before its mail is stored is kept for a later finish. */
 export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: Finish): Promise<void> {
+  const taken = room.finishes.take(seat.id);
+  try {
+    await finishOf(room, seat, finish, taken);
+  } catch (error) {
+    if (taken) room.finishes.failed(taken);
+    throw error;
+  }
+  if (taken) room.finishes.over(taken);
+}
+
+/** What a seat's finish owes, `taken` its turns since the last one: null where the room kept none. */
+async function finishOf(room: RoomContext, seat: SeatEvent, finish: Finish, taken: Taken | null): Promise<void> {
   const role = parseSeat(seat.provider)?.role;
-  const run = room.finishes.take(seat.id);
-  const kept = role && run && !narrates(role) ? room.engine.takeReport(seat.id) : null;
+  const kept = role && taken && !narrates(role) ? room.engine.takeReport(seat.id) : null;
   await endRounds(room, seat.id);
   if (role && finish.kind === "stopped") room.operations.cards.stopped(seat.id);
   // only the room's own seats are read
-  if (!role || !run) return passOn(room, seat.id);
+  if (!role || !taken) return passOn(room, seat.id);
+  const { run } = taken;
   const failed = run.outcome.kind === "failed" ? run.outcome : undefined;
   const end: TurnEnd = {
     seat,
@@ -557,24 +585,43 @@ export async function seatFinished(room: RoomContext, seat: SeatEvent, finish: F
             }
           : run.outcome,
     text: run.text,
-    events: run.events,
+    events: taken.events,
   };
   if (narrates(role)) return narratorEnded(room, end);
   const endedAt = Date.now();
-  const turn = await gather(room, end, role, run, kept);
-  if (!turn.reportsTo) await oweOwner(room, turn);
+  const turn = await gather(room, end, role, taken, kept);
+  if (!turn) return;
+  const stored = (out: Outgoing | null, sent: Sent) =>
+    room.finishes.stored(taken, () => sentOut(room, turn, out, endedAt, sent));
+  if (!turn.reportsTo) await oweOwner(room, turn, () => stored(null, NOTHING_SENT));
   const out = await outgoing(room, turn);
-  if (await rotationAnswered(room, turn, out)) return;
+  if (room.finishes.closed || (await rotationAnswered(room, turn, out))) return;
   if (out.closes) closeOwnWakes(room, turn);
-  const report = await sendOut(room, turn, out);
-  await quotaTold(room, turn);
-  if (out.closes) room.operations.cards.done(seat.id);
-  tellTimeline(room, turn, out, endedAt, report);
+  const quota = quotaBegan(turn);
+  const sent = await sendOut(room, turn, out, (mail) => quota || stored(out, mail));
+  await quotaTold(room, turn, () => stored(out, sent));
+  stored(out, sent);
+  room.finishes.over(taken);
   await notifyDone(room, end, role);
 }
 
-/** A turn that failed on a quota, once the turn's own words are out: where the failure began the seat's wait, the seat above that reads its reports is mailed once, by the seat, its model and the times its failure and the room hold, the word kept with the wait so that its end takes it back unread; each failure leaves a line in the log by case, one the operator reads in its digest where the seat above was mailed of the wait, and one that wakes it where nobody above reads the seat or no word of the wait was sent. */
-async function quotaTold(room: RoomContext, turn: Gathered): Promise<void> {
+/** Whether a turn's failure began its seat's wait on a quota, which the seat above that reads its reports is owed a word of. */
+const quotaBegan = ({ failure, reportsTo }: Gathered): boolean =>
+  !!reportsTo && !!failure && "retry" in failure && failure.retry.kind === "limited" && failure.began === true;
+
+/** What a finish leaves once its mail is out, with no wait in it: the hand-in counted, the card of work it closed, and the timeline told. */
+function sentOut(room: RoomContext, turn: Gathered, out: Outgoing | null, endedAt: number, sent: Sent): void {
+  const id = turn.end.seat.id;
+  const { reportsTo } = turn;
+  if (reportsTo) room.engine.worked(id, sent.up, out?.handedIn === true && sent.up !== null);
+  if (out?.handedIn && sent.up !== null && reportsTo)
+    room.acceptance.handedIn(id, { task: turn.task, owner: taskOf(room, reportsTo), report: sent.up });
+  if (out?.closes) room.operations.cards.done(id);
+  tellTimeline(room, turn, out, endedAt, sent.report);
+}
+
+/** A turn that failed on a quota, once the turn's own words are out: where the failure began the seat's wait, the seat above that reads its reports is mailed once, by the seat, its model and the times its failure and the room hold, the word kept with the wait so that its end takes it back unread; each failure leaves a line in the log by case, one the operator reads in its digest where the seat above was mailed of the wait, and one that wakes it where nobody above reads the seat or no word of the wait was sent; `stored` is called as that mail is stored. */
+async function quotaTold(room: RoomContext, turn: Gathered, stored: () => void): Promise<void> {
   const { end, failure, reportsTo, role } = turn;
   if (!failure || !("retry" in failure) || failure.retry.kind !== "limited") return;
   const id = end.seat.id;
@@ -599,17 +646,23 @@ async function quotaTold(room: RoomContext, turn: Gathered): Promise<void> {
       seatLabel(record),
       model ? `${end.seat.provider}/${model}` : end.seat.provider,
     );
-    const mail = await room.engine.post({
-      from: fromRoom,
-      to: reportsTo,
-      priority: "action",
-      signal: "QUOTA",
-      about: id,
-      subject,
-      body,
-      needs: "nothing",
-    });
-    room.recovery.told(id, failure.retry.since!, { to: reportsTo, mail: mail.id });
+    const { since } = failure.retry;
+    await room.engine.post(
+      {
+        from: fromRoom,
+        to: reportsTo,
+        priority: "action",
+        signal: "QUOTA",
+        about: id,
+        subject,
+        body,
+        needs: "nothing",
+      },
+      (mail) => {
+        room.recovery.told(id, since!, { to: reportsTo, mail: mail.id });
+        stored();
+      },
+    );
     room.operations.log(`${waits}, and mailed ${reportsTo} once`, false);
   } catch (error) {
     room.log(`${waits}; the seat above it, ${reportsTo}, was not told: ${errorText(error)}`);
@@ -633,7 +686,13 @@ function closeOwnWakes(room: RoomContext, turn: Gathered): void {
 }
 
 /** The timeline is told of a turn once its mail is out: a Lead's turn narrated with `report` the mail the room sent up from its final message, a watching seat's marking the wakes it answered. */
-function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt: number, report: number | null): void {
+function tellTimeline(
+  room: RoomContext,
+  turn: Gathered,
+  out: Outgoing | null,
+  endedAt: number,
+  report: number | null,
+): void {
   const { end, role, wake } = turn;
   try {
     if (traits(role).briefs === true)
@@ -644,7 +703,7 @@ function tellTimeline(room: RoomContext, turn: Gathered, out: Outgoing, endedAt:
         endedAt: new Date(endedAt).toISOString(),
         report,
         up:
-          turn.reportsTo && (out.kept ?? out.report)
+          out && turn.reportsTo && (out.kept ?? out.report)
             ? {
                 to: [turn.reportsTo],
                 quiet: !out.kept && out.report?.quiet === true,
@@ -712,19 +771,26 @@ function restoredWake(room: RoomContext, id: string, wake: readonly Mail[], cut:
   return out;
 }
 
-/** Reads a room seat's work since its last finish: its task as its last turn ended, read once so every part of the finish speaks of the same one, the mail its turns ended with taken, a failure mended, and its last usage read; a seat that hands work in has the HEAD its turn ended on kept, and its turn changed the work where that HEAD moved in the turn. */
+/** Reads a room seat's work since its last finish: its task as its last turn ended, read once so every part of the finish speaks of the same one, the mail its turns ended with taken, a failure mended, and its last usage read; a seat that hands work in has the HEAD its turn ended on kept, and its turn changed the work where that HEAD moved in the turn; what is read once of its recovery and its work is kept with the finish as it is read, with no wait between; null where the room stopped meanwhile, the finish left to the next start. */
 async function gather(
   room: RoomContext,
   end: TurnEnd,
   role: string,
-  run: Run & { atWorkBefore: boolean },
+  taken: Taken,
   kept: NewMail | null,
-): Promise<Gathered> {
+): Promise<Gathered | null> {
+  const { run } = taken;
   const id = end.seat.id;
   const task = run.turns > 0 ? run.task : taskOf(room, id);
   const mailed = room.mailedUp.get(id) ?? new Set<string>();
   room.mailedUp.delete(id);
   const reportsTo = readerOf(room, end.seat, role);
+  // the app shows a named seat by its name and task: what it is was kept with its record
+  const kind = room.engine.seat(id) ?? { role };
+  const reviewer = reviews(kind);
+  const completed = end.outcome.kind === "completed";
+  const moved = (handsIn(kind) && (await room.acceptance.turnEnded(id, completed).catch(() => false))) || !!run.moved;
+  if (room.finishes.closed) return null;
   const cut = room.recovery.cutFor(
     id,
     run.wake.map((mail) => mail.id),
@@ -733,12 +799,21 @@ async function gather(
   const cutInFrom = cut?.cutInFrom?.length
     ? [...new Set([...(run.cutInFrom ?? []), ...cut.cutInFrom])]
     : (run.cutInFrom ?? []);
-  const failure = await mend(room, end, role, reportsTo);
-  // the app shows a named seat by its name and task: what it is was kept with its record
-  const kind = room.engine.seat(id) ?? { role };
-  const reviewer = reviews(kind);
-  const completed = end.outcome.kind === "completed";
-  const moved = handsIn(kind) && (await room.acceptance.turnEnded(id, completed).catch(() => false));
+  const since = cut ? (earliestTime(cut.since, run.startedAt) ?? run.startedAt) : run.startedAt;
+  const cutIn = run.cutIn === true || (cut?.cutInFrom?.length ?? 0) > 0;
+  const mended = run.failure ? { failure: run.failure } : mend(room, end, role, reportsTo);
+  const { failure } = mended;
+  const { outcome } = end;
+  room.finishes.workedOut(taken, {
+    outcome,
+    wake,
+    startedAt: since,
+    moved,
+    cutInFrom,
+    ...(cutIn ? { cutIn } : {}),
+    ...(failure ? { failure } : {}),
+  });
+  if (mended.news) await notifyQuota(room, mended.news, rowOf(end.seat.provider));
   const changed = completed && moved;
   return {
     end,
@@ -753,12 +828,12 @@ async function gather(
     reviewer,
     records: run.records,
     texts: run.texts,
-    since: cut ? (earliestTime(cut.since, run.startedAt) ?? run.startedAt) : run.startedAt,
+    since,
     bare: run.bare === true,
-    cutIn: run.cutIn === true || (cut?.cutInFrom?.length ?? 0) > 0,
+    cutIn,
     cutInFrom,
     briefed: run.briefed === true,
-    atWorkBefore: run.atWorkBefore,
+    atWorkBefore: taken.before.atWork === true,
   };
 }
 
@@ -788,6 +863,7 @@ function noteTurn(
       outcome: end.outcome.kind,
       events: end.events,
       startedAt,
+      ...(end.past ? { endedAt: end.past.endedAt } : {}),
     },
     (ref, at, endedAt) => (kept = { ref, startedAt: at, endedAt, ...by }),
     (ref, at, endedAt) => {
@@ -802,10 +878,9 @@ function noteTurn(
 }
 
 /** Counts a turn, on its run card too with the person's words in it and the model it ran on, and reads a compaction the timeline did not show from the seat's context falling; the seat's usage, null when the app has none. */
-async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<SeatUsage | null> {
+function spent(room: RoomContext, end: TurnEnd, role: string, live: LiveSeat | null): SeatUsage | null {
   const id = end.seat.id;
-  const live = await room.host.seat(id).catch(() => null);
-  const usage = live?.usage ?? null;
+  const usage = usageAfter(end, live?.usage);
   const personWrote = end.events.some((event) => event.kind === "prompt" && event.from === "person");
   const card = room.operations.cards.turnEnded(id, personWrote, live);
   room.operations.spent(id, role, usage?.outputTokens, card);
@@ -819,14 +894,19 @@ async function spent(room: RoomContext, end: TurnEnd, role: string): Promise<Sea
   return usage;
 }
 
-/** A failed turn is the room's to mend first: a quota is waited out and shown to the person, a service error tried again; any other end is the Owner's word, and no retry stays planned, its line waking the operator where no seat above reads the seat and the seat is not the operator's own. */
-async function mend(room: RoomContext, end: TurnEnd, role: string, reportsTo: string | null): Promise<Failure | null> {
+/** A failed turn is the room's to mend first: a quota is waited out and shown to the person, a service error tried again; any other end is the Owner's word, and no retry stays planned, its line waking the operator where no seat above reads the seat and the seat is not the operator's own; `news` a quota the person is yet to be notified of. */
+function mend(
+  room: RoomContext,
+  end: TurnEnd,
+  role: string,
+  reportsTo: string | null,
+): { failure: Failure | null; news?: Retry } {
   const id = end.seat.id;
   const { outcome } = end;
   if (outcome.kind !== "failed") {
     if (outcome.kind === "completed") room.recovery.forget(id);
     else room.recovery.canceled(id, Date.now());
-    return null;
+    return { failure: null };
   }
   // read before the failure joins them: a seat on a sign-in already out, itself among them, tells the person nothing new
   const rowOut = rowWaits(room, end.seat.provider, id);
@@ -842,11 +922,9 @@ async function mend(room: RoomContext, end: TurnEnd, role: string, reportsTo: st
       reportsTo === null && !inRoom(role),
     );
   }
-  if ("retry" in failure && failure.retry.kind === "limited") {
-    quotaShown(room, failure.retry);
-    if (!rowOut) await notifyQuota(room, failure.retry, rowOf(end.seat.provider));
-  }
-  return failure;
+  if (!("retry" in failure) || failure.retry.kind !== "limited") return { failure };
+  quotaShown(room, failure.retry);
+  return rowOut ? { failure } : { failure, news: failure.retry };
 }
 
 /** A quota is the person's to know of: the app lists the seat waiting, once for each time it ran out, its words following the room's last look. */
@@ -896,8 +974,8 @@ export async function quotaGaveUp(room: RoomContext, agentId: string, why: strin
   });
 }
 
-/** A seat nobody above reads by mail: the Owner reads its final message, and the app lists a turn that failed for good, and notifies them of it; what it asks of them it puts on the list itself, and settles itself. */
-async function oweOwner(room: RoomContext, turn: Gathered): Promise<void> {
+/** A seat nobody above reads by mail: the Owner reads its final message, and the app lists a turn that failed for good, and notifies them of it; what it asks of them it puts on the list itself, and settles itself; `listed` is called as its line is. */
+async function oweOwner(room: RoomContext, turn: Gathered, listed: () => void): Promise<void> {
   const { end, failure } = turn;
   const id = end.seat.id;
   if (end.outcome.kind !== "failed" || (failure && "retry" in failure)) return;
@@ -910,6 +988,7 @@ async function oweOwner(room: RoomContext, turn: Gathered): Promise<void> {
     what: "FAILED",
     at: new Date().toISOString(),
   });
+  listed();
   if (quotaEnded && inRoom(turn.role)) return;
   await notifyFailed(room, id, key, end.outcome.error || "Stopped on an unrecovered error.");
 }
@@ -1009,20 +1088,25 @@ async function rotationAnswered(room: RoomContext, turn: Gathered, out: Outgoing
   return answerRotation(room, end, record, out.kept, reportsTo);
 }
 
-/** Sends what a turn's end owes: the mail held for the seat, and the reports up, the one that hands work in told to mail; the id of the one the room wrote, null for none. */
-async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing): Promise<number | null> {
+/** Sends what a turn's end owes: the mail held for the seat, and the reports up; `stored` is called as the last of them is stored, before the wait for it to reach its reader. */
+async function sendOut(room: RoomContext, turn: Gathered, out: Outgoing, stored: (sent: Sent) => void): Promise<Sent> {
   const eng = room.engine;
   const { end, reportsTo } = turn;
   const id = end.seat.id;
   await eng.deliver(id);
-  if (!reportsTo) return null;
+  if (!reportsTo) return NOTHING_SENT;
+  let sent = NOTHING_SENT;
   // the report the seat mailed before its turn ended goes out now, however the turn ended
   // whether a round holds the report is decided as it is stored, against the round as it is then
-  const kept = out.kept ? await eng.postReport(heldFor(room, { ...out.kept, to: reportsTo }, id, out.member)) : null;
-  const report = out.report ? await eng.post(out.kept ? out.report : heldFor(room, out.report, id, out.member)) : null;
-  const sent = kept ?? report;
-  eng.worked(id, sent?.id ?? null, out.handedIn && !!sent);
-  if (out.handedIn && sent)
-    room.acceptance.handedIn(id, { task: turn.task, owner: taskOf(room, reportsTo), report: sent.id });
-  return report?.id ?? null;
+  if (out.kept)
+    await eng.postReport(heldFor(room, { ...out.kept, to: reportsTo }, id, out.member), (mail) => {
+      sent = { up: mail.id, report: null };
+      if (!out.report) stored(sent);
+    });
+  if (out.report)
+    await eng.post(out.kept ? out.report : heldFor(room, out.report, id, out.member), (mail) => {
+      sent = { up: sent.up ?? mail.id, report: mail.id };
+      stored(sent);
+    });
+  return sent;
 }

@@ -106,6 +106,41 @@ export interface RoomPrompt {
   chars: number | null;
 }
 
+/** Where in a seat's history a turn of it ended: the history's `epoch`, the turn's last row and the app's own id of the turn. */
+export interface TurnPlace {
+  epoch: string;
+  seq: number;
+  turn: string;
+}
+
+/** The place of the last turn of a seat heard to end, with the app's ids of those heard shortly before it: a row may still come of any of them. */
+export interface HeardPlace extends TurnPlace {
+  earlier: readonly string[];
+}
+
+/** A turn of a seat that ended, as the seat's history holds it: begun and ended (ISO) as its first and last rows are dated, `text` its final words, `prompts` the room's texts among its prompts, `latest` whether the seat has run none since, so what the app shows of the seat's usage is this turn's. */
+export interface PastTurn {
+  id: string;
+  startedAt: string;
+  endedAt: string;
+  outcome: TurnOutcome;
+  text: string;
+  events: TurnEvent[];
+  prompts: RoomPrompt[];
+  latest: boolean;
+  place: TurnPlace;
+}
+
+/** What a seat's history holds past a place in it: the turns that ended, oldest first; `through` where the turn asked for ends, or, for a history the app replaced, where the new one does; `unread` when some of it could not be read, and `skipped` where in the history what was passed over in its middle ends, null for none; `seat` as the app showed it once it was read, null for one the app does not have, and `open` false for one archived. */
+export interface Past {
+  turns: PastTurn[];
+  through: TurnPlace | null;
+  skipped: TurnPlace | null;
+  unread: boolean;
+  seat: LiveSeat | null;
+  open: boolean;
+}
+
 /** The names of the MCP servers the app saved with a seat at its creation, or why they cannot be known. */
 export type SavedServers = { names: string[] } | { unknown: string };
 
@@ -169,6 +204,8 @@ export interface Host {
   archive(agentId: string): Promise<void>;
   /** The prompts a seat was given among its last `limit` history entries, oldest first: words typed to it, messages other agents sent it, and the room's own texts; null when unread. */
   prompts(agentId: string, limit: number): Promise<string[] | null>;
+  /** The turns of a seat that ended after `after` in its history, null for its start, and before the turn `until` by the app's id of it, null for all that ended; throws when the app does not answer, or the seat's turns kept changing under the read. */
+  past(agentId: string, after: HeardPlace | null, until: string | null): Promise<Past>;
   /** The projects the app knows, by folder. */
   projects(): Promise<{ name: string; path: string }[]>;
   /** Where the app listens for programs on this machine: `host:port`, a port, or a socket path. */

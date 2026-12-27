@@ -6,7 +6,7 @@ import type {
 } from "@getpaseo/plugin/server";
 import limits from "../../shared/host.json";
 import fork from "../../shared/seams.json";
-import type { TurnCut, TurnEvent, TurnOutcome } from "../host";
+import type { TurnCut, TurnEvent, TurnOutcome, TurnPlace } from "../host";
 import { parseSeat } from "../orchestration/seats";
 import { SPEC_LABEL } from "../../shared/workflow";
 import type { Room, SeatEvent } from "../room/room";
@@ -96,6 +96,10 @@ function outcomeOf(outcome: PluginHookEvents["agent.turn.after"]["outcome"]): Tu
   return cut ? { kind: "canceled", cut } : { kind: "canceled" };
 }
 
+/** Where in the seat's history an ended turn is, as its result names its rows; null for a turn with none. */
+const placeOf = ({ turnId, result }: PluginHookEvents["agent.turn.after"]): TurnPlace | null =>
+  turnId && result?.rows ? { epoch: result.rows.epoch, seq: result.rows.endSeq, turn: turnId } : null;
+
 /** A turn's steps as its result holds them, the entries before those, EARLIER_ENTRIES at most, paged from the seat's timeline where the result left some out; null when they could not be read. */
 async function stepsOf(host: PaseoHost, agentId: string, result: TurnResult): Promise<TurnEvent[] | null> {
   if (!result) return [];
@@ -117,6 +121,8 @@ async function turnEnded(room: Room, host: PaseoHost, event: PluginHookEvents["a
       outcome.cut,
       event.result && roomPrompts(given(), prompts),
       event.turn?.startedAt || null,
+      event.turnId,
+      placeOf(event),
     );
   const events = await stepsOf(host, event.agent.id, event.result);
   if (!events) console.error(`seatwork: the earlier steps of ${event.agent.id}'s ended turn could not be read`);
@@ -132,6 +138,7 @@ async function turnEnded(room: Room, host: PaseoHost, event: PluginHookEvents["a
     event.turn.startedAt,
     event.result !== null,
     roomPrompts(steps, prompts),
+    placeOf(event),
   );
 }
 
@@ -173,7 +180,7 @@ export function connect(
     // the app runs the user's own agents too: only the room's seats are the room's business
     server.addHook("agent.turn.before", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
-      await inOrder(event.agent.id, () => room.turnStarted(seatOf(event.agent), event.turn));
+      await inOrder(event.agent.id, () => room.turnStarted(seatOf(event.agent), event.turn, event.turnId));
       changed("status");
     }),
     server.addHook("agent.turn.after", async (event) => {

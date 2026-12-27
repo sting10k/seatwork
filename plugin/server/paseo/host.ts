@@ -15,9 +15,12 @@ import {
   type LiveSeat,
   type NewSeat,
   type OwnerNotification,
+  type Past,
   type SeatState,
   type SeatUsage,
+  type HeardPlace,
 } from "../host";
+import { pastTurns, type HistoryRow } from "./past-turns";
 import { agentMessageOf, deliveryId, openingId, type TurnEntry } from "./timeline";
 import { PASEO_HOME, USER_HOME } from "../paths";
 import type { PaseoApi } from "./api";
@@ -40,7 +43,7 @@ interface Agent {
   archivedAt?: string | null;
   providerUnavailable?: boolean;
   pendingPermissions?: unknown[] | null;
-  activeTurn?: { startedAt?: string | null } | null;
+  activeTurn?: { turnId?: string; startedAt?: string | null } | null;
   lastError?: string | null;
   lastUsage?: SeatUsage | null;
   model?: string | null;
@@ -52,13 +55,16 @@ interface Agent {
 const LIST_PAGE_SIZE = 200;
 const LIST_PAGES = 20;
 const TURN_PAGE = 200;
+const PAST_PAGES = 10;
+const PAST_TRIES = 3;
 
 /** A page of a seat's history as Paseo's timeline read answers: `reset` when it read from the tail because the cursor given was of another epoch or before the oldest row kept. */
 interface HistoryPage {
   epoch?: string;
   reset?: boolean;
   hasNewer?: boolean;
-  entries: TurnEntry[];
+  endCursor?: { seq: number } | null;
+  entries: HistoryRow[];
 }
 
 /** The rows a turn holds in a seat's timeline, as Paseo names them at its end. */
@@ -647,9 +653,93 @@ export class PaseoHost implements Host {
     await within(this.limits.readSeconds, `the state request for ${agentId}`, () => handle.refresh());
     const agent = handle.current() as Agent | null;
     if (!agent || agent.archivedAt) throw new Error(`${agentId} is archived or gone`);
+    return this.page(agentId, handle, options);
+  }
+
+  /** A page of a seat's history, which leaves on its handle the seat as the app showed it once the page was read. */
+  private async page(
+    agentId: string,
+    handle: ReturnType<PaseoApi["agents"]["ref"]>,
+    options: { direction: "tail" | "after"; cursor?: { epoch: string; seq: number }; limit: number },
+  ): Promise<HistoryPage> {
     return (await within(this.limits.historySeconds, `the history request for ${agentId}`, () =>
       handle.timeline.refetch({ projection: "projected", ...options }),
     )) as HistoryPage;
+  }
+
+  /** The app shows a seat's running turn beside its history, never both at one moment: the rows are read between two looks at the seat, again where a turn began or ended between them. An archived seat is read only past a turn heard of it, as the app then keeps its history and opens nothing to read it. */
+  async past(agentId: string, after: HeardPlace | null, until: string | null): Promise<Past> {
+    const handle = this.paseo.agents.ref(agentId);
+    const look = () => handle.current() as Agent | null;
+    for (let tried = 1; ; tried += 1) {
+      await within(this.limits.readSeconds, `the seat request for ${agentId}`, () => handle.refresh());
+      const before = look();
+      const open = !!before && !before.archivedAt;
+      const none: Past = {
+        turns: [],
+        through: null,
+        skipped: null,
+        unread: false,
+        seat: before && liveSeat(before),
+        open,
+      };
+      if (!before || (!open && !after)) return none;
+      const { rows, epoch, end, replaced, unread, skipped } = await this.rowsAfter(agentId, handle, after);
+      if (replaced)
+        return { ...none, unread: true, through: end && { epoch, seq: end.seq, turn: rows.at(-1)?.turnId ?? "" } };
+      const now = look() ?? before;
+      const active = now.activeTurn?.turnId ?? null;
+      const still =
+        active === (before.activeTurn?.turnId ?? null) && (active !== null || now.updatedAt === before.updatedAt);
+      if (until === null && !still) {
+        if (tried < PAST_TRIES) continue;
+        throw new Error(`the turns of ${agentId} changed while its history was read`);
+      }
+      const seat = liveSeat(now);
+      const turns = pastTurns(rows, seat, {
+        epoch,
+        heard: after ? [...after.earlier, after.turn] : [],
+        until,
+        active,
+        unread,
+      });
+      const told = until === null ? undefined : rows.findLast((row) => row.turnId === until);
+      const through = told ? { epoch, seq: told.seqEnd ?? told.seqStart ?? 0, turn: until! } : null;
+      return {
+        turns,
+        through,
+        skipped: skipped === null ? null : { epoch, seq: skipped, turn: "" },
+        unread: unread !== null,
+        seat,
+        open,
+      };
+    }
+  }
+
+  /** The rows of a seat's history past `after`, PAST_PAGES pages at most and then its last page: `unread` the seq after which some were left out and `skipped` the one before the last page, null for none; `replaced` with the last rows only where the history is no longer the one `after` was in. */
+  private async rowsAfter(agentId: string, handle: ReturnType<PaseoApi["agents"]["ref"]>, after: HeardPlace | null) {
+    const rows: HistoryRow[] = [];
+    let cursor = after && { epoch: after.epoch, seq: after.seq };
+    for (let read = 1; ; read += 1) {
+      const page = await this.page(agentId, handle, {
+        direction: "after",
+        ...(cursor ? { cursor } : {}),
+        limit: TURN_PAGE,
+      });
+      const epoch = page.epoch ?? "";
+      const end = page.endCursor ?? null;
+      if (page.reset) return { rows: page.entries, epoch, end, replaced: true, unread: null, skipped: null };
+      const from = cursor?.seq ?? 0;
+      rows.push(...page.entries.filter((row) => (row.seqStart ?? 0) > from));
+      if (!page.hasNewer || !end || end.seq <= from)
+        return { rows, epoch, end, replaced: false, unread: null, skipped: null };
+      cursor = { epoch, seq: end.seq };
+      if (read < PAST_PAGES) continue;
+      const last = await this.page(agentId, handle, { direction: "tail", limit: TURN_PAGE });
+      const newer = last.entries.filter((row) => (row.seqStart ?? 0) > end.seq);
+      const skipped = newer.length ? (newer[0].seqStart ?? 0) - 1 : end.seq;
+      return { rows: [...rows, ...newer], epoch, end, replaced: false, unread: end.seq, skipped };
+    }
   }
 
   async projects(): Promise<{ name: string; path: string }[]> {

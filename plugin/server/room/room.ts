@@ -20,7 +20,7 @@ import { INBOX_TOOL, MailEngine, ROOM_MAIL, type Mail, type SeatRecord } from ".
 import { Collector, KEEP_CLOSED_FOLLOWUPS_DAYS } from "../gc";
 import { Scratch } from "../scratch";
 import { toolNamesOf } from "./tool-table";
-import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut } from "../host";
+import { lastTurnFailed, type Host, type RoomPrompt, type TurnCut, type TurnPlace } from "../host";
 import { openingServers, roleMcp, type SeatMcpServer } from "../orchestration/role-mcp";
 import { RouteServer, serverToken, type Route } from "../http-routes";
 import {
@@ -76,6 +76,7 @@ import { seatLabel } from "../coordination/envelope";
 import { answeredWith, STOP } from "../signals";
 import { RunningTurns } from "./running";
 import { Finishes } from "./finishes";
+import { CatchUp, HeardTurns } from "./heard";
 import {
   fitAt,
   launch,
@@ -148,10 +149,23 @@ export interface Room {
   opened(agentId: string, provider: string, cwd: string): OpenedEnv | null;
   callTool: ToolCall;
   created(seat: SeatEvent): Promise<void>;
-  turnStarted(seat: SeatEvent, turn: { id: string; startedAt: string }): void;
-  turnEnded(end: TurnEnd, startedAt: string, begun: boolean, prompts: RoomPrompt[]): Promise<void>;
+  turnStarted(seat: SeatEvent, turn: { id: string; startedAt: string }, appTurn: string | null): Promise<void>;
+  turnEnded(
+    end: TurnEnd,
+    startedAt: string,
+    begun: boolean,
+    prompts: RoomPrompt[],
+    place: TurnPlace | null,
+  ): Promise<void>;
   finished(seat: SeatEvent, finish: Finish): Promise<void>;
-  turnCut(agentId: string, cut: TurnCut, prompts: RoomPrompt[] | null, startedAt?: string | null): Promise<void>;
+  turnCut(
+    agentId: string,
+    cut: TurnCut,
+    prompts: RoomPrompt[] | null,
+    startedAt: string | null,
+    appTurn: string | null,
+    place: TurnPlace | null,
+  ): Promise<void>;
   archived(seat: SeatEvent, archivedAt: string): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
@@ -544,30 +558,46 @@ async function nameSilentSeats(room: RoomContext, told: Map<string, number>): Pr
   }
 }
 
-/** The seats the app lists as running when the room did not see their turn begin, as after the plugin starts again in the middle of one: kept as running from the time the app names, the mail waiting for each then, and for a seat its background work holds, counted as not news. A seat with turns kept toward a finish that the app lists at rest finished while the room was down, as when the app restarted under the work that held it, and is reported now, once; one it no longer lists is dropped. */
-async function findRunning(room: RoomContext): Promise<void> {
+/** The seats the app lists as running when the room did not see their turn begin, as after the plugin starts again in the middle of one: kept as running from the time the app names, the mail waiting for each then, and for a seat its background work holds, counted as not news. A seat with turns kept toward a finish that the app lists at rest finished while the room was down, as when the app restarted under the work that held it, and is reported now, once; one it no longer lists is dropped. One whose finish fails keeps it and keeps no other seat from its own; answers those, the only ones a later look, given them as `untold`, tries again. */
+async function findRunning(room: RoomContext, untold: readonly string[] | null): Promise<string[]> {
   const live = await room.host.live();
-  for (const [id, seat] of live)
+  for (const [id, seat] of untold ? [] : live)
     if (seat.status === "running" && seat.turnStartedAt && room.engine.seat(id)) {
       room.running.found(id, seat.turnStartedAt);
       room.engine.markWaiting(id);
     }
+  const failed: string[] = [];
   for (const id of room.finishes.open()) {
+    if (untold && !untold.includes(id)) continue;
     const seat = live.get(id);
     if (!seat) room.finishes.drop(id);
     // a run its background work holds between turns counts mail waiting from here on, as one found in a turn does
-    else if (seat.status === "running") room.engine.markWaiting(id);
-    else
+    else if (seat.status === "running") {
+      if (!untold) room.engine.markWaiting(id);
+    } else
       await seatFinished(
         room,
         { id, provider: seat.provider, title: seat.title, cwd: seat.cwd, parentId: room.engine.parentOf(id) ?? null },
         lastTurnFailed(seat) ? { kind: "error", error: seat.error ?? "" } : { kind: "idle" },
-      );
+      ).catch((error) => {
+        if (!untold)
+          room.operations.log(
+            `the finish of ${id} was not told, and is tried again each minute: ${errorText(error)}`,
+            false,
+          );
+        failed.push(id);
+      });
   }
+  return failed;
 }
 
 /** The room's timers: the look for due wake-ups each second, the minute's sweep and the collector, and the reloads of changed prompts, looked at once a start, at its first minute. */
-function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): { stop(): void; keeping: Keeping } {
+function startTimers(
+  room: RoomContext,
+  gc: Collector,
+  reloads: PromptReloads,
+  catchUp: CatchUp,
+): { stop(): void; keeping: Keeping } {
   const { engine, policy, log } = room;
   // a rotation left half-done by a stop of the plugin is said once, not repeated
   for (const [seat, asked] of room.rotations.interrupted) {
@@ -584,7 +614,7 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
   const operator: Keeping = { at: 0, failed: null };
   const named = new Map<string, number>();
   let minutes = 0;
-  let found = false;
+  let untold: string[] | null = null;
   const keep = () =>
     void keepOperator(
       {
@@ -612,24 +642,31 @@ function startTimers(room: RoomContext, gc: Collector, reloads: PromptReloads): 
       },
     );
   };
+  /** The minute's pass: the mail sweep, the due resumes and the look at what runs wait for the turns that ended unheard, as such a turn takes up the report its seat kept, ends the resume planned for one before it, and belongs to the finish of those kept before it. */
   const minute = () => {
     void room.operations.tick();
     if (!promptsLooked) lookAtPrompts();
     else void reloads.cold();
     if ((minutes += 1) % OPERATOR_EVERY_MINUTES === 1) keep();
-    void engine.sweep().catch((error) => log(`the mail sweep failed: ${String(error)}`));
     try {
       room.knowledge.tick();
     } catch (error) {
       log(`knowledge: the minute's pass failed: ${(error as Error).message}`);
     }
     void room.timeline.tick().catch((error) => log(`timeline: the minute's pass failed: ${String(error)}`));
-    void resumeFailed(room);
-    if (!found)
-      void findRunning(room).then(
-        () => (found = true),
-        (error) => log(`the running seats were not listed: ${String(error)}`),
-      );
+    void catchUp.seedAll().catch((error) => log(`the places of the open seats' turns were not kept: ${String(error)}`));
+    const caughtUp = catchUp.pass();
+    void caughtUp.then(() => {
+      void engine.sweep().catch((error) => log(`the mail sweep failed: ${String(error)}`));
+      void resumeFailed(room);
+    });
+    if (untold === null || untold.length > 0)
+      void caughtUp
+        .then(() => findRunning(room, untold))
+        .then(
+          (failed) => (untold = failed),
+          (error) => log(`the running seats were not listed: ${String(error)}`),
+        );
     void nameSilentSeats(room, named).catch((error) => log(`silent seats were not looked at: ${String(error)}`));
     room.awake.waited(0);
     const expired = room.rotations.expired((at) => room.awake.waited(at), policy.room.rotation.answerMinutes);
@@ -1087,6 +1124,7 @@ export function startRoom(input: {
     join(ROOM_HOME, "finishes-at-work.json"),
     join(ROOM_HOME, "finishes-left.json"),
   );
+  const heard = new HeardTurns(join(ROOM_HOME, "heard-turns.json"));
   engine.runs = (seat) => running.has(seat) || finishes.atWork(seat);
   engine.steers = (seat) => {
     // the app's send into a turn denies the permission the turn waits on
@@ -1256,6 +1294,7 @@ export function startRoom(input: {
     reloads.forget(agentId);
     asked.delete(agentId);
     finishes.forget(agentId);
+    heard.forget(agentId);
     engine.unmarkWaiting(agentId);
   };
   const scratch = new Scratch({
@@ -1307,7 +1346,49 @@ export function startRoom(input: {
   // set before the first pass, so a turn the reports released at the start open is handed what any turn opens with
   engine.opensWith = (agentId) => openSeatsText(room, agentId);
   const served = serve(room, hook, knowledge);
-  const timers = startTimers(room, gc, reloads);
+  let stopping = false;
+  /** Tells the seat above of the turns of a seat that ended unheard, as their own finish would have, before one that was stopped or cut joins them: a run sends up what its last turn does, and that one sends nothing; the next turn having begun, nothing of them waits on the Owner. */
+  const unheardTold = async (agentId: string): Promise<void> => {
+    if (!finishes.peek(agentId)?.unheard) return;
+    const live = await host.seat(agentId).catch(() => null);
+    if (!live || stopping) return;
+    const { provider, title, cwd } = live;
+    const seat = { id: agentId, provider, title, cwd, parentId: engine.parentOf(agentId) ?? null };
+    await seatFinished(room, seat, { kind: "idle" });
+    room.owed.turnStarted(agentId);
+  };
+  /** Takes an ended turn of a seat, the room's texts among its `prompts`, and keeps its `place`, once the app has shown the seat; false for one left to the next start, the room stopping meanwhile, which finds only one with a place, of a seat the room keeps one of. */
+  const turnTaken = async (
+    end: TurnEnd,
+    startedAt: string,
+    prompts: RoomPrompt[],
+    place: TurnPlace | null,
+  ): Promise<boolean> => {
+    const { id } = end.seat;
+    if (end.outcome.kind === "canceled") await unheardTold(id);
+    const live = await host.seat(id).catch(() => null);
+    if (stopping && place && heard.leaves(id, place)) return false;
+    turnEnded(room, end, startedAt, prompts, live);
+    if (place) heard.ended(id, place);
+    await likeTurnWorked(room, end, startedAt).catch((error) =>
+      log(`the seats waiting on the sign-in of ${id} were not looked at: ${String(error)}`),
+    );
+    return true;
+  };
+  /** Takes a seat come to rest. */
+  const rested = async (seat: SeatEvent, finish: Finish): Promise<void> => {
+    running.ended(seat.id);
+    engine.unmarkWaiting(seat.id);
+    await reloads
+      .finished(seat.id)
+      .catch((error) => log(`the changed prompt of ${seat.id} was not reloaded: ${String(error)}`));
+    await seatFinished(room, seat, finish);
+  };
+  const catchUp = new CatchUp(room, heard, {
+    turnEnded: (end, turn) => turnTaken(end, turn.startedAt, turn.prompts, turn.place),
+    finished: rested,
+  });
+  const timers = startTimers(room, gc, reloads, catchUp);
   for (const seat of released)
     void engine.deliver(seat).catch((error) => log(`a report released at the start did not go: ${String(error)}`));
   const ownedNow = followOwned(policy);
@@ -1320,7 +1401,6 @@ export function startRoom(input: {
     return work;
   };
   const call = roomTools(room);
-  let stopping = false;
 
   return {
     policy,
@@ -1394,6 +1474,7 @@ export function startRoom(input: {
     created(agent) {
       const own = asked.get(agent.id);
       asked.delete(agent.id);
+      if (parseSeat(agent.provider)) heard.opened(agent.id);
       return tracked(
         seatCreated(room, agent, own).then(() =>
           warnProjectConfig(room, configs, agent.id).catch((error) =>
@@ -1403,7 +1484,10 @@ export function startRoom(input: {
       );
     },
     /** A turn of a seat began: each turn is kept on record but a narrator's, the timeline's to read, and a seat's turns kept to the bound go to it now; the districts that read a seat's work from its start are told only of a turn that opens it, not one its background work woke, and acceptance never of a narrator's. */
-    turnStarted(seat, turn) {
+    async turnStarted(seat, turn, appTurn) {
+      const missed = catchUp.before(seat.id, appTurn);
+      if (missed) await missed;
+      void catchUp.seed(seat.id, appTurn);
       if (!running.started(seat.id, turn)) return;
       const opens = finishes.began(seat.id);
       finishes.handOver(seat.id, (records) => handOver(room, seat.id, records, turn.startedAt));
@@ -1419,27 +1503,26 @@ export function startRoom(input: {
       if (narrator) return;
       acceptance.turnStarted(seat.id);
     },
-    /** A turn of a seat ended, with the room's texts the app reports among its prompts; one that never began, as when its process died between turns, is kept toward no finish: a seat at rest hears none, and a held seat's finish reports the turns it ran. */
-    async turnEnded(end, startedAt, begun, prompts) {
+    /** A turn of a seat ended, with the room's texts the app reports among its prompts; one that never began, as when its process died between turns, is kept toward no finish: a seat at rest hears none, and a held seat's finish reports the turns it ran; one the room took from the seat's history already is not taken again. */
+    async turnEnded(end, startedAt, begun, prompts, place) {
+      const missed = begun ? catchUp.before(end.seat.id, place?.turn ?? null) : null;
+      if (missed) await missed;
       running.ended(end.seat.id);
-      if (!begun) return;
-      await turnEnded(room, end, startedAt, prompts);
-      await likeTurnWorked(room, end, startedAt).catch((error) =>
-        log(`the seats waiting on the sign-in of ${end.seat.id} were not looked at: ${String(error)}`),
-      );
+      if (!begun || (place && heard.has(end.seat.id, place))) return;
+      await turnTaken(end, startedAt, prompts, place);
     },
     /** A seat finished: one that waits for its changed prompt is reloaded before mail can start another turn, and its turns since the last finish are reported once. */
     async finished(seat, finish) {
-      running.ended(seat.id);
-      engine.unmarkWaiting(seat.id);
-      await reloads
-        .finished(seat.id)
-        .catch((error) => log(`the changed prompt of ${seat.id} was not reloaded: ${String(error)}`));
-      await seatFinished(room, seat, finish);
+      const missed = catchUp.before(seat.id, null);
+      if (missed) await missed;
+      await rested(seat, finish);
     },
-    /** The app cut a seat's turn: the mail of the room's texts its result names is kept as its cause, with no result (`prompts` null) the seat's texts are marked as maybe read and those not queued behind another turn kept, and the turn is mended. */
-    async turnCut(agentId, cut, prompts, startedAt = null) {
+    /** The app cut a seat's turn: the mail of the room's texts its result names is kept as its cause, with no result (`prompts` null) the seat's texts are marked as maybe read and those not queued behind another turn kept, and the turn is mended; of a turn its restart cut the app names no `place`: it ends where its rows do. */
+    async turnCut(agentId, cut, prompts, startedAt, appTurn, place) {
+      const missed = catchUp.before(agentId, appTurn);
+      const read = missed && (await missed);
       running.ended(agentId);
+      await unheardTold(agentId);
       room.mailedUp.delete(agentId);
       const wake = prompts ? engine.takeWake(agentId, prompts) : engine.maybeRead(agentId);
       const cutIn = startersOf(room, agentId, engine.takeCutIn(agentId));
@@ -1447,8 +1530,13 @@ export function startRoom(input: {
       await turnCut(room, agentId, cut, wake, cutIn, startedAt).catch((error) =>
         log(`a turn cut off in ${agentId} was not mended: ${String(error)}`),
       );
+      const ended = place ?? read;
+      if (ended) heard.ended(agentId, ended);
     },
-    archived(seat, archivedAt) {
+    async archived(seat, archivedAt) {
+      const missed = catchUp.before(seat.id, null);
+      if (missed) await missed;
+      heard.forget(seat.id);
       running.ended(seat.id);
       finishes.drop(seat.id);
       scratch.archived(seat.id, archivedAt);
@@ -1519,15 +1607,19 @@ export function startRoom(input: {
     clean: () => gc.run(),
     retainedSeats: () => retainedWriters(),
     archiveWarnings: (workspaceId, signal) => archiveWarnings(room, workspaceId, signal, () => stopping),
+    /** The room stops: its stores close last, and what still waits on the app then is left to the next start. */
     async stop() {
       stopping = true;
       timers.stop();
+      catchUp.stop();
       const swept = gc.stop();
       // the stores close last: no tool call or hook question starts more work, a tool call, a seat's start or a garbage collection pass under way ends, and a server still binding is closed too
       await served.started;
       await served.routes.close();
       await Promise.allSettled(pending);
       await swept;
+      finishes.close();
+      room.recovery.close();
       room.works.close();
       engine.close();
       acceptance.close();

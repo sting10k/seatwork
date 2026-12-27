@@ -74,10 +74,11 @@ export function pluginRoom(providers: string[] | null, around: Around = {}) {
   return {
     ...paseo,
     ...seats,
-    /** The plugin as Paseo starts it again: stopped, then contributed anew, and the seats open given the new instance's tools as Paseo opens each again. */
-    async restart(): Promise<void> {
+    /** The plugin as Paseo starts it again: stopped, then contributed anew, and the seats open given the new instance's tools as Paseo opens each again; what the seats do `meanwhile` no instance hears. */
+    async restart(meanwhile?: () => unknown): Promise<void> {
       paseo.releaseAll();
       await dispose();
+      await meanwhile?.();
       dispose = contribute(paseo.server);
       await seats.restarted();
     },

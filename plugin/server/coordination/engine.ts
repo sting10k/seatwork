@@ -1217,9 +1217,9 @@ export class MailEngine implements Directory {
   }
 
   /** A report taken at its sender's turn end goes out; one that cannot be posted is kept again for the next pass, never lost. */
-  async postReport(report: NewMail): Promise<Mail> {
+  async postReport(report: NewMail, onStored?: (mail: Mail) => void): Promise<Mail> {
     try {
-      return await this.post(report);
+      return await this.post(report, onStored);
     } catch (error) {
       if (report.id !== undefined) this.storeOf(report.from.agentId, false)?.keepAgain(report.id);
       throw error;

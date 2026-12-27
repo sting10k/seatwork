@@ -101,6 +101,9 @@ export function turnOf(providerTurnId: string) {
   return { id: `${providerTurnId}@${startedAt}`, startedAt };
 }
 
+/** The provider's own id of a turn, which its events carry beside the turn's and its rows bear (plugins/lifecycle/turns.ts pluginTurnId). */
+const providerTurn = (turn: { id: string }): string => turn.id.slice(0, turn.id.lastIndexOf("@"));
+
 /** The prompt of a start as the app shows it in the seat's first turn: under the id the start gave it, or one of the app's own where it gave none, as the fork's create gives one (create-agent/create.ts resolveSessionCreateAgent). */
 export const openingRow = ({ prompt, clientMessageId }: StartRequest) => ({
   type: "user_message",
@@ -170,6 +173,8 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const background = new Set<string>();
   const holding = new Set<string>();
   const died = new Set<string>();
+  const errors = new Map<string, string>();
+  const written = new Map<string, number>();
   /** The seats the app has with no runtime, and those whose turn it began on its waiting texts before it told the begin. */
   const closed = new Set<string>();
   const beginning = new Set<string>();
@@ -245,8 +250,11 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     agents[id] = {
       refresh: async () => {},
       current: () => ({
-        status: busy(id) ? "running" : died.has(id) ? "error" : closed.has(id) ? "closed" : "idle",
-        activeTurn: turns.has(id) ? { turnId: turns.get(id)!.id, startedAt: turns.get(id)!.startedAt } : undefined,
+        status: busy(id) ? "running" : died.has(id) || errors.has(id) ? "error" : closed.has(id) ? "closed" : "idle",
+        activeTurn: turns.has(id)
+          ? { turnId: providerTurn(turns.get(id)!), startedAt: turns.get(id)!.startedAt }
+          : undefined,
+        lastError: turns.has(id) ? undefined : errors.get(id),
         provider,
         cwd,
         workspaceId: started?.workspaceId ?? null,
@@ -439,7 +447,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       beginning.delete(id);
     }
     const turn = turnOf(`turn-${(made += 1)}`);
-    await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
+    await call("agent.turn.before", { agent: who.agent, turnId: providerTurn(turn), turn }, context);
   };
 
   /** A turn's prompts as the fork's result lists them (plugins/lifecycle/turns.ts summarize and addPrompt): the latest TURN_PROMPTS, a user message a plugin's where a delivery of that plugin started it under its id, else a person's, and another agent's message that agent's. */
@@ -461,8 +469,10 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     openers.delete(who.agent.id);
     steeredRows.delete(who.agent.id);
     const kept = history(who.agent.id).append(items, turnId);
-    const page = kept.read({ limit: Math.max(items.length, 1) });
-    const entries = (items.length ? page.entries : []).map((entry) => ({ ...entry, item: normalized(entry.item) }));
+    const rows = items.length + (written.get(who.agent.id) ?? 0);
+    written.delete(who.agent.id);
+    const page = kept.read({ limit: Math.max(rows, 1) });
+    const entries = (rows ? page.entries : []).map((entry) => ({ ...entry, item: normalized(entry.item) }));
     const said = [...entries].reverse().find((entry) => entry.item?.type === "assistant_message")?.item as
       { text?: string } | undefined;
     return {
@@ -476,6 +486,15 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     };
   };
 
+  /** The seat's running turn writes these into its history now, behind the texts that opened it, as the fork records each as it comes. */
+  const writes = (who: { agent: { id: string } }, items: object[]) => {
+    const id = who.agent.id;
+    const rows = [...(openers.get(id) ?? []), ...items];
+    openers.delete(id);
+    history(id).append(rows, providerTurn(turns.get(id)!));
+    written.set(id, (written.get(id) ?? 0) + rows.length);
+  };
+
   /** A turn the app runs and ends as the fork does: a turn the test began goes on, else one begins now; its items go into the seat's history, and its end carries them in its result. */
   const endTurn = async (
     who: { agent: { id: string } },
@@ -486,27 +505,29 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     let turn = turns.get(who.agent.id);
     if (!turn || (turnId && !turn.id.startsWith(`${turnId}@`))) {
       turn = turnOf(turnId ?? `turn-${(made += 1)}`);
-      await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
+      await call("agent.turn.before", { agent: who.agent, turnId: providerTurn(turn), turn }, context);
     }
-    const result = resultOf(who, items, turn.id);
+    const result = resultOf(who, items, providerTurn(turn));
+    const how = outcome as { kind: string; error?: { message: string } };
+    if (how.kind === "completed") history(who.agent.id).completed(providerTurn(turn));
+    if (how.kind === "failed") {
+      history(who.agent.id).failed(how.error!.message);
+      errors.set(who.agent.id, how.error!.message);
+    } else errors.delete(who.agent.id);
     const ended = await call(
       "agent.turn.after",
       {
         agent: who.agent,
-        turnId: turn.id,
+        turnId: providerTurn(turn),
         outcome,
         turn: { ...turn, endedAt: new Date().toISOString() },
         result,
       },
       context,
     );
-    const failed = (outcome as { kind: string; error?: { message: string } }).kind === "failed";
+    const failed = how.kind === "failed";
     if (!failed && background.has(who.agent.id)) holding.add(who.agent.id);
-    else
-      await finish(
-        who,
-        failed ? { kind: "error", error: (outcome as { error: { message: string } }).error } : { kind: "idle" },
-      );
+    else await finish(who, failed ? { kind: "error", error: how.error } : { kind: "idle" });
     return ended;
   };
 
@@ -531,7 +552,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       beginning.delete(id);
     }
     const turn = turnOf(`turn-${(made += 1)}`);
-    await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
+    await call("agent.turn.before", { agent: who.agent, turnId: providerTurn(turn), turn }, context);
   };
 
   /** The seat starts work that runs in the background past its turns, as a Claude shell or Monitor does; `settled` ends it, so the turn it wakes is the last. */
@@ -547,6 +568,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     background.delete(who.agent.id);
     holding.delete(who.agent.id);
     died.add(who.agent.id);
+    errors.set(who.agent.id, message);
     const endedAt = new Date().toISOString();
     await call(
       "agent.turn.after",
@@ -572,14 +594,15 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
   const stops = async (who: { agent: { id: string } }) => {
     const turn = turns.get(who.agent.id);
     if (turn) {
+      errors.delete(who.agent.id);
       await call(
         "agent.turn.after",
         {
           agent: who.agent,
-          turnId: turn.id,
+          turnId: providerTurn(turn),
           outcome: { kind: "canceled", reason: "stopped by the user" },
           turn: { ...turn, endedAt: new Date().toISOString() },
-          result: resultOf(who, [], turn.id),
+          result: resultOf(who, [], providerTurn(turn)),
         },
         context,
       );
@@ -595,10 +618,10 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       "agent.turn.after",
       {
         agent: who.agent,
-        turnId: turn.id,
+        turnId: providerTurn(turn),
         outcome: { kind: "canceled", reason: cause, cause },
         turn: { ...turn, endedAt: new Date().toISOString() },
-        result: cause === "daemon_restarted" ? null : resultOf(who, [], turn.id),
+        result: cause === "daemon_restarted" ? null : resultOf(who, [], providerTurn(turn)),
       },
       context,
     );
@@ -616,10 +639,10 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       "agent.turn.after",
       {
         agent: who.agent,
-        turnId: turn.id,
+        turnId: providerTurn(turn),
         outcome: { kind: "canceled", reason: "interrupted" },
         turn: { ...turn, endedAt: new Date().toISOString() },
-        result: resultOf(who, items, turn.id),
+        result: resultOf(who, items, providerTurn(turn)),
       },
       context,
     );
@@ -636,7 +659,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     if (!dir) return turnEnds(who, text);
     if (!turns.get(who.agent.id)) {
       const turn = turnOf(`turn-${(made += 1)}`);
-      await call("agent.turn.before", { agent: who.agent, turnId: turn.id, turn }, context);
+      await call("agent.turn.before", { agent: who.agent, turnId: providerTurn(turn), turn }, context);
     }
     await turnHeadNoted(who.agent.id);
     writeFileSync(join(dir, `work-${(changes += 1)}.js`), `export const change = ${changes};\n`);
@@ -810,6 +833,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
     history,
     seat,
     endTurn,
+    writes,
     cutTurn,
     interrupted,
     turnEnds,

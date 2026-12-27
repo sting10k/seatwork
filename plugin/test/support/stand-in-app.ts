@@ -8,7 +8,7 @@ import { gitShell } from "../../server/programs";
 import { AgentStreams } from "./agent-streams";
 import { History, type HistoryRead } from "./history";
 
-/** A stand-in of the Seatwork fork of Paseo as a plugin's client sees it, on the SDK's own types, each agent kept as a file: it takes the forms the fork takes and refuses those it refuses, keeps a plugin's texts for an agent in a turn until `settle` ends it and then hands them on in one turn, records each text that reaches a turn in the agent's history as the daemon does, and starts by key as the app does; a call can hang, answer late or be refused. */
+/** A stand-in of the Seatwork fork of Paseo as a plugin's client sees it, on the SDK's own types, each agent kept as a file: it takes the forms the fork takes and refuses those it refuses, keeps a plugin's texts for an agent in a turn until `settle` ends it and then hands them on in one turn, records each text that reaches a turn in the agent's history as the daemon does, and starts by key as the app does; a call can hang, answer late or be refused; each page of a history asked is kept in `reads`, `duringRead` runs between a page being read and its answer, and that answer leaves the agent as it is by then on the handle, as the SDK keeps it. */
 
 type Api = PaseoApi;
 type Agents = Api["agents"];
@@ -213,6 +213,9 @@ export class StandInApp {
     return this;
   }
 
+  readonly reads: ({ agentId: string } & HistoryRead)[] = [];
+  duringRead: ((agentId: string) => void) | null = null;
+
   /** An agent's history, as the app pages it. */
   historyOf(id: string): History {
     if (!this.history.has(id)) this.history.set(id, new History());
@@ -286,7 +289,11 @@ export class StandInApp {
       refetch: (options) =>
         this.answer("timeline", () => {
           if (!this.agent(id)) throw new Error(`Agent not found: ${id}`);
-          return this.historyOf(id).read(options as HistoryRead) as unknown as TimelinePage;
+          this.reads.push({ agentId: id, ...(options as HistoryRead) });
+          const page = this.historyOf(id).read(options as HistoryRead) as unknown as TimelinePage;
+          this.duringRead?.(id);
+          seen = this.agent(id) ?? null;
+          return page;
         }),
     };
     return answerOf<Handle>({
