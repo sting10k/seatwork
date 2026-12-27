@@ -6,11 +6,11 @@ const path = require("node:path");
 const LOCK_FIELDS = ["version", "resolved", "integrity", "link"];
 const FORK = /^node_modules\/@getpaseo\/[^/]+$/;
 
-/** What an installed lock lacks of the wanted one, a line for each field that differs; `allowFork` passes over the fork's own packages. */
-function lockGaps(wanted, installed, { allowFork = false } = {}) {
+/** What an installed lock lacks of the wanted one, a line for each field that differs. */
+function lockGaps(wanted, installed) {
   const gaps = [];
   for (const [name, entry] of Object.entries(wanted.packages ?? {})) {
-    if (name === "" || (allowFork && FORK.test(name))) continue;
+    if (name === "") continue;
     const found = installed.packages?.[name];
     if (!found) gaps.push(`${name} is not installed`);
     else
@@ -21,17 +21,16 @@ function lockGaps(wanted, installed, { allowFork = false } = {}) {
   return gaps;
 }
 
-/** Stops unless `modulesDir` holds what the lock `wanted` pins; without `allowFork`, a fork package that is a link is refused too, whatever the installed lock says of it. */
-function verifyInstalledLock(wanted, modulesDir, { allowFork = false } = {}) {
+/** Stops unless `modulesDir` holds what the lock `wanted` pins; a fork package that is a link is refused too, whatever the installed lock says of it. */
+function verifyInstalledLock(wanted, modulesDir) {
   const file = path.join(modulesDir, ".package-lock.json");
   const fix = `run npm ci in ${path.dirname(modulesDir)}`;
   if (!fs.existsSync(file)) throw new Error(`${file} is missing: ${fix}`);
-  const gaps = lockGaps(wanted, JSON.parse(fs.readFileSync(file, "utf8")), { allowFork });
-  if (!allowFork)
-    for (const name of Object.keys(wanted.packages ?? {}).filter((key) => FORK.test(key))) {
-      const stat = fs.lstatSync(path.join(path.dirname(modulesDir), name), { throwIfNoEntry: false });
-      if (!stat?.isDirectory()) gaps.push(`${name} is ${stat ? "a link" : "missing"}, not an unpacked package`);
-    }
+  const gaps = lockGaps(wanted, JSON.parse(fs.readFileSync(file, "utf8")));
+  for (const name of Object.keys(wanted.packages ?? {}).filter((key) => FORK.test(key))) {
+    const stat = fs.lstatSync(path.join(path.dirname(modulesDir), name), { throwIfNoEntry: false });
+    if (!stat?.isDirectory()) gaps.push(`${name} is ${stat ? "a link" : "missing"}, not an unpacked package`);
+  }
   if (gaps.length) throw new Error(`${modulesDir} is not what the lock pins: ${fix}\n  ${gaps.join("\n  ")}`);
 }
 
