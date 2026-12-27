@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import settings from "../../shared/operations.json";
-import { readJson, writeJson } from "../persisted";
+import { parseJson, writeJson } from "../persisted";
 import { hasSecret } from "../redact";
 import type { NextCall } from "../refusal";
 import { Budget, type MailMore } from "./budget";
@@ -73,6 +75,8 @@ const SKILL_DAYS = 7;
 const SHOWN = { lines: 50, linesMost: 500, incidents: 20, tunes: 10, untold: 20, reverts: 2 } as const;
 const DIGEST_MARK = "digest";
 
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 /** The keys of a dotted path; a key in brackets may hold dots, as a project's folder does. */
 function pathKeys(path: string): string[] {
   return (path.match(PATH_PART) ?? []).map((part) => (part.startsWith("[") ? part.slice(1, -1) : part));
@@ -117,11 +121,28 @@ function setAt(root: Record<string, unknown>, path: string, value: unknown): voi
   else at[keys.at(-1)!] = value;
 }
 
-/** Writes one key of a policy file, keeping the rest as it is; undefined removes the key. */
+/** The policy a file holds; refused where it cannot be read or holds no JSON object, as a write over it would lose every other key. */
+function policyIn(file: string): Record<string, unknown> {
+  let policy: unknown;
+  try {
+    policy = parseJson(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new OperationsRefused(`${basename(file)} cannot be read, so nothing was changed: ${reasonOf(error)}`);
+  }
+  if (typeof policy !== "object" || policy === null || Array.isArray(policy))
+    throw new OperationsRefused(`${basename(file)} holds no JSON object, so nothing was changed`);
+  return policy as Record<string, unknown>;
+}
+
+/** Writes one key of a policy file, keeping the rest as it is; undefined removes the key. Refused, the file as it was, where it holds no policy or cannot be written. */
 export function writePolicyKey(file: string, path: string, value: unknown): void {
-  const policy = readJson<Record<string, unknown>>(file, {});
+  const policy = policyIn(file);
   setAt(policy, path, value);
-  writeJson(file, policy, 0o600);
+  try {
+    writeJson(file, policy, 0o600);
+  } catch (error) {
+    throw new OperationsRefused(`${basename(file)} cannot be written, so nothing was changed: ${reasonOf(error)}`);
+  }
 }
 
 /** A value an operator gave for a key, checked against the key's type and range. */
@@ -513,9 +534,25 @@ export class Operations {
     return { reason: words("reason", args.reason), evidence: words("evidence", args.evidence) };
   }
 
+  /** Changes a key in the policy file, then in the policy in force, so a file that refuses it leaves both as they were. */
   private apply(path: string, value: unknown): void {
-    setAt(this.deps.policy(), path, value);
     this.deps.persist(path, value);
+    setAt(this.deps.policy(), path, value);
+  }
+
+  /** Changes a key and keeps the change on record; one the record cannot keep is taken back, as no revert would find it. */
+  private change(path: string, value: unknown, before: unknown, keep: () => Tune): Tune {
+    this.apply(path, value);
+    try {
+      return keep();
+    } catch (error) {
+      try {
+        this.apply(path, before);
+      } catch (undo) {
+        this.log(`room: ${path} was changed with no record of it, and could not be put back: ${reasonOf(undo)}`);
+      }
+      throw error;
+    }
   }
 
   /** The operator's own skills for a role: add, remove, or list them with whether their files are as recorded. */
@@ -572,18 +609,19 @@ export class Operations {
     if (JSON.stringify(before) === JSON.stringify(value))
       throw new OperationsRefused(`${path} is ${JSON.stringify(value)} already`);
     const baseline = this.readingOf(tunable.district);
-    this.apply(path, value);
-    const kept = this.store.addTune({
-      seat: agent,
-      path,
-      before: before === undefined ? null : JSON.stringify(before),
-      after: JSON.stringify(value),
-      reason,
-      evidence,
-      baseline,
-      trace: trace?.id ?? null,
-      reverts: null,
-    });
+    const kept = this.change(path, value, before, () =>
+      this.store.addTune({
+        seat: agent,
+        path,
+        before: before === undefined ? null : JSON.stringify(before),
+        after: JSON.stringify(value),
+        reason,
+        evidence,
+        baseline,
+        trace: trace?.id ?? null,
+        reverts: null,
+      }),
+    );
     return {
       id: kept.id,
       line: `Changed: ${tuneLine(kept)}`,
@@ -611,18 +649,19 @@ export class Operations {
     if (JSON.stringify(now ?? null) !== (change.after ?? "null"))
       throw new OperationsRefused(`${change.path} changed again after #${change.id}: revert the later change first`);
     const back = change.before === null ? undefined : (JSON.parse(change.before) as unknown);
-    this.apply(change.path, back);
-    const kept = this.store.addTune({
-      seat: agent,
-      path: change.path,
-      before: change.after,
-      after: change.before,
-      reason,
-      evidence,
-      baseline: this.readingOf(tunable.district),
-      trace: change.trace,
-      reverts: change.id,
-    });
+    const kept = this.change(change.path, back, now, () =>
+      this.store.addTune({
+        seat: agent,
+        path: change.path,
+        before: change.after,
+        after: change.before,
+        reason,
+        evidence,
+        baseline: this.readingOf(tunable.district),
+        trace: change.trace,
+        reverts: change.id,
+      }),
+    );
     return { id: kept.id, line: `Reverted: ${tuneLine(kept)}` };
   }
 
