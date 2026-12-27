@@ -29,6 +29,7 @@ const { agents, call, context, moves, seat, startsSeats, turnEnds } = pluginRoom
 /** One of the room's minutes passes on its clock, and what it starts runs out. */
 async function minute(): Promise<void> {
   mock.timers.tick(60_000);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   for (let loop = 0; loop < LOOPS; loop += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 

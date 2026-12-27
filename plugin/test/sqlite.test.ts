@@ -311,8 +311,16 @@ test("a store limits its write-ahead log, so a large write does not keep its siz
 test("an open store is counted call by call with its slowest and its write-ahead log, and leaves the count when closed", () => {
   const { file, dir } = fresh({ "V1__t.sql": "CREATE TABLE t (x INTEGER);" });
   const store = new Probe(file, dir);
-  // a recursive count long enough to be the slowest statement so far
-  store.ask("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200000) SELECT count(*) FROM n");
+  // a recursive count long enough to outlast the layout commit, even on a slow disk
+  const floorMs = store.stat().slowestMs + 10;
+  let limit = 200_000;
+  for (let ms = 0; ms <= floorMs && limit <= 16_000_000; limit *= 2) {
+    const started = performance.now();
+    store.ask(
+      `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ${limit}) SELECT count(*) FROM n`,
+    );
+    ms = performance.now() - started;
+  }
   store.ask("SELECT 1");
   const stat = storeStats().find((one) => one.file === file)!;
   assert.equal(stat.name, "the probe");
