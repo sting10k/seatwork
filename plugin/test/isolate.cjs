@@ -1,9 +1,11 @@
 // Gives each test process throwaway homes before any module loads: server/paths.ts reads them as it loads.
-const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, realpathSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
-const base = mkdtempSync(join(tmpdir(), "seatwork-test-"));
+const windows = process.platform === "win32";
+const rawBase = mkdtempSync(join(tmpdir(), "seatwork-test-"));
+const base = windows ? realpathSync.native(rawBase) : realpathSync(rawBase);
 // a test file named *.blank-home.test.ts runs in a room home whose path holds a blank, as a Windows user folder's may, and one named *.apostrophe-home.test.ts in one whose path holds an apostrophe too
 const named = (end) => process.argv.some((arg) => arg.endsWith(end));
 const roomHome = named(".apostrophe-home.test.ts")
@@ -20,7 +22,6 @@ process.on("exit", () => {
   }
 });
 for (const dir of [roomHome, "codex", "pi", "project", "home"]) mkdirSync(join(base, dir));
-const windows = process.platform === "win32";
 
 Object.assign(process.env, {
   SEATWORK_TEST_BASE: base,

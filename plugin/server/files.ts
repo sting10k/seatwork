@@ -11,12 +11,21 @@ export function realPath(name: string, platform: NodeJS.Platform = process.platf
   return platform === "win32" ? realpathSync.native(name) : realpathSync(name);
 }
 
-/** The real path of a folder, as its file system spells it, or its absolute path where it does not exist. */
-export function realOrSelf(name: string): string {
-  try {
-    return realPath(name);
-  } catch {
-    return path.resolve(name);
+/** The real path of a folder, as its file system spells it, or its absolute path where it does not exist, resolving its nearest existing parent so a Windows short name or linked parent still matches. */
+export function realOrSelf(name: string, platform: NodeJS.Platform = process.platform): string {
+  const full = path.resolve(name);
+  const tail: string[] = [];
+  let current = full;
+  for (;;) {
+    try {
+      const real = realPath(current, platform);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return full;
+      tail.push(path.basename(current));
+      current = parent;
+    }
   }
 }
 

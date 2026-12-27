@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path, { join } from "node:path";
 import { test } from "node:test";
-import { isInside, linkTo, samePath } from "../server/files";
+import { isInside, linkTo, realOrSelf, realPath, samePath } from "../server/files";
 import { skillsExcluded, skillsLoaded } from "../server/orchestration/runtimes";
 import { git, repoWith } from "./support/git";
 
@@ -70,6 +70,17 @@ test(
     assert.equal(readFileSync(join(dir, "b"), "utf8"), "{}");
   },
 );
+
+test("realOrSelf resolves an existing linked parent even when the child folder does not exist yet", () => {
+  const dir = join(ROOM_HOME, "real-or-self");
+  const target = join(dir, "target");
+  const link = join(dir, "alias");
+  mkdirSync(target, { recursive: true });
+  symlinkSync(target, link, process.platform === "win32" ? "junction" : undefined);
+  const child = join(link, "missing", "narrator");
+  assert.equal(realOrSelf(child), join(realPath(target), "missing", "narrator"));
+  assert.ok(isInside(realOrSelf(child), realOrSelf(target)));
+});
 
 test("Pi is told to leave the user's skills out by a glob of forward slashes, and a skill read by a Windows path counts", () => {
   assert.equal(skillsExcluded("C:\\Users\\ann\\.agents\\skills", win), "!C:/Users/ann/.agents/skills/**");

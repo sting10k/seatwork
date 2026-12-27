@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { test } from "node:test";
+import { realPath } from "../server/files";
 import * as paths from "../server/paths";
 import { toTrash } from "../server/paseo/setup/trash";
 
@@ -17,6 +18,7 @@ const inside = (path: string): boolean => {
 
 test("every home server/paths.ts names lies in the test run's throwaway folder", () => {
   assert.ok(base, "run the tests with npm test: test/isolate.cjs gives them homes of their own");
+  assert.equal(base, realPath(base));
   const homes = Object.entries(paths).filter((entry): entry is [string, string] => typeof entry[1] === "string");
   assert.ok(homes.some(([name]) => name === "ROOM_HOME"));
   for (const [name, path] of homes) assert.ok(inside(path), `${name} is ${path}, outside ${base}`);
