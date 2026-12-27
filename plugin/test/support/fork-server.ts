@@ -53,7 +53,8 @@ export function resolveForkServer(
     const serverDir = places.find(holdsServer);
     if (!serverDir) throw new Error(`SEATWORK_FORK=${named} holds no @getpaseo/server: looked in ${places.join(", ")}`);
     if (!isBuilt(serverDir)) throw new Error(`SEATWORK_FORK=${named}: the server at ${serverDir} is not built`);
-    const cloned = serverDir === inClone && lstatSync(serverDir).isDirectory();
+    const cloned =
+      serverDir === inClone && [join(root, "packages"), inClone].every((dir) => lstatSync(dir).isDirectory());
     return matching(serverDir, cloned ? [protocol, protocol.replace(/-sw\.\d+$/, "")] : [protocol]);
   }
 

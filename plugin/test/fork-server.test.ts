@@ -91,6 +91,11 @@ for (const [what, layout, breaks] of [
     "clone",
     ({ server }) => linkAway(server, join(folder(), "server")),
   ],
+  [
+    "a clone whose packages folder is a link to one that holds a server of the upstream version",
+    "clone",
+    ({ root }) => linkAway(join(root, "packages"), join(folder(), "packages")),
+  ],
   ["a tree of another fork release", "tree", ({ server }) => change(server, { version: "7.8.9-sw.1" })],
   ["a tree of upstream's own daemon", "tree", ({ server }) => change(server, { version: UPSTREAM })],
   [

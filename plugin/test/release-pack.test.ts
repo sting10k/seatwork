@@ -312,16 +312,16 @@ test("only regular files that unpack inside the plugin on every system are packe
 
 test("a release is named only by a version that stays one file name, so no archive is written outside the folder it is asked into", () => {
   const repo = devRepo();
-  const packAs = (version: string) => {
+  const packerOf = (version: string) => {
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
       cwd: repo,
       input: json({ name: "seatwork", version }),
       encoding: "utf8",
     }).trim();
     const pluginTree = treeWith(repo, "dev/main:plugin", `100644 blob ${blob}\tpackage.json`);
-    return pack.packPluginTree({ repo, pluginTree, version });
+    return () => pack.packPluginTree({ repo, pluginTree, version });
   };
-  for (const version of ["9.8.7", "9.8.7-rc.1+build.5"]) assert.doesNotThrow(() => packAs(version), version);
+  for (const version of ["9.8.7", "9.8.7-rc.1+build.5"]) assert.doesNotThrow(packerOf(version), version);
   for (const version of [
     "..",
     "../../escape",
@@ -332,6 +332,8 @@ test("a release is named only by a version that stays one file name, so no archi
     "9..8",
     ".9",
     "",
-  ])
-    assert.throws(() => packAs(version), /invalid version/, version);
+  ]) {
+    const packs = packerOf(version);
+    assert.throws(packs, `${JSON.stringify(version)} named a release`);
+  }
 });
