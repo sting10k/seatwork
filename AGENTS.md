@@ -50,6 +50,8 @@ From 2.0.0 the plugin runs only on the owner's fork of Paseo, where the plugin A
 
 In `plugin/`: `npm test`, `npm run typecheck`, `npm run format`, then `git diff --check`.
 
+Push every check to the lowest layer that can hold it — types and data shapes, static analysis (`tsc`, `posttypecheck`, import boundaries), boundary tests, runtime invariants, and a fast deterministic feedback loop — before adding a prompt rule or an extra review round.
+
 ## Code
 
 - Paseo compiles the plugin with esbuild and loads only imports under `client/`, `server/` and `shared/`; `shared/` imports no file outside `shared/`. A JSON file the code imports sits in `shared/`.
@@ -75,6 +77,7 @@ One line, at the head of a file, class or function. Fields, constants and variab
 - A document keeps what code cannot hold: why (a purpose, a decision and its reason, the owner's words), how to work (a rule, a method), and what was measured or happened, with its date.
 - A reference document names no tag, version, commit, count or size a command prints: it gives the command. It says no "currently", "yet" or "never": what happened goes to the ledger.
 - A fact has one home; other documents point to it. Where a document and the code disagree the code stands, and the document is mended in the same change.
+- Create no per-module or per-task `README.md` or auxiliary Markdown document unless asked. Add no Markdown- or prose-parsing test gate, table validator or hash-in-doc check: test code, schemas, CLI and data directly. Spend no review round on Markdown wording; flag documents only for factual errors or boundary/security leaks.
 - A seat cannot read the code, so its pages say what it needs; a word, a number or a list the code holds reaches them by a placeholder or is bound by `test/prompt-contract.test.ts`.
 - A change that removes or renames a mechanism searches the documents, `room/` and the data's comments for its words.
 
@@ -83,13 +86,13 @@ One line, at the head of a file, class or function. Fields, constants and variab
 - Run them only through `npm test`. `test/isolate.cjs` sets throwaway homes before any module loads, because `server/paths.ts` reads the environment on import.
 - After touching test support, prove the real homes untouched: touch a marker, run the suite, and `find ~/.config/seatwork ~/.paseo/config.json -newer <marker>` prints nothing.
 - A new test protects a named claim and is seen red with that claim broken: a fix's test against the code before the fix; a new behaviour's test by breaking, alone, each condition the change rests on. A test a newer one supersedes is deleted.
-- A test is judged by the owner's two rules, kept in `plugin/test/rules/`: the test proof debt audit (`test-proof-debt-audit.md`, with its catalog `test-proof-debt-catalog.md`) and `test-discipline.md`. In short:
+- A test is judged by `plugin/room/skills/peer/test-audit/SKILL.md` (with its `references/audit.md`). In short:
   - no production API, option, state or branch whose only consumer is a test;
   - no test of a removed name;
   - no lock on private call order, labels or report prose;
   - outcomes are tested at the boundary that owns them;
   - a fixture that models the runtime beside it proves only itself.
-- The same rules hold for tests in the Paseo fork.
+- The same rule holds for tests in the Paseo fork.
 
 ## Room prompts and skills
 
