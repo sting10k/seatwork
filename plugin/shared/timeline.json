@@ -1,0 +1,16 @@
+{
+  "$comment": "The timeline's own table: which kinds of line are the narrator's reading, and the bounds of a narration. The policy's timeline key holds what an owner tunes; this file holds what the code is built around.",
+  "$comment_readings": "Kinds of line whose claim is the narrator's reading of a Lead's turn, not a fact the room holds: its narration, and a course, an ask or an objection an earlier release kept, none of which is written now. A read or digest shows them by the narrator; a course, ask or objection line and a wake's reason carry `reading`, so the reader checks them against their sources before acting on them or passing them on. No line the narrator writes now wakes the watching seat at once.",
+  "readings": ["narrated", "course", "ask", "objection"],
+  "reading": "as the narrator read it",
+  "$comment_heldMinutes": "How long a line that wakes waits past the policy's coalesceMinutes while the Lead it is about is in a turn: the watching seat's mail reaches the Lead only when that turn ends, and the report that ends it may tell the line.",
+  "heldMinutes": 15,
+  "$comment_asks": "overdueAskMinutes: how long a Lead's ask for a decision (shared/signals.json) waits unanswered before it is a line that wakes the watching seat, unless the ask went to it.",
+  "overdueAskMinutes": 60,
+  "$comment_bounds": "linesMost: lines kept from one episode. lineChars: the longest line kept. answerMinutes: how long the room waits for the narrator's answer before it counts the narrator as failed. readMost: lines one read returns. digestMost: a hard stop on the lines one digest shows, where a mailed one shows no more than its reader is handed whole; the first written go, and the rest are counted and come first in the next.",
+  "linesMost": 6,
+  "lineChars": 600,
+  "answerMinutes": 15,
+  "readMost": 80,
+  "digestMost": 50
+}

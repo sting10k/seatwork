@@ -1,0 +1,83 @@
+{
+  "$comment": "What the room does differently by agent CLI, as data the code reads in place of a CLI's name: the four Paseo providers by name, and each agent of shared/acp-agents.json on the same keys. hook: how the room's hook laid in a seat's home asks and is answered; answer, the shape of its answer (hookSpecificOutput: Claude Code's and Codex's hook JSON, which refuses a call or adds a note to it; note: the room's own extension or plugin in the seat's home, which adds a note to the call's result and refuses nothing; decision: a hook that allows or refuses with a reason, each said outright, and adds nothing to a call that goes on); toolName, the dotted path of the called tool's name in what the hook sends. noteChars: the most characters of mail for now its note carries into the model's turn, where the CLI sets a longer note aside (Claude Code keeps a long one in a file and shows a preview); a seat of the room is shown less of a body, one told nothing of the room takes by it only a mail that fits whole; absent, one delivery's (shared/mail.json deliveryChars). carriers: how mail marked for now reaches a seat in its turn, in order, the first that comes taking it. pageLaidAgain: whether a page the room lays again for an open seat reaches its model at its next request, as a Claude seat's does while the policy launches it with system-prompt-snapshot off; where not, as a Codex thread keeps the instructions it began with, a note that stands in place of part of its page is owed again after a compaction, which may take it away.",
+  "$comment_carriers": "steer: Paseo's own send, asked to steer and naming no source agent, hands the mail into the running turn as the reader's agent CLI takes a person's message there, which says it came while the seat worked; a send that names a source waits in a queue that can lose it. hookNote: on the room's hook's answer to the seat's next tool call of any kind. invocationNote: a note the room's hook puts before the seat's next model call inside its turn, which cuts nothing. roomToolResult: on the answer to the seat's next call to one of the room's own tools. turnEnd: when the turn ends, as any mail. refusal: the hook refuses the seat's next call with the mail as its reason; named, not built, until a run shows a model reads such a refusal as mail. Each carrier's words say, in the sender's receipt, when a seat in a turn reads the mail; a carrier not built is passed over. hook: the carrier is the room's hook's answer, which carries nothing while the policy's hook.mode is off. atSend: the room hands the mail by it as it is sent, so one still waiting did not go by it and goes by the next.",
+  "carriers": {
+    "steer": {
+      "built": true,
+      "when": "at its next step, or as its next turn's start if that turn ends first",
+      "atSend": true
+    },
+    "hookNote": { "built": true, "when": "at its next tool call", "hook": true },
+    "invocationNote": { "built": true, "when": "before its next model call", "hook": true },
+    "roomToolResult": { "built": true, "when": "at its next call to one of the room's tools" },
+    "refusal": {
+      "built": false,
+      "when": "at its next tool call, which the room refuses with the mail as the reason",
+      "hook": true
+    },
+    "turnEnd": { "built": true, "when": "" }
+  },
+  "$comment_questionTools": "Tools that ask a person a question inside the turn, refused by the room's hook on every CLI, as nobody in the room sees such a question; a CLI's own are added where its row names them.",
+  "questionTools": ["request_user_input", "request_user_input_async"],
+  "$comment_harnesses": "Each of Paseo's own providers a seat runs on, in the order the room lists them. label: its name in the providers setup writes; isolation: where its seats run, in those providers' description; color: its mark on the screens. userHome: true where a seat runs on the user's own home of the CLI, so the room lays it no home of its own; absent, the room lays one. holdBackgroundCommands: true where the fork's S6 is to hold a seat at work while a command it left running still runs, and wake it at that command's end, written in its seats' providers' options; absent, a seat is finished at its turn's end; a Peer's page carries the line that tells it how to leave a command running only where it is set. quota: how a seat stopped on a quota learns that its sign-in serves again ($comment_quota); absent, it is resumed at the time its failure names, and given up at once where it names none or one past the outage's end.",
+  "$comment_quota": "quota.usage: the id of the app's usage source for the CLI's sign-in, whose report for the waiting seat's own agent is read first, so that no other sign-in on the machine is asked. quota.probe: where that source tells nothing, one turn of the CLI itself outside every seat, on the seats' sign-in, which judges nothing: it reads the limit the CLI prints. args: its arguments, {model} standing for model, the smallest model there is, so the turn costs least; env: what its environment adds to the seats' own; reader: the kind of the reader of its printed lines; seconds: how long it may run before it is stopped; keptSeconds: how long its reading, whatever it is, answers every seat of the row whose failure came before the turn began, since seats on one sign-in fail and come due minutes apart and one turn answers for them all; as long as the app keeps its own usage report, so the two reads of a row cost alike.",
+  "harnesses": {
+    "claude": {
+      "label": "Claude",
+      "isolation": "on the user's Claude sign-in with the user's settings file switched off",
+      "color": "#D97757",
+      "userHome": true,
+      "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name", "noteChars": 9000 },
+      "carriers": ["steer", "hookNote", "turnEnd"],
+      "pageLaidAgain": true,
+      "quota": {
+        "usage": "claude",
+        "probe": {
+          "args": [
+            "-p",
+            ".",
+            "--model",
+            "{model}",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+            "--setting-sources",
+            ""
+          ],
+          "model": "haiku",
+          "env": { "MAX_THINKING_TOKENS": "0" },
+          "reader": "rateLimitEvents",
+          "seconds": 90,
+          "keptSeconds": 300
+        }
+      }
+    },
+    "codex": {
+      "label": "Codex",
+      "isolation": "on an isolated Codex runtime (CODEX_HOME per role)",
+      "color": "#6FA8F5",
+      "hook": { "answer": "hookSpecificOutput", "toolName": "tool_name", "noteChars": 9000 },
+      "carriers": ["steer", "hookNote", "turnEnd"],
+      "holdBackgroundCommands": true,
+      "quota": { "usage": "codex" }
+    },
+    "pi": {
+      "label": "Pi",
+      "isolation": "on an isolated Pi runtime (PI_CODING_AGENT_DIR per role)",
+      "color": "#B08CF5",
+      "hook": { "answer": "note", "toolName": "tool" },
+      "carriers": ["steer", "hookNote", "turnEnd"]
+    },
+    "opencode": {
+      "label": "OpenCode",
+      "isolation": "on an isolated OpenCode runtime (OPENCODE_CONFIG_DIR per role)",
+      "color": "#E0B84C",
+      "hook": { "answer": "note", "toolName": "tool" },
+      "carriers": ["steer", "hookNote", "turnEnd"]
+    }
+  }
+}

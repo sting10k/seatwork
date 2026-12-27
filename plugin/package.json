@@ -1,0 +1,28 @@
+{
+  "name": "seatwork",
+  "private": true,
+  "version": "2.20.2",
+  "description": "Paseo plugin: a Supervisor → Lead → Peer room across Claude, Codex, Pi and OpenCode, set up from its own screen in Paseo.",
+  "files": [
+    "paseo-plugin.json",
+    "index.server.ts",
+    "index.client.tsx",
+    "server/",
+    "client/",
+    "shared/",
+    "room/",
+    "paseo/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write \"**/*.{ts,tsx,cjs,mjs,json}\""
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "file:../../seatwork-paseo/packages/plugin",
+    "@getpaseo/protocol": "file:../../seatwork-paseo/packages/protocol",
+    "@types/node": "^22.0.0",
+    "prettier": "^3.9.10",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}

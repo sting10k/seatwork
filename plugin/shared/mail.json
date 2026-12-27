@@ -1,0 +1,23 @@
+{
+  "$comment": "The mail store's vocabulary and limits. subjectChars: the longest subject kept. bodyChars: the longest body or brief a seat may send, and so the longest brief a successor is given whole; more goes in a file the mail or brief names. searchWords: how many words of a search count. namedMost: how many entries `to`, `cc` or `files` may name. deliveryChars: the most one delivery to a seat holds, its mails as its reader is written them and what rides with them, below what the daemon takes in one plugin delivery (the fork's S3): mail past it comes when that work ends, a body that would pass it is cut to fit, and a mail that could not go alone in one is refused when it is sent. roomNoteChars: the most the room's note on a mail takes as its header writes it, cut with a mark past it: the room adds to a note after the call measured the mail, so the call counts it at this length. settled: the states of a delivery that is never delivered again. owner, team: the words `to` takes besides a seat. lateMinutes: a mail handed to its reader this long after it was sent says how long it waited: past the minute a pass takes and a short turn of its reader, what it says may be older than what its reader did since.",
+  "subjectChars": 200,
+  "bodyChars": 100000,
+  "searchWords": 24,
+  "namedMost": 50,
+  "deliveryChars": 60000,
+  "roomNoteChars": 2000,
+  "lateMinutes": 10,
+  "settled": ["delivered", "read", "bounced", "replaced", "withdrawn"],
+  "owner": ["owner", "parent", "human"],
+  "team": ["team"],
+  "$comment_inbox": "seatwork_inbox: how many mails a view shows when the seat names no limit, and at most.",
+  "inbox": { "limit": 20, "limitMost": 200 },
+  "$comment_wake": "Timed wake-ups, looked for each second; a note is held as a mail's body is. minMinutes: the soonest one may be set, and the shortest period of one that repeats. maxDays: the farthest ahead, and how long one that repeats lasts from when it is set. sameWithinMinutes: a wake-up of the same setter, seat, note and period whose time is this close to one waiting is a repeat of it. perLook: how many that fell due one look reads from one store. turnsPerMinute: how many turns one store's wake-ups start in any sixty seconds, so a crowd set for one time starts no crowd of turns; the rest go as that allows, oldest first.",
+  "wake": {
+    "minMinutes": 1,
+    "maxDays": 7,
+    "sameWithinMinutes": 2,
+    "perLook": 50,
+    "turnsPerMinute": 6
+  }
+}

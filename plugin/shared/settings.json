@@ -1,0 +1,14 @@
+{
+  "$comment": "The plugin's own numbers, compiled into it: unlike paseo/policy.json they are not a machine's choice and are not copied to the room home. keepLogDays: how long GC keeps what the room leaves behind (logs, seat records, backups, handoffs, review reports) and how far back room stats look. keepScratchHours: how long GC keeps a closed seat's temporary folder from the room's first sight of its archive, so files of a seat opened again soon are still there; a machine's floor of free space (gc.scratchFreeFloorGiB in paseo/policy.json) ends it early. scratchRecordMost: the temporary folders on the room's record at most, as it is written whole at each change; one made past it is not managed and stays. scratchReadsMost: the closed seats a pass asks the app about at most, whose archive the room did not hear, so a pass costs the same however many wait. keepClosedFollowupsDays: how long GC keeps a closed follow-up, so a person sees in the app what became of it; an open one stays until it is closed. keepRemovedDays: how long a room home or a project's room files set aside by Remove are kept, and a damaged file the room set aside beside its own place (`.corrupt-*`). controlsMost: the acceptance worktrees kept at most across repositories, the least recently used going first, as each is a whole checkout of a project. decisionsChars: the characters of the decisions in force a seat's prompt carries: its project's purpose and what done looks like whole, then the rest newest first, whole while they fit three quarters of it, then by topic, room for several whole at the longest statement seatwork_decisions takes; what is cut is counted in one line, with where the rest are read. decisionDetailsChars: the characters of the decisions' details a seat's prompt carries beside them, each whole as laid, in the block's order while they fit, the first that does not fit ending them, so the newest keep theirs and the older keep their line, whose mark says how to read the detail. cacheColdMinutes: how long a model provider keeps a seat's prompt cache after its last call: a seat at rest longer reads its whole context at the full price at its next turn anyway, so its system prompt is laid again then at no cost. markSeconds: the shortest time between two marks the room pushes to one open screen, however much changes in between: a screen reads again at each mark, so this bounds what a busy room costs each screen.",
+  "keepLogDays": 3,
+  "keepScratchHours": 6,
+  "scratchRecordMost": 500,
+  "scratchReadsMost": 20,
+  "keepClosedFollowupsDays": 30,
+  "keepRemovedDays": 30,
+  "controlsMost": 20,
+  "decisionsChars": 8000,
+  "decisionDetailsChars": 16000,
+  "cacheColdMinutes": 60,
+  "markSeconds": 2
+}

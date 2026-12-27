@@ -1,0 +1,15 @@
+{
+  "$comment": "A project's follow-ups. idPrefix: what each id starts with. titleChars, textChars: the longest title and text. kinds: each kind a follow-up may be, with what it means, as a seat is shown it. openMost: the most open follow-ups a project holds, so the list stays one a seat reads whole; past it a new one waits for a close. listMost: the most one list gives. person: what a follow-up holds as its closer when a person closed it in the app, where a seat's close holds the seat.",
+  "idPrefix": "sw",
+  "titleChars": 500,
+  "textChars": 6000,
+  "kinds": {
+    "finding": "found outside the ask, or a check left red",
+    "owner": "what your Owner wants done later",
+    "workaround": "a workaround to remove, and what removes it",
+    "next": "a next step you suggest"
+  },
+  "openMost": 100,
+  "listMost": 50,
+  "person": "person"
+}

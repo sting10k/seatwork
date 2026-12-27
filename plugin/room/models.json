@@ -1,0 +1,70 @@
+{
+  "$comment": "Every model id the room uses, as <provider>/<model>, where provider is <harness>-<role>. Role prompts carry {{placeholders}} the plugin fills from this file when a seat is created, so a model change needs no prompt edit. Any harness can hold any role: a Codex Supervisor is seats.supervisor.provider = \"codex-supervisor/<model>\", a Claude-only Peer tier lists claude-peer models. A seat named here is set up with the room. modes: the Paseo session mode a seat is created in, per harness; null for a harness that has none (Pi), where passing any mode is refused. seats.<role>.alternatives: the role's other seats, each a provider and the thinking level it is created at (\"default\" for none), as the first seat is: its Owner names one as provider at an opening or a rotation.",
+  "seats": {
+    "hq": {
+      "provider": "claude-hq/claude-opus-5-5",
+      "thinking": "high"
+    },
+    "supervisor": {
+      "provider": "claude-supervisor/claude-opus-5-5",
+      "thinking": "high",
+      "alternatives": [
+        { "provider": "claude-supervisor/claude-fable-5-2", "thinking": "high" },
+        { "provider": "claude-supervisor/claude-fable-5-1", "thinking": "high" }
+      ]
+    },
+    "lead": {
+      "provider": "claude-lead/claude-opus-5-5",
+      "thinking": "high",
+      "alternatives": [
+        { "provider": "claude-lead/claude-fable-5-2", "thinking": "high" },
+        { "provider": "claude-lead/claude-fable-5-1", "thinking": "high" }
+      ]
+    },
+    "scribe": {
+      "provider": "codex-scribe/gpt-5.6-luna",
+      "thinking": "low"
+    }
+  },
+  "peer": {
+    "reviewThinking": "high",
+    "tiers": {
+      "light": {
+        "providers": ["claude-peer/claude-haiku-5-5"],
+        "thinking": "high",
+        "use": "mechanical, fully specified: extraction, renames, formatting, log triage, doc edits, test scaffolds",
+        "never": "anything needing judgement about behavior"
+      },
+      "standard": {
+        "providers": ["claude-peer/claude-sonnet-5-5"],
+        "thinking": "high",
+        "use": "implementation, debugging, multi-file changes with invariants, research with judgement, one seat of a dual-seat question",
+        "never": "the review of a candidate its own model family wrote, where the table has another family"
+      },
+      "deep": {
+        "providers": ["claude-peer/claude-opus-5-5"],
+        "thinking": "high",
+        "use": "the hardest judgement in standard's family: deciding a design or an architecture, arguing whether code is correct under concurrency or failure",
+        "never": "routine implementation"
+      },
+      "outside": {
+        "providers": ["codex-peer/gpt-6.1-sol"],
+        "thinking": "high",
+        "use": "a second opinion from a family other than standard's, where the table has one: the reviewer of a candidate standard's family wrote, a tie-break, a retry after a seat of that family failed",
+        "never": "a step up from standard"
+      },
+      "outside-deep": {
+        "providers": ["codex-peer/gpt-6-astra"],
+        "thinking": "high",
+        "use": "a hard question or design (spec arch or review) from a family other than standard's, the other seat of a dual-seat question",
+        "never": "routine implementation"
+      }
+    }
+  },
+  "modes": {
+    "claude": "bypassPermissions",
+    "codex": "full-access",
+    "pi": null,
+    "opencode": "build"
+  }
+}

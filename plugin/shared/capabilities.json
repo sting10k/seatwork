@@ -1,0 +1,4 @@
+{
+  "$comment": "Runtime capabilities advertised by this plugin payload so deployment tools check what an installed room supports without comparing versions.",
+  "gapCatchup": true
+}

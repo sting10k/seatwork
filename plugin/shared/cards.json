@@ -1,0 +1,69 @@
+{
+  "$comment": "Run cards: a Lead run from its create, or its next work after a DONE, to the DONE that went up, counted by the room as it happens for offline run measures, which read the operations store's run_card tables. families: the count keys, split on ':', each part named, the last taking the rest. keys: the words the counts are keyed by. words: what the room writes in a card's typed columns. measure: ownerBackHours, how long after a card closed done the person's first words in its project mark it. bounds: the seats and keys one card keeps (seats past the most share one row), how long and how many cards are kept, and the days after which an open card is closed stale.",
+  "families": {
+    "mail": {
+      "parts": ["signal", "route", "start", "direction"]
+    },
+    "wake": {
+      "parts": ["tier", "state"]
+    },
+    "refusal": {
+      "parts": ["code"]
+    },
+    "replay": {
+      "parts": []
+    },
+    "reject": {
+      "parts": ["n"]
+    },
+    "owner": {
+      "parts": ["what"]
+    },
+    "stopped": {
+      "parts": []
+    }
+  },
+  "keys": {
+    "wakeUnacted": "unacted",
+    "wakeSent": "sent",
+    "mailStartsTurn": "turn",
+    "mailUp": "up",
+    "ownerPrompt": "owner:prompt",
+    "stopped": "stopped",
+    "rejectAgain": "reject:2+",
+    "replay": "replay",
+    "wakeUnread": "unread",
+    "mailQuiet": "quiet",
+    "mailDown": "down",
+    "none": "none",
+    "ownerRelayed": "owner:relayed"
+  },
+  "words": {
+    "openedBy": {
+      "create": "create",
+      "above": "above",
+      "own": "own",
+      "below": "below"
+    },
+    "owner": {
+      "seat": "seat",
+      "person": "person"
+    },
+    "closedBy": {
+      "done": "done",
+      "archived": "archived",
+      "stale": "stale"
+    },
+    "other": "other"
+  },
+  "measure": {
+    "ownerBackHours": 24
+  },
+  "bounds": {
+    "seatsMost": 120,
+    "keysMost": 300,
+    "keepDays": 365,
+    "most": 5000,
+    "openDaysMost": 14
+  }
+}

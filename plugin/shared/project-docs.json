@@ -1,0 +1,10 @@
+{
+  "$comment": "A project's own instruction files, as Codex finds them: file in each folder from the project's git root down to the seat's folder, root first, or in the seat's folder alone outside any git tree, no import followed. readsItself: whether a harness's agent CLI reads them itself; a seat on one that does not is handed their text after its other instruction files, so every seat of a project reads the same ones. Claude Code reads them only where no CLAUDE.md is found, with the user's settings on, and the room turns its own files off; Codex only in a folder it trusts, as the policy's codex.runtime.projectTrust has the seat's home hold its folder, so not where it holds it untrusted. pi and opencode are unverified: set true once their CLI is seen to read them.",
+  "file": "AGENTS.md",
+  "readsItself": {
+    "claude": false,
+    "codex": true,
+    "pi": false,
+    "opencode": false
+  }
+}
