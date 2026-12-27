@@ -291,14 +291,22 @@ agent runs: every agent runs under your account.
 The repository's layout, the checks before a commit and how a release is
 made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
 
-- The plugin builds against the fork: its `@getpaseo/plugin` and
-  `@getpaseo/protocol` dev dependencies are `file:` links to the fork's
-  `packages/plugin` and `packages/protocol`, at `../../seatwork-paseo` from
-  `plugin/`. Clone the fork beside this clone, at the fork release Install
-  installed, and build that clone (`npm ci`, then `npm run build:server`)
-  before `npm ci` in `plugin/`. Without it `npm ci` still succeeds,
-  silently, leaving links to nothing; the type check and the tests then
-  fail, and `scripts/release.cjs` stops and says so.
+- The plugin builds against the fork's packages, pinned in
+  `plugin/package.json` as the tarballs of one fork release. In `plugin/`,
+  `npm ci`, then `npm run typecheck` and `npm test`, need no clone of the
+  fork.
+- The tests that hold the plugin to the daemon's own limits and option
+  schemas need a daemon: set `SEATWORK_FORK` to a clone of
+  [the fork](https://github.com/sting10k/seatwork-paseo-fork) at that
+  release, built (`npm ci`, then `npm run build:server`), or to a daemon's
+  folder Install made. Without it they are skipped and say so; with one of
+  another release they fail. The evals need the built clone.
+- To try a fork candidate before its release, link its built packages for
+  the moment: `npm install --no-save
+  <fork>/packages/{plugin,protocol,client,relay}` in `plugin/`. Do not commit
+  the links: once the candidate is tagged and packed, pin the new
+  release's tarballs in `package.json`. `scripts/release.cjs` refuses a
+  `node_modules` that is not what the lock pins; `npm ci` puts it back.
 - To run the room from a `dev/main` clone instead of a packed release folder,
   install its `plugin` folder directly: `paseo plugin install <clone>/plugin`,
   then Init on the Seatwork screen. After an edit, when no seat is in a turn, run `paseo plugin reload seatwork`, then press
@@ -310,6 +318,8 @@ made: [AGENTS.md](AGENTS.md), "Layout", "Checks" and "Branches".
 - Logs: `paseo plugin logs seatwork`.
 
 ## Sources
+
+Forked from [github.com/sting9k/seatwork](https://github.com/sting9k/seatwork).
 
 The video "Giáo án của Quỷ Vương", the Quỷ Vương Codex Room toolkit,
 and vhlam.com on SLP and coding-agent anti-patterns. The room's skills

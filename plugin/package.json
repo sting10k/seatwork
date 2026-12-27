@@ -20,11 +20,19 @@
     "format": "prettier --write \"**/*.{ts,tsx,cjs,mjs,json}\""
   },
   "devDependencies": {
-    "@getpaseo/plugin": "file:../../seatwork-paseo/packages/plugin",
-    "@getpaseo/protocol": "file:../../seatwork-paseo/packages/protocol",
+    "@getpaseo/client": "https://github.com/sting10k/seatwork-paseo-fork/releases/download/daemon-0.22.3-sw.1/getpaseo-client-0.22.3-sw.1.tgz",
+    "@getpaseo/plugin": "https://github.com/sting10k/seatwork-paseo-fork/releases/download/daemon-0.22.3-sw.1/getpaseo-plugin-0.22.3-sw.1.tgz",
+    "@getpaseo/protocol": "https://github.com/sting10k/seatwork-paseo-fork/releases/download/daemon-0.22.3-sw.1/getpaseo-protocol-0.22.3-sw.1.tgz",
+    "@getpaseo/relay": "https://github.com/sting10k/seatwork-paseo-fork/releases/download/daemon-0.22.3-sw.1/getpaseo-relay-0.22.3-sw.1.tgz",
     "@types/node": "^22.0.0",
     "prettier": "^3.9.10",
+    "react": "^19.2.0",
     "typescript": "^5.9.3",
-    "zod": "^4.4.3"
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "@getpaseo/client": "$@getpaseo/client",
+    "@getpaseo/protocol": "$@getpaseo/protocol",
+    "@getpaseo/relay": "$@getpaseo/relay"
   }
 }

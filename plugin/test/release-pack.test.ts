@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -21,7 +21,31 @@ const skip = process.platform === "win32" && "the release script runs the POSIX 
 /** A path past the 100 bytes a tar header's name field holds. */
 const DEEP = `server/${"deep-folder/".repeat(8)}module.ts`;
 /** The plugin's files a release of `devRepo` holds. */
-const SHIPPED = ["index.server.ts", "package.json", "room/page.md", "server/a.ts", DEEP, "tsconfig.json"];
+const SHIPPED = [
+  "index.server.ts",
+  "package-lock.json",
+  "package.json",
+  "room/page.md",
+  "server/a.ts",
+  DEEP,
+  "tsconfig.json",
+];
+/** What the lock of `devRepo` pins, as npm writes it, but the entry of the root. */
+const PINNED = {
+  "node_modules/@getpaseo/plugin": {
+    version: "7.8.9-sw.1",
+    resolved: "https://example.invalid/getpaseo-plugin-7.8.9-sw.1.tgz",
+    integrity: "sha512-cGx1Z2lu",
+    dev: true,
+  },
+  "node_modules/typescript": {
+    version: "5.9.3",
+    resolved: "https://example.invalid/typescript-5.9.3.tgz",
+    integrity: "sha512-dHlwZXNjcmlwdA==",
+    dev: true,
+  },
+};
+const lockOf = (packages: object) => json({ name: "seatwork", version: VERSION, lockfileVersion: 3, packages });
 
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -43,6 +67,7 @@ function devRepo(): string {
     "scripts/release.cjs": "// dev only\n",
     "scripts/lib/pack.cjs": "// dev only\n",
     "plugin/package.json": json({ name: "seatwork", version: VERSION, scripts: SCRIPTS }),
+    "plugin/package-lock.json": lockOf({ "": { name: "seatwork", version: VERSION }, ...PINNED }),
     "plugin/tsconfig.json": json({
       compilerOptions: { types: [], skipLibCheck: true },
       include: ["index.server.ts", "server/**/*.ts", "test/**/*.ts"],
@@ -60,7 +85,18 @@ function devRepo(): string {
   git(origin, "init", "-q", "--bare");
   git(repo, "remote", "add", "origin", origin);
   git(repo, "push", "-q", "origin", "main");
-  symlinkSync(join(PLUGIN, "node_modules"), join(repo, "plugin", "node_modules"), "junction");
+  return repo;
+}
+
+/** `devRepo` with what its lock pins installed, the compiler this plugin's own. */
+function installedRepo(): string {
+  const repo = devRepo();
+  const modules = join(repo, "plugin", "node_modules");
+  writeFiles(modules, {
+    ".package-lock.json": lockOf(PINNED),
+    "@getpaseo/plugin/package.json": json({ name: "@getpaseo/plugin", version: "7.8.9-sw.1" }),
+  });
+  symlinkSync(join(PLUGIN, "node_modules", ".bin"), join(modules, ".bin"));
   return repo;
 }
 
@@ -108,7 +144,7 @@ test(
   "a release goes on top of main, here and at origin, with the plugin and the documents and nothing of the tests, the evals or the scripts, nor an npm script or an include that needs them",
   { skip },
   () => {
-    const repo = devRepo();
+    const repo = installedRepo();
     const before = git(repo, "rev-parse", "main");
     const ran = run(repo, "--push");
     assert.equal(ran.status, 0, ran.said);
@@ -135,7 +171,7 @@ test(
   "an archive holds the release's plugin byte for byte, each file a regular one of mode 0644, with the checksum of each file, the release's name and a checksum of its own beside it",
   { skip },
   () => {
-    const repo = devRepo();
+    const repo = installedRepo();
     const ran = run(repo, "--push");
     assert.equal(ran.status, 0, ran.said);
     const pluginTree = git(repo, "rev-parse", "main:plugin");
@@ -170,7 +206,7 @@ test(
   "a dry run moves no ref, packs the same bytes after a commit that changes only what a release drops, and packs nothing that does not compile",
   { skip },
   () => {
-    const repo = devRepo();
+    const repo = installedRepo();
     const dryRun = () => {
       const refs = git(repo, "for-each-ref");
       const ran = run(repo, "--from", "dev/main");
@@ -193,6 +229,66 @@ test(
     const broken = dryRun();
     assert.notEqual(broken.status, 0);
     assert.deepEqual(broken.files, {});
+  },
+);
+
+test(
+  "nothing is released or packed from a node_modules that is not what the lock of the released commit pins",
+  { skip },
+  () => {
+    const repo = installedRepo();
+    const modules = join(repo, "plugin", "node_modules");
+    const pristine = join(folder(), "node_modules");
+    renameSync(modules, pristine);
+    const plugin = PINNED["node_modules/@getpaseo/plugin"];
+    const installs = (packages: object) => () => writeFiles(modules, { ".package-lock.json": lockOf(packages) });
+    const unpacked = join(modules, "@getpaseo", "plugin");
+    for (const [what, change, why] of [
+      ["what the lock pins", () => {}, null],
+      ["no lock npm installed", () => rmSync(join(modules, ".package-lock.json")), /\.package-lock\.json is missing/],
+      [
+        "a package missing",
+        installs({ "node_modules/@getpaseo/plugin": plugin }),
+        /node_modules\/typescript is not installed/,
+      ],
+      ...Object.entries({
+        version: "7.8.9-sw.2",
+        resolved: "https://example.invalid/other.tgz",
+        integrity: "sha512-b3RoZXI=",
+        link: true,
+      }).map(
+        ([field, other]) =>
+          [
+            `another ${field}`,
+            installs({ ...PINNED, "node_modules/@getpaseo/plugin": { ...plugin, [field]: other } }),
+            new RegExp(`node_modules/@getpaseo/plugin: ${field} is `),
+          ] as const,
+      ),
+      [
+        "a linked fork package the installed lock does not tell of",
+        () => {
+          const clone = join(folder(), "plugin");
+          renameSync(unpacked, clone);
+          symlinkSync(clone, unpacked);
+        },
+        /node_modules\/@getpaseo\/plugin is a link/,
+      ],
+      [
+        "a fork package gone",
+        () => rmSync(unpacked, { recursive: true }),
+        /node_modules\/@getpaseo\/plugin is missing/,
+      ],
+    ] as const) {
+      rmSync(modules, { recursive: true, force: true });
+      cpSync(pristine, modules, { recursive: true, verbatimSymlinks: true });
+      change();
+      const refs = git(repo, "for-each-ref");
+      const ran = run(repo, "--from", "dev/main");
+      assert.equal(ran.status === 0, why === null, `${what}: ${ran.said}`);
+      if (why) assert.match(ran.said, why, what);
+      assert.equal(Object.keys(ran.files).length, why ? 0 : 2, what);
+      assert.equal(git(repo, "for-each-ref"), refs, what);
+    }
   },
 );
 

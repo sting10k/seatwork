@@ -23,7 +23,7 @@ The turn opens with the case's prompt, or with what the room delivered to the se
 | `node evals/run.cjs --regrade <name>` | a label's saved outcomes graded again | nothing |
 | `… --against <baseline> --noise <baseline-again>` | with a run or a regrade, the label's A/B verdict | nothing more |
 
-The fork is `~/projects/seatwork-paseo`, or `SEATWORK_FORK`; it must be built (`npm run build:server`), and nothing is written in it.
+The fork is the clone `SEATWORK_FORK` names, else `~/projects/seatwork-paseo-fork`; it must be built (`npm run build:server`), and nothing is written in it.
 
 Options for a spending run:
 - `--harness claude|codex` keeps one agent CLI;

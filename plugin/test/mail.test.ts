@@ -8,21 +8,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { until } from "./support/until";
+import { resolveForkServer, SKIP_WITHOUT_FORK } from "./support/fork-server";
 import { MailError } from "../server/coordination/address";
 import { MailEngine, type EngineOptions, type NewMail } from "../server/coordination/engine";
 import { capabilitiesOf, hookNoteChars } from "../shared/harness";
 import { inbox } from "../server/coordination/reader";
-import {
-  DAEMON_CHARS,
-  delivered,
-  engineOver,
-  IDLE,
-  namesOf,
-  refusal,
-  seatRecord,
-  turnBegins,
-  turnEnds,
-} from "./support/mail";
+import { delivered, engineOver, IDLE, namesOf, refusal, seatRecord, turnBegins, turnEnds } from "./support/mail";
 
 shipSql();
 
@@ -96,37 +87,46 @@ test("a seat is handed at most about deliveryChars of its mail at once, most urg
   engine.close();
 });
 
-/** A seat of `role` whose app takes a text up to the daemon's most and refuses a longer one as too long, as the daemon does; what it took. */
+/** An app's taking of a text: one of up to `most` characters is kept in `got`, a longer one refused as too long and its length kept in `refused`, since the room answers that refusal by handing less, which hides it from what was got. */
+const keeping = (most: number, got: string[], refused: number[]) => (text: string) => {
+  if (text.length <= most) return got.push(text);
+  refused.push(text.length);
+  return Promise.reject(refusal("text_too_long"));
+};
+
+/** A seat of `role` whose app takes a text of up to `most` characters and refuses a longer one as too long, as the daemon does; what it took, and the length of each it refused. */
 function takesUpTo(most: number, options: Partial<EngineOptions> = {}, role = "lead") {
   const id = names(role);
   const got: string[] = [];
-  const handle = {
-    ...IDLE,
-    deliver: delivered((text) => (text.length > most ? Promise.reject(refusal("text_too_long")) : got.push(text))),
-  };
+  const refused: number[] = [];
+  const handle = { ...IDLE, deliver: delivered(keeping(most, got, refused)) };
   const engine = engineOver({ [id[role]]: handle }, options);
   engine.rememberSeat(seat(id[role], role));
-  return { id: { lead: id[role], [role]: id[role] }, got, engine };
+  return { id: { lead: id[role], [role]: id[role] }, got, refused, engine };
 }
 
-test("the room hands a seat no more in one delivery than the daemon it runs on takes in one", () => {
-  assert.ok(config.deliveryChars <= DAEMON_CHARS, `${config.deliveryChars} against the daemon's ${DAEMON_CHARS}`);
+test("the room hands a seat no more in one delivery than the daemon it runs on takes in one", (t) => {
+  const fork = resolveForkServer();
+  if (!fork) return t.skip(SKIP_WITHOUT_FORK);
+  const { PLUGIN_DELIVERY_LIMITS } = require(join(fork.distDir, "server", "agent", "plugin-delivery", "index.js"));
+  const taken = PLUGIN_DELIVERY_LIMITS.textChars;
+  assert.ok(config.deliveryChars <= taken, `${config.deliveryChars} against the daemon's ${taken}`);
 });
 
 test("a mail that opens a turn goes whole while its delivery stays within deliveryChars: the longest body the engine says shows whole, where a seat may be shown more than one delivery holds, rides whole beside a subject at its longest", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS, { mailChars: 2 * config.deliveryChars });
+  const { id, got, refused, engine } = takesUpTo(config.deliveryChars, { mailChars: 2 * config.deliveryChars });
   let longest = 0;
   for (let step = 1 << 17; step > 0; step >>= 1) if (engine.showsWhole("w".repeat(longest + step))) longest += step;
   const body = "w".repeat(longest);
   const sent = await engine.post(mail(id.lead, "s".repeat(config.subjectChars), { body }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
   assert.ok(got[0].includes(`>\n${body}\n</mail>`), `the body of ${longest} was cut`);
-  assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+  assert.deepEqual(refused, [], "a text longer than one delivery was handed");
   engine.close();
 });
 
 test("a body of the most a seat is shown, with a full decisions note and a riding digest at the most a hook's note carries under it, is delivered whole in one delivery, nothing refused as long", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, refused, engine } = takesUpTo(config.deliveryChars);
   const riding = hookNoteChars(capabilitiesOf("claude"));
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n${"r".repeat(riding)}\n</knowledge>`;
   let told = 0;
@@ -137,13 +137,13 @@ test("a body of the most a seat is shown, with a full decisions note and a ridin
   assert.equal(got.length, 1, "a delivery was refused as long");
   assert.ok(got[0].includes(`>\n${body}\n</mail>`), "the body was cut");
   assert.ok(got[0].endsWith(note), "the note did not ride whole");
-  assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+  assert.deepEqual(refused, [], "a text longer than one delivery was handed");
   assert.equal(told, 1);
   engine.close();
 });
 
 test("a body that fits one delivery alone but not beside a full decisions note riding under it is cut to fit, its line naming where it is whole, and the note rides whole in the same delivery", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS, { mailChars: 2 * config.deliveryChars });
+  const { id, got, refused, engine } = takesUpTo(config.deliveryChars, { mailChars: 2 * config.deliveryChars });
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`;
   let told = 0;
   engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
@@ -152,7 +152,7 @@ test("a body that fits one delivery alone but not beside a full decisions note r
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
   assert.equal(got.length, 1, "a delivery was refused as long");
   assert.ok(got[0].endsWith(note), "the note did not ride whole");
-  assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+  assert.deepEqual(refused, [], "a text longer than one delivery was handed");
   assert.match(
     got[0],
     new RegExp(`\\[cut at \\d+ of ${body.length} characters; seatwork_inbox \`id: ${sent.id}\` shows it whole\\]`),
@@ -163,11 +163,11 @@ test("a body that fits one delivery alone but not beside a full decisions note r
 
 for (const size of [config.deliveryChars, config.deliveryChars + 1])
   test(`a body of ${size} characters, past what one delivery leaves it, alone is delivered cut to fit, its line naming where it is whole, never bounced; at a running turn the hook's text fits too`, async () => {
-    const { id, got, engine } = takesUpTo(DAEMON_CHARS, { mailChars: 2 * config.deliveryChars });
+    const { id, got, refused, engine } = takesUpTo(config.deliveryChars, { mailChars: 2 * config.deliveryChars });
     const sent = await engine.post(mail(id.lead, "the whole log", { body: "l".repeat(size) }));
     assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
     assert.equal(got.length, 1);
-    assert.ok(got[0].length <= config.deliveryChars, `${got[0].length} characters went at once`);
+    assert.deepEqual(refused, [], "a text longer than one delivery was handed");
     assert.match(
       got[0],
       new RegExp(`\\[cut at \\d+ of ${size} characters; seatwork_inbox \`id: ${sent.id}\` shows it whole\\]`),
@@ -183,7 +183,7 @@ for (const size of [config.deliveryChars, config.deliveryChars + 1])
 test("at a running turn of a seat whose CLI's row names no note length for its hook, the hook's text for a body past one delivery is cut to fit one delivery", async () => {
   const rows = Object.entries(harnesses.harnesses) as [string, { hook?: { noteChars?: number } }][];
   const [cli] = rows.find(([, row]) => row.hook && row.hook.noteChars === undefined)!;
-  const { id, engine } = takesUpTo(DAEMON_CHARS, { mailChars: 2 * config.deliveryChars });
+  const { id, engine } = takesUpTo(config.deliveryChars, { mailChars: 2 * config.deliveryChars });
   turnBegins(engine, id.lead);
   const size = 2 * config.deliveryChars;
   const now = await engine.post(mail(id.lead, "for now", { body: "n".repeat(size), now: true }));
@@ -194,7 +194,7 @@ test("at a running turn of a seat whose CLI's row names no note length for its h
 });
 
 test("a note of the room's past the most a note holds is kept cut with a mark that says so, written within that most, and its mail still goes", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, engine } = takesUpTo(config.deliveryChars);
   const why = 'the seat ended its turn with DONE; held "for" its round & '.repeat(100);
   const sent = await engine.post(mail(id.lead, "the store", { why }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
@@ -219,14 +219,14 @@ const fileHeavy = (to: string, count: number, more: Partial<NewMail> = {}) =>
   );
 
 test("what another district adds to a delivery waits for a later one where the first mail, its body cut as far as it goes, leaves it no room: no text handed passes one delivery", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, refused, engine } = takesUpTo(config.deliveryChars);
   const files = paths(config.namedMost, Math.floor((config.deliveryChars - 5_000) / config.namedMost));
   const note = `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`;
   let told = 0;
   engine.appendix = () => ({ text: note, told: () => void (told += 1), unsent: () => {} });
   const sent = await engine.post(mail(id.lead, "the run", { body: "r".repeat(MAIL_CHARS), files }));
   assert.equal(engine.storeOf(id.lead)!.deliveries(sent.id)[0].state, "delivered");
-  for (const text of got) assert.ok(text.length <= config.deliveryChars, `a delivery of ${text.length} characters`);
+  assert.deepEqual(refused, [], "a text longer than one delivery was handed");
   assert.equal(told, 0, "what the district added was marked told");
   engine.close();
 });
@@ -234,7 +234,7 @@ test("what another district adds to a delivery waits for a later one where the f
 for (const role of ["lead", "peer"])
   for (const how of ["opening its turn", "with a stop into its running turn"])
     test(`mail waiting for a ${role} that names many files is handed ${how} in deliveries none longer than one delivery holds, every mail at last`, async () => {
-      const { id, got, engine } = takesUpTo(DAEMON_CHARS, {}, role);
+      const { id, got, refused, engine } = takesUpTo(config.deliveryChars, {}, role);
       const stops = how.startsWith("with a stop");
       engine.pause(id.lead);
       const posted = [];
@@ -248,7 +248,7 @@ for (const role of ["lead", "peer"])
         await engine.deliver(id.lead);
         turnEnds(engine, id.lead);
       }
-      for (const text of got) assert.ok(text.length <= config.deliveryChars, `a delivery of ${text.length} characters`);
+      assert.deepEqual(refused, [], "a text longer than one delivery was handed");
       assert.ok(got.length > 1, "every mail went in one delivery");
       const states = posted.map((one) => engine.storeOf(id.lead)!.deliveries(one.id)[0].state);
       assert.deepEqual(new Set(states), new Set(["delivered"]), "a mail was not delivered");
@@ -256,7 +256,7 @@ for (const role of ["lead", "peer"])
     });
 
 test("the words between a Peer's mails and the line that says more waits count against one delivery: mails that fit it only without them are not handed together", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS, {}, "peer");
+  const { id, got, refused, engine } = takesUpTo(config.deliveryChars, {}, "peer");
   const each = (config.deliveryChars - 100) / 10;
   engine.pause(id.lead);
   for (let n = 1; n <= 10; n += 1) await engine.post(mail(id.lead, `part ${n}`, { body: `${n}`.padEnd(each, "x") }));
@@ -264,7 +264,7 @@ test("the words between a Peer's mails and the line that says more waits count a
   engine.unpause(id.lead);
   await engine.deliver(id.lead);
   assert.equal(got.length, 1);
-  assert.ok(got[0].length <= config.deliveryChars, `a delivery of ${got[0].length} characters`);
+  assert.deepEqual(refused, [], "a text longer than one delivery was handed");
   engine.close();
 });
 
@@ -334,15 +334,15 @@ test("a mail the call took at the most one delivery holds of what it is written 
   await new Promise((done) => setTimeout(done, 20));
   for (let n = 1; n <= 3; n += 1) await first.post(mail(id.lead, `then ${n}`, { priority: "fyi" }));
   const got: string[] = [];
-  const keeps = (text: string) =>
-    text.length > DAEMON_CHARS ? Promise.reject(refusal("text_too_long")) : got.push(text);
-  const engine = engineOver({ [id.lead]: { ...IDLE, deliver: delivered(keeps) } });
+  const refused: number[] = [];
+  const keeps = delivered(keeping(config.deliveryChars, got, refused));
+  const engine = engineOver({ [id.lead]: { ...IDLE, deliver: keeps } });
   engine.rememberSeat(seat(id.supervisor, "supervisor"));
   engine.rememberSeat(seat(id.lead, "lead", id.supervisor));
   await engine.deliver(id.lead);
   assert.match(got[0] ?? "", /repeat="/, "not handed again");
   assert.match(got[0], /more mails? wait/);
-  for (const text of got) assert.ok(text.length <= config.deliveryChars, `a delivery of ${text.length} characters`);
+  assert.deepEqual(refused, [], "a text longer than one delivery was handed");
   stuck.resolve();
   await sent;
   first.close();
@@ -366,7 +366,7 @@ test("mail for now that names many files, sent into a running turn by the app, g
 });
 
 test("a second mail that would fit one delivery only without the note riding under it waits for the turn's end, whole, and is not cut to ride now", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, engine } = takesUpTo(config.deliveryChars);
   engine.appendix = () => ({
     text: `<knowledge>\n[knowledge] ${"k".repeat(settings.decisionsChars)}\n</knowledge>`,
     told: () => {},
@@ -1443,7 +1443,7 @@ test("a mail withdrawn while it waits for its seat never reaches it and says why
 
 /** A Lead at rest whose turn opens with the room's text `opening` after its mail, beside a note another district adds of `noteChars` characters where it is asked for one that long or less; what it got and what the note was told. */
 function opensWithNote(opening: string, noteChars: number) {
-  const room = takesUpTo(DAEMON_CHARS);
+  const room = takesUpTo(config.deliveryChars);
   const note = { told: 0, unsent: 0, text: `<knowledge>\n${"k".repeat(noteChars)}\n</knowledge>` };
   room.engine.appendix = (_agent, most) =>
     note.text.length > most
@@ -1465,12 +1465,13 @@ test("the text a turn opens with goes last, after the mail and the note another 
 
 test("where the text a turn opens with does not fit beside the mail and the note, it is left out and the note goes whole, told; where the note does not fit either, it is told it did not go", async () => {
   const note = 2_000;
-  const { id, got, engine, note: told } = opensWithNote(`[room] ${"s".repeat(config.deliveryChars)}`, note);
+  const { id, got, refused, engine, note: told } = opensWithNote(`[room] ${"s".repeat(config.deliveryChars)}`, note);
   await engine.post(mail(id.lead, "the plan"));
   assert.equal(got.length, 1);
   assert.ok(got[0].endsWith(told.text), "the note did not ride whole");
   assert.doesNotMatch(got[0], /\[room\] s/, "the text that does not fit went");
   assert.deepEqual([told.told, told.unsent], [1, 0]);
+  assert.deepEqual(refused, [], "a text longer than one delivery was handed");
   engine.close();
 
   const big = opensWithNote(
@@ -1481,11 +1482,12 @@ test("where the text a turn opens with does not fit beside the mail and the note
   assert.equal(big.got.length, 1);
   assert.doesNotMatch(big.got[0], /<knowledge>/, "a note that fits no room beside the mail went");
   assert.deepEqual([big.note.told, big.note.unsent], [0, 1], "the note left out was not told it did not go");
+  assert.deepEqual(big.refused, [], "a text longer than one delivery was handed");
   big.engine.close();
 });
 
 test("a stop order, and mail to a seat in a turn, go without the text a turn opens with; the room is asked for none where only a stop order or mail to a running seat waits", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, engine } = takesUpTo(config.deliveryChars);
   let asked = 0;
   engine.opensWith = async () => {
     asked += 1;
@@ -1509,7 +1511,7 @@ test("a stop order, and mail to a seat in a turn, go without the text a turn ope
 });
 
 test("a stop order posted while the room is read for the text a turn opens with goes without waiting for the read", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, engine } = takesUpTo(config.deliveryChars);
   let answer!: (text: string) => void;
   let asked = 0;
   engine.opensWith = () => {
@@ -1528,7 +1530,7 @@ test("a stop order posted while the room is read for the text a turn opens with 
 
 /** A Lead at rest whose pass waits on the room's text its turn opens with, while `meanwhile` happens; what it got and the mail's delivery after. */
 async function whileOpening(meanwhile: (engine: MailEngine, lead: string, mail: number) => void) {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, engine } = takesUpTo(config.deliveryChars);
   let answer!: (text: string) => void;
   let asked = 0;
   engine.opensWith = () => {
@@ -1564,7 +1566,7 @@ test("what lands while a pass waits on the text a turn opens with is seen by it:
 });
 
 test("a pass whose read of the room's text a turn opens with fails hands the mail over without it", async () => {
-  const { id, got, engine } = takesUpTo(DAEMON_CHARS);
+  const { id, got, engine } = takesUpTo(config.deliveryChars);
   engine.opensWith = async () => {
     throw new Error("the app did not answer");
   };

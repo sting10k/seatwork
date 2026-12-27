@@ -5,6 +5,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { verifyInstalledLock } = require("./lib/lock-check.cjs");
 const pack = require("./lib/pack.cjs");
 
 const SOURCE = "dev/main";
@@ -50,23 +51,10 @@ function stage(env, file, text, cwd = undefined) {
   git(["update-index", "--cacheinfo", `100644,${blob},${file}`], env, cwd);
 }
 
-/** Stops unless the plugin's `file:` dev dependencies, the Paseo fork's packages cloned beside this clone, are built and are what its node_modules links. */
-function forkBuilt(source, root) {
-  const plugin = path.join(root, "plugin");
-  const linked = Object.entries(
-    JSON.parse(git(["show", `${source}:plugin/package.json`], process.env, root)).devDependencies ?? {},
-  );
-  for (const [name, spec] of linked) {
-    if (!String(spec).startsWith("file:")) continue;
-    const dir = path.resolve(plugin, String(spec).slice("file:".length));
-    if (!fs.existsSync(path.join(dir, "dist")))
-      throw new Error(
-        `${name} is not built at ${dir}: clone the Paseo fork there and build it (README, Working on the room)`,
-      );
-    const installed = path.join(plugin, "node_modules", name);
-    if (!fs.existsSync(installed) || fs.realpathSync(installed) !== fs.realpathSync(dir))
-      throw new Error(`${installed} is not the fork's ${dir}: run npm ci in ${plugin}`);
-  }
+/** Stops unless the clone's node_modules is what the source's lock pins, so a release is compiled against nothing else. */
+function locked(source, root) {
+  const lock = JSON.parse(git(["show", `${source}:plugin/package-lock.json`], process.env, root));
+  verifyInstalledLock(lock, path.join(root, "plugin", "node_modules"));
 }
 
 /** Unpacks a tree into `dir` and type-checks its plugin with the dev tree's node_modules; throws when it does not compile. */
@@ -91,7 +79,7 @@ function packDir(argv) {
   return path.resolve(argv[at + 1]);
 }
 
-/** Builds the release tree of `from` in a temporary index (dropping DROP and trimming package.json/tsconfig.json), optionally running the fork and TypeScript compile check; moves no ref and writes no commit. */
+/** Builds the release tree of `from` in a temporary index (dropping DROP and trimming package.json/tsconfig.json), optionally running the lock and TypeScript compile checks; moves no ref and writes no commit. */
 function buildTree(from, { compile = true, root = null } = {}) {
   const repoRoot = root ?? git(["rev-parse", "--show-toplevel"]);
   const source = git(["rev-parse", `${from}^{commit}`], process.env, repoRoot);
@@ -116,7 +104,7 @@ function buildTree(from, { compile = true, root = null } = {}) {
     const tree = git(["write-tree"], env, repoRoot);
     const pluginTree = git(["rev-parse", `${tree}:plugin`], process.env, repoRoot);
     if (compile) {
-      forkBuilt(source, repoRoot);
+      locked(source, repoRoot);
       compiles(tree, dir, repoRoot);
     }
     return { source, version, tree, pluginTree };
@@ -137,7 +125,7 @@ function build(from, lines = []) {
   if (built.tree === git(["rev-parse", `${parent}^{tree}`])) return null;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seatwork-release-"));
   try {
-    forkBuilt(built.source, root);
+    locked(built.source, root);
     compiles(built.tree, dir, root);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

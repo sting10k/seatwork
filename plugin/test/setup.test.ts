@@ -9,7 +9,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -40,6 +39,7 @@ import {
   type Setup,
 } from "../server/paseo/setup/plan";
 import { registerProject } from "../server/orchestration/onboard";
+import { resolveForkServer, SKIP_WITHOUT_FORK } from "./support/fork-server";
 import { scratchOf } from "./support/scratch";
 import { Collector, sweepRemoved } from "../server/gc";
 import { MailEngine, type NewMail } from "../server/coordination/engine";
@@ -88,15 +88,6 @@ const catalog: Catalog = async () => ({
 const source = { pluginDir: PLUGIN_DIR, roomHome: ROOM_HOME, catalog, version: "9.9.9", seams: FORK_SEAMS };
 const paseoAccepts = () => {};
 
-/** Fails unless the fork tree the plugin's @getpaseo packages link to, as its daemon is built, takes an ACP seat's options: each key one its ACP provider options name (the schema lets unknown keys through, so a misnamed one would pass its parse) and every value of the type it names. */
-function acpOptionsTaken(options: unknown, id: string): void {
-  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
-  const { ACPProviderOptionsSchema } = require(join(built, "server", "server", "agent", "providers", "acp-options.js"));
-  for (const key of Object.keys(options as object))
-    assert.ok(key in ACPProviderOptionsSchema.shape, `${id}: the fork's ACP provider options know ${key}`);
-  const parsed = ACPProviderOptionsSchema.safeParse(options);
-  assert.ok(parsed.success, `${id}: ${JSON.stringify(parsed.error?.issues)}`);
-}
 const plan = (setup: Setup = {}) => planRoom({ ...source, setup });
 
 beforeEach(() => rmSync(ROOM_HOME, { recursive: true, force: true }));
@@ -160,13 +151,13 @@ test("an owner's launch environment that names a seat's home gives the provider 
     assert.deepEqual(provider.env, envFor(parseSeat(id)!, loadPolicy()), id);
 });
 
-test("every seat setup writes, of each role on each harness, has options Paseo's own provider schema takes: the daemon refuses to open a seat whose options it does not", async () => {
+test("every seat setup writes, of each role on each harness, has options Paseo's own provider schema takes: the daemon refuses to open a seat whose options it does not", async (t) => {
+  const fork = resolveForkServer();
+  if (!fork) return t.skip(SKIP_WITHOUT_FORK);
   installRoom([]);
   const seats = HARNESSES.flatMap((harness) => Object.keys(workflow.roles).map((role) => `${harness}-${role}`));
   const { providers } = await plan({ seats });
-  // the provider schemas of the fork tree the plugin's @getpaseo packages link to, as its daemon is built
-  const built = join(realpathSync(join(PLUGIN_DIR, "node_modules", "@getpaseo", "protocol")), "..", "server", "dist");
-  const at = (file: string) => require(join(built, "server", "server", "agent", "providers", file));
+  const at = (file: string) => require(join(fork.distDir, "server", "agent", "providers", file));
   const schemas = {
     claude: at("claude/options.js").ClaudeProviderOptionsSchema,
     codex: at("codex/options.js").CodexProviderOptionsSchema,
@@ -1264,7 +1255,6 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
 
   mkdirSync(join(home, "antigravity-cli"), { recursive: true });
   writeFileSync(join(home, "antigravity-cli", "antigravity-oauth-token"), "{}");
-  // the entry as the room gives it: the fork tree the tests link to takes it
   const { providers } = await apply();
   assert.ok(writtenLast()["agy-lead"], "Paseo did not take the entry");
   const { description, ...entry } = providers["agy-lead"] as unknown as Record<string, unknown>;
@@ -1281,8 +1271,6 @@ test("a Lead on Antigravity is written only once the home its seats share is sig
     modes: [{ id: "default", label: "default", isDefault: true }],
   });
   assert.equal(typeof description, "string");
-
-  acpOptionsTaken(entry.options, "agy-lead");
 });
 
 test("a seat on Antigravity is laid with the models it may run and the mode its seats are created in, whether the room's table assigns it models, assigns it none, or lists no models of its own, so that no session of its program is opened to list them", async () => {
@@ -1360,8 +1348,8 @@ test("a seat on an agent whose role goes in Paseo's system prompt is written wit
   }
 });
 
-test("every seat of an ACP agent whose profile asks the hold is written the hold option, alone where the profile gives no session option of its own, in a shape the fork's ACP provider takes", async () => {
-  // a made-up agent whose role goes in Paseo's system prompt, so the hold is its one option
+/** Every seat setup writes on a made-up ACP agent, by its id: its role goes in Paseo's system prompt and its profile asks the hold, so the hold is its one option. */
+async function heldSeats(): Promise<RoomPlan["providers"]> {
   const agents = ACP_AGENTS as Record<string, AcpAgent>;
   agents.kite = {
     label: "Kite",
@@ -1384,14 +1372,38 @@ test("every seat of an ACP agent whose profile asks the hold is written the hold
     writeFileSync(join(home, "auth", "kite.json"), "{}");
     const seats = Object.keys(workflow.roles).map((role) => `kite-${role}`);
     const { providers } = await setUpRoom(source, { seats: ["claude-lead", ...seats] }, paseoAccepts);
-    const laid = seats.filter((id) => id in providers);
-    assert.ok(laid.length > 1, laid.join(", "));
-    for (const id of laid) {
-      acpOptionsTaken(providers[id].options, id);
-      assert.deepEqual(providers[id].options, { holdRunningTools: true }, id);
-    }
+    const laid = Object.fromEntries(Object.entries(providers).filter(([id]) => seats.includes(id)));
+    assert.ok(Object.keys(laid).length > 1, Object.keys(laid).join(", "));
+    return laid;
   } finally {
     delete agents.kite;
+  }
+}
+
+test("every seat of an ACP agent whose profile asks the hold is written the hold option, alone where the profile gives no session option of its own", async () => {
+  for (const [id, { options }] of Object.entries(await heldSeats()))
+    assert.deepEqual(options, { holdRunningTools: true }, id);
+});
+
+test("the options of every seat setup writes on an ACP agent, with a session option of its profile's or with the hold alone, are ones the fork's ACP provider names and takes", async (t) => {
+  const fork = resolveForkServer();
+  if (!fork) return t.skip(SKIP_WITHOUT_FORK);
+  const { ACPProviderOptionsSchema: schema } = require(
+    join(fork.distDir, "server", "agent", "providers", "acp-options.js"),
+  );
+  const held = await heldSeats();
+  rmSync(ROOM_HOME, { recursive: true });
+  await withAcpProgram("agy", "/opt/agy/agy");
+  const home = join(ROOM_HOME, "acp", "agy", "antigravity-cli");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "antigravity-oauth-token"), "{}");
+  const { providers } = await setUpRoom(source, { seats: ["claude-lead", "agy-lead"] }, paseoAccepts);
+
+  for (const [id, { options }] of Object.entries({ ...held, "agy-lead": providers["agy-lead"] })) {
+    // the schema lets unknown keys through, so a misnamed one would pass its parse
+    for (const key of Object.keys(options as object)) assert.ok(key in schema.shape, `${id}: the fork knows no ${key}`);
+    const parsed = schema.safeParse(options);
+    assert.ok(parsed.success, `${id}: ${JSON.stringify(parsed.error?.issues)}`);
   }
 });
 

@@ -9,7 +9,7 @@ import { ScriptedClient } from "./scripted-provider.mjs";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const PLUGIN = join(REPO, "plugin");
-export const FORK = process.env.SEATWORK_FORK || join(homedir(), "projects", "seatwork-paseo");
+export const FORK = process.env.SEATWORK_FORK || join(homedir(), "projects", "seatwork-paseo-fork");
 export const PLUGIN_ID = "seatwork";
 export const PARENT_LABEL = "paseo.parent-agent-id";
 
