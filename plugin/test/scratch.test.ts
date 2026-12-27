@@ -671,6 +671,23 @@ test("a hand-in without a verdict keeps its writer's folder, however short the v
   assert.deepEqual(left(), []);
 });
 
+test("a hand-in keeps its writer's folder while a seat that may judge it is open to the pass: one the app lists and the room does not hold, or one that opens while the app is asked", async () => {
+  const app = appOf();
+  const room = roomOn(app, { awaitsVerdict: (_seat, open) => open.includes("judge-1") });
+  room.opens("aaaaaaaa-1");
+  room.closes("aaaaaaaa-1");
+  app.open.add("judge-1");
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"], "the seat the app lists was not counted");
+  app.open.delete("judge-1");
+  app.before = () => room.gc.seatOpens("judge-1", "codex-peer");
+  await room.gc.run();
+  assert.deepEqual(left(), ["aaaaaaaa"], "the seat that opened during the pass was not counted");
+  app.before = undefined;
+  await room.gc.run();
+  assert.deepEqual(left(), []);
+});
+
 test("a removal put on record but not begun gives no right: its seat open again keeps the folder, and closed again it has its hours", async () => {
   const app = appOf();
   const room = roomOn(app);

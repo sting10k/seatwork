@@ -54,10 +54,10 @@ interface Pass {
   say: (line: string) => void;
 }
 
-/** What the record needs of the room: the app's word on a seat's archive, whether a hand-in of a seat waits for its verdict, the machine's floor of free space as its policy has it, and the log. */
+/** What the record needs of the room: the app's word on a seat's archive, whether a hand-in of a seat waits for a verdict one of the `open` seats may still bring, the machine's floor of free space as its policy has it, and the log. */
 export interface ScratchDeps {
   host: Pick<Host, "archivedAt">;
-  awaitsVerdict: (seat: string) => boolean;
+  awaitsVerdict: (seat: string, open: readonly string[]) => boolean;
   floorGiB: unknown;
   log: (line: string) => void;
 }
@@ -157,7 +157,7 @@ export class Scratch {
     this.save();
   }
 
-  /** Deletes the folders on record of seats the app says are archived and no hand-in of theirs waits for a verdict: those closed for the keep, then, while the volume has less free than the machine's floor, the others, the longest closed first; what a sweep cut short left is settled before. */
+  /** Deletes the folders on record of seats the app says are archived and no hand-in of theirs waits for a verdict an open seat may still bring: those closed for the keep, then, while the volume has less free than the machine's floor, the others, the longest closed first; what a sweep cut short left is settled before. */
   async sweep(open: () => readonly string[], signal: AbortSignal, say: (line: string) => void): Promise<void> {
     const record = this.record();
     const root = this.root();
@@ -272,7 +272,7 @@ export class Scratch {
     if (standing === "unread" || beside === "unread") return UNREAD;
     if (standing !== "own" || beside !== "absent") return REPLACED;
     try {
-      return this.deps.awaitsVerdict(one.seat) ? "" : null;
+      return this.deps.awaitsVerdict(one.seat, open()) ? "" : null;
     } catch {
       return NO_VERDICTS;
     }

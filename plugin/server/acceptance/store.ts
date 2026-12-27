@@ -188,15 +188,16 @@ export class AcceptanceStore extends Sqlite {
     ).map((row) => row.writer);
   }
 
-  /** Whether a hand-in `writer` wrote is on record with no verdict, whoever it went up to: each owner's open ones are read by their index, as no index names the writer. */
-  awaitsVerdict(writer: string): boolean {
+  /** Whether a hand-in `writer` wrote has no verdict while one of `openTasks`, the tasks of open seats, is the one it went up to or its own, whose seat an adopter may take. */
+  awaitsVerdict(writer: string, openTasks: readonly string[]): boolean {
+    if (openTasks.length === 0) return false;
     return (
       this.row(
-        `WITH RECURSIVE owners (owner) AS (
-           SELECT min(owner) FROM handins
-           UNION ALL SELECT (SELECT min(owner) FROM handins WHERE owner > owners.owner) FROM owners WHERE owner IS NOT NULL)
-         SELECT 1 FROM owners CROSS JOIN handins INDEXED BY handins_open
-           ON handins.owner = owners.owner AND handins.verdict IS NULL WHERE handins.writer = ? LIMIT 1`,
+        `SELECT 1 FROM handins INDEXED BY handins_open
+           WHERE owner IN (SELECT value FROM json_each(?1)) AND verdict IS NULL AND writer = ?2
+         UNION ALL SELECT 1 FROM handins
+           WHERE task IN (SELECT value FROM json_each(?1)) AND verdict IS NULL AND writer = ?2 LIMIT 1`,
+        JSON.stringify(openTasks),
         writer,
       ) !== undefined
     );

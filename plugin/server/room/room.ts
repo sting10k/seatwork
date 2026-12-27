@@ -1307,7 +1307,7 @@ export function startRoom(input: {
   };
   const scratch = new Scratch({
     host,
-    awaitsVerdict: (seat) => acceptance.awaitsVerdict(seat),
+    awaitsVerdict: (seat, open) => acceptance.awaitsVerdict(seat, [...new Set(open.map((id) => room.taskKeys.of(id)))]),
     floorGiB: policy.gc.scratchFreeFloorGiB,
     log,
   });
