@@ -1,4 +1,4 @@
-import { readJson, writeJson } from "../persisted";
+import { readEntries, writeJson } from "../persisted";
 
 /** The key of the task a seat works on: the first seat of its rotation chain, steady across its rotations, kept on disk. */
 
@@ -29,8 +29,7 @@ export class TaskKeys {
     private readonly file: string,
     private readonly log: (message: string) => void = () => {},
   ) {
-    for (const [seat, held] of Object.entries(readJson<Record<string, unknown>>(file, {})))
-      if (isHeld(held)) this.seats.set(seat, { key: held.key, before: held.before });
+    for (const [seat, { key, before }] of readEntries(file, isHeld, log)) this.seats.set(seat, { key, before });
   }
 
   /** The seat's task: the first seat of its rotation chain. */

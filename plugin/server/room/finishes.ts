@@ -2,7 +2,7 @@ import mailConfig from "../../shared/mail.json";
 import type { Mail } from "../coordination/engine";
 import type { TurnEvent, TurnOutcome } from "../host";
 import type { Failure } from "../orchestration/recovery";
-import { claimed, readJson, writeJson } from "../persisted";
+import { claimed, isObject, readEntries, readItems, writeJson } from "../persisted";
 import type { RecordEntry } from "../timeline/episodes";
 
 /** The turns each room seat ended since the app last reported it finished: a seat whose turn ends with work still running in the background stays at work, and what its finish sends is built once, from all of them. Kept on disk but their steps until what the finish sends is stored, so a restart neither loses a finish, one under way among them, nor reports one twice. */
@@ -68,6 +68,19 @@ interface Left {
   briefed?: true;
 }
 
+/** A seat's run as the file keeps it, with what its finish had left before where a stop cut that finish. */
+type KeptRun = Run & Pick<Partial<Finishing>, "before">;
+
+/** Whether a value read from the file is a run whose parts a later turn can be joined to. */
+const isKeptRun = (value: unknown): value is KeptRun =>
+  isObject(value) &&
+  Array.isArray(value.texts) &&
+  value.texts.every((text) => typeof text === "string") &&
+  [value.records, value.wake].every((list) => Array.isArray(list) && list.every(isObject)) &&
+  isObject(value.outcome) &&
+  typeof value.outcome.kind === "string" &&
+  (value.before === undefined || isObject(value.before));
+
 /** The turns of `run` with those of `later` after them, as one run: what was worked out of the earlier ones' failure goes with it. */
 function joined<T extends Run>({ failure: _, ...run }: T, later: Run): Omit<T, "failure"> {
   const cutInFrom = [...new Set([...(run.cutInFrom ?? []), ...(later.cutInFrom ?? [])])];
@@ -108,19 +121,18 @@ export class Finishes {
     private readonly file: string,
     private readonly atWorkFile: string,
     private readonly leftFile: string,
+    log?: (line: string) => void,
   ) {
     this.owned = claimed(file);
-    const kept = readJson<unknown>(atWorkFile, []);
-    this.leftAtWork = new Set(Array.isArray(kept) ? kept.filter((id): id is string => typeof id === "string") : []);
-    for (const [agentId, left] of Object.entries(readJson<Record<string, unknown>>(leftFile, {}))) {
-      const { signal, briefed } = (left ?? {}) as Record<string, unknown>;
+    this.leftAtWork = new Set(readItems(atWorkFile, (id) => typeof id === "string", log));
+    for (const [agentId, { signal, briefed }] of readEntries(leftFile, isObject, log)) {
       const read: Left = {
         ...(typeof signal === "string" ? { signal } : {}),
         ...(briefed === true ? { briefed } : {}),
       };
       if (Object.keys(read).length > 0) this.lefts.set(agentId, read);
     }
-    const runs = Object.entries(readJson<Record<string, Run & Pick<Partial<Finishing>, "before">>>(file, {}));
+    const runs = readEntries(file, isKeptRun, log);
     for (const [agentId, { before, ...run }] of runs) {
       this.runs.set(agentId, before ? { ...run, unheard: true } : run);
       this.working.add(agentId);
@@ -312,7 +324,7 @@ export class Finishes {
 
   /** Writes the runs, each finish under way whose mail is not stored among them, a seat's later turns joined to it. */
   private save(): void {
-    const kept = new Map<string, Run & Pick<Partial<Finishing>, "before">>();
+    const kept = new Map<string, KeptRun>();
     for (const { agentId, run, before, rest } of this.finishing)
       if (!rest) kept.set(agentId, kept.has(agentId) ? joined(kept.get(agentId)!, run) : { ...run, before });
     for (const [agentId, run] of this.runs)

@@ -10,7 +10,8 @@ import { editPolicy, pluginRoom } from "./support/plugin";
 import { parserRepo } from "./support/seats";
 import { startsNoted } from "./support/start";
 import { ahead, fill, KEEP_MS } from "./support/scratch";
-import { KEEP_LOG_DAYS, stamp } from "../server/gc";
+import { KEEP_LOG_DAYS } from "../server/gc";
+import { stamp } from "../server/stamp";
 import { AcceptanceStore } from "../server/acceptance/store";
 import { ACCEPTANCE_DIR, SEAT_TMP_DIR } from "../server/paths";
 

@@ -30,6 +30,7 @@ import {
   sweepRuntimes,
   type DistrictRecords,
 } from "../server/gc";
+import { stamp } from "../server/stamp";
 import { MailEngine } from "../server/coordination/engine";
 import { MailStore } from "../server/coordination/store";
 import { PROJECT_FILES, ROOM_REVIEWS, RUNTIMES_DIR } from "../server/paths";
@@ -158,6 +159,33 @@ test("GC's file sweep clears what the room left longer ago than it keeps it", as
   assert.deepEqual(readdirSync(removed), ["20261015-120000"]);
   assert.equal(done.length, 1);
   assert.deepEqual(await collectFiles(ROOM_HOME, NOW, undefined, SWEEP), [], "a second sweep found something to clear");
+});
+
+test("GC's file sweep ends the damaged files the room set aside, wherever it keeps one, after the keep of what is set aside, and nothing else", async () => {
+  const folders = ["", "mail", "acceptance", join("projects", "swept", "mail")].map((name) => join(ROOM_HOME, name));
+  const put = (name: string) => {
+    for (const folder of folders) {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, name), "{ not json");
+    }
+  };
+  const old = stamp(new Date(NOW.getTime() - 31 * 86_400_000));
+  const kept = [
+    `owed.json.corrupt-${stamp(new Date(NOW.getTime() - 29 * 86_400_000))}`,
+    `notes.corrupt-${old}`,
+    `owed.json.corrupt-${old}.txt`,
+    "owed.json.corrupt-old",
+  ];
+  for (const name of [`owed.json.corrupt-${old}`, ...kept]) put(name);
+  const done = await collectFiles(ROOM_HOME, NOW, undefined, SWEEP);
+  for (const folder of folders)
+    assert.deepEqual(
+      readdirSync(folder).filter((name) => name.includes(".corrupt-")),
+      [...kept].sort(),
+      folder,
+    );
+  assert.equal(done.length, folders.length);
+  for (const folder of folders) for (const name of kept) rmSync(join(folder, name));
 });
 
 test("GC clears what agent CLIs left in a seat's home once no seat of it is open, and only what the table names", async () => {

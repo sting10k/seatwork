@@ -5,7 +5,7 @@ import callLimits from "../../shared/host.json";
 import config from "../../shared/mail.json";
 import { PROJECT_FILES, REGISTRY_LOG, ROOM_HOME } from "../paths";
 import { HandRefused, MaybeTaken, type Handed, type Landing, type RoomPrompt } from "../host";
-import { parseJson, readJson, writeJson } from "../persisted";
+import { isObject, readEntries, readPersisted, writeJson } from "../persisted";
 import type { MailPolicy } from "../policy";
 import { inRoom, maySpawn, routeOpen, shownAs, SPAWN, unaware } from "../../shared/workflow";
 import { NOT_BY_MAIL, QUIET, READ_WHOLE, STOP, verdictOf } from "../signals";
@@ -174,6 +174,9 @@ interface SeatTasks {
 /** Whether a value read from the file is a list of mail ids. */
 const isIds = (value: unknown): value is number[] =>
   Array.isArray(value) && value.every((one) => typeof one === "number");
+
+/** Whether a value read from the file is what the room remembers of a seat's hand-ins. */
+const isSeatTasks = (value: unknown): value is SeatTasks => isObject(value) && isIds(value.handIns);
 
 /** Whether a value read back is a list of names. */
 const names = (value: unknown): value is string[] =>
@@ -368,7 +371,7 @@ export class MailEngine implements Directory {
           detail: `${store.startedOver ? "its database was damaged and set aside" : "its database was gone"}; ${back} mails were read back from their files`,
         });
       }
-      const woken = store.restoreWakeUps();
+      const woken = store.restoreWakeUps(this.log);
       if (woken > 0) this.log(`mail: ${woken} wake-ups of ${dir} read back from their copy`);
     }
     const taken = store.keepTaken();
@@ -516,8 +519,7 @@ export class MailEngine implements Directory {
 
   /** Reads the seats' hand-ins the room knew before this start from their file; one it cannot read leaves them unknown. */
   private loadTasks(): void {
-    for (const [seat, kept] of Object.entries(readJson<Record<string, Partial<SeatTasks>>>(TASKS_FILE, {})))
-      if (isIds(kept?.handIns)) this.tasks.set(seat, { handIns: kept.handIns });
+    for (const [seat, { handIns }] of readEntries(TASKS_FILE, isSeatTasks, this.log)) this.tasks.set(seat, { handIns });
   }
 
   /** Which mails the seats' turns take, by id, as the file keeps them beside the texts handed and not yet named: those their senders marked for now that wait to be handed inside its running turn, those handed there inside its running turn, and of these those the app took into it as its own message. */
@@ -531,7 +533,7 @@ export class MailEngine implements Directory {
 
   /** Reads which mails the seats' turns take, and the texts handed and not yet named, from their file, so a restart between a hand and its turn's end keeps them; one it cannot read leaves none. */
   private loadWakes(): void {
-    const kept = readJson<Record<string, Record<string, unknown> | null> | null>(WAKES_FILE, {}) ?? {};
+    const kept = readPersisted<Record<string, Record<string, unknown> | null>>(WAKES_FILE, {}, this.log);
     for (const [name, held] of this.wakeLists())
       for (const [seat, ids] of Object.entries(kept[name] ?? {})) if (isIds(ids)) held.set(seat, ids);
     for (const [seat, texts] of Object.entries(kept.handing ?? {}))
@@ -565,19 +567,10 @@ export class MailEngine implements Directory {
     }
   }
 
-  /** Reads the handovers made before this start from their file. */
+  /** Reads the handovers made before this start from their file; a seat whose handover it cannot read is under the Owner its record names. */
   private loadAdoptions(): void {
-    if (!existsSync(ADOPTIONS_FILE)) return;
-    try {
-      for (const [child, parent] of Object.entries(
-        parseJson(readFileSync(ADOPTIONS_FILE, "utf8")) as Record<string, string>,
-      ))
-        this.adoptions.set(child, parent);
-    } catch (error) {
-      this.log(
-        `mail: ${ADOPTIONS_FILE} could not be read; seats adopted before start are under the Owner their record names: ${String(error)}`,
-      );
-    }
+    const isId = (value: unknown): value is string => typeof value === "string";
+    for (const [child, parent] of readEntries(ADOPTIONS_FILE, isId, this.log)) this.adoptions.set(child, parent);
   }
 
   /** Reads the seats the room registered from its log, the last line of a seat standing, with the brief an earlier one logged. */

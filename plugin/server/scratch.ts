@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { realPath } from "./files";
 import type { Host } from "./host";
 import { SCRATCH_FILE, SEAT_TMP_DIR } from "./paths";
-import { parseJson, writeJson } from "./persisted";
+import { parseJson, setDamagedAside, writeJson } from "./persisted";
 import { deleteTree, errnoOf, oneTree, SET_ASIDE, setAside } from "./trees";
 
 /** The seats' temporary folders: one for each seat, made at its opening, and a record of those the room made itself, the only ones it deletes, some hours after their seat was archived or sooner while their volume is short of space. */
@@ -406,10 +406,10 @@ export class Scratch {
     this.changed = true;
   }
 
-  /** The record, read at its first use; null while its file is there and cannot be read. */
+  /** The record, read at its first use; null while its file is there and cannot be read; one that holds no list is set aside, and a new one begun. */
   private record(): Map<string, Allocation> | null {
     if (this.held) return this.held;
-    let rows: unknown = [];
+    let rows: unknown;
     try {
       rows = parseJson(readFileSync(SCRATCH_FILE, "utf8"));
     } catch (error) {
@@ -417,9 +417,16 @@ export class Scratch {
         this.trouble(`gc: the record of seats' temporary folders is held (${codeOf(error)}): those folders stay`);
         return null;
       }
-      if (!errnoOf(error)) this.trouble("gc: scratch.json holds no record: the temporary folders it named stay");
+      if (errnoOf(error)) rows = [];
     }
-    const whole = (Array.isArray(rows) ? rows : []).flatMap((row) => allocationOf(row) ?? []);
+    if (!Array.isArray(rows)) {
+      const aside = setDamagedAside(SCRATCH_FILE);
+      this.trouble(
+        `gc: scratch.json holds no record${aside ? ` and is set aside as ${aside}` : " and could not be set aside"}: the temporary folders it named stay`,
+      );
+      rows = [];
+    }
+    const whole = (rows as unknown[]).flatMap((row) => allocationOf(row) ?? []);
     this.held = new Map(whole.map((one) => [one.id, one]));
     return this.held;
   }

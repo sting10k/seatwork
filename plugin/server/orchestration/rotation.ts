@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { readJson, writeJson } from "../persisted";
+import { isObject, readEntries, writeJson } from "../persisted";
 import { join } from "node:path";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
 import type { Host, LiveSeat } from "../host";
@@ -113,13 +113,24 @@ interface Asked {
   state: "asked" | "starting";
 }
 
+/** Whether a value read from the file is a rotation asked for. */
+const isAsked = (value: unknown): value is Asked =>
+  isObject(value) &&
+  typeof value.by === "string" &&
+  typeof value.mailId === "number" &&
+  typeof value.at === "number" &&
+  (value.state === "asked" || value.state === "starting");
+
 /** Rotations asked for and not done, kept on disk: a restart neither repeats one nor forgets it; those a stop left `starting` are in `interrupted`, to be told once. */
 export class Rotations {
   private readonly items = new Map<string, Asked>();
   readonly interrupted: [string, Asked][] = [];
 
-  constructor(private readonly file: string) {
-    for (const [seat, asked] of Object.entries(readJson<Record<string, Asked>>(file, {}))) {
+  constructor(
+    private readonly file: string,
+    log?: (line: string) => void,
+  ) {
+    for (const [seat, asked] of readEntries(file, isAsked, log)) {
       if (asked.state === "starting") this.interrupted.push([seat, asked]);
       else this.items.set(seat, asked);
     }

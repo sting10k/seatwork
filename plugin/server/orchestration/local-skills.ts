@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LOCAL_SKILLS_DIR, ROOM_DIR } from "../paths";
-import { stamp } from "../gc";
+import { stamp } from "../stamp";
 import { ROLES } from "../../shared/workflow";
 import { parseJson, plainText } from "../persisted";
 import { packSkills, SLUG } from "./packs";

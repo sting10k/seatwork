@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { stamp } from "../../gc";
+import { stamp } from "../../stamp";
 import { parseJson, readText, renameRetrying } from "../../persisted";
 import { checkSetup, type RoomPlan, type Setup } from "./plan";
 import { capabilitiesOf } from "../../../shared/harness";

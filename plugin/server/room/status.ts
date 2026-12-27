@@ -1,4 +1,4 @@
-import { readJson, writeJson } from "../persisted";
+import { isObject, readItems, writeJson } from "../persisted";
 import { basename } from "node:path";
 import type { LiveSeat } from "../host";
 import type { MailEngine, SeatRecord } from "../coordination/engine";
@@ -20,6 +20,12 @@ interface Owed {
   quotaResetsAt?: number;
 }
 
+/** Whether a value read from the file is something that waits on the Owner. */
+const isOwed = (value: unknown): value is Owed =>
+  isObject(value) &&
+  [value.key, value.agentId, value.what, value.at].every((part) => typeof part === "string") &&
+  (value.question === undefined || typeof value.question === "number");
+
 export const OWNER_QUESTION_CHARS = 300;
 const QUESTIONS_MOST = 3;
 
@@ -36,8 +42,9 @@ export class OwedList {
     private readonly file: string,
     private readonly changed: () => void,
     private readonly quotaReset?: (agentId: string) => number | undefined,
+    log?: (line: string) => void,
   ) {
-    for (const item of readJson<Owed[]>(file, [])) {
+    for (const item of readItems(file, isOwed, log)) {
       if (item.question === undefined) this.turns.set(item.agentId, item);
       else {
         this.questions.set(item.key, item);

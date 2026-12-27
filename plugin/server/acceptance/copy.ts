@@ -6,7 +6,7 @@ import path, { basename, dirname, join, relative, resolve } from "node:path";
 import { isInside, linkTo, realOrSelf, sameName, samePath } from "../files";
 import { runGit } from "../git";
 import { CONTROLS_DIR } from "../paths";
-import { readJson, writeJson } from "../persisted";
+import { readItems, writeJson } from "../persisted";
 
 /** Control worktrees: a detached git worktree of a handed-in commit, to check it in apart, kept per repository and reused, on the repository's own volume, and deleted off the event loop. */
 
@@ -68,10 +68,9 @@ function isSlot(value: unknown): value is ControlSlot {
   );
 }
 
-/** The control worktrees the room keeps in the acceptance folder `dir`; none where the file is missing or torn. */
-export function readControls(dir: string): ControlSlot[] {
-  const read = readJson<unknown>(join(dir, FILE), []);
-  return Array.isArray(read) ? read.filter(isSlot) : [];
+/** The control worktrees the room keeps in the acceptance folder `dir`; none where the file is missing or damaged. */
+export function readControls(dir: string, log?: (line: string) => void): ControlSlot[] {
+  return readItems(join(dir, FILE), isSlot, log);
 }
 
 /** Removes the links to installed dependency folders the room made in a slot's worktree, keeping in the slot those that could not go. */
@@ -244,7 +243,7 @@ export class ControlWorktrees {
   }
 
   private load(): ControlSlot[] {
-    this.slots ??= readControls(this.dir);
+    this.slots ??= readControls(this.dir, this.log);
     return this.slots;
   }
 
