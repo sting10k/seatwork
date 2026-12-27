@@ -71,6 +71,7 @@ const SCRIPT_NAME = /^V(\d+)__(.+)\.sql$/;
 const MAX_STATEMENTS = 512;
 const WAL_LIMIT_BYTES = 16 * 1024 * 1024;
 const WAL_PAUSE_MOST_MS = 50;
+const INCREMENTAL = 2;
 const PAUSE = new Int32Array(new SharedArrayBuffer(4));
 const HISTORY = `CREATE TABLE IF NOT EXISTS schema_history (
   version INTEGER PRIMARY KEY,
@@ -242,14 +243,15 @@ export class Sqlite {
     }
   }
 
-  /** Opens the database; a damaged one is set aside and a new one started, but a file the process merely cannot open stays where it is; auto_vacuum takes only on a file with no table yet. */
+  /** Opens the database; a damaged one is set aside and a new one started, but a file the process merely cannot open stays where it is; auto_vacuum takes only on a file with no table yet, and is set only where it differs, as setting it takes the write lock. */
   private open(): { db: DatabaseSync; startedOver: boolean } {
     const attempt = () => {
       const db = new DatabaseSync(this.file);
       try {
         // the wait comes first: another process creating the same file holds it while it sets its layout
         db.exec(`PRAGMA busy_timeout = ${Math.trunc(this.options.busyTimeoutMs)}`);
-        if (this.options.reclaims) db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+        if (this.options.reclaims && db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum !== INCREMENTAL)
+          db.exec("PRAGMA auto_vacuum = INCREMENTAL");
         this.toWal(db);
         // after a checkpoint the write-ahead log is cut back to this size, so one large write does not keep its size on disk
         db.exec(`PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA journal_size_limit = ${WAL_LIMIT_BYTES};`);
@@ -273,7 +275,7 @@ export class Sqlite {
     }
   }
 
-  /** Applies the scripts this file has not seen, in order; one changed after it ran is refused; of two processes on a new store, the one that waited finds the step done. */
+  /** Applies the scripts this file has not seen, in order and all in one write, so a failure leaves the layout as it was; one changed after it ran is refused; a file with nothing to apply is only read; of two processes on a new store, the one that waited finds the scripts applied. */
   private migrate(): void {
     const { scripts: dir, name } = this.options;
     const invalid = (message: string) => this.failure("MIGRATION_INVALID", `${name}: ${message}`);
@@ -299,30 +301,41 @@ export class Sqlite {
         ).map((row) => [row.version, row.checksum]),
       );
 
-    this.transaction("write", () => this.db.exec(HISTORY));
-    const was = applied();
-    const latest = Math.max(version(), ...was.keys());
     const newest = scripts[scripts.length - 1].version;
-    if (latest > newest)
-      throw this.failure(
-        "SCHEMA_TOO_NEW",
-        `${name} is at layout ${latest} and this plugin writes ${newest}: update the plugin`,
-      );
-    for (const script of scripts) {
-      const checksum = was.get(script.version);
-      if (checksum !== undefined && checksum !== script.checksum)
-        throw invalid(`${script.name} changed after it was applied; a change to the layout is a new script`);
-      if (checksum === undefined && script.version < latest)
-        throw invalid(`${script.name} is older than layout ${latest}, which is already applied`);
-      if (checksum !== undefined) continue;
-      this.transaction("write", () => {
-        if (applied().has(script.version)) return;
+    const hasHistory = () =>
+      Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_history'").get());
+    /** The scripts still to apply, once the layout is found sound; the version is read before the history, so scripts another process commits between the two reads are not taken for missing ones. */
+    const pending = (): Script[] => {
+      const at = version();
+      const was = applied();
+      const latest = Math.max(at, ...was.keys());
+      if (latest > newest)
+        throw this.failure(
+          "SCHEMA_TOO_NEW",
+          `${name} is at layout ${latest} and this plugin writes ${newest}: update the plugin`,
+        );
+      if (was.size === 0 && latest > 0) throw invalid(`layout ${latest} has no schema_history`);
+      for (const script of scripts) {
+        const checksum = was.get(script.version);
+        if (checksum !== undefined && checksum !== script.checksum)
+          throw invalid(`${script.name} changed after it was applied; a change to the layout is a new script`);
+        if (checksum === undefined && script.version < latest)
+          throw invalid(`${script.name} is older than layout ${latest}, which is already applied`);
+      }
+      return scripts.filter((script) => !was.has(script.version));
+    };
+
+    if (hasHistory() && pending().length === 0) return;
+    const appliedNow = this.transaction("write", () => {
+      if (!hasHistory()) this.db.exec(HISTORY);
+      return pending().map((script) => {
         this.db.exec(script.sql);
         record(script);
         this.db.exec(`PRAGMA user_version = ${script.version}`);
-        this.laid.push(script.version);
+        return script.version;
       });
-    }
+    });
+    this.laid.push(...appliedNow);
   }
 
   /** Gives up to `pages` of the pages deletes freed back to the file system, on a file made to reclaim them. */
@@ -382,7 +395,11 @@ export class Sqlite {
       this.timed("COMMIT", () => this.db.exec("COMMIT"));
       return done;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // the error that ended the transaction is the one to tell
+      }
       throw isBusy(error) ? this.locked() : error;
     } finally {
       this.depth -= 1;
