@@ -4,9 +4,18 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { Sqlite, closeStoresUnder, readScripts, storeStats, type Row, type SqliteFailure } from "../server/sqlite";
+import {
+  Sqlite,
+  closeStoresUnder,
+  readScripts,
+  storeStats,
+  takeSlowCalls,
+  type Row,
+  type SqliteFailure,
+} from "../server/sqlite";
+import settings from "../shared/operations.json";
 import { removedAtExit } from "./support/exit";
 
 const base = mkdtempSync(join(tmpdir(), "seatwork-sqlite-"));
@@ -47,6 +56,10 @@ class Probe extends Sqlite {
   }
   ask(sql: string): Row[] {
     return this.rows(sql);
+  }
+  /** Gives the store's SQL a function `passes(ms, cpuMs)`, run inside the statement that names it. */
+  onPass(passes: (ms: number, cpuMs: number) => void): void {
+    this.db.function("passes", (ms, cpuMs) => (passes(Number(ms), Number(cpuMs)), 1));
   }
 }
 
@@ -332,6 +345,63 @@ test("an open store is counted call by call with its slowest and its write-ahead
     storeStats().some((one) => one.file === file),
     false,
   );
+});
+
+/** A store whose SQL moves a clock of the test's own by `passes(ms, cpuMs)`, the CPU the process spends with it; restored by the test. */
+function clocked(): Probe {
+  const { file, dir } = fresh({ "V1__t.sql": "CREATE TABLE t (x INTEGER PRIMARY KEY);" });
+  const store = new Probe(file, dir);
+  let now = 0;
+  let cpuUs = 0;
+  mock.method(performance, "now", () => now);
+  mock.method(process, "cpuUsage", (since?: NodeJS.CpuUsage) => ({
+    user: cpuUs - (since?.user ?? 0),
+    system: 0 - (since?.system ?? 0),
+  }));
+  store.onPass((ms, cpuMs) => {
+    now += ms;
+    cpuUs += cpuMs * 1000;
+  });
+  return store;
+}
+
+for (const [what, ms, cpuMs, slow] of [
+  ["just under the slow bound", 99.6, 0, 0],
+  ["one ms short of a sleep, the process idle", settings.vitals.suspendMs - 1, 0, 1],
+  ["as long as a sleep, the process near idle", settings.vitals.suspendMs, settings.vitals.ownHeldMs - 1, 0],
+  ["as long as a sleep, the process busy", settings.vitals.suspendMs, settings.vitals.ownHeldMs, 1],
+] as const)
+  test(`a statement ${what} is counted, and ${slow ? "" : "not "}kept as slow`, () => {
+    const store = clocked();
+    try {
+      const { file, slowestMs: before, calls } = store.stat();
+      takeSlowCalls();
+      store.ask(`SELECT passes(${ms}, ${cpuMs})`);
+      const stat = store.stat();
+      assert.equal(stat.calls, calls + 1);
+      assert.equal(stat.slow, slow);
+      const taken = takeSlowCalls().filter((one) => one.file === file);
+      assert.deepEqual(
+        taken.map(({ count, slowestMs }) => [count, slowestMs]),
+        slow ? [[1, ms]] : [],
+      );
+      const slept = ms >= settings.vitals.suspendMs && !slow;
+      assert.equal(stat.slowestMs, slept ? before : Math.max(before, Math.round(ms)));
+    } finally {
+      mock.restoreAll();
+      store.close();
+    }
+  });
+
+test("a statement that fails while the host sleeps throws its own error", () => {
+  const store = clocked();
+  try {
+    store.raw("INSERT INTO t VALUES (1)");
+    breaks(PRIMARY_KEY_TAKEN, () => store.ask(`INSERT INTO t VALUES (passes(${settings.vitals.suspendMs}, 0))`));
+  } finally {
+    mock.restoreAll();
+    store.close();
+  }
 });
 
 test("the stores a district left open under a folder are closed, those elsewhere stay open", () => {

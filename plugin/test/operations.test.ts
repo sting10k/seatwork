@@ -8,7 +8,7 @@ import { Operations, OperationsRefused, writePolicyKey } from "../server/operati
 import { DOWN, LOCKED, NO_CARDS, operationsAt } from "./support/operations";
 import { districtOf, incidentOf } from "../server/operations/lines";
 import { OperationsStore } from "../server/operations/store";
-import { Vitals } from "../server/operations/vitals";
+import { timed, Vitals } from "../server/operations/vitals";
 import { KnowledgeStore } from "../server/knowledge/store";
 import { TimelineStore } from "../server/timeline/store";
 import { storeStats, type StoreStat } from "../server/sqlite";
@@ -877,6 +877,42 @@ test("the event loop's hold is read on the monotonic clock: a wall clock that st
     vitals.close();
   } finally {
     mock.timers.reset();
+    mock.restoreAll();
+  }
+});
+
+test("a run of the room's own work past ownHeldMs is said, but one of suspendMs with the process near idle, through which the host slept", () => {
+  const { suspendMs, ownHeldMs } = settings.vitals;
+  let now = 0;
+  let cpuUs = 0;
+  mock.method(performance, "now", () => now);
+  mock.method(process, "cpuUsage", (since?: NodeJS.CpuUsage) => ({
+    user: cpuUs - (since?.user ?? 0),
+    system: 0 - (since?.system ?? 0),
+  }));
+  try {
+    for (const [ms, cpuMs, lines] of [
+      [ownHeldMs - 1, 0, 0],
+      [ownHeldMs, 0, 1],
+      [suspendMs - 1, 0, 1],
+      [suspendMs, ownHeldMs - 1, 0],
+      [suspendMs, ownHeldMs, 1],
+    ]) {
+      const said: string[] = [];
+      const answer = timed(
+        "mail",
+        "a pass",
+        (line) => said.push(line),
+        () => {
+          now += ms;
+          cpuUs += cpuMs * 1000;
+          return "done";
+        },
+      );
+      assert.equal(answer, "done");
+      assert.equal(said.length, lines, `a run of ${ms} ms on ${cpuMs} ms of CPU: ${said.join() || "nothing said"}`);
+    }
+  } finally {
     mock.restoreAll();
   }
 });

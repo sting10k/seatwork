@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import { PerformanceObserver } from "node:perf_hooks";
 import settings from "../../shared/operations.json";
+import { wasSleep } from "../sleep";
 import { storeStats, takeSlowCalls, type StoreStat } from "../sqlite";
 
 /** The room's vital signs, read each minute: how long its event loop was held, its memory, how its stores did, and the trend of each as a series of minutes. */
@@ -11,7 +12,6 @@ const {
   heldMs: HELD_MS,
   severeHeldMs: SEVERE_HELD_MS,
   ownHeldMs: OWN_HELD_MS,
-  suspendMs: SUSPEND_MS,
   walMb: WAL_MB,
   trend: TREND,
   wakes: WAKES,
@@ -26,12 +26,13 @@ export interface Trouble {
   wakes: boolean;
 }
 
-/** Runs a step of the room's own work and says, as a line of `district`, a run of it that held the event loop past ownHeldMs: a fault of the room's code, whatever the host's load; an async step is timed up to its first wait. */
+/** Runs a step of the room's own work and says, as a line of `district`, a run of it that held the event loop past ownHeldMs: a fault of the room's code, whatever the host's load, but for a run the host slept through; an async step is timed up to its first wait. */
 export function timed<T>(district: string, what: string, say: (line: string) => void, work: () => T): T {
   const began = performance.now();
+  const cpu = process.cpuUsage();
   const result = work();
   const held = Math.round(performance.now() - began);
-  if (held >= OWN_HELD_MS)
+  if (held >= OWN_HELD_MS && !wasSleep(held, process.cpuUsage(cpu)))
     say(`${district}: ${what} was slow: the room's own code held the event loop ${held} ms in one run`);
   return result;
 }
@@ -95,8 +96,7 @@ export class Vitals {
       const lag = Math.round(now - expected);
       const spent = process.cpuUsage(cpuAt);
       cpuAt = process.cpuUsage();
-      const slept = lag >= SUSPEND_MS && (spent.user + spent.system) / 1000 < OWN_HELD_MS;
-      if (!slept) this.lagMs = Math.max(this.lagMs, lag);
+      if (!wasSleep(lag, spent)) this.lagMs = Math.max(this.lagMs, lag);
       expected = now + LAG_TICK_MS;
     }, LAG_TICK_MS);
     this.timer.unref();

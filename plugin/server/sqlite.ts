@@ -5,6 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { performance } from "node:perf_hooks";
 import { isInside } from "./files";
 import { readText } from "./persisted";
+import { wasSleep } from "./sleep";
 
 /** One SQLite file of the room: opened sound, brought to its layout by versioned scripts. */
 
@@ -198,16 +199,18 @@ export class Sqlite {
     };
   }
 
-  /** Runs one statement or lock, counted, and kept as the slowest when it is; a write stalls the whole process while it waits. */
+  /** Runs one statement or lock, counted, and kept as the slowest when it is, but for one the host slept through, which is counted alone; a write stalls the whole process while it waits. */
   private timed<T>(sql: string, work: () => T): T {
     const started = performance.now();
+    const cpu = process.cpuUsage();
     try {
       return work();
     } finally {
       const ms = performance.now() - started;
       this.calls += 1;
       const shown = () => sql.replace(/\s+/g, " ").slice(0, SQL_SHOWN);
-      if (ms >= SLOW_MS) {
+      const slept = ms >= SLOW_MS && wasSleep(Math.round(ms), process.cpuUsage(cpu));
+      if (ms >= SLOW_MS && !slept) {
         this.slow += 1;
         const key = `${this.options.name}\n${this.file}`;
         const one = UNTAKEN.get(key) ?? {
@@ -221,7 +224,7 @@ export class Sqlite {
         if (ms > one.slowestMs) [one.slowestMs, one.slowest] = [Math.round(ms), shown()];
         UNTAKEN.set(key, one);
       }
-      if (ms > this.slowestMs) [this.slowestMs, this.slowest] = [Math.round(ms), shown()];
+      if (ms > this.slowestMs && !slept) [this.slowestMs, this.slowest] = [Math.round(ms), shown()];
     }
   }
 
