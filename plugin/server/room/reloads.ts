@@ -5,7 +5,7 @@ import { samePath } from "../files";
 import settings from "../../shared/settings.json";
 import { errorText } from "./context";
 
-/** An open seat on a prompt the room has since changed is given the one in force through the app's reload, which keeps its session and history and reaches its model at its next request: each open seat is looked at once a start, but for one whose prompt changed in its decisions alone, and one the app refused as running, or failed, is tried again at its finish. What a seat reads of the decisions is the block of the last note given it, which outranks its prompt while it stays in its context, else the block of the prompt last laid for it: one that reads other than those in force is told the block in force where its next turn opens, and its prompt is laid again only where its provider's cache of it is cold or small: at rest past the cache's time, or at a finish that comes with the turn its context was compacted in, no turn of it begun since. A seat whose CLI lays a reloaded page beside the one it began on is reloaded only where the tools it is offered changed, and is told the rest by notes alone. */
+/** An open seat on a prompt the room has since changed is given the one in force through the app's reload, which keeps its session and history and reaches its model at its next request: each open seat is looked at once a start, but for one whose prompt changed in its decisions alone, and one the app refused as running, or failed, is tried again at its finish. What a seat reads of the decisions is the block of the last note given it, which outranks its prompt while it stays in its context, else the block of the prompt last laid for it: one that reads other than those in force is told the block in force where its next turn opens, and its prompt is laid again only where its provider's cache of it is cold or small: at rest past the cache's time, or at a finish that comes with the turn its context was compacted in, no turn of it begun since. A seat whose reload lays its page beside the one it began on is reloaded only where the tools it is offered changed, and is told the rest by notes alone. */
 
 const COLD_MS = settings.cacheColdMinutes * 60_000;
 
@@ -16,8 +16,11 @@ export interface Snapshot {
   parts(): readonly string[];
 }
 
-/** What a seat's record keeps of the prompt it starts on. */
-export type StartMarks = Pick<SeatRecord, "prompt" | "base" | "tools" | "page" | "decisions" | "table">;
+/** What a seat's record keeps of the prompt it starts on, and of how it is given it. */
+export type StartMarks = Pick<
+  SeatRecord,
+  "prompt" | "base" | "tools" | "page" | "decisions" | "table" | "replacesPageOnLoad"
+>;
 
 /** The open seats on an older prompt, by title: those the room gives the one in force at its next start (`reload`), and those that keep the older until archived (`kept`). */
 export interface OlderSeats {
@@ -442,7 +445,7 @@ export class PromptReloads {
     return true;
   }
 
-  /** The prompt in force is the one last laid for a seat: its record keeps its marks, the block and the part only where its agent CLI takes a page laid again, as another keeps reading the block and the part it began on; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
+  /** The prompt in force is the one last laid for a seat: its record keeps its marks, the block and the part only where it takes a page laid again, as another keeps reading the block and the part it began on; a note it was given stays in its context, standing in place of the block its prompt holds, so what it reads, and is still owed, is worked out again. */
   private laid(record: SeatRecord, { mark, base, tools, page, laid, table: part }: InForce): void {
     const decisions =
       laid === undefined || laid === record.decisions?.laid || (record.decisions && !this.deps.takesPage(record))

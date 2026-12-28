@@ -68,7 +68,7 @@ export interface SeatLaunch {
   systemPrompt?: string;
 }
 
-/** What the room lays into a start: the table's model (absent where the asked one stands), its thinking level (absent where the asked one stands; null takes the model's own default, and drops the asked one of a model that has none), the table's mode for the harness or the ACP agent's (absent where it has none), the prompt, Claude's flags and OpenCode's permissions. */
+/** What the room lays into a start: the table's model (absent where the asked one stands), its thinking level (absent where the asked one stands; null takes the model's own default, and drops the asked one of a model that has none), the table's mode for the harness or the ACP agent's (absent where it has none), the prompt, Claude's flags, OpenCode's permissions and an ACP agent's session options. */
 export interface Launched {
   model?: string;
   thinking?: string | null;
@@ -76,6 +76,7 @@ export interface Launched {
   systemPrompt: string;
   claude?: { args: Record<string, string | null> };
   opencode?: { permission: Record<string, unknown> };
+  acp?: { systemPromptMetaOnLoadOnly: true };
 }
 
 /** A registered project as a seat's start sees it; `here` is the root the seat works in: the project's own, or the folder of the git worktree it was opened in; `home` its home in the room home, null where its name cannot be a folder's; `broken` what to fix where its home cannot be read or its settings give a value the room does not read, null where all is read; `presets` the installed law presets it names, whose rules open its `law`. */

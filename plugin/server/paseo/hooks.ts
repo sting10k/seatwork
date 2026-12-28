@@ -66,6 +66,7 @@ export async function seatRequest(room: Room, request: CreateRequest): Promise<C
     const asked = typeof current.permission === "object" && current.permission !== null ? current.permission : {};
     providerOptions = { ...current, permission: { ...asked, ...start.opencode.permission } };
   }
+  if (start.acp) providerOptions = { ...(providerOptions ?? {}), ...start.acp };
   return {
     ...request,
     config: {

@@ -233,7 +233,7 @@ interface RotateDeps extends TableInForce {
   mark(
     id: string,
     seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
-  ): Pick<SeatRecord, "prompt" | "base" | "decisions" | "table">;
+  ): Pick<SeatRecord, "prompt" | "base" | "decisions" | "table" | "replacesPageOnLoad">;
   stands(id: string): void;
   handOver(from: string, to: string): void;
 }
@@ -281,7 +281,15 @@ export async function rotate(
     }),
   });
   // the successor must be a seat of the room before anything is handed to it; its next rotation starts from the brief built here
-  const { asked: _asked, brief: _brief, prompt: _prompt, decisions: _decisions, ...was } = old;
+  const {
+    asked: _asked,
+    brief: _brief,
+    prompt: _prompt,
+    decisions: _decisions,
+    // how the old seat was created says nothing of the successor
+    replacesPageOnLoad: _replacesPageOnLoad,
+    ...was
+  } = old;
   engine.rememberSeat({
     ...was,
     ...(brief ? { brief } : {}),

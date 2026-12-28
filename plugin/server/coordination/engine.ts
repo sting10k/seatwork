@@ -600,6 +600,7 @@ export class MailEngine implements Directory {
           ...(rec.table && typeof rec.table === "object"
             ? { table: marksOf(rec.table as Record<string, unknown>) }
             : {}),
+          ...(rec.replacesPageOnLoad === true ? { replacesPageOnLoad: true } : {}),
           ...(typeof rec.name === "string" ? { name: rec.name } : {}),
           ...(typeof rec.spec === "string" ? { spec: rec.spec } : {}),
           ...(names(rec.mcp?.saved) && names(rec.mcp?.given)

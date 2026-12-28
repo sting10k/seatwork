@@ -3,6 +3,8 @@
   "seams": ["S1", "S2", "S3", "S4", "S5", "S6", "S7"],
   "$comment_acpModels": "The seam whose call reads an ACP agent's models from the agent itself, made only when its owner presses for it on the Seatwork screen: a daemon without it never answers the call, so the room does not make it there.",
   "acpModels": "S9",
+  "$comment_acpSystemPromptOnLoad": "The seam by which a new ACP seat is given its page on the session's load alone, so that a page laid again takes the place of the one before: asked for at the create of a seat whose agent's profile says onLoadOnly. A daemon without it still runs that agent's seats, whose reload lays a page beside the one they began on.",
+  "acpSystemPromptOnLoad": "S20",
   "$comment_cuts": "Paseo's causes of a turn it cut, each with the room's word for it: kept here, not read from the SDK, so the plugin still loads on a daemon without the fork and its screen names the missing seams.",
   "cuts": {
     "agent_closed": "closed",

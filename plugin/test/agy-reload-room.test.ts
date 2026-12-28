@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, before, mock, test } from "node:test";
 import bounds from "../shared/knowledge.json";
+import fork from "../shared/seams.json";
 import settings from "../shared/settings.json";
 import type { SetupCheck } from "../shared/setup";
 import { roomProjectDir } from "../server/orchestration/registry";
@@ -12,15 +13,21 @@ import { ownPath } from "./support/path";
 import { decisionsOn, editPolicy, pluginRoom } from "./support/plugin";
 import { PLUGIN_DIR } from "./support/room";
 import { projectFolder, turnOf, type TestSeat } from "./support/seats";
+import { agentCreate, FORK_SEAMS } from "./support/server";
 
-/** An open seat on an agent CLI whose reload lays the new page beside the one it began on, as Antigravity's does: it is reloaded only where the tools it is offered changed, whatever else of its prompt moved, and what it reads of decisions and the model table is told it by notes. */
+/** An open seat on an agent CLI whose reload lays the new page beside the one it began on, as Antigravity's does: it is reloaded only where the tools it is offered changed, whatever else of its prompt moved, and what it reads of decisions and the model table is told it by notes; but one created where the daemon gives a page on the session's load alone, whose new page takes the old one's place, is laid it as a Claude seat is, for as long as it is open. */
 
 ownPath();
 
-const { seat, restart, endTurn, agents, client, call, context } = pluginRoom(
+/** A daemon that cannot give a seat its page on the load alone, and one that can. */
+const WITHOUT = FORK_SEAMS.filter((id) => id !== fork.acpSystemPromptOnLoad);
+const WITH = FORK_SEAMS;
+
+const { seat, restart, endTurn, agents, client, call, context, server, startsSeats } = pluginRoom(
   ["claude-hq", "claude-supervisor", "claude-lead", "agy-lead", "codex-scribe", "claude-peer", "codex-peer"],
   {
     timers: "clock",
+    seams: WITHOUT,
     client: { providers: { waitForReady: async () => ({ entries: [] }) } },
     policy: (policy) => {
       decisionsOn(policy);
@@ -75,6 +82,23 @@ async function passes(minutes: number): Promise<void> {
 async function startedOn(change: () => void = () => {}): Promise<void> {
   await restart(change);
   await passes(1);
+}
+
+/** The room started again on a daemon that advertises `seams`, after `change`. */
+const movedTo = (seams: readonly string[], change: () => void = () => {}): Promise<void> =>
+  startedOn(() => {
+    (server as { seams: readonly string[] }).seams = seams;
+    change();
+  });
+
+/** Runs `work` with the room on the daemon that gives a page on the load alone, and moves it back after. */
+async function onLoadAlone(work: () => Promise<void>): Promise<void> {
+  await movedTo(WITH);
+  try {
+    await work();
+  } finally {
+    await movedTo(WITHOUT);
+  }
 }
 
 /** A turn a person opens in `who`, left running. */
@@ -168,6 +192,33 @@ async function saidOf(who: TestSeat): Promise<string> {
   assert.ok(said.includes(title), `${title} is not named: ${said || "nothing said"}`);
   leaves();
   return said.replaceAll(title, "SEAT");
+}
+
+/** What the screen says of `who` with no other seat open, its title taken out. */
+async function saidAlone(who: TestSeat): Promise<string> {
+  const open = { ...agents };
+  leaves();
+  agents[who.agent.id] = open[who.agent.id];
+  try {
+    return await saidOf(who);
+  } finally {
+    Object.assign(agents, open);
+  }
+}
+
+/** The successor the room starts for `lead` once its Supervisor asks for one and it wrote its handoff. */
+async function rotated(supervisor: TestSeat, lead: TestSeat): Promise<TestSeat> {
+  const handle = agents[lead.agent.id] as { current(): object; archive?(): Promise<void> };
+  const { current } = handle;
+  handle.current = () => ({ ...current(), model: "agy-model" });
+  handle.archive = async () => {};
+  const starts = startsSeats();
+  await supervisor.call("seatwork_rotate", { agent_id: lead.agent.id, why: "fresh context" });
+  await endTurn(lead, [{ type: "assistant_message", text: "HANDOFF\nCURRENT TASK: parser\nBLOCKERS: none" }]);
+  await settle();
+  const next = starts.find((one) => one.request.config.provider.startsWith("agy-lead"))?.seat;
+  assert.ok(next, "no successor started");
+  return next;
 }
 
 /** Every seat is gone from the app. */
@@ -339,4 +390,136 @@ test("an open Antigravity Lead recorded before the room kept the marks of its to
     assert.ok(!(await lead.listed()).includes(KNOWLEDGE));
     assert.ok(!(await older()).includes(titleOf(lead)), "named on the prompt it was just laid");
   });
+});
+
+test("a new Antigravity seat is created with its page on the load alone only where the daemon can give it so, its creator's own options kept, and a Claude or Codex seat never is", async () => {
+  const folder = projectFolder("agy-create");
+  const lead = await seat("lead-agy-create", "claude-lead", null, "[Lead] create", folder);
+  const optionsOf = async (provider: string, parent: string | null, given: object = {}) => {
+    const config = { provider, cwd: folder, title: "[Seat] create", ...given };
+    const made = (await call("agent.create.before", agentCreate(config, parent), context)) as {
+      config: { providerOptions?: Record<string, unknown> };
+    };
+    return made.config.providerOptions ?? {};
+  };
+  const OPTION = "systemPromptMetaOnLoadOnly";
+  assert.ok(!Object.hasOwn(await optionsOf("agy-lead", null), OPTION), "asked of a daemon that does not know it");
+  await onLoadAlone(async () => {
+    assert.deepEqual(await optionsOf("agy-lead", null, { providerOptions: { own: "kept" } }), {
+      own: "kept",
+      [OPTION]: true,
+    });
+    assert.ok(!Object.hasOwn(await optionsOf("claude-lead", null), OPTION));
+    assert.ok(!Object.hasOwn(await optionsOf("codex-peer", lead.agent.id), OPTION));
+  });
+});
+
+test("a rule recorded for an open Antigravity Lead given its page on the load alone reloads it, at rest past the cache's time or at the end of its compacted turn, and no note tells it what its page then says, after a compaction neither", async () => {
+  await onLoadAlone(async () => {
+    const { supervisor, lead } = await pair("load-rule");
+    const leads = reloads(lead);
+    await rules(supervisor);
+    await passes(cold);
+    assert.equal(leads(), 1, "not reloaded at rest past the cache's time");
+    assert.match(lead.prompt, TOLD_RULE);
+    const compaction = [{ type: "compaction", status: "completed" }];
+    assert.doesNotMatch(await mailed(supervisor, lead, "Take the parser.", compaction), TOLD_RULE);
+    assert.doesNotMatch(await mailed(supervisor, lead, "Take the printer."), TOLD_RULE, "told after a compaction");
+    assert.equal(leads(), 1, "reloaded again on the prompt it has");
+
+    const other = await pair("load-rule-told");
+    const others = reloads(other.lead);
+    await rules(other.supervisor);
+    assert.match(await mailed(other.supervisor, other.lead, "Take the parser.", compaction), TOLD_RULE);
+    assert.equal(others(), 1, "not reloaded at the end of its compacted turn");
+    assert.match(other.lead.prompt, TOLD_RULE);
+    assert.doesNotMatch(await mailed(other.supervisor, other.lead, "Take the printer."), TOLD_RULE);
+  });
+});
+
+test("an open Antigravity Lead given its page on the load alone is still reloaded after the room starts again: on the model table, with no note of it then or after a compaction, on its role's page and on its project's law presets", async () => {
+  await onLoadAlone(async () => {
+    const { supervisor, lead } = await pair("load-restart");
+    const leads = reloads(lead);
+    await startedOn();
+    assert.equal(leads(), 0, "reloaded with nothing changed");
+    await saved("load-restart", { models: peerTiers() });
+    await startedOn();
+    await passes(cold);
+    assert.equal(leads(), 1);
+    assert.match(lead.prompt, TOLD_TIER);
+    const compacted = await mailed(supervisor, lead, "Take the parser.", [{ type: "compaction", status: "completed" }]);
+    assert.doesNotMatch(compacted, TOLD_TIER);
+    assert.doesNotMatch(await mailed(supervisor, lead, "Take the printer."), TOLD_TIER, "told after a compaction");
+
+    const laws = join(PACKS_DIR, "load", "laws");
+    mkdirSync(laws, { recursive: true });
+    writeFileSync(join(laws, "one-push.md"), '---\nname: One push\ndescription: "One."\n---\n\n- One push a day.\n');
+    await saved("load-restart", { models: peerTiers(), lawPresets: ["one-push"] });
+    await settle();
+    assert.equal(leads(), 2);
+    assert.match(lead.prompt, /One push a day\./);
+
+    await withNewPage("- A Lead names the store it changes.", async (laid) => {
+      await startedOn(laid);
+      assert.equal(leads(), 3);
+      assert.match(lead.prompt, /A Lead names the store it changes\./);
+      assert.equal(await older(), "");
+    });
+  });
+});
+
+test("of two open Antigravity Leads on a daemon that gives a page on the load alone, the one created before it could is told a rule by a note and keeps its older page until archived, and the one created after is reloaded, and is said of as a Claude Lead is where its reload failed", async () => {
+  const { folder, supervisor, lead: before } = await pair("load-mixed");
+  await onLoadAlone(async () => {
+    const lead = (id: string, provider: string) => seat(id, provider, supervisor.agent.id, `[Lead] ${id}`, folder);
+    const after = await lead("load-mixed-after", "agy-lead");
+    const claude = await lead("load-mixed-claude", "claude-lead");
+    const [befores, afters] = [reloads(before), reloads(after)];
+    await rules(supervisor);
+    await passes(cold);
+    assert.deepEqual([befores(), afters()], [0, 1]);
+    assert.match(await mailed(supervisor, before, "Take the parser."), TOLD_RULE);
+    assert.doesNotMatch(await mailed(supervisor, after, "Take the printer."), TOLD_RULE);
+
+    failsReload(after);
+    failsReload(claude);
+    await withNewPage("- A Lead names the test it runs.", async (laid) => {
+      await startedOn(laid);
+      assert.equal(befores(), 0);
+      const failed = await saidAlone(claude);
+      assert.equal(await saidAlone(after), failed);
+      assert.notEqual(await saidAlone(before), failed);
+    });
+  });
+});
+
+test("an Antigravity Lead given its page on the load alone is still reloaded once its daemon no longer gives one so, and one created there after is told by notes", async () => {
+  let made!: Awaited<ReturnType<typeof pair>>;
+  await onLoadAlone(async () => void (made = await pair("load-back")));
+  const { folder, supervisor, lead } = made;
+  const after = await seat("load-back-after", "agy-lead", supervisor.agent.id, "[Lead] after", folder);
+  const [leads, afters] = [reloads(lead), reloads(after)];
+  await rules(supervisor);
+  await passes(cold);
+  assert.deepEqual([leads(), afters()], [1, 0]);
+  assert.doesNotMatch(await mailed(supervisor, lead, "Take the parser."), TOLD_RULE);
+  assert.match(await mailed(supervisor, after, "Take the printer."), TOLD_RULE);
+});
+
+test("the successor of an Antigravity Lead given its page on the load alone is reloaded on a rule where its own daemon gave it its page so, and is told the rule by a note where it did not", async () => {
+  const ruled = async (supervisor: TestSeat, lead: TestSeat) => {
+    const next = await rotated(supervisor, lead);
+    const nexts = reloads(next);
+    await rules(supervisor);
+    await passes(cold);
+    return { reloads: nexts(), told: TOLD_RULE.test(await mailed(supervisor, next, "Take the parser.")) };
+  };
+  let back!: Awaited<ReturnType<typeof pair>>;
+  await onLoadAlone(async () => {
+    back = await pair("load-rotated-back");
+    const { supervisor, lead } = await pair("load-rotated");
+    assert.deepEqual(await ruled(supervisor, lead), { reloads: 1, told: false });
+  });
+  assert.deepEqual(await ruled(back.supervisor, back.lead), { reloads: 0, told: true });
 });

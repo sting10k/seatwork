@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import callLimits from "../../shared/host.json";
 import mailConfig from "../../shared/mail.json";
+import fork from "../../shared/seams.json";
 import {
   inRoom,
   maySpawn,
@@ -54,8 +55,8 @@ import {
   roleSkillNames,
   trustSeatFolder,
 } from "../orchestration/runtimes";
-import { cliOf, enabledSeats, parseSeat } from "../orchestration/seats";
-import { capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
+import { cliOf, enabledSeats, parseSeat, type Seat } from "../orchestration/seats";
+import { acpAgent, capabilitiesOf, hookNoteChars, steersIn } from "../../shared/harness";
 import { HOOK_DIR, KNOWLEDGE_DIR, DECISIONS_DIR, OPERATIONS_DIR, ROOM_HOME, ACCEPTANCE_DIR } from "../paths";
 import { decisionsOn, followOwned, knowledgeOn, loadPolicy, POLICY_FILE, type RuntimePolicy } from "../policy";
 import { roomStats } from "../stats";
@@ -1077,7 +1078,14 @@ export function startRoom(input: {
     const parsed = parseSeat(seat.provider);
     return parsed && capabilitiesOf(cliOf(parsed));
   };
-  const stacksPage = (seat: Pick<SeatRecord, "provider">) => cliCapabilities(seat)?.pageStacksOnReload === true;
+  /** Whether a seat about to be created is given its page on its session's load alone. */
+  const pageOnLoadAlone = (seat: Seat | null): boolean => {
+    const role = seat?.agent ? acpAgent(seat.agent)?.role : undefined;
+    return role?.channel === "meta" && role.onLoadOnly === true && input.seams.includes(fork.acpSystemPromptOnLoad);
+  };
+  // read from how the seat was created, never from the daemon's seams now: a daemon that lost the seam still replaces its page
+  const stacksPage = (seat: Pick<SeatRecord, "provider" | "replacesPageOnLoad">) =>
+    cliCapabilities(seat)?.pageStacksOnReload === true && seat.replacesPageOnLoad !== true;
   const reloads = new PromptReloads({
     host,
     engine,
@@ -1101,7 +1109,7 @@ export function startRoom(input: {
       );
     },
     table: (seat) => tableInForce(seat, policy),
-    takesPage: (seat) => cliCapabilities(seat)?.pageLaidAgain === true,
+    takesPage: (seat) => cliCapabilities(seat)?.pageLaidAgain === true || seat.replacesPageOnLoad === true,
     stacksPage,
     // where decisions are off at the seat's project none is in force, so a project turned on, off or back to the room's is followed as a recorded decision is
     decisions: (seat) => {
@@ -1438,10 +1446,12 @@ export function startRoom(input: {
       // the decisions in force its role's prompt carries reach a seat at its start, whoever opens it
       const decisions = narrates(seat?.role) ? null : knowledge.promptFor(request.cwd, seat?.role);
       if (decisions) launched.systemPrompt = `${launched.systemPrompt}\n\n${decisions}`;
-      reloads.composedFor(
-        request.agentId,
-        promptMarks({ ...request, title: request.title ?? null }, policy, () => decisions),
-      );
+      const onLoadAlone = pageOnLoadAlone(seat);
+      if (onLoadAlone) launched.acp = { systemPromptMetaOnLoadOnly: true };
+      reloads.composedFor(request.agentId, {
+        ...promptMarks({ ...request, title: request.title ?? null }, policy, () => decisions),
+        ...(onLoadAlone ? { replacesPageOnLoad: true } : {}),
+      });
       // a seat told nothing of the room keeps none of its creator's servers: one, under any name, could carry the creator's own authority
       const role = seat ? roleMcp(policy.mcp, seat.role, log) : {};
       const saves = unaware(seat?.role) ? [] : request.mcpServers.filter((name) => !Object.hasOwn(role, name));
