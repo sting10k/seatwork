@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { performance } from "node:perf_hooks";
@@ -81,6 +81,8 @@ const HISTORY = `CREATE TABLE IF NOT EXISTS schema_history (
   checksum TEXT NOT NULL,
   applied_at TEXT NOT NULL
 ) STRICT`;
+const HAS_HISTORY = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_history'";
+const APPLIED = "SELECT version, checksum FROM schema_history";
 
 /** A room folder, made, with the note that keeps it out of the commits of a repository it lies in, such as a room home kept in git. */
 export function keptOutOfGit(dir: string): string {
@@ -156,6 +158,7 @@ export class Sqlite {
     try {
       this.migrate();
     } catch (error) {
+      this.suspect(error);
       this.db.close();
       throw error;
     }
@@ -205,6 +208,9 @@ export class Sqlite {
     const cpu = process.cpuUsage();
     try {
       return work();
+    } catch (error) {
+      this.suspect(error);
+      throw error;
     } finally {
       const ms = performance.now() - started;
       this.calls += 1;
@@ -228,6 +234,21 @@ export class Sqlite {
     }
   }
 
+  /** The file beside the store's own that asks its next opening for a whole check. */
+  private get checkFile(): string {
+    return `${this.file}.check`;
+  }
+
+  /** Asks the next opening for a whole check where `error` says the file is damaged, as an opening alone reads only its layout. */
+  private suspect(error: unknown): void {
+    if (!isDamaged(error)) return;
+    try {
+      writeFileSync(this.checkFile, "");
+    } catch {
+      // the error that told of the damage is the one to tell
+    }
+  }
+
   private locked(): Error {
     return this.failure("DATABASE_LOCKED", `another process is writing ${this.options.name}; try again`);
   }
@@ -246,6 +267,17 @@ export class Sqlite {
     }
   }
 
+  /** Reads a file as far as its opening needs to find it sound: its layout and the history of it, whose cost does not grow with its rows, or every page of it where a statement found it damaged since. */
+  private sound(db: DatabaseSync): void {
+    if (existsSync(this.checkFile)) {
+      const check = db.prepare("PRAGMA quick_check").get() as { quick_check?: string } | undefined;
+      if (check?.quick_check !== "ok") throw new Error(`quick_check: ${check?.quick_check ?? "no answer"}`);
+      rmSync(this.checkFile, { force: true });
+      return;
+    }
+    if (db.prepare(HAS_HISTORY).get()) db.prepare(APPLIED).all();
+  }
+
   /** Opens the database; a damaged one is set aside and a new one started, but a file the process merely cannot open stays where it is; auto_vacuum takes only on a file with no table yet, and is set only where it differs, as setting it takes the write lock. */
   private open(): { db: DatabaseSync; startedOver: boolean } {
     const attempt = () => {
@@ -258,8 +290,7 @@ export class Sqlite {
         this.toWal(db);
         // after a checkpoint the write-ahead log is cut back to this size, so one large write does not keep its size on disk
         db.exec(`PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA journal_size_limit = ${WAL_LIMIT_BYTES};`);
-        const check = db.prepare("PRAGMA quick_check").get() as { quick_check?: string } | undefined;
-        if (check?.quick_check !== "ok") throw new Error(`quick_check: ${check?.quick_check ?? "no answer"}`);
+        this.sound(db);
         return db;
       } catch (error) {
         db.close();
@@ -297,7 +328,7 @@ export class Sqlite {
     const applied = () =>
       new Map(
         (
-          this.db.prepare("SELECT version, checksum FROM schema_history").all() as {
+          this.db.prepare(APPLIED).all() as {
             version: number;
             checksum: string;
           }[]
@@ -305,8 +336,7 @@ export class Sqlite {
       );
 
     const newest = scripts[scripts.length - 1].version;
-    const hasHistory = () =>
-      Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_history'").get());
+    const hasHistory = () => Boolean(this.db.prepare(HAS_HISTORY).get());
     /** The scripts still to apply, once the layout is found sound; the version is read before the history, so scripts another process commits between the two reads are not taken for missing ones. */
     const pending = (): Script[] => {
       const at = version();
@@ -343,7 +373,12 @@ export class Sqlite {
 
   /** Gives up to `pages` of the pages deletes freed back to the file system, on a file made to reclaim them. */
   reclaim(pages = 0): void {
-    this.db.exec(`PRAGMA incremental_vacuum(${Math.max(0, Math.trunc(pages))})`);
+    try {
+      this.db.exec(`PRAGMA incremental_vacuum(${Math.max(0, Math.trunc(pages))})`);
+    } catch (error) {
+      this.suspect(error);
+      throw error;
+    }
   }
 
   /** Lets SQLite refresh its statistics, then closes the file; a lock another process holds skips the refresh, not the close. */
@@ -353,6 +388,7 @@ export class Sqlite {
     try {
       this.db.exec("PRAGMA optimize");
     } catch (error) {
+      this.suspect(error);
       if (!isBusy(error)) throw error;
     } finally {
       this.db.close();

@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -228,6 +228,153 @@ for (const reclaims of [false, true])
       other.close();
     }
   });
+
+const ROWS = 200;
+const FILLED = `CREATE TABLE things (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL);
+  CREATE INDEX things_kind ON things (kind);
+  WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ${ROWS})
+  INSERT INTO things SELECT x, 'kind ' || x || printf('%.100c', 'k'), printf('%.400c', 'b') FROM n;`;
+const CORRUPT = 11;
+
+/** The size of a closed store's pages, and the page its table or index `name` starts on. */
+function rootOf(file: string, name: string): { size: number; root: number } {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return {
+      size: Number(db.prepare("PRAGMA page_size").get()!.page_size),
+      root: Number(db.prepare("SELECT rootpage FROM sqlite_master WHERE name = ?").get(name)!.rootpage),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** Fills one page of a closed store's file, counted from 1, with zeros. */
+function zeroed(file: string, page: number, size: number): void {
+  const bytes = readFileSync(file);
+  assert.ok(page * size <= bytes.length, `page ${page} is not in the file`);
+  writeFileSync(file, bytes.fill(0, (page - 1) * size, page * size));
+}
+
+/** The files set aside as a damaged store's own, their write-ahead logs left out. */
+const setAside = (file: string) =>
+  readdirSync(dirname(file)).filter(
+    (name) => name.startsWith(`${basename(file)}.damaged-`) && !/-(wal|shm)$/.test(name),
+  );
+
+/** A store opened again after damage has set the damaged file aside as it was, and works from an empty one, its next opening finding nothing amiss. */
+function startsOver(file: string, dir: string): void {
+  const damaged = readFileSync(file);
+  const store = new Probe(file, dir);
+  assert.equal(store.startedOver, true, "the damaged file was kept in use");
+  const aside = setAside(file);
+  assert.equal(aside.length, 1);
+  assert.ok(readFileSync(join(dirname(file), aside[0])).equals(damaged), "the damaged file was not kept as it was");
+  store.raw("CREATE TABLE after (id INTEGER PRIMARY KEY); INSERT INTO after VALUES (1);");
+  store.close();
+  const next = new Probe(file, dir);
+  assert.equal(next.startedOver, false);
+  assert.deepEqual(
+    next.ask("SELECT id FROM after").map((row) => row.id),
+    [1],
+  );
+  next.close();
+  assert.equal(setAside(file).length, 1);
+}
+
+for (const [what, damage] of [
+  ["that is no database", (file: string) => writeFileSync(file, "not a database at all")],
+  ["cut short", (file: string) => truncateSync(file, rootOf(file, "things").size)],
+  [
+    "whose layout history is lost",
+    (file: string) => {
+      const { root, size } = rootOf(file, "schema_history");
+      zeroed(file, root, size);
+    },
+  ],
+] as const)
+  test(`a file ${what} is set aside as its store opens, and the store starts on an empty one`, () => {
+    const { file, dir } = fresh({ "V1__layout.sql": FILLED });
+    new Probe(file, dir).close();
+    damage(file);
+    startsOver(file, dir);
+  });
+
+/** The ways a store comes on a page its opening does not read: the page damaged, and the work that finds it so. */
+const FOUND_BY: [string, (file: string) => number, (file: string, dir: string) => unknown][] = [
+  [
+    "a statement",
+    (file) => rootOf(file, "things").root,
+    (file, dir) => {
+      const store = new Probe(file, dir);
+      try {
+        store.ask("SELECT body FROM things");
+      } finally {
+        store.close();
+      }
+    },
+  ],
+  [
+    "a layout script",
+    (file) => rootOf(file, "things").root,
+    (file, dir) => {
+      writeFileSync(join(dir, "V2__index.sql"), "CREATE INDEX things_body ON things (body);");
+      new Probe(file, dir);
+    },
+  ],
+  [
+    "a reclaim of its freed pages",
+    // the second page of a file that reclaims its pages maps each page to what holds it
+    () => 2,
+    (file, dir) => {
+      const store = new Probe(file, dir, 2000, true);
+      try {
+        store.reclaim();
+      } finally {
+        store.close();
+      }
+    },
+  ],
+  [
+    "its close, as it refreshes its statistics",
+    (file) => {
+      // a close gathers statistics only where the file holds none yet
+      const db = new DatabaseSync(file);
+      db.exec("DROP TABLE IF EXISTS sqlite_stat1");
+      db.close();
+      return rootOf(file, "things_kind").root;
+    },
+    (file, dir) => {
+      const store = new Probe(file, dir);
+      // a query planned on the index, its rows not read
+      store.ask("EXPLAIN QUERY PLAN SELECT id FROM things WHERE kind = 'kind 1'");
+      store.close();
+    },
+  ],
+];
+
+for (const [finder, page, finds] of FOUND_BY)
+  test(`a damaged page found by ${finder} is told as SQLite tells it, and the store's next opening sets the file aside and starts on an empty one`, () => {
+    const { file, dir } = fresh({ "V1__layout.sql": FILLED });
+    const made = new Probe(file, dir, 2000, true);
+    made.raw(`DELETE FROM things WHERE id > ${ROWS / 2}`);
+    made.close();
+    zeroed(file, page(file), rootOf(file, "things").size);
+    breaks(CORRUPT, () => finds(file, dir));
+    startsOver(file, dir);
+  });
+
+test("a sound store asked for a whole check at its next opening keeps its rows, and is asked for it once", () => {
+  const { file, dir } = fresh({ "V1__layout.sql": FILLED });
+  new Probe(file, dir).close();
+  writeFileSync(`${file}.check`, "");
+  const store = new Probe(file, dir);
+  assert.equal(store.startedOver, false);
+  assert.equal(store.ask("SELECT count(*) AS n FROM things")[0].n, ROWS);
+  store.close();
+  assert.deepEqual(setAside(file), []);
+  assert.equal(existsSync(`${file}.check`), false);
+});
 
 /** A process of its own that opens a store when told to: `ready` once its code is loaded, `opened` the versions it laid. */
 function opener(file: string, scripts: string): { ready: Promise<unknown>; opened: () => Promise<number[]> } {
