@@ -97,6 +97,17 @@ for (const signal of ["NOTED", "COURSE_CHANGED", "DECISION_NEEDED", "DONE"])
     assert.equal(pointsAtMail(await receiptOf(lead, { to: "owner", body: "The next part began." })), true);
   });
 
+test("a plain mail answered as a repeat of a NOTED from an earlier turn, whose words it says under the same subject, is not pointed at by its receipt", async () => {
+  const { lead } = await team("repeats-noted");
+  const body = "The parser reads every fixture.";
+  const noted = await receiptOf(lead, { to: "owner", signal: "NOTED", subject: "the parser", body });
+  await turnEnds(lead, "That is where it stands.");
+  await startTurn(lead, "repeats-noted-next");
+  const again = await receiptOf(lead, { to: "owner", subject: "NOTED: the parser", body });
+  assert.deepEqual([again.sent, again.replayed], [noted.sent, true]);
+  assert.equal(pointsAtMail(again), false, JSON.stringify(again));
+});
+
 test("in a turn the room resumes after a restart, a plain mail to its Owner is not pointed at for a Lead whose DONE from the cut turn is still kept, and is for one that kept none", async () => {
   const kept = await team("kept");
   const none = await team("none-kept");

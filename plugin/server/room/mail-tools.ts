@@ -389,7 +389,8 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   // the report that closes the work is its turn's one report, kept until the turn ends: the same words in a later turn are a new report, never a repeat
   const again = stops || closesUp(eng, from, draft, reportSignal(signal)) ? null : eng.repeatOf(draft);
   if (again) room.operations.cards.replayed(from);
-  if (again) return replay(eng, again, draft.to, where, plainUpNote(room, sender, signal, where, again.id));
+  if (again)
+    return replay(eng, again, draft.to, where, plainUpNote(room, sender, signal || again.signal, where, again.id));
   // the round allowance is checked, counted and stamped in one stretch with the post, so that one word from above admits one rejection; a seat gone repairs nothing: its verdict ends no round
   const taken = where.judging ? null : takeRounds(room, from, where.to, signal);
   if (taken && "refused" in taken) throw await furtherRound(room, taken.refused, taken.count);
