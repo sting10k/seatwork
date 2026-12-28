@@ -29,6 +29,7 @@ import {
 } from "../signals";
 import { errorText, fromRoom, taskOf, type RoomContext } from "./context";
 import { tierAbove, tierUpNote } from "./launch";
+import { turnReaderOf } from "./turns";
 import { SEAT_ROUNDS, TASK_ROUNDS, times } from "../orchestration/rounds";
 
 /** The room's two mail tools: what a seat sends is checked, routed and posted; its inbox is read. */
@@ -388,7 +389,7 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   // the report that closes the work is its turn's one report, kept until the turn ends: the same words in a later turn are a new report, never a repeat
   const again = stops || closesUp(eng, from, draft, reportSignal(signal)) ? null : eng.repeatOf(draft);
   if (again) room.operations.cards.replayed(from);
-  if (again) return replay(eng, again, draft.to, where);
+  if (again) return replay(eng, again, draft.to, where, plainUpNote(room, sender, signal, where, again.id));
   // the round allowance is checked, counted and stamped in one stretch with the post, so that one word from above admits one rejection; a seat gone repairs nothing: its verdict ends no round
   const taken = where.judging ? null : takeRounds(room, from, where.to, signal);
   if (taken && "refused" in taken) throw await furtherRound(room, taken.refused, taken.count);
@@ -429,7 +430,8 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
   const unasked = deaf.length
     ? `sent as needing nothing: ${deaf.map((seat) => `${eng.seat(seat)?.role ?? "seat"} ${seat}`).join(", ")} cannot write back to you, so no answer can come by mail`
     : undefined;
-  const notes = [unasked, round, read.length ? repliesRead(read.length) : undefined].filter(Boolean);
+  const plainUp = plainUpNote(room, sender, signal, where, mail.id);
+  const notes = [unasked, round, read.length ? repliesRead(read.length) : undefined, plainUp].filter(Boolean);
   return JSON.stringify({
     sent: mail.id,
     to: sentTo,
@@ -440,6 +442,22 @@ export async function sendMail(room: RoomContext, from: string, args: Record<str
     ...(notes.length ? { note: notes.join("; ") } : {}),
     ...(read.length ? { replies_read: digest(read.map((one) => eng.shown(one, from))) } : {}),
   });
+}
+
+/** What the receipt of a plain mail `id` that reached the reader of its sender's turns says of the turn's final message, which goes to that reader too; none where a report the seat mailed or kept may carry the turn. */
+function plainUpNote(
+  room: RoomContext,
+  sender: SeatRecord,
+  signal: string,
+  where: Recipients,
+  id: number,
+): string | undefined {
+  if (signal || unaware(sender.role)) return undefined;
+  const from = sender.agentId;
+  const reader = turnReaderOf(room, from, sender.role);
+  if (reader === null || !(where.to.includes(reader) || where.cc.includes(reader))) return undefined;
+  if ((room.mailedUp.get(from)?.size ?? 0) > 0 || room.engine.hasKeptReport(from)) return undefined;
+  return `when this turn completes without a report carrying it, its final message is also sent to your Owner: point to #${id} and include only what it does not hold`;
 }
 
 /** What a verdict's receipt says of the replies it hands its judge. */

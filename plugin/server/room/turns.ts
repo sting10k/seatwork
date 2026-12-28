@@ -187,12 +187,21 @@ const receiptOnly = (room: RoomContext, id: string, turn: Gathered): boolean =>
       !answersAsk(room, id, mail),
   );
 
-/** The seat above that reads this seat's turns by mail; null where the route up is off. */
-function readerOf(room: RoomContext, seat: SeatEvent, role: string): string | null {
-  const parentId = room.engine.parentOf(seat.id) ?? seat.parentId;
+/** The seat above that reads the turns of seat `seatId` by mail, `fallbackParentId` its parent where the room knows none; null where the route up is off. */
+export function turnReaderOf(
+  room: RoomContext,
+  seatId: string,
+  role: string,
+  fallbackParentId?: string | null,
+): string | null {
+  const parentId = room.engine.parentOf(seatId) ?? fallbackParentId;
   const parent = parentId ? room.engine.seat(parentId) : undefined;
   return parent && routeOpen(role, parent.role) ? parent.agentId : null;
 }
+
+/** The seat above that reads the turns of a seat as an event of the app names it. */
+const readerOf = (room: RoomContext, seat: SeatEvent, role: string): string | null =>
+  turnReaderOf(room, seat.id, role, seat.parentId);
 
 /** Which kind of report a turn sends up; `retried` and `carried` send none, a report the seat kept or a mailed one that closes its work or asks a decision carrying its turn, any other mailed one carrying it unless the seat comes to rest, and the words of a seat that mailed no signal go up as said, unless its last signal closed its work and `stands`; `newWork`: its last signal closed its work, and the seat above spoke to it since. */
 async function kindOf(

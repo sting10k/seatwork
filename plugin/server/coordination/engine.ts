@@ -1226,6 +1226,11 @@ export class MailEngine implements Directory {
     return this.write(store, input, "kept");
   }
 
+  /** Whether a report of this seat's is kept until its turn ends, one kept before a restart included. */
+  hasKeptReport(agentId: string): boolean {
+    return (this.storeOf(agentId, false)?.kept(agentId).length ?? 0) > 0;
+  }
+
   /** The report kept for this seat (or mail `id` alone when named), taken out of waiting; null when it wrote none or that mail is no longer kept. */
   takeReport(agentId: string, id?: number): NewMail | null {
     const store = this.storeOf(agentId, false);
