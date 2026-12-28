@@ -196,7 +196,7 @@ test("the screen reads the room's four switches from the policy the room runs on
 test("on a daemon where the room is set up but does not run, the screen reads the room's four switches from the policy it will start on", async () => {
   const policyFile = join(ROOM_HOME, "policy.json");
   const kept = readFileSync(policyFile, "utf8");
-  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S3"));
+  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "agent.deliver"));
   const output = { log: console.log, error: console.error };
   console.log = console.error = () => {};
   const dispose = contribute(lacking.server);

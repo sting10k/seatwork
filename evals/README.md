@@ -6,7 +6,7 @@ Every agent but the seat under test is answered by `daemon/scripted-provider.mjs
 - on the script harness, its right turn (`script`) or its wrong one (`wrong`), played inside the turn the daemon runs: each call goes to Paseo's MCP server, which carries the room's real tools beside Paseo's own (a seat that `seatwork_open` opens goes through the room's create hook), or runs in the project, and is recorded in the turn's timeline;
 - on a real harness, its agent CLI, through the client the daemon builds from the provider the room's setup wrote.
 
-The turn opens with the case's prompt, or with what the room delivered to the seat. Once the room has acted on its finish (S6), the run is graded on:
+The turn opens with the case's prompt, or with what the room delivered to the seat. Once the room has acted on its finish (`agent.backgroundHold`), the run is graded on:
 - what the seat said and called, read from the daemon's timeline of the turn, whatever the harness;
 - what the room holds: its mail, its follow-ups, its ACCEPTs, what each agent's turns opened with, the agents the seat created;
 - what the project holds: commits, the files they changed, every change and the status since the turn began.
@@ -103,8 +103,8 @@ A Claude seat of a spending run signs in as a real seat does, on the user's `~/.
 1. a Lead created in the app opens on the Lead's page and Paseo's server, which carries the room's tools;
 2. its Peer's report, sent while the Lead's turn runs, is held by the room, not queued in the daemon, until that turn's end, and opens the Lead's next turn;
 3. the room's record of a turn holds the turn's final message word for word;
-4. a change to the Lead's page in the room's files, once the plugin starts again, reloads the open Lead on the new page (S2) and starts no turn, and the resumed session calls the room's tools;
-5. a Peer's turn that ends with work running in the background (S6) holds its report until the turn that work wakes ends, then sends one mail with the words of both turns, oldest first.
+4. a change to the Lead's page in the room's files, once the plugin starts again, reloads the open Lead on the new page (`agent.reload`) and starts no turn, and the resumed session calls the room's tools;
+5. a Peer's turn that ends with work running in the background (`agent.backgroundHold`) holds its report until the turn that work wakes ends, then sends one mail with the words of both turns, oldest first.
 
 | Command (in the repo root) | What it does | Costs |
 |---|---|---|

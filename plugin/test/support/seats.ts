@@ -111,7 +111,7 @@ export const openingRow = ({ prompt, clientMessageId }: StartRequest) => ({
   clientMessageId: clientMessageId ?? randomUUID(),
 });
 
-/** The seats of a room served through a stand-in Paseo: the app's handles of them, the context the hooks are given, and the verbs a test needs; a handle's reload, as the fork's, never cuts a turn under way, a pending permission included, and its refusal carries its code. As the fork's S6, a seat whose turn ends with work still running in the background stays running, its idle texts kept, until a turn ends with none or a person stops it; then it finishes once. As the fork's S1 and S3, a text of the room's that opens a turn heads that turn's result as its prompt under the delivery's id, waiting texts open one turn joined by a blank line under the first one's id, and a seat the app has with no runtime answers its texts queued and begins a turn on them once loaded, with no finish before it. As the fork's agent manager is read, not recorded (agent-manager.ts openActiveTurn at a turn's acceptance and at a turn the agent starts itself, applyActiveTurnTerminal at a turn's end), a seat lists its active turn from its turn's start to its end, and none while its work holds it. */
+/** The seats of a room served through a stand-in Paseo: the app's handles of them, the context the hooks are given, and the verbs a test needs; a handle's reload, as the fork's, never cuts a turn under way, a pending permission included, and its refusal carries its code. As the fork's agent.backgroundHold, a seat whose turn ends with work still running in the background stays running, its idle texts kept, until a turn ends with none or a person stops it; then it finishes once. As the fork's turn.result and agent.deliver, a text of the room's that opens a turn heads that turn's result as its prompt under the delivery's id, waiting texts open one turn joined by a blank line under the first one's id, and a seat the app has with no runtime answers its texts queued and begins a turn on them once loaded, with no finish before it. As the fork's agent manager is read, not recorded (agent-manager.ts openActiveTurn at a turn's acceptance and at a turn the agent starts itself, applyActiveTurnTerminal at a turn's end), a seat lists its active turn from its turn's start to its end, and none while its work holds it. */
 export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeServer>, "call" | "client" | "turns">) {
   const agents: Record<string, object> = {};
   const histories = new Map<string, History>();
@@ -463,7 +463,7 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
       return [{ text, messageId: null, source: { kind: "agent", agentId: sender.id, event }, timestamp }];
     });
 
-  /** A turn's result as the fork's S1 gives it at the end of a live turn, whatever its outcome: its items go into the seat's history. */
+  /** A turn's result as the fork's turn.result gives it at the end of a live turn, whatever its outcome: its items go into the seat's history. */
   const resultOf = (who: { agent: { id: string } }, given: object[], turnId: string) => {
     const items = [...(openers.get(who.agent.id) ?? []), ...(steeredRows.get(who.agent.id) ?? []), ...given];
     openers.delete(who.agent.id);

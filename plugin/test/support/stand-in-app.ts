@@ -306,7 +306,7 @@ export class StandInApp {
         }),
       deliver: (text, options) => this.answer("deliver", () => this.deliver(id, text, options)),
       send: (text, options) => this.answer("send", () => this.send(id, text, options)),
-      // the fork's S2 reload, which the room calls with a prompt; upstream's refresh overload the room never calls
+      // the fork's agent.reload, which the room calls with a prompt; upstream's refresh overload the room never calls
       reload: (({ systemPrompt }: { systemPrompt: string }) =>
         this.answer("reload", () => {
           const agent = this.agent(id);

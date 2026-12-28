@@ -113,7 +113,7 @@ async function createSeat(script) {
   return `agent ${created.id} on claude-lead; its session opened with the Lead's page (${session.systemPrompt.length} chars) and Paseo's server`;
 }
 
-/** Where mail for `agentId` waits: how many the room holds (room.status), and how many that carry `text` the daemon queues (S3). */
+/** Where mail for `agentId` waits: how many the room holds (room.status), and how many that carry `text` the daemon queues (agent.deliver). */
 async function mailWaits(agentId, text) {
   const status = await rpc("room.status");
   const held = status.projects.flatMap((project) => project.seats).find((seat) => seat.agentId === agentId)?.held ?? 0;
@@ -204,7 +204,7 @@ async function turnResult(script) {
   return `the record at ${hit.address} holds the turn's final message, said, word for word`;
 }
 
-/** Step 4: the Lead's page changes in the room's files and the plugin starts again; the room reloads the open Lead with the new page (S2), without a turn, at its first minute's sweep and with no word from the app, and the session it reopens in calls the room's tools, as any session Paseo resumes does. */
+/** Step 4: the Lead's page changes in the room's files and the plugin starts again; the room reloads the open Lead with the new page (agent.reload), without a turn, at its first minute's sweep and with no word from the app, and the session it reopens in calls the room's tools, as any session Paseo resumes does. */
 async function reloadPrompt(script) {
   expect(lead, "no Lead (step 1 failed)");
   await script.until("the Lead at rest", () =>
@@ -244,7 +244,7 @@ async function reloadPrompt(script) {
   return `the Lead's session was ${reopened.kind === "resume" ? "resumed" : "created"} as ${lead.id} on its new page, with no turn, and called seatwork_inbox (the plugin reloaded in ${reloadMs} ms)`;
 }
 
-/** Step 5: a Peer's turn ends with work still running in the background (S6); the daemon keeps it running and the room sends its Lead nothing until the turn that work wakes ends, and then one mail, with the words of both turns, oldest first. */
+/** Step 5: a Peer's turn ends with work still running in the background (agent.backgroundHold); the daemon keeps it running and the room sends its Lead nothing until the turn that work wakes ends, and then one mail, with the words of both turns, oldest first. */
 async function finishAfterBackground(script) {
   expect(lead, "no Lead (step 1 failed)");
   await script.until("the Lead at rest", () =>

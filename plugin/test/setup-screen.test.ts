@@ -973,21 +973,23 @@ test("a seat on an ACP agent Paseo holds without its home, as one signed in thro
 });
 
 test("on a Paseo without a seam the room calls, the set-up room does not start: its seats and Init are refused, and the screen names the seam", async () => {
-  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "S3"));
+  const lacking = fakeServer(FORK_SEAMS.filter((id) => id !== "agent.deliver"));
   const output = { log: console.log, error: console.error };
   console.log = console.error = () => {};
   const dispose = contribute(lacking.server);
   try {
     const said =
-      "This Paseo lacks S3: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/sting10k/seatwork#install";
+      "This Paseo lacks agent.deliver: the room runs only on the Seatwork fork of Paseo. See Install in the plugin's README: github.com/sting10k/seatwork#install";
     const peer = agentCreate({ provider: "claude-peer", cwd: PROJECT, title: "[Peer] task" });
     await assert.rejects(lacking.call("agent.create.before", peer, context), {
       message: `seatwork: claude-peer refused: ${said}`,
     });
-    await assert.rejects(lacking.call("rpc setup.init", { models: {}, notify: true }, context), /\bS3\b/);
+    await assert.rejects(lacking.call("rpc setup.init", { models: {}, notify: true }, context), /\bagent\.deliver\b/);
     const screen = (await lacking.call("rpc setup.state", {}, context)) as Awaited<ReturnType<typeof state>>;
     assert.deepEqual(
-      screen.checks.filter((check) => check.ok === false && /\bS3\b/.test(check.detail)).map((check) => check.id),
+      screen.checks
+        .filter((check) => check.ok === false && /\bagent\.deliver\b/.test(check.detail))
+        .map((check) => check.id),
       ["paseo-fork"],
     );
     assert.equal(screen.checks.find((check) => check.id === "paseo-fork")?.detail, said);

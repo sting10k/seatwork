@@ -5,7 +5,7 @@ import { pluginRoom } from "./support/plugin";
 import { type TestSeat, turnOf } from "./support/seats";
 import { until } from "./support/until";
 
-/** A seat's turn as Paseo reports it at its end (S1): the steps a turn's end leaves to be paged. */
+/** A seat's turn as Paseo reports it at its end (turn.result): the steps a turn's end leaves to be paged. */
 
 const { call, context, seat, history } = pluginRoom(["claude-lead", "claude-peer"]);
 

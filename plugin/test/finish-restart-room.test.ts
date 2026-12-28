@@ -4,7 +4,7 @@ import { pluginRoom } from "./support/plugin";
 import { turnOf } from "./support/seats";
 import { until } from "./support/until";
 
-/** A seat's finish as Paseo reports it (S6): right behind the turn's end, and across a restart of the plugin or the daemon under the work that held it; each is reported once. */
+/** A seat's finish as Paseo reports it (agent.backgroundHold): right behind the turn's end, and across a restart of the plugin or the daemon under the work that held it; each is reported once. */
 
 const { agents, call, context, seat, turnEnds, inBackground, holdLost, restart } = pluginRoom(
   ["claude-lead", "claude-peer"],

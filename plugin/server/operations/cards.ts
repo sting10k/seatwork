@@ -276,7 +276,7 @@ export class RunCards {
     this.count(seat, keys.replay);
   }
 
-  /** The app refused a text for a seat (S3), by its code. */
+  /** The app refused a text for a seat (agent.deliver), by its code. */
   refused(seat: string, code: string): void {
     this.count(seat, keyOf("refusal", code));
   }
