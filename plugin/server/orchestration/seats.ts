@@ -96,7 +96,7 @@ export function knownSpecs(): string[] {
     .sort();
 }
 
-/** What a seat's prompt is rendered from: its agent CLI (`harness`, and `agent` for a seat on an ACP agent), its specialization, the room's numbers, the table in force, the folder a reviewing seat writes the long part of its report in, and whether the seat is offered the knowledge record and the decisions. */
+/** What a seat's prompt is rendered from: its agent CLI (`harness`, and `agent` for a seat on an ACP agent), its specialization, the room's numbers, the table in force, the folder a reviewing seat writes the long part of its report in, whether the seat is offered the knowledge record and the decisions, and whether what the table fills is left empty (`withoutTable`). */
 interface PromptContext {
   harness: Harness;
   agent: string | undefined;
@@ -106,6 +106,7 @@ interface PromptContext {
   params: RoomParams;
   models?: Models;
   reviews?: string;
+  withoutTable?: boolean;
 }
 
 /** Words as a sentence lists them: the last after "or". */
@@ -162,8 +163,10 @@ export function tablePart(role: string, context: PromptContext & { models: Model
 
 /** What a page's placeholders are filled with: the table's and the room's numbers, the room's words, its specializations and the folder a reviewing seat writes in. */
 function pageVars(context: PromptContext): Record<string, string> {
+  const models = context.models ?? loadModels();
   return {
-    ...promptVars(context.models ?? loadModels(), context.params),
+    ...promptVars(models, context.params),
+    ...(context.withoutTable ? Object.fromEntries(Object.keys(tableVars(models)).map((name) => [name, ""])) : {}),
     ...SIGNAL_VARS,
     ...KNOWLEDGE_VARS,
     specs: knownSpecs()

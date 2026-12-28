@@ -85,12 +85,13 @@ import {
   promptInForce,
   tableInForce,
   promptMark,
+  type DecisionsAt,
   promptMarks,
   roomMark,
   type Launched,
   type SeatLaunch,
 } from "./launch";
-import { followsSwitchesOf, PromptReloads, worksIn } from "./reloads";
+import { followsSwitchesOf, pageMoved, PromptReloads, worksIn, type OlderSeats } from "./reloads";
 import { mailHealth, openSeatsText, roomTools, type ToolCall } from "./tools";
 import { CutOpens } from "./open-cut";
 import {
@@ -169,7 +170,7 @@ export interface Room {
   archived(seat: SeatEvent, archivedAt: string): Promise<void>;
   permissionAsked(seat: SeatEvent, request: unknown): Promise<void>;
   permissionAnswered(agentId: string, requestId: string): void;
-  olderSeats(): Promise<string[]>;
+  olderSeats(): Promise<OlderSeats>;
   tableChanged(): void;
   switchesChanged(root: string, change: Omit<SettingsChanged, "models">): Promise<void>;
   ownSeat(): ReturnType<typeof operatorState>;
@@ -1072,6 +1073,11 @@ export function startRoom(input: {
     if (toldOf(seat.role).length === 0) return null;
     return seat.cwd ? knowledge.blockFor(seat.cwd, seat.role) : undefined;
   };
+  const cliCapabilities = (seat: Pick<SeatRecord, "provider">) => {
+    const parsed = parseSeat(seat.provider);
+    return parsed && capabilitiesOf(cliOf(parsed));
+  };
+  const stacksPage = (seat: Pick<SeatRecord, "provider">) => cliCapabilities(seat)?.pageStacksOnReload === true;
   const reloads = new PromptReloads({
     host,
     engine,
@@ -1086,6 +1092,8 @@ export function startRoom(input: {
         now && {
           mark: now.mark,
           base: now.base,
+          tools: now.tools,
+          page: now.page,
           ...laid,
           ...(table ? { table: table.mark } : {}),
           text: () => now.text,
@@ -1093,10 +1101,8 @@ export function startRoom(input: {
       );
     },
     table: (seat) => tableInForce(seat, policy),
-    takesPage: (seat) => {
-      const parsed = parseSeat(seat.provider);
-      return parsed !== null && capabilitiesOf(cliOf(parsed))?.pageLaidAgain === true;
-    },
+    takesPage: (seat) => cliCapabilities(seat)?.pageLaidAgain === true,
+    stacksPage,
     // where decisions are off at the seat's project none is in force, so a project turned on, off or back to the room's is followed as a recorded decision is
     decisions: (seat) => {
       if (toldOf(seat.role).length === 0) return undefined;
@@ -1592,17 +1598,21 @@ export function startRoom(input: {
       }
       if (change.timeline) await timeline.modeChanged(root);
     },
-    /** The open seats on an older prompt, but those the room reloads at its start or turn end. */
+    /** The open seats on an older prompt, but those the room reloads at its start or turn end; one whose reload stacks its page keeps the older where its tools stand, and is on an older one only where more of its page moved than its decisions and the model table, which notes tell it. */
     async olderSeats() {
-      return [...(await host.live()).values()]
-        .filter((seat) => {
-          const record = engine.seat(seat.id);
-          const mark = record?.prompt
-            ? promptMark(record, policy, (cwd, role) => knowledge.promptFor(cwd, role))
-            : undefined;
-          return mark !== undefined && mark !== record?.prompt && !reloads.pending(seat.id);
-        })
-        .map((seat) => seat.title ?? seat.id);
+      const older: OlderSeats = { reload: [], kept: [] };
+      for (const seat of (await host.live()).values()) {
+        const record = engine.seat(seat.id);
+        if (!record?.prompt || reloads.pending(seat.id)) continue;
+        const decisions: DecisionsAt = (cwd, role) => knowledge.promptFor(cwd, role);
+        const mark = promptMark(record, policy, decisions);
+        if (mark === undefined || mark === record.prompt) continue;
+        const now = stacksPage(record) ? promptMarks(record, policy, decisions) : null;
+        const name = seat.title ?? seat.id;
+        if (!now || (record.tools !== undefined && record.tools !== now.tools)) older.reload.push(name);
+        else if (pageMoved(record, now)) older.kept.push(name);
+      }
+      return older;
     },
     async waiting() {
       return {

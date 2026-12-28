@@ -266,7 +266,7 @@ export class Lifecycle {
         seats,
         chosen,
         version: this.version,
-        olderSeats: room ? await room.olderSeats() : [],
+        olderSeats: room ? await room.olderSeats() : { reload: [], kept: [] },
         behind: this.behind?.why,
         ownSeat: room ? await room.ownSeat() : null,
         projectConfig: room ? room.projectConfig() : [],

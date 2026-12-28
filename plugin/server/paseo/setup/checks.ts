@@ -20,6 +20,7 @@ import type { PaseoApi } from "../api";
 import { findProgram, launchOf } from "../../programs";
 import { ROOM_HOME } from "../../paths";
 import type { Setup } from "./plan";
+import type { OlderSeats } from "../../room/reloads";
 import type { SetupCheck } from "../../../shared/setup";
 
 /** Whether a dotted version (a suffix after `-` ignored) is at least `wanted`. */
@@ -76,7 +77,7 @@ export async function setupChecks(
     seats: string[];
     chosen: string[];
     version: string;
-    olderSeats: string[];
+    olderSeats: OlderSeats;
     behind: string | undefined;
     ownSeat: { label: string; ok: boolean | null; detail: string } | null;
     projectConfig: { project: string; lines: string[] }[];
@@ -130,13 +131,27 @@ export async function setupChecks(
       applies: true,
       detail: `Paseo's config has none of ${missing.slice(0, 6).join(", ")}${missing.length > 6 ? ", …" : ""}. Apply puts them back.`,
     });
-  if (olderSeats.length) {
-    const many = olderSeats.length > 1;
+  const { reload, kept } = olderSeats;
+  if (reload.length || kept.length) {
+    const many = reload.length > 1;
+    const shown = (seats: string[]) => `${seats.slice(0, 5).join(", ")}${seats.length > 5 ? ", …" : ""}`;
+    const lines = [
+      ...(reload.length
+        ? [
+            `${reload.length} open seat${many ? "s" : ""} started on a prompt the room has since changed, and ${many ? "keep" : "keeps"} it: ${shown(reload)}. The room gives ${many ? "each the new one at its next start, at the price of a cache write each" : "it the new one at its next start, at the price of a cache write"}.`,
+          ]
+        : []),
+      ...(kept.length
+        ? [
+            `${kept.length} open seat${kept.length > 1 ? "s" : ""} started on a prompt the room has since changed, and ${kept.length > 1 ? "keep" : "keeps"} it until archived, as a new one would come beside it: ${shown(kept)}.`,
+          ]
+        : []),
+    ];
     checks.push({
       id: "older-seats",
       label: "Seats on an older prompt",
       ok: false,
-      detail: `${olderSeats.length} open seat${many ? "s" : ""} started on a prompt the room has since changed, and ${many ? "keep" : "keeps"} it: ${olderSeats.slice(0, 5).join(", ")}${olderSeats.length > 5 ? ", …" : ""}. The room gives ${many ? "each the new one at its next start, at the price of a cache write each" : "it the new one at its next start, at the price of a cache write"}.`,
+      detail: lines.join(" "),
     });
   }
   // an agent whose program is here is told of before a seat of it is chosen, failing where the policy names a sign-in way the room does not know, or where it is refused and a seat is chosen on it or the policy asks for the room's link

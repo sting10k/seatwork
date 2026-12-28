@@ -55,6 +55,7 @@ import { ROOM_REVIEWS } from "../paths";
 import { decisionsOn, knowledgeOn, type RuntimePolicy } from "../policy";
 import { toolNamesOf, type ToolSwitches } from "./tool-table";
 import type { SeatRecord } from "../coordination/engine";
+import type { StartMarks } from "./reloads";
 import { successorSeat, type RowSeatModel, type TableInForce } from "../orchestration/rotation";
 
 /** A seat about to start, as the app asks for it; `spec` is the specialization its create request labels it with. */
@@ -235,11 +236,11 @@ function instructionsFor(
   return instructionText([roomInstructions(policy.room.instructions), ...own, ...(docs ? [docs] : [])], seat.role, log);
 }
 
-/** What the room writes into a seat's prompt of its own: its role, harness and spec prompt on the table in force at its folder, its skills, the room's tools it is offered, the list of its skills where its agent CLI lists it none, the instruction files it reads and, but for a narrator, the rules of its project's law presets; undefined where that cannot be worked out now. */
-export function promptText(
+/** What the room writes into a seat's prompt of its own, whole (`text`) and with nothing of what the model table fills (`page`), and the names of the tools it lists (`tools`): the seat's role, harness and spec prompt on the table in force at its folder, its skills, the room's tools it is offered, the list of its skills where its agent CLI lists it none, the instruction files it reads and, but for a narrator, the rules of its project's law presets; undefined where that cannot be worked out now. */
+function promptOwn(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
   policy: RuntimePolicy,
-): string | undefined {
+): { text: string; page: string; tools: string } | undefined {
   const parsed = parseSeat(seat.provider);
   if (!parsed || !seat.cwd) return undefined;
   try {
@@ -247,23 +248,29 @@ export function promptText(
     const { models } = tableOf(project);
     const switches = switchesAt(policy, parsed.role, ownOf(project));
     const presets = project && !narrates(parsed.role) ? effectiveLaw(project.presets, null) : null;
-    return [
-      rolePrompt(parsed.role, {
-        harness: parsed.harness,
-        agent: parsed.agent,
-        spec: seat.spec,
-        params: policy.room.params,
-        ...switches,
-        models,
-        reviews: reviewsFolder(project),
-      }),
+    const context = {
+      harness: parsed.harness,
+      agent: parsed.agent,
+      spec: seat.spec,
+      params: policy.room.params,
+      ...switches,
+      models,
+      reviews: reviewsFolder(project),
+    };
+    const tools = toolNamesOf(parsed.role, switches).join(",");
+    const rest = [
       roleSkillNames(parsed.role).join(", "),
       // the tools a seat is offered come with its prompt: a switch that offers or takes one lays it again
-      toolNamesOf(parsed.role, switches).join(","),
+      tools,
       skillsPrompt(parsed, seat.cwd, policy) ?? "",
       instructionsFor(parsed, seat.cwd, project, policy) ?? "",
       ...(presets ? [presets] : []),
-    ].join("\n\n");
+    ];
+    return {
+      text: [rolePrompt(parsed.role, context), ...rest].join("\n\n"),
+      page: [rolePrompt(parsed.role, { ...context, withoutTable: true }), ...rest].join("\n\n"),
+      tools,
+    };
   } catch {
     return undefined;
   }
@@ -308,9 +315,9 @@ export function promptMark(
   policy: RuntimePolicy,
   decisions: DecisionsAt,
 ): string | undefined {
-  const text = promptText(seat, policy);
-  if (text === undefined || !seat.cwd) return undefined;
-  return markOf(withDecisions(text, decisions(seat.cwd, parseSeat(seat.provider)?.role)));
+  const own = promptOwn(seat, policy);
+  if (!own || !seat.cwd) return undefined;
+  return markOf(withDecisions(own.text, decisions(seat.cwd, parseSeat(seat.provider)?.role)));
 }
 
 /** The part of a seat's page the model table in force at its project fills, as its page would print it, and its mark: what a seat's record keeps of the part its prompt or a note gave it; undefined where its page shows nothing of the table, or it cannot be read now. */
@@ -339,20 +346,31 @@ export function tableInForce(
 /** The mark of a block of decisions, null for none: what a seat's record keeps of the block its prompt or a note gave it. */
 export const decisionsMark = (block: string | null): string => markOf(block ?? "");
 
-/** What a seat's record keeps of the prompt it starts on now: its mark, for a role told decisions the mark of the block of them it carries, and for a page the table fills the mark of that part. */
+/** The marks of a seat's own prompt: of its whole text, of the page without what the table fills, and of the tools offered with it. */
+const marksOf = (own: {
+  text: string;
+  page: string;
+  tools: string;
+}): { base: string; page: string; tools: string } => ({
+  base: markOf(own.text),
+  page: markOf(own.page),
+  tools: markOf(own.tools),
+});
+
+/** What a seat's record keeps of the prompt it starts on now: its marks, for a role told decisions the mark of the block of them it carries, and for a page the table fills the mark of that part. */
 export function promptMarks(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec">,
   policy: RuntimePolicy,
   decisions: DecisionsAt,
-): Pick<SeatRecord, "prompt" | "base" | "decisions" | "table"> {
+): StartMarks {
   const role = parseSeat(seat.provider)?.role;
   const block = seat.cwd ? decisions(seat.cwd, role) : null;
-  const text = promptText(seat, policy);
-  if (text === undefined || !seat.cwd) return {};
+  const own = promptOwn(seat, policy);
+  if (!own || !seat.cwd) return {};
   const table = tableInForce(seat, policy);
   return {
-    prompt: markOf(withDecisions(text, block)),
-    base: markOf(text),
+    prompt: markOf(withDecisions(own.text, block)),
+    ...marksOf(own),
     ...(toldOf(role).length > 0 ? { decisions: { laid: decisionsMark(block) } } : {}),
     ...(table ? { table: { laid: table.mark } } : {}),
   };
@@ -401,20 +419,20 @@ function seatPrompt(
     .join("\n\n");
 }
 
-/** The prompt in force for an open seat, as its start would lay it now with the decisions in force, and the mark it is known by; undefined where it cannot be worked out now. */
+/** The prompt in force for an open seat, as its start would lay it now with the decisions in force, and the marks it is known by; undefined where it cannot be worked out now. */
 export function promptInForce(
   seat: Pick<SeatRecord, "provider" | "title" | "cwd" | "spec" | "asked">,
   policy: RuntimePolicy,
   decisions: DecisionsAt,
-): { text: string; mark: string; base: string } | undefined {
+): { text: string; mark: string; base: string; page: string; tools: string } | undefined {
   const parsed = parseSeat(seat.provider);
-  const own = promptText(seat, policy);
-  if (!parsed || !seat.cwd || own === undefined) return undefined;
+  const own = promptOwn(seat, policy);
+  if (!parsed || !seat.cwd || !own) return undefined;
   const block = decisions(seat.cwd, parsed.role);
   try {
     const project = projectAt(seat.cwd, parsed.role, parsed.provider);
     const text = seatPrompt(parsed, seat.cwd, project, tableOf(project).models, seat.spec, seat.asked, policy);
-    return { text: withDecisions(text, block), mark: markOf(withDecisions(own, block)), base: markOf(own) };
+    return { text: withDecisions(text, block), mark: markOf(withDecisions(own.text, block)), ...marksOf(own) };
   } catch {
     return undefined;
   }
