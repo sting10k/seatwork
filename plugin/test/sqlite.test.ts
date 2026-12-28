@@ -521,12 +521,12 @@ for (const [what, ms, cpuMs, slow] of [
   test(`a statement ${what} is counted, and ${slow ? "" : "not "}kept as slow`, () => {
     const store = clocked();
     try {
-      const { file, slowestMs: before, calls } = store.stat();
+      const { file, slowestMs: before, calls, slow: slowBefore } = store.stat();
       takeSlowCalls();
       store.ask(`SELECT passes(${ms}, ${cpuMs})`);
       const stat = store.stat();
       assert.equal(stat.calls, calls + 1);
-      assert.equal(stat.slow, slow);
+      assert.equal(stat.slow, slowBefore + slow);
       const taken = takeSlowCalls().filter((one) => one.file === file);
       assert.deepEqual(
         taken.map(({ count, slowestMs }) => [count, slowestMs]),

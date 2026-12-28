@@ -1,6 +1,6 @@
 import signals from "../shared/signals.json";
 import { shipSql } from "./support/room";
-import fs, { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import config from "../shared/mail.json";
 import { readSettled } from "../server/coordination/archive";
 import { MailStore, type NewMessage } from "../server/coordination/store";
-import { StoreError } from "../server/sqlite";
+import { StoreError, storeStats } from "../server/sqlite";
 import { removedAtExit } from "./support/exit";
 import { pagesWritten, plansOf, statementsRun } from "./support/plans";
 
@@ -282,6 +282,35 @@ test("a damaged database is set aside, kept beside the new one, and a new one st
   assert.equal(again.startedOver, true);
   assert.equal(again.count(), 0);
   assert.equal(readdirSync(dir).filter((name) => name.startsWith("mail.db.damaged-")).length, 1);
+  again.close();
+});
+
+test("a store that finds its wake-ups damaged as it opens tells it and holds the file no more, and the next opening sets it aside and starts a new one", () => {
+  const { store, dir } = fresh();
+  store.insert(mail("lead", "one"), [{ seat: "p1", kind: "to", priority: "fyi" }]);
+  store.close();
+  const file = join(dir, "mail.db");
+  const db = new DatabaseSync(file, { readOnly: true });
+  const size = Number(db.prepare("PRAGMA page_size").get()!.page_size);
+  const root = Number(db.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'wakeups_by_due'").get()!.rootpage);
+  db.close();
+  writeFileSync(file, readFileSync(file).fill(0, (root - 1) * size, root * size));
+  const damaged = readFileSync(file);
+  assert.throws(
+    () => new MailStore(dir, 2000),
+    (error: unknown) => (error as { errcode?: number }).errcode === 11,
+  );
+  assert.deepEqual(
+    storeStats().filter((one) => one.file === file),
+    [],
+    "the store that failed to open still holds its file",
+  );
+  const again = new MailStore(dir, 2000);
+  assert.equal(again.startedOver, true);
+  assert.equal(again.count(), 0);
+  const aside = readdirSync(dir).filter((name) => /^mail\.db\.damaged-.*Z$/.test(name));
+  assert.equal(aside.length, 1);
+  assert.ok(readFileSync(join(dir, aside[0])).equals(damaged), "the damaged file was not kept as it was");
   again.close();
 });
 

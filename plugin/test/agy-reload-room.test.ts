@@ -152,6 +152,29 @@ async function older(): Promise<string> {
   }
 }
 
+/** The title the app shows of a seat, by which the screen names it. */
+const titleOf = (who: TestSeat) => (agents[who.agent.id] as { current(): { title: string } }).current().title;
+
+/** The app fails every reload of a seat from now. */
+function failsReload(who: TestSeat): void {
+  (agents[who.agent.id] as { reload(): Promise<unknown> }).reload = async () => {
+    throw new Error("the provider did not open the session again");
+  };
+}
+
+/** What the screen says of `who`, the one seat it names, its title taken out; the app has no seat open after. */
+async function saidOf(who: TestSeat): Promise<string> {
+  const [said, title] = [await older(), titleOf(who)];
+  assert.ok(said.includes(title), `${title} is not named: ${said || "nothing said"}`);
+  leaves();
+  return said.replaceAll(title, "SEAT");
+}
+
+/** Every seat is gone from the app. */
+function leaves(): void {
+  for (const id of Object.keys(agents)) delete agents[id];
+}
+
 /** Drops from the room's log of seats the marks `keys` of `who`, as a version before the room kept them wrote it. */
 function without(who: TestSeat, ...keys: string[]): void {
   const lines = readFileSync(REGISTRY_LOG, "utf8").trim().split("\n");
@@ -167,9 +190,7 @@ function without(who: TestSeat, ...keys: string[]): void {
 before(() => passes(1));
 
 // a test's seats are gone from the app as it ends, so the screen names the next one's alone
-afterEach(() => {
-  for (const id of Object.keys(agents)) delete agents[id];
-});
+afterEach(leaves);
 
 test("a rule recorded for an open Antigravity Lead is told it where its next turn opens, once, and again after a compaction, and reloads it neither at rest past the cache's time nor at the end of the compacted turn", async () => {
   const { supervisor, lead } = await pair("agy-rule");
@@ -212,7 +233,28 @@ test("an open Antigravity Lead whose role's page changed, the model table with i
     await hq.call("seatwork_register_project", { path: folder, knowledge: "on", decisions: "on" });
     assert.equal(leads(), 0);
     const named = await older();
-    assert.ok(named.includes("agy-page"), named || "not named");
+    assert.ok(named.includes(titleOf(lead)), named || "not named");
+  });
+});
+
+test("the screen says of an open Antigravity Lead whose reload on its changed tools failed what it says of a Claude Lead whose reload failed, that the room gives it the prompt in force, and something else of one whose page alone changed", async () => {
+  const folder = projectFolder("claude-failed");
+  const claude = await seat("lead-claude-failed", "claude-lead", null, "[Lead] claude-failed", folder);
+  failsReload(claude);
+  await saved("claude-failed", { switches: { knowledge: "off" } });
+  await settle();
+  const given = await saidOf(claude);
+
+  const { lead: failed } = await pair("agy-failed");
+  failsReload(failed);
+  await saved("agy-failed", { switches: { knowledge: "off" } });
+  await settle();
+  assert.equal(await saidOf(failed), given);
+
+  const { lead: kept } = await pair("agy-kept");
+  await withNewPage("- A Lead names the branch it works on.", async (laid) => {
+    await startedOn(laid);
+    assert.notEqual(await saidOf(kept), given);
   });
 });
 
@@ -290,11 +332,11 @@ test("an open Antigravity Lead recorded before the room kept the marks of its to
       without(lead, "tools", "page");
     });
     assert.equal(leads(), 0);
-    assert.match(await older(), /agy-before/);
+    assert.ok((await older()).includes(titleOf(lead)), "not named");
     await saved("agy-before", { switches: { knowledge: "off" } });
     await settle();
     assert.equal(leads(), 1);
     assert.ok(!(await lead.listed()).includes(KNOWLEDGE));
-    assert.doesNotMatch(await older(), /agy-before/, "named on the prompt it was just laid");
+    assert.ok(!(await older()).includes(titleOf(lead)), "named on the prompt it was just laid");
   });
 });

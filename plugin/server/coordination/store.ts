@@ -217,7 +217,17 @@ export class MailStore extends Sqlite {
       now,
       reclaims: true,
     });
-    this.soonest = this.soonestDue();
+    try {
+      this.soonest = this.soonestDue();
+    } catch (error) {
+      // no one holds a store whose opening failed, and an open handle keeps Windows from setting its file aside
+      try {
+        this.close();
+      } catch {
+        // the error that failed the opening is the one to tell
+      }
+      throw error;
+    }
   }
 
   /** The due time of the soonest wake-up waiting, by its index; null for none. */
