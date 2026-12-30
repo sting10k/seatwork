@@ -2,7 +2,7 @@ import type { ExecFileOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 
-/** Where an agent's or Paseo's CLI is and how to start it: by PATHEXT and through cmd.exe on Windows, as the file itself elsewhere. */
+/** Where an agent's CLI or another program is and how to start it: by PATHEXT and through cmd.exe on Windows, as the file itself elsewhere. */
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 const CMD_SPECIAL = /([()\][%!^"`<>&|;, *?])/g;

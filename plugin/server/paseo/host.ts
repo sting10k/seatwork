@@ -344,12 +344,12 @@ export class PaseoHost implements Host {
 
   /** The app shows a title on one line: a title or label from any text is taken with its breaks as spaces. */
   async renameSeat(agentId: string, title: string, labels: Record<string, string>): Promise<void> {
-    const name = oneLine(title);
+    title = oneLine(title);
     labels = Object.fromEntries(Object.entries(labels).map(([key, value]) => [key, oneLine(value)]));
-    if (!name && Object.keys(labels).length === 0) return;
+    if (!title && Object.keys(labels).length === 0) return;
     const handle = this.paseo.agents.ref(agentId);
     await within(this.limits.writeSeconds, `the name of ${agentId}`, () =>
-      handle.update({ ...(name ? { name } : {}), labels }),
+      handle.update({ ...(title ? { title } : {}), labels }),
     );
   }
 

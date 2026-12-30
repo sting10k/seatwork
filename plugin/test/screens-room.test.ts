@@ -273,18 +273,25 @@ test("once the last screen leaves, and once the plugin stops, the room holds no 
   const folder = projectFolder("screens-left");
   const sup = await seat("sup-left", "claude-supervisor", null, "[Supervisor] left", folder);
   const lead = await seat("lead-left", "claude-lead", sup.agent.id, "[Lead] left", folder);
+  /** The seat asks, and its mail is with the seat above: the delivery's own timer is gone. */
+  const asksAndMails = async (id: string) => {
+    const had = sup.inbox.length;
+    await asks(lead, id);
+    await until("the PERMISSION mail", () => sup.inbox.length > had);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
   // a mark's timer is set as the change is told to the room, within the call that brought it
   const none = timeouts();
-  await asks(lead, "r4");
+  await asksAndMails("r4");
   assert.equal(timeouts(), none, "a change with no screen open started a timer");
 
   const room = subscribe("room.changes", { shows: ["status"] });
   await until("the screen's first mark", () => room.events.length > 0);
-  await asks(lead, "r5");
+  await asksAndMails("r5");
   assert.equal(timeouts(), none + 1, "the change was not marked for the open screen");
   room.release();
   assert.equal(timeouts(), none, "the screen gone, its mark's timer stayed");
-  await asks(lead, "r6");
+  await asksAndMails("r6");
   assert.equal(timeouts(), none, "a change after the last screen left started a timer");
 
   // a plugin stopped with no screen open, then one stopped while a screen waits for its mark: they leave the same

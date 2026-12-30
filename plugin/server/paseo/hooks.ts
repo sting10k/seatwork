@@ -201,9 +201,12 @@ export function connect(
       await room.archived(seatOf(event.agent), event.archivedAt);
       seatsChanged(event.agent);
     }),
+    // Paseo shows the person the request only once this answers, and takes a decision it returns as the person's: it starts the room's work and answers nothing
     server.addHook("agent.permission.before", async (event) => {
       if (!parseSeat(event.agent.provider)) return;
-      await room.permissionAsked(seatOf(event.agent), event.request);
+      room
+        .permissionAsked(seatOf(event.agent), event.request)
+        .catch((error) => console.error(`seatwork: ${event.agent.id}'s permission request was not passed up:`, error));
       changed("status");
     }),
     // a permission answered in Paseo, by anyone, settles the PERMISSION mail that asked for it

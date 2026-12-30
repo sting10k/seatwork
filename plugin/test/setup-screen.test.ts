@@ -11,7 +11,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -35,11 +34,9 @@ import { AcceptanceStore } from "../server/acceptance/store";
 import { storeStats } from "../server/sqlite";
 import { git, repoWith } from "./support/git";
 import { MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
-import childProcess from "node:child_process";
 import { chooseSeat } from "../shared/model-choices";
 import { ACP_AGENTS } from "../shared/harness";
 import { parseSeat } from "../server/orchestration/seats";
-import { standInTree } from "./support/paseo-cli";
 
 /** The user's own login, as Antigravity keeps it in the user's home, which a room's link may point at and nothing of the room may reach through: its bytes, time and inode as the test laid it. */
 const ownLogin = join(process.env.HOME!, ".gemini", "antigravity-cli", "antigravity-oauth-token");
@@ -53,9 +50,20 @@ let ownLoginWas: unknown[] = [];
 let linkable = true;
 
 const path = ownPath();
-/** The daemon tree the plugin's worker runs from, as a packed tree lays it: Paseo's CLI beside the worker deletes the room's records. */
-const paseoCli = standInTree(mkdtempSync(join(process.env.SEATWORK_TEST_BASE!, "tree-")), "packed");
-process.argv[1] = paseoCli.worker;
+/** Paseo's deletes of its agent records: `plays` what it does for an id it does not simply delete (`refused`: it keeps the record and says no; `cut`: it deletes it and its answer never comes, so the call ends only at the bound it was given), `gate` what each delete waits on, `asked` the ids it was asked to delete, `gone` those it deleted. */
+const deletes = {
+  plays: {} as Record<string, "refused" | "cut">,
+  gate: null as Promise<void> | null,
+  asked: [] as string[],
+  gone: new Set<string>(),
+};
+/** Sets what Paseo does with the next deletes, none asked so far; the function returned lets those held go on. */
+function playDeletes(plays: typeof deletes.plays = {}, held = false): () => void {
+  let release = () => {};
+  const gate = held ? new Promise<void>((done) => (release = done)) : null;
+  Object.assign(deletes, { plays, gate, asked: [], gone: new Set() });
+  return release;
+}
 const { call, names, restart, stop, client, subscribe } = pluginRoom(null, {
   before: () => {
     mkdirSync(dirname(ownLogin), { recursive: true });
@@ -162,8 +170,8 @@ const VERSION = JSON.parse(readFileSync(join(PLUGIN_DIR, "package.json"), "utf8"
 const shipped = JSON.parse(readFileSync(join(PLUGIN_DIR, "room", "models.json"), "utf8")) as {
   peer: { tiers: Record<string, unknown> };
 };
-/** The archived agents Paseo still holds: those its CLI did not delete. */
-const stillArchived = () => daemon.archived.filter((agent) => !paseoCli.deleted().includes(agent.id as string));
+/** The archived agents Paseo still holds: those it did not delete. */
+const stillArchived = () => daemon.archived.filter((agent) => !deletes.gone.has(agent.id as string));
 const paseo = {
   config: {
     get: async () => ({ config: structuredClone(daemon.config) }),
@@ -208,7 +216,7 @@ const paseo = {
       await daemon.removing;
       const removedWorkspaceIds = daemon.workspaces.filter((dir) => dir === projectId);
       daemon.workspaces = daemon.workspaces.filter((dir) => dir !== projectId);
-      return { removedWorkspaceIds };
+      return { status: "removed", removedWorkspaceIds };
     },
   },
   workspaces: {
@@ -240,6 +248,15 @@ const paseo = {
         daemon.open = daemon.open.filter((agent) => agent.id !== id);
         daemon.archivedIds.push(id);
         return { archivedAt: new Date().toISOString() };
+      },
+      delete: async ({ timeoutMs }: { timeoutMs?: number } = {}) => {
+        deletes.asked.push(id);
+        await deletes.gate;
+        if (deletes.plays[id] === "refused") throw new Error("the provider is busy");
+        deletes.gone.add(id);
+        if (deletes.plays[id] !== "cut") return;
+        if (timeoutMs === undefined) await new Promise(() => {});
+        throw new Error(`no answer in ${timeoutMs} ms`);
       },
     }),
   },
@@ -1506,7 +1523,7 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
     // a project's narrator, which the room starts as a background agent
     { id: "z3", provider: "codex-scribe", cwd: PROJECT, archivedAt: "2026-10-17", background: true },
   ];
-  paseoCli.plays({ z1: "deleted", z3: "deleted" });
+  playDeletes();
   // a seat the app created a moment before: the room still notes where it starts as the room stops
   const late = { id: "late-1", provider: "claude-peer", cwd: PROJECT, title: "[Peer] late", parentAgentId: null };
   const creating = call("agent.create.after", { agent: late }, context);
@@ -1553,14 +1570,7 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
     [stillArchived().map((agent) => agent.id), notes.filter((note) => /archived seat/.test(note))],
     [["z2"], []],
   );
-  assert.deepEqual(
-    paseoCli
-      .calls()
-      .map((args) => args[1])
-      .sort(),
-    ["z1", "z3"],
-    "Paseo's CLI was asked to delete an agent of the owner's",
-  );
+  assert.deepEqual(deletes.asked.sort(), ["z1", "z3"], "Paseo was asked to delete an agent of the owner's");
   assert.deepEqual(daemon.workspaces, [], "the HQ workspace is still listed in Paseo");
 
   // the link left with the room home, a link still, and the user's own login is as it was
@@ -1576,47 +1586,32 @@ test("removing the room waits for its seats, then takes it out of Paseo, keeps a
   );
 });
 
-test("Remove deletes each archived seat's record by Paseo's CLI, four at a time; a record the CLI did not answer as deleted is looked for in Paseo's list, and only one still listed is told as not deleted", async (t) => {
+test("Remove deletes each archived seat's record alone, four at a time and none waited on for good; a record whose delete Paseo refused or did not answer is looked for in its list, and only one still listed is told as not deleted", async () => {
   daemon.open = [];
   await init();
   const seat = (id: string) => ({ id, provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" });
   daemon.archived = [
     seat("r1"),
     { id: "own-1", provider: "claude", cwd: PROJECT, archivedAt: "2026-10-17" },
+    // a seat the person took out of the archive: a delete would end it at its work
+    { id: "back-1", provider: "claude-peer", cwd: PROJECT },
     seat("r2"),
     seat("r3"),
     seat("r4"),
     seat("r5"),
   ];
-  // every delete held until released; then one is answered with nothing deleted, one deleted and never answered
-  paseoCli.plays({ r1: "deleted", r2: "deleted", r3: "nothing", r4: "cut", r5: "deleted" }, true);
-  const execFile = t.mock.method(childProcess, "execFile");
-  const started = () => execFile.mock.calls.filter((one) => one.arguments[0] === process.execPath);
-
-  let answered = false;
-  const removing = (call("rpc setup.remove", {}, context) as Promise<{ notes: string[] }>).finally(
-    () => (answered = true),
-  );
-  try {
-    await until("four deletes started", () => started().length >= 4);
-    assert.equal(started().length, 4, "more than four deletes run at once");
-    paseoCli.release();
-    await until("the removal's answer", () => answered);
-  } finally {
-    for (const one of started()) (one.result as { kill(): boolean } | undefined)?.kill();
-  }
+  const release = playDeletes({ r3: "refused", r4: "cut" }, true);
+  const removing = call("rpc setup.remove", {}, context) as Promise<{ notes: string[] }>;
+  await until("four deletes started", () => deletes.asked.length >= 4);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(deletes.asked.length, 4, "more than four deletes run at once");
+  release();
   const { notes } = await removing;
 
-  assert.deepEqual(
-    paseoCli
-      .calls()
-      .map((args) => args[1])
-      .sort(),
-    ["r1", "r2", "r3", "r4", "r5"],
-  );
+  assert.deepEqual(deletes.asked.sort(), ["r1", "r2", "r3", "r4", "r5"]);
   assert.deepEqual(
     stillArchived().map((agent) => agent.id),
-    ["own-1", "r3"],
+    ["own-1", "back-1", "r3"],
   );
   assert.deepEqual(
     notes.filter((note) => /archived seat/.test(note)).map((note) => note.match(/\d+ archived seats?\b/)?.[0]),
@@ -1624,17 +1619,17 @@ test("Remove deletes each archived seat's record by Paseo's CLI, four at a time;
   );
 });
 
-test("a removal whose list of Paseo's records fails after the deletes still moves the room aside, and tells each record the CLI did not answer as deleted as not confirmed, since the list could not be read", async () => {
+test("a removal whose list of Paseo's records fails after the deletes still moves the room aside, and tells each record whose delete Paseo refused as not confirmed, since the list could not be read", async () => {
   daemon.open = [];
   await init();
   const seat = (id: string) => ({ id, provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" });
   daemon.archived = [seat("s1"), seat("s2")];
-  paseoCli.plays({ s1: "nothing", s2: "deleted" }, true);
+  const release = playDeletes({ s1: "refused" }, true);
   const removing = call("rpc setup.remove", {}, context) as Promise<{ movedTo: string; notes: string[] }>;
-  await until("both deletes started", () => paseoCli.calls().length === 2);
+  await until("both deletes started", () => deletes.asked.length === 2);
   daemon.refusesList = true;
   try {
-    paseoCli.release();
+    release();
     const { movedTo, notes } = await removing;
     assert.deepEqual([existsSync(ROOM_HOME), existsSync(movedTo)], [false, true]);
     const told = notes.filter((note) => /archived seat/.test(note));
@@ -1651,16 +1646,16 @@ test("a removal whose list of Paseo's records fails after the deletes still move
   }
 });
 
-test("a removal whose every record the CLI answered as deleted tells nothing of its records, though Paseo's list after the deletes could not be read", async () => {
+test("a removal whose every record Paseo deleted tells nothing of its records, though its list after the deletes could not be read", async () => {
   daemon.open = [];
   await init();
   daemon.archived = [{ id: "u1", provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" }];
-  paseoCli.plays({ u1: "deleted" }, true);
+  const release = playDeletes({}, true);
   const removing = call("rpc setup.remove", {}, context) as Promise<{ notes: string[] }>;
-  await until("the delete started", () => paseoCli.calls().length === 1);
+  await until("the delete started", () => deletes.asked.length === 1);
   daemon.refusesList = true;
   try {
-    paseoCli.release();
+    release();
     const { notes } = await removing;
     assert.deepEqual(
       notes.filter((note) => /archived seat/.test(note)),
@@ -1668,33 +1663,6 @@ test("a removal whose every record the CLI answered as deleted tells nothing of 
     );
   } finally {
     daemon.refusesList = false;
-  }
-});
-
-test("a worker that runs from no daemon tree it knows starts no CLI: the removal goes on and tells each record as not deleted", async (t) => {
-  daemon.open = [];
-  await init();
-  daemon.archived = [{ id: "t1", provider: "claude-peer", cwd: PROJECT, archivedAt: "2026-10-17" }];
-  paseoCli.plays({ t1: "deleted" });
-  const started = t.mock.method(childProcess, "execFile");
-  process.argv[1] = join(dirname(paseoCli.worker), "elsewhere.js");
-  try {
-    const { notes } = (await call("rpc setup.remove", {}, context)) as { notes: string[] };
-    assert.deepEqual(
-      started.mock.calls.filter((one) => one.arguments[0] === process.execPath),
-      [],
-      "a process was started with the worker's Node",
-    );
-    assert.deepEqual(
-      stillArchived().map((agent) => agent.id),
-      ["t1"],
-    );
-    assert.deepEqual(
-      notes.filter((note) => /archived seat/.test(note)).map((note) => note.match(/\d+ archived seats?\b/)?.[0]),
-      ["1 archived seat"],
-    );
-  } finally {
-    process.argv[1] = paseoCli.worker;
   }
 });
 

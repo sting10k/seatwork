@@ -41,7 +41,7 @@ const {
     models.peer.tiers.second = { providers: ["pi-peer/pi-small"], thinking: "default", use: "tests", never: "-" };
     writeFileSync(table, JSON.stringify(models));
   },
-  client: { providers: { listUsageReports: usageReports } },
+  client: { usage: { list: usageReports } },
   timers: "clock",
 });
 
@@ -77,11 +77,8 @@ afterEach(async () => {
   );
 });
 
-/** The app's usage reports as the daemon answers them (the fork's usage-sources, listReports): by agent, the report of the source of the agent's own CLI, if any, an agent it does not hold or has closed refused; by report ids, the reports of those ids among the sources the test names, the seats here signing in as the host's default; a call by both refused, as the app refuses it, and one by neither, which the app answers with the reports of the host's sign-ins, refused here as a misuse. */
-async function usageReports(ask?: {
-  agentId?: string;
-  reportIds?: string[];
-}): ReturnType<PaseoApi["providers"]["listUsageReports"]> {
+/** The app's usage reports as the daemon answers them (its usage-sources, listReports): by agent, the report of the source of the agent's own CLI, if any, an agent it does not hold or has closed refused; by report ids, the reports of those ids among the sources the test names, the seats here signing in as the host's default; a call by both refused, as the app refuses it, and one by neither, which the app answers with the reports of the host's sign-ins, refused here as a misuse. */
+async function usageReports(ask?: { agentId?: string; reportIds?: string[] }): ReturnType<PaseoApi["usage"]["list"]> {
   usageReads += 1;
   if ((ask?.agentId === undefined) === (ask?.reportIds === undefined)) {
     misused.push(JSON.stringify(ask ?? null));
@@ -100,7 +97,6 @@ async function usageReports(ask?: {
   }
   const now = new Date().toISOString();
   return {
-    requestId: "r",
     reports: Object.entries(usage)
       .filter(([sourceId]) => wanted(sourceId))
       .map(([sourceId, state]) => ({

@@ -15,7 +15,6 @@ export const FORK_SEAMS: readonly string[] = [
   "turn.result",
   "agent.reload",
   "agent.deliver",
-  "plugin.paseo",
   "agent.hooks",
   "agent.backgroundHold",
   "tools.eager",
@@ -142,13 +141,16 @@ type Served = (
 export function fakeServer(seams: readonly string[] = FORK_SEAMS) {
   const client: Record<string, any> = {
     agents: { ref: () => undefined, list: async () => ({ entries: [] }) },
-    projects: { list: async () => ({ projects: [] }), remove: async () => ({ removedWorkspaceIds: [] }) },
+    projects: {
+      list: async () => ({ projects: [] }),
+      remove: async () => ({ status: "removed", removedWorkspaceIds: [] }),
+    },
     workspaces: {
       list: async () => ({ entries: [] }),
       open: async () => ({ id: "ws-room", setTitle: async () => ({ title: null }) }),
     },
-    providers: {
-      listUsageReports: async () => {
+    usage: {
+      list: async () => {
         throw new Error("Usage is off on this host.");
       },
     },

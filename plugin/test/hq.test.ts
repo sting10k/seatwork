@@ -41,12 +41,33 @@ test("the HQ project is opened once however many ask at the same moment; when th
       list: async () => ({ projects }),
       remove: async (projectId: string) => {
         removed.push(projectId);
-        return { removedWorkspaceIds: [] };
+        return { status: "removed", removedWorkspaceIds: [] };
       },
     },
   });
   assert.equal(await removeRoomProject(paseo as never), null);
   assert.deepEqual(removed, ["prj_hq"], "the room's project alone is taken out of the app's list");
+});
+
+test("a room's project Paseo keeps back at its removal is told as still there, with why; it is not taken as gone", async () => {
+  mkdirSync(roomProjectDir(), { recursive: true });
+  const warnings = (message: string) => [{ message }];
+  const paseo = {
+    projects: {
+      list: async () => ({ projects: [{ projectId: "prj_hq", projectRootPath: roomProjectDir() }] }),
+      remove: async () => ({
+        status: "blocked",
+        blocked: [
+          { workspaceId: "ws-1", warnings: warnings("an agent still runs in it") },
+          { workspaceId: "ws-2", warnings: warnings("2 files are not committed") },
+        ],
+        removedWorkspaceIds: [],
+      }),
+    },
+  };
+  const note = await removeRoomProject(paseo as never);
+  for (const fact of [roomProjectDir(), "2 workspaces", "an agent still runs in it", "2 files are not committed"])
+    assert.ok(note?.includes(fact), `${fact}: ${note}`);
 });
 
 test("a listed workspace is the room's own by its directory, else by its project's root; one that names neither names no folder, wherever the plugin's process runs, and the room's own is opened", async () => {

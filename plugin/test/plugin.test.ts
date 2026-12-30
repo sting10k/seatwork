@@ -582,6 +582,14 @@ test("a Peer's hand-in stays owed until the Lead's ACCEPT or REJECT, with reply_
 });
 
 /** The ids of the asks a seat owes, as its owed view lists them. */
+/** A Peer asks its person a permission: the app has the hook's answer at once, and the seat above its mail a moment later. */
+async function asksPermission(peer: TestSeat, lead: TestSeat, request: object): Promise<string> {
+  const had = lead.inbox.length;
+  await call("agent.permission.before", { agent: peer.agent, request }, context);
+  await until("the PERMISSION mail", () => lead.inbox.length > had);
+  return lead.inbox.at(-1)!;
+}
+
 const owedIds = async (who: TestSeat) =>
   [...(await who.call("seatwork_inbox", { view: "owed" })).matchAll(/^you owe: #(\d+) /gm)].map((match) => match[1]);
 
@@ -651,8 +659,7 @@ test("a verdict whose reply_to names the Peer's question or PERMISSION answers t
   assert.deepEqual(await owedIds(lead), [], "the hand-in the ACCEPT judged stayed owed");
 
   await handsIn(waiter, "abc2: labels in.", repo);
-  await call("agent.permission.before", { agent: waiter.agent, request: { tool: "Bash" } }, context);
-  const permission = mailId(lead.inbox.at(-1)!);
+  const permission = mailId(await asksPermission(waiter, lead, { tool: "Bash" }));
   await lead.mail({ reply_to: Number(permission), signal: "REJECT", subject: "abc2: one repair", body: "Sort them." });
   assert.deepEqual(await owedIds(lead), [permission]);
   await lead.mail({ to: waiter.agent.id, signal: "ACCEPT", subject: "abc2", body: "Holds." });
@@ -824,8 +831,7 @@ test("a Lead that answers its Supervisor's question with NOTED and comes to rest
 test("a PERMISSION is owed until Paseo resolves it: no mail answers it, and the owed line says where it is answered", async () => {
   const lead = await seat("lead-permission-owed", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-permission-owed", "claude-peer", lead.agent.id, "[Peer] store");
-  await call("agent.permission.before", { agent: peer.agent, request: { tool: "Bash" } }, context);
-  const asked = mailId(lead.inbox.at(-1)!);
+  const asked = mailId(await asksPermission(peer, lead, { tool: "Bash" }));
   assert.match(await lead.held(), new RegExp(`#${asked} \\(PERMISSION, \\d+ min\\)[^\\n]*respond_to_permission`));
   await lead.mail({ to: peer.agent.id, subject: "the labels next", body: "Then add the labels." });
   assert.match(await lead.call("seatwork_inbox", { view: "owed" }), new RegExp(`^you owe: #${asked} `));
@@ -839,8 +845,7 @@ test("a PERMISSION mail gives its reader what respond_to_permission takes: the w
   const lead = await seat("lead-permission-ids", "claude-lead", null, "[Lead] stream");
   const peer = await seat("peer-permission-ids-0123456789", "claude-peer", lead.agent.id, "[Peer] store");
   const request = { name: "Bash", input: { command: "x".repeat(2100) }, id: "ask-7f3" };
-  await call("agent.permission.before", { agent: peer.agent, request }, context);
-  const asked = lead.inbox.at(-1)!;
+  const asked = await asksPermission(peer, lead, request);
   assert.ok(asked.includes(peer.agent.id), asked);
   assert.ok(asked.includes("ask-7f3"), asked);
 });

@@ -10,10 +10,8 @@ import type { PaseoApi } from "./api";
 
 /** Reads whether a seat's sign-in serves again: the app's usage report first, then, for a CLI whose row asks for one, one turn of that CLI outside every seat. */
 
-/** One of the app's usage reports as a plugin gets it, by the fork's own type; `refreshDeferred` the mark the app sets on an answer it gave from its earlier report, the vendor having refused the refresh. */
-type UsageReport = Awaited<ReturnType<PaseoApi["providers"]["listUsageReports"]>>["reports"][number] & {
-  refreshDeferred?: unknown;
-};
+/** One of the app's usage reports as a plugin gets it; `refreshDeferred` the mark the app sets on an answer it gave from its earlier report, the vendor having refused the refresh. */
+type UsageReport = Awaited<ReturnType<PaseoApi["usage"]["list"]>>["reports"][number];
 
 /** Whom a usage read asks: one agent's session, or reports by their ids. */
 type UsageTarget = { agentId: string } | { reportIds: string[] };
@@ -218,7 +216,7 @@ export class PaseoQuota implements QuotaReader {
     private readonly run: ProbeRunner,
     private readonly log: (line: string) => void,
   ) {
-    this.reports = typeof paseo.providers.listUsageReports === "function";
+    this.reports = typeof paseo.usage?.list === "function";
     if (!this.reports) log("the app's client has no call for a seat's usage reports: no usage report is read");
   }
 
@@ -229,7 +227,7 @@ export class PaseoQuota implements QuotaReader {
     if (this.reports && (this.dead.get(row) ?? -Infinity) < seat.rowSince) {
       try {
         const asked = async (target: UsageTarget, forceRefresh: boolean) => {
-          const { reports } = await this.paseo.providers.listUsageReports({
+          const { reports } = await this.paseo.usage.list({
             ...target,
             ...(forceRefresh ? { forceRefresh } : {}),
           });

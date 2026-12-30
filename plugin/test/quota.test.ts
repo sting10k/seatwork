@@ -11,7 +11,7 @@ import { limitLine as recorded } from "./support/limit-event";
 
 const T0 = Date.parse("2026-11-23T08:00:00Z");
 const iso = (at: number) => new Date(at).toISOString();
-type Report = Awaited<ReturnType<PaseoApi["providers"]["listUsageReports"]>>["reports"][number];
+type Report = Awaited<ReturnType<PaseoApi["usage"]["list"]>>["reports"][number];
 type Windows = Extract<Report["report"], { status: "available" }>["windows"];
 type Runner = ConstructorParameters<typeof PaseoQuota>[1];
 type Run = Parameters<Runner>[0];
@@ -64,8 +64,8 @@ function app(
 ) {
   const calls: string[] = [];
   const paseo = {
-    providers: {
-      listUsageReports: async (ask?: { agentId?: string; reportIds?: string[]; forceRefresh?: boolean }) => {
+    usage: {
+      list: async (ask?: { agentId?: string; reportIds?: string[]; forceRefresh?: boolean }) => {
         const byIds = ask?.reportIds !== undefined;
         if (byIds === (ask?.agentId !== undefined)) misuse.push(`a call by ${JSON.stringify(ask ?? null)}`);
         else if (!byIds && !agents.includes(ask?.agentId ?? "")) misuse.push(`a call for ${String(ask?.agentId)}`);
@@ -73,7 +73,7 @@ function app(
         calls.push(`${byIds ? "ids " : ""}${forced ? "forced" : "usage"}`);
         const answer = await usage(forced, ask?.reportIds);
         if (answer instanceof Error) throw answer;
-        return { requestId: "r1", reports: answer };
+        return { reports: answer };
       },
     },
     config: { get: async () => ({ config: { providers } }) },
@@ -169,6 +169,11 @@ test("a seat's usage reading comes from the one report of its row's source that 
     ]),
     unknown,
     "the last report that worked, under one that did not",
+  );
+  assert.deepEqual(
+    await byReport([report("codex", [], undefined, { report: { status: "not_fetched" } })]),
+    unknown,
+    "a source nobody has refreshed",
   );
 });
 
@@ -546,12 +551,12 @@ test("a reader closed while it waits on the app's usage report or configuration 
     let answer = () => {};
     const gate = new Promise<void>((resolve) => (answer = resolve));
     const paseo = {
-      providers: {
-        listUsageReports: async (ask: { agentId?: string; forceRefresh?: boolean }) => {
+      usage: {
+        list: async (ask: { agentId?: string; forceRefresh?: boolean }) => {
           calls.push(ask.forceRefresh ? "forced" : "usage");
           if (waits !== "usage") throw new Error("off");
           await gate;
-          return { requestId: "r1", reports: [report("claude", ROOM, T0 - 1)] };
+          return { reports: [report("claude", ROOM, T0 - 1)] };
         },
       },
       config: {

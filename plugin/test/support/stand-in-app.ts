@@ -325,7 +325,7 @@ export class StandInApp {
         this.answer("update", () => {
           const agent = this.agent(id);
           if (!agent || agent.archivedAt) throw new Error(`Agent not found: ${id}`);
-          const title = options.name?.trim();
+          const title = options.title?.trim();
           this.put({
             id,
             ...(title ? { title } : {}),
@@ -645,7 +645,7 @@ export class StandInApp {
       remove: (projectId) =>
         this.answer("projects", () => {
           this.projectList = this.projectList.filter((one) => this.projectIdOf(one.path) !== projectId);
-          return { removedWorkspaceIds: [] };
+          return { status: "removed" as const, removedWorkspaceIds: [] };
         }),
     };
     const config: Part<Api["config"]> = {

@@ -1,13 +1,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { PaseoApi } from "../api";
-import { cliBeside, deleteAgent } from "../cli";
 import { ensureRoomProject, removeRoomProject } from "../room-project";
 import { holdsTools, removeWithSdk, type RoomSet } from "./paseo-config";
 import { isSetUp, moveRoomHomeAside } from "./room-home";
 import { toTrash } from "./trash";
 import { HARNESSES, parseSeat } from "../../orchestration/seats";
-import { ACCEPTANCE_DIR, CLAUDE_HOME, PASEO_HOME, ROOM_HOME } from "../../paths";
+import { ACCEPTANCE_DIR, CLAUDE_HOME, ROOM_HOME } from "../../paths";
 import { HELD, parseJson, renameRetrying, renameWaiting, writeJson } from "../../persisted";
 import { readControls, unlinkShared } from "../../acceptance/copy";
 import { isInside } from "../../files";
@@ -19,6 +18,7 @@ const SWITCHES_FILE = "daemon-before.json";
 const SET_FILE = "daemon-set.json";
 const LIST_PAGES = 50;
 const DELETES_AT_ONCE = 4;
+const DELETE_MS = 10_000;
 const SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
 const MOVE_WAIT_MS = 10_000;
 const HELD_LOOKS = 64;
@@ -165,15 +165,17 @@ export function moveSession(cwd: string, session: string, into: string): boolean
   return true;
 }
 
-/** Deletes Paseo's records of these seats by Paseo's own CLI, a process each, DELETES_AT_ONCE at a time; a seat its CLI did not answer as deleted is looked for once more in Paseo's list, which alone tells whether its record went; notes the records Paseo still lists, or, where its list could not be read, those not confirmed deleted. */
+/** Deletes Paseo's records of these seats, archived ones alone, since a delete ends an agent still running, DELETES_AT_ONCE at a time, each waited on for DELETE_MS; a seat whose delete Paseo refused or did not answer in time is looked for once more in Paseo's list, which alone tells whether its record went; notes the records Paseo still lists, or, where its list could not be read, those not confirmed deleted. */
 async function deleteRecords(paseo: PaseoApi, seats: readonly { id: string }[]): Promise<string[]> {
-  const cli = cliBeside(process.argv[1]);
   const unsure: string[] = [];
   for (let i = 0; i < seats.length; i += DELETES_AT_ONCE)
     await Promise.all(
-      seats.slice(i, i + DELETES_AT_ONCE).map(async (seat) => {
-        if (!cli || !(await deleteAgent(cli, seat.id, PASEO_HOME))) unsure.push(seat.id);
-      }),
+      seats.slice(i, i + DELETES_AT_ONCE).map(({ id }) =>
+        paseo.agents
+          .ref(id)
+          .delete({ timeoutMs: DELETE_MS })
+          .catch(() => void unsure.push(id)),
+      ),
     );
   const listed = await archivedSeats(paseo).then(
     (left) => new Set(left.map((seat) => seat.id)),
@@ -239,7 +241,7 @@ function heldIn(roomHome: string): string[] {
   return held;
 }
 
-/** Takes the room out of Paseo and moves its files aside with its archived seats' Claude sessions, as Remove does; `records` also deletes those seats' records, by Paseo's CLI. The room's project leaves Paseo as the home's move is tried, since Paseo's watch of it holds the home on Windows; a home that cannot move stops it with that project opened again and nothing else changed. The project's removal is waited on only once the home has moved, and `finish` ends with its answer. */
+/** Takes the room out of Paseo and moves its files aside with its archived seats' Claude sessions, as Remove does; `records` also deletes those seats' records. The room's project leaves Paseo as the home's move is tried, since Paseo's watch of it holds the home on Windows; a home that cannot move stops it with that project opened again and nothing else changed. The project's removal is waited on only once the home has moved, and `finish` ends with its answer. */
 async function leave(paseo: PaseoApi, records: boolean): Promise<Left & { finish: Promise<void> }> {
   // read before the room's project goes: deleting it drops the records of the seats it held
   const archived = await archivedSeats(paseo);

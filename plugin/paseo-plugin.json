@@ -3,7 +3,7 @@
   "name": "Seatwork",
   "description": "A Supervisor, Lead and Peer room of coding agents: role prompts, isolated seats, mail between them",
   "requirements": {
-    "paseo": ">=0.13.0",
+    "paseo": ">=0.23.0",
     "app": ">=0.20.0"
   }
 }

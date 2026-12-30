@@ -302,9 +302,9 @@ export function roomSeats({ call, client, turns }: Pick<ReturnType<typeof fakeSe
         sendsGoing.set(key, going);
         return going;
       },
-      update: async (options: { name?: string; labels?: Record<string, string> }) => {
+      update: async (options: { title?: string; labels?: Record<string, string> }) => {
         const look = looks.get(id)!;
-        if (options.name) look.title = options.name;
+        if (options.title) look.title = options.title;
         if (options.labels) look.labels = { ...look.labels, ...options.labels };
       },
       timeline: { refetch: async (options?: object) => history(id).read(options) },

@@ -258,7 +258,7 @@ test("Git's sh.exe is found beside the git on PATH, whichever of Git's folders P
   assert.equal(gitShell(windows("C:\\Windows\\System32", ["C:\\Windows\\System32\\bash.exe"])), null);
 });
 
-/** A paseo CLI that lists the room's project and deletes it, leaving `deleted` behind, and a Paseo that notes each project opened. */
+/** A Paseo that lists the room's project, leaves `deleted` behind as it removes it, and notes each project opened. */
 function roomPaseo(): { paseo: PaseoApi; opened: string[]; deleted: string; restore(): void } {
   closeStoresUnder(ROOM_HOME);
   mkdirSync(roomProjectDir(), { recursive: true });
@@ -273,7 +273,7 @@ function roomPaseo(): { paseo: PaseoApi; opened: string[]; deleted: string; rest
       list: async () => ({ projects: [{ projectId: "prj_room", projectRootPath: roomProjectDir() }] }),
       remove: async (projectId: string) => {
         if (projectId === "prj_room") writeFileSync(deleted, "");
-        return { removedWorkspaceIds: [] };
+        return { status: "removed", removedWorkspaceIds: [] };
       },
     },
     workspaces: {
