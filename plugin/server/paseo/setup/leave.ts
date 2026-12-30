@@ -253,9 +253,12 @@ async function leave(paseo: PaseoApi, records: boolean): Promise<Left & { finish
   try {
     await checkMovable(ROOM_HOME);
   } catch (error) {
-    await projectLeft;
+    // a project Paseo still lists may be what holds the home: its reason is told with the home's
+    const left = await projectLeft;
     await ensureRoomProject(paseo, () => {}).catch(() => {});
-    throw error;
+    throw left
+      ? new Error(`${error instanceof Error ? error.message : String(error)}. ${left}`, { cause: error })
+      : error;
   }
   const { removed } = await removeWithSdk(paseo);
   const notes = await giveBack(paseo, lastSet(), null);

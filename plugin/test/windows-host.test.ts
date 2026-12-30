@@ -301,6 +301,24 @@ test("a room home that cannot move stops the room's removal with its project ope
   }
 });
 
+test("a room home that cannot move, its project kept back by Paseo, stops the removal with both reasons", async () => {
+  const room = roomPaseo();
+  const inTheWay = `${ROOM_HOME}.move-check`;
+  mkdirSync(inTheWay);
+  const blocked = [{ workspaceId: "ws-1", warnings: [{ message: "an agent still runs in it" }] }];
+  room.paseo.projects.remove = async () => ({ status: "blocked", blocked, removedWorkspaceIds: [] });
+  try {
+    await assert.rejects(takeRoomOut(room.paseo, true), (error: Error) => {
+      for (const reason of ["in the way of the room's removal", "an agent still runs in it"])
+        assert.ok(error.message.includes(reason), error.message);
+      return true;
+    });
+  } finally {
+    rmSync(inTheWay, { recursive: true });
+    room.restore();
+  }
+});
+
 test(
   "on Windows the room home moves once Paseo lets go of the room's project in it; watched for good, it stays with its project opened again",
   ON_WINDOWS,

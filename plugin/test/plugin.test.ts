@@ -581,7 +581,6 @@ test("a Peer's hand-in stays owed until the Lead's ACCEPT or REJECT, with reply_
   assert.equal(await owed(), "nothing is owed");
 });
 
-/** The ids of the asks a seat owes, as its owed view lists them. */
 /** A Peer asks its person a permission: the app has the hook's answer at once, and the seat above its mail a moment later. */
 async function asksPermission(peer: TestSeat, lead: TestSeat, request: object): Promise<string> {
   const had = lead.inbox.length;
@@ -590,6 +589,7 @@ async function asksPermission(peer: TestSeat, lead: TestSeat, request: object): 
   return lead.inbox.at(-1)!;
 }
 
+/** The ids of the asks a seat owes, as its owed view lists them. */
 const owedIds = async (who: TestSeat) =>
   [...(await who.call("seatwork_inbox", { view: "owed" })).matchAll(/^you owe: #(\d+) /gm)].map((match) => match[1]);
 
@@ -838,6 +838,16 @@ test("a PERMISSION is owed until Paseo resolves it: no mail answers it, and the 
   await lead.mail({ reply_to: asked, subject: "go ahead", body: "Run it." });
   assert.match(await lead.call("seatwork_inbox", { view: "owed" }), new RegExp(`^you owe: #${asked} `));
   await call("agent.permission.after", { agent: peer.agent }, context);
+  assert.equal(await lead.call("seatwork_inbox", { view: "owed" }), "nothing is owed");
+});
+
+test("a permission answered the moment it is asked leaves nothing owed, though its mail reaches the seat above after the answer", async () => {
+  const lead = await seat("lead-permission-quick", "claude-lead", null, "[Lead] stream");
+  const peer = await seat("peer-permission-quick", "claude-peer", lead.agent.id, "[Peer] store");
+  const had = lead.inbox.length;
+  await call("agent.permission.before", { agent: peer.agent, request: { id: "ask-quick", name: "Bash" } }, context);
+  await call("agent.permission.after", { agent: peer.agent, requestId: "ask-quick" }, context);
+  await until("the PERMISSION mail", () => lead.inbox.length > had);
   assert.equal(await lead.call("seatwork_inbox", { view: "owed" }), "nothing is owed");
 });
 

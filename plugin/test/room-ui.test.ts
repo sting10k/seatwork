@@ -459,7 +459,7 @@ test("a follow-up's id in a chat is found as the room makes it, and not inside a
   const seat = { fromTask: null, fromName: null, fromLabel: null, card: null, by: "sup" };
   const { id } = store.create({ title: "Pause", text: "whole", kind: "next", ...seat });
   store.close();
-  const longest = `${work.idPrefix}-${"a1".repeat(work.idMost / 2)}`;
+  const longest = `${work.idPrefix}-${"a1b2c3d4e5".slice(0, work.idMost)}`;
   assert.deepEqual(found(`${id} first, then (${longest}), **${id}**.`), [id, longest, id]);
   for (const text of [`x/${id}`, `0.23.2-${id}`, `v1.${id}`, `my-${id}`, `${id}-old`, `${longest}b`, "0.23.2-sw.1"])
     assert.deepEqual(found(text), [], text);
@@ -494,8 +494,8 @@ test("an app that takes no text to press on still gets every screen and tab", as
   await dispose();
 });
 
-/** The follow-up's screen drawn on `answer`, the room's answer to its lookup: `asked` each call it makes of the room, `all` what it draws now, its state kept from draw to draw. */
-function followupScreen(answer: RpcOutput<typeof roomFollowup>, params: Record<string, string>) {
+/** The follow-up's screen drawn on `answer`, the room's answer to its lookup, undefined while it is awaited: `asked` each call it makes of the room, `all` what it draws now, its state kept from draw to draw. */
+function followupScreen(answer: RpcOutput<typeof roomFollowup> | undefined, params: Record<string, string>) {
   const { FollowupScreen } = require("../client/followups") as typeof import("../client/followups");
   const asked: { name: string; input: unknown }[] = [];
   const state: unknown[] = [];
@@ -575,4 +575,15 @@ test("a word in a chat that only looks like a follow-up's id opens on a plain li
   assert.ok(none.text().includes("sw-dev"));
   assert.equal(none.press("Close…"), false);
   assert.deepEqual(none.asked.at(-1)?.input, { id: "sw-dev", folder: "/work/shop" });
+});
+
+test("a follow-up's screen says which one it looks up while the room has not answered", () => {
+  assert.ok(followupScreen(undefined, { id: "sw-a1b" }).text().includes("sw-a1b"));
+});
+
+test("a follow-up's screen that shows one id of two projects follows the changes of both", () => {
+  const found = ["/work/shop", "/work/till"].map((folder) => ({ project: folder.slice(6), folder, followup: PAUSE }));
+  const both = followupScreen({ project: null, found }, { id: "sw-a1b" });
+  both.text();
+  assert.deepEqual(both.followed, ["/work/shop", "/work/till"]);
 });

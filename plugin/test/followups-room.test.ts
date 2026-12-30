@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { rmSync, writeFileSync } from "node:fs";
 import { mock, test } from "node:test";
 import settings from "../shared/settings.json";
 import vocabulary from "../shared/work.json";
@@ -234,6 +235,25 @@ test("with no folder, or one in no project, a follow-up is looked up in every pr
       [two, true],
     ].sort(),
   );
+});
+
+test("a project whose follow-ups cannot be read hides no other's from a lookup in every project; a lookup in that project says why", async () => {
+  const [good, bad] = [projectFolder("followups-good"), projectFolder("followups-bad")];
+  const sup = await seat("sup-good", "claude-supervisor", null, "[Supervisor] good", good);
+  const other = await seat("sup-bad", "claude-supervisor", null, "[Supervisor] bad", bad);
+  const made = await file(sup, "Rename the currency");
+  const theirs = await file(other, "Pin the settings");
+  const policy = join(registerProject(bad, "followups-bad"), "work", "policy.json");
+  writeFileSync(policy, "{ not json");
+  try {
+    assert.deepEqual(
+      (await named(made.id)).found.map((found) => found.folder),
+      [good],
+    );
+    await assert.rejects(named(theirs.id, bad), /policy\.json/);
+  } finally {
+    rmSync(policy);
+  }
 });
 
 test("a person's close from the tab closes the follow-up with their reason, as the person's, and mails and wakes no seat", async () => {

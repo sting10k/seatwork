@@ -250,6 +250,16 @@ function Whole(props: {
   );
 }
 
+/** Draws nothing: tells `changed` each time the follow-ups of the project of `folder` change, and at once on subscribing. */
+function Follow({ folder, changed }: { folder: string | undefined; changed(): void; key?: string }) {
+  useSubscription(
+    roomChanges,
+    useMemo(() => ({ shows: FOLLOWUPS, ...(folder ? { folder } : {}) }), [folder]),
+    changed,
+  );
+  return null;
+}
+
 /** The screen of the follow-up its params name by `id`, looked up in the project of `folder`, or in every project where they give none; an id no follow-up has, as any word of that shape in a chat may be, is said to be on no record. */
 export function FollowupScreen({ theme, layout, params }: PluginScreenProps) {
   const c = theme.colors;
@@ -260,15 +270,9 @@ export function FollowupScreen({ theme, layout, params }: PluginScreenProps) {
   const key = ["seatwork", "room.followup", id, folder ?? null];
   const named = useQuery({ queryKey: key, queryFn: () => read({ id, ...(folder ? { folder } : {}) }) });
   const data = named.data as Named | undefined;
-  // the room marks a change to who follows its project: one found from no folder is followed by its own project's
-  const followed = data?.found[0]?.folder ?? folder;
-  useSubscription(
-    roomChanges,
-    useMemo(() => ({ shows: FOLLOWUPS, ...(followed ? { folder: followed } : {}) }), [followed]),
-    () => {
-      void queries.invalidateQueries({ queryKey: key });
-    },
-  );
+  const again = () => void queries.invalidateQueries({ queryKey: key });
+  // the room marks a change only to who follows its project, so each project one was found in is followed
+  const followed = data?.found.length ? data.found.map((one) => one.folder) : [folder];
   const close = (project: string) => async (reason: string) => {
     await write({ folder: project, id, reason });
     await queries.invalidateQueries({ queryKey: key });
@@ -279,6 +283,10 @@ export function FollowupScreen({ theme, layout, params }: PluginScreenProps) {
       style={{ flex: 1, backgroundColor: c.surface0 }}
       contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 28, width: "100%", maxWidth: 760 }}
     >
+      {followed.map((one) => (
+        <Follow key={one ?? ""} folder={one} changed={again} />
+      ))}
+      {!data && !named.isError ? <Text style={muted}>Looking up {id}…</Text> : null}
       {named.isError ? <Text style={muted}>The follow-up could not be read: {failed(named.error)}</Text> : null}
       {data?.found.length === 0 ? (
         <Text style={muted}>
@@ -300,7 +308,6 @@ export function followupIds(client: PluginClientContext): ReturnType<PluginClien
   return client.addMarkdownMatcher({
     id: "followup",
     pattern: FOLLOWUP_ID,
-    style: { color: "accent", underline: false },
     onPress(context) {
       const folder =
         context.context === "global" ? null : context.workspace.directory || context.workspace.projectRootPath;

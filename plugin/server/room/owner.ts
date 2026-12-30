@@ -144,14 +144,23 @@ export function folderFollowups(room: RoomContext, folder: string, closed: boole
   };
 }
 
-/** The follow-up of exactly this id, open or closed, for the app: of a folder's project, or, where no folder is given or it lies in no project, of each project of the room that holds the id, since an id is one project's own; `project` the one looked in, null for all. */
+/** The follow-up of exactly this id, open or closed, for the app: of a folder's project, or, where no folder is given or it lies in no project, of each project of the room that holds the id, since an id is one project's own, one whose store cannot be read passed over and logged; `project` the one looked in, null for all. */
 export function namedFollowup(room: RoomContext, id: string, folder: string | null) {
   const root = folder === null ? null : projectRootOf(folder);
-  const found = (root ? [root] : registeredRoots()).flatMap((one) => {
+  const foundIn = (one: string) => {
     const followup = room.works.existing(one)?.find(id);
     return followup ? [{ project: basename(one), folder: one, followup: followupView(room, followup) }] : [];
+  };
+  if (root) return { project: basename(root), found: foundIn(root) };
+  const found = registeredRoots().flatMap((one) => {
+    try {
+      return foundIn(one);
+    } catch (error) {
+      room.log(`work: looking up a follow-up in ${one} failed: ${(error as Error).message}`);
+      return [];
+    }
   });
-  return { project: root ? basename(root) : null, found };
+  return { project: null, found };
 }
 
 /** A person closes a follow-up of a folder's project from the app, with their reason or none: kept as theirs, with no run card; no seat is mailed or woken. */
