@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { join } from "node:path";
 import { test } from "node:test";
 import type {
   PluginActionContribution,
@@ -7,10 +8,16 @@ import type {
   PluginCommandCenterItemContribution,
   PluginComposerPillItemContribution,
   PluginKeybindingContribution,
+  PluginMarkdownMatcherContribution,
+  PluginMarkdownMatcherPressContext,
   PluginOpenScreenInput,
+  PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import type { RpcOutput } from "@getpaseo/plugin";
-import type { roomWaiting } from "../shared/room";
+import type { roomFollowup, roomWaiting } from "../shared/room";
+import work from "../shared/work.json";
+import { WorkStore } from "../server/work/store";
+import { installRoom } from "./support/room";
 import { until } from "./support/until";
 
 /** Owning-boundary tests for Seatwork's client entrypoint (`index.client.tsx`) and pill controller (`roomPills`) without simulating React. */
@@ -20,7 +27,7 @@ type Waiting = RpcOutput<typeof roomWaiting>;
 const uiHost: Record<string, unknown> = {
   ComposerPill: () => null,
   Icon: () => null,
-  ScrollView: () => null,
+  ScrollView: (props: { children?: unknown }) => props.children,
   Shortcut: () => null,
   SidebarRow: () => null,
   TextInput: () => null,
@@ -28,8 +35,11 @@ const uiHost: Record<string, unknown> = {
 
 const VIRTUAL: Record<string, unknown> = {
   react: {},
-  "react/jsx-runtime": {},
-  "react-native": {},
+  "react/jsx-runtime": {
+    jsx: (type: unknown, props: object) => ({ type, props }),
+    jsxs: (type: unknown, props: object) => ({ type, props }),
+  },
+  "react-native": { Pressable: "Pressable", Text: "Text", View: "View" },
   "@tanstack/react-query": {},
   "@getpaseo/plugin/client": {},
   "@getpaseo/plugin/client/ui": uiHost,
@@ -68,6 +78,7 @@ function fakeClient() {
   const panels: Array<{ id: string; active: boolean }> = [];
   const sidebarItems: Array<{ id: string; active: boolean }> = [];
   const openedScreens: PluginOpenScreenInput[] = [];
+  const matchers: Array<{ matcher: PluginMarkdownMatcherContribution; active: boolean }> = [];
   const agentCalls: string[] = [];
   let rpcCount = 0;
 
@@ -132,6 +143,13 @@ function fakeClient() {
         entry.active = false;
       };
     },
+    addMarkdownMatcher(contribution: PluginMarkdownMatcherContribution) {
+      const entry = { matcher: contribution, active: true };
+      matchers.push(entry);
+      return () => {
+        entry.active = false;
+      };
+    },
     addAction(contribution: PluginActionContribution) {
       const entry = { action: contribution, active: true };
       actions.push(entry);
@@ -176,6 +194,7 @@ function fakeClient() {
     screens,
     panels,
     sidebarItems,
+    matchers,
     openedScreens,
     agentCalls,
     rpcCount: () => rpcCount,
@@ -314,6 +333,10 @@ test("disposal cleans up every registration during an in-flight RPC, and reconne
     host.sidebarItems.every((entry) => !entry.active),
     true,
   );
+  assert.deepEqual(
+    host.matchers.map((entry) => entry.active),
+    [false],
+  );
 
   const disposeSecond = contribute(host.client);
   try {
@@ -384,4 +407,172 @@ test("a panel's folder is its workspace's directory, else its project's root; no
   assert.equal(await shown("ws-tree"), "/made-up/tree");
   failing = true;
   assert.equal(await shown("ws-root"), null);
+});
+
+type Element = { type: unknown; props: Record<string, unknown> };
+
+/** The elements a component draws, its own components drawn in turn, by a React that keeps no state between draws. */
+function drawn(node: unknown): Element[] {
+  if (Array.isArray(node)) return node.flatMap(drawn);
+  if (typeof node !== "object" || node === null) return [];
+  const { type, props } = node as Element;
+  if (typeof type === "function") return drawn(type(props));
+  return [node as Element, ...drawn(props.children)];
+}
+
+test("a waiting seat pressed in the pill's list opens by the app's own navigation, on the pill's host; on an app that gives none, by its link", async () => {
+  Object.assign(VIRTUAL.react as object, { useSyncExternalStore: (_subscribe: unknown, get: () => unknown) => get() });
+  const links: string[] = [];
+  Object.assign(VIRTUAL["@getpaseo/plugin/client"] as object, { openExternalUrl: (url: string) => links.push(url) });
+  const host = fakeClient();
+  const dispose = contribute(host.client);
+  try {
+    await host.pushWaiting({
+      waiting: [{ key: "ask", agentId: "seat-a", title: "Curie", what: "asks", at: "2026-12-07T10:15:00Z" }],
+      seats: ["seat-a"],
+    });
+    let Popover: ((props: object) => unknown) | undefined;
+    const Pill = host.pillItems[0].item.Component as (props: object) => Element;
+    (Pill({ agentId: "seat-a", openPopover: (content: never) => (Popover = content) }).props.onPress as () => void)();
+    const opened: unknown[] = [];
+    const press = (navigation?: object) => {
+      const props = { theme: { colors: {} }, host: { id: "host-1" }, close() {}, openScreen() {}, navigation };
+      const seat = drawn(Popover!(props)).find((one) => one.props.accessibilityLabel === "Open Curie")!;
+      (seat.props.onPress as () => void)();
+    };
+    press({ openAgent: (to: unknown) => opened.push(to) });
+    assert.deepEqual([opened, links], [[{ agentId: "seat-a", serverId: "host-1" }], []]);
+    press();
+    assert.deepEqual([opened.length, links], [1, ["paseo://h/host-1/agent/seat-a"]]);
+  } finally {
+    await dispose();
+  }
+});
+
+test("a follow-up's id in a chat is found as the room makes it, and not inside a longer word, a path or a version", () => {
+  const host = fakeClient();
+  void contribute(host.client)();
+  const [{ matcher }] = host.matchers;
+  const found = (text: string) => [...text.matchAll(new RegExp(matcher.pattern, "g"))].map(([id]) => id);
+  installRoom(["claude-supervisor"]);
+  const store = new WorkStore(join(process.env.SEATWORK_TEST_BASE!, "ids"), { busyTimeoutMs: 5000 });
+  const seat = { fromTask: null, fromName: null, fromLabel: null, card: null, by: "sup" };
+  const { id } = store.create({ title: "Pause", text: "whole", kind: "next", ...seat });
+  store.close();
+  const longest = `${work.idPrefix}-${"a1".repeat(work.idMost / 2)}`;
+  assert.deepEqual(found(`${id} first, then (${longest}), **${id}**.`), [id, longest, id]);
+  for (const text of [`x/${id}`, `0.23.2-${id}`, `v1.${id}`, `my-${id}`, `${id}-old`, `${longest}b`, "0.23.2-sw.1"])
+    assert.deepEqual(found(text), [], text);
+});
+
+test("a follow-up's id pressed in a chat opens the follow-up's screen on that id, in the folder of the chat's workspace where it has one", async () => {
+  const host = fakeClient();
+  void contribute(host.client)();
+  const [{ matcher }] = host.matchers;
+  const press = async (place: object) => {
+    const opened: PluginOpenScreenInput[] = [];
+    const openScreen = (input: PluginOpenScreenInput) => void opened.push(input);
+    await matcher.onPress({ ...place, openScreen, match: { text: "sw-a1b" } } as PluginMarkdownMatcherPressContext);
+    return opened;
+  };
+  const tree = { directory: "/work/tree", projectRootPath: "/work" };
+  const at = (params: object) => [{ screenId: "followup", params: { id: "sw-a1b", ...params } }];
+  assert.deepEqual(await press({ context: "agent", workspace: tree }), at({ folder: "/work/tree" }));
+  assert.deepEqual(await press({ context: "workspace", workspace: tree }), at({ folder: "/work/tree" }));
+  const bare = { directory: "", projectRootPath: "/work" };
+  assert.deepEqual(await press({ context: "agent", workspace: bare }), at({ folder: "/work" }));
+  assert.deepEqual(await press({ context: "agent", workspace: { ...bare, projectRootPath: null } }), at({}));
+  assert.deepEqual(await press({ context: "global" }), at({}));
+  assert.ok(host.screens.some((screen) => screen.id === "followup"));
+});
+
+test("an app that takes no text to press on still gets every screen and tab", async () => {
+  const host = fakeClient();
+  delete (host.client as { addMarkdownMatcher?: unknown }).addMarkdownMatcher;
+  const dispose = contribute(host.client);
+  assert.deepEqual([host.screens.length, host.panels.length], [3, 2]);
+  await dispose();
+});
+
+/** The follow-up's screen drawn on `answer`, the room's answer to its lookup: `asked` each call it makes of the room, `all` what it draws now, its state kept from draw to draw. */
+function followupScreen(answer: RpcOutput<typeof roomFollowup>, params: Record<string, string>) {
+  const { FollowupScreen } = require("../client/followups") as typeof import("../client/followups");
+  const asked: { name: string; input: unknown }[] = [];
+  const state: unknown[] = [];
+  let at = 0;
+  Object.assign(VIRTUAL.react as object, {
+    useMemo: (make: () => unknown) => make(),
+    useState: (initial: unknown) => {
+      const slot = at++;
+      if (!(slot in state)) state[slot] = initial;
+      return [state[slot], (next: unknown) => void (state[slot] = next)];
+    },
+  });
+  Object.assign(VIRTUAL["@getpaseo/plugin/client"] as object, {
+    useRpc: (rpc: { name: string }) => async (input: unknown) => void asked.push({ name: rpc.name, input }),
+    useSubscription: (_contract: unknown, input: { folder?: string }) => void followed.push(input.folder),
+  });
+  Object.assign(VIRTUAL["@tanstack/react-query"] as object, {
+    useQueryClient: () => ({ invalidateQueries: async () => {} }),
+    useQuery: ({ queryFn }: { queryFn(): unknown }) => (void queryFn(), { data: answer, isError: false }),
+    useMutation: ({ mutationFn }: { mutationFn(input: unknown): unknown }) => ({ mutate: mutationFn }),
+  });
+  const followed: (string | undefined)[] = [];
+  const names = ["surface0", "surface1", "border", "foreground", "foregroundMuted", "accent", "statusDanger"];
+  const colors = Object.fromEntries(names.map((name) => [name, "#808080"]));
+  const props = { theme: { colors }, layout: { compact: false }, params } as unknown as PluginScreenProps;
+  const all = () => {
+    at = 0;
+    return drawn(FollowupScreen(props));
+  };
+  return {
+    asked,
+    followed,
+    text: () => JSON.stringify(all().map((one) => one.props.children)),
+    press(label: string): boolean {
+      const button = all().find((one) => one.props.accessibilityLabel === label);
+      (button?.props.onPress as (() => void) | undefined)?.();
+      return button !== undefined;
+    },
+  };
+}
+
+const PAUSE = {
+  id: "sw-a1b",
+  title: "Pause the simulation",
+  text: "The clock runs on.",
+  kind: "next",
+  from: "Curie",
+  at: "2026-12-07T10:15:00Z",
+  closedAt: null,
+  closedBy: null,
+  byPerson: false,
+  reason: null,
+};
+
+test("a follow-up's screen shows it whole and closes an open one in the project it was found in; one closed shows why, with nothing to close", () => {
+  const found = { project: "shop", folder: "/work/shop" };
+  const open = followupScreen({ project: null, found: [{ ...found, followup: PAUSE }] }, { id: "sw-a1b" });
+  const shown = open.text();
+  for (const part of [PAUSE.title, PAUSE.text, PAUSE.kind, "Curie", "shop"]) assert.ok(shown.includes(part), part);
+  assert.deepEqual(open.asked.at(-1), { name: "room.followup", input: { id: "sw-a1b" } });
+  assert.equal(open.followed.at(-1), "/work/shop", "a change of the follow-up's project does not reach its screen");
+  assert.ok(open.press("Close…") && open.press("Close it"));
+  assert.deepEqual(
+    open.asked.filter((one) => one.name === "room.followup-close").map((one) => one.input),
+    [{ folder: "/work/shop", id: "sw-a1b", reason: "" }],
+  );
+
+  const reason = "landed in 9c1e2f0";
+  const ended = { ...PAUSE, closedAt: "2026-12-08T10:15:00Z", closedBy: "Bohr", reason };
+  const closed = followupScreen({ project: "shop", found: [{ ...found, followup: ended }] }, { id: "sw-a1b" });
+  for (const part of [reason, "Bohr"]) assert.ok(closed.text().includes(part), part);
+  assert.equal(closed.press("Close…"), false);
+});
+
+test("a word in a chat that only looks like a follow-up's id opens on a plain line that names it, looked up in the folder it was pressed in", () => {
+  const none = followupScreen({ project: "shop", found: [] }, { id: "sw-dev", folder: "/work/shop" });
+  assert.ok(none.text().includes("sw-dev"));
+  assert.equal(none.press("Close…"), false);
+  assert.deepEqual(none.asked.at(-1)?.input, { id: "sw-dev", folder: "/work/shop" });
 });

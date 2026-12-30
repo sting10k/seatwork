@@ -1,6 +1,8 @@
 {
-  "$comment": "A project's follow-ups. idPrefix: what each id starts with. titleChars, textChars: the longest title and text. kinds: each kind a follow-up may be, with what it means, as a seat is shown it. openMost: the most open follow-ups a project holds, so the list stays one a seat reads whole; past it a new one waits for a close. listMost: the most one list gives. person: what a follow-up holds as its closer when a person closed it in the app, where a seat's close holds the seat.",
+  "$comment": "A project's follow-ups. idPrefix: what each id starts with. idLeast, idMost: the fewest and the most letters and digits after it, by which the app finds an id in a chat. titleChars, textChars: the longest title and text. kinds: each kind a follow-up may be, with what it means, as a seat is shown it. openMost: the most open follow-ups a project holds, so the list stays one a seat reads whole; past it a new one waits for a close. listMost: the most one list gives. person: what a follow-up holds as its closer when a person closed it in the app, where a seat's close holds the seat.",
   "idPrefix": "sw",
+  "idLeast": 3,
+  "idMost": 8,
   "titleChars": 500,
   "textChars": 6000,
   "kinds": {

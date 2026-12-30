@@ -114,6 +114,16 @@ export const roomFollowups = defineRpc({
   }),
 });
 
+/** The follow-up an id names, open or closed: of a folder's project, or, with no folder or one in no project, of each project that holds that id. project: the one looked in, null for all. folder: the project's own, by which a found one is closed. */
+export const roomFollowup = defineRpc({
+  name: "room.followup",
+  input: z.object({ id: z.string().max(200), folder: z.string().max(4096).optional() }),
+  output: z.object({
+    project: z.string().nullable(),
+    found: z.array(z.object({ project: z.string(), folder: z.string(), followup })),
+  }),
+});
+
 /** A person closes a follow-up of a folder's project, with a reason or none. */
 export const roomFollowupClose = defineRpc({
   name: "room.followup-close",

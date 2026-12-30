@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import vocabulary from "../../shared/work.json";
 import { ROLES, traits } from "../../shared/workflow";
 import type { Decision, EndedDecision } from "../knowledge/decisions-store";
-import { projectRootOf } from "../orchestration/registry";
+import { projectRootOf, registeredRoots } from "../orchestration/registry";
 import { redact } from "../redact";
 import { WorkError, type Followup } from "../work/store";
 import type { RoomContext } from "./context";
@@ -142,6 +142,16 @@ export function folderFollowups(room: RoomContext, folder: string, closed: boole
     closedTotal: ended.total,
     closed: closed ? ended.followups.map((one) => followupView(room, one)) : [],
   };
+}
+
+/** The follow-up of exactly this id, open or closed, for the app: of a folder's project, or, where no folder is given or it lies in no project, of each project of the room that holds the id, since an id is one project's own; `project` the one looked in, null for all. */
+export function namedFollowup(room: RoomContext, id: string, folder: string | null) {
+  const root = folder === null ? null : projectRootOf(folder);
+  const found = (root ? [root] : registeredRoots()).flatMap((one) => {
+    const followup = room.works.existing(one)?.find(id);
+    return followup ? [{ project: basename(one), folder: one, followup: followupView(room, followup) }] : [];
+  });
+  return { project: root ? basename(root) : null, found };
 }
 
 /** A person closes a follow-up of a folder's project from the app, with their reason or none: kept as theirs, with no run card; no seat is mailed or woken. */

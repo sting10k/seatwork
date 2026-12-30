@@ -5,6 +5,7 @@ import {
   type PluginComposerPillItemProps,
   type PluginComposerPillPopoverProps,
   type PluginHostProps,
+  type PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
 import { ComposerPill, ScrollView, Shortcut } from "@getpaseo/plugin/client/ui";
 import { useSyncExternalStore } from "react";
@@ -77,7 +78,7 @@ function agentLink(hostId: string, agentId: string): string | null {
   return server && agent ? `paseo://h/${encodeURIComponent(server)}/agent/${encodeURIComponent(agent)}` : null;
 }
 
-/** Opens one waiting seat's conversation via Paseo's internal link router, falling back to the Room screen. */
+/** Opens one waiting seat's conversation on an app that gives a popover no navigation: via Paseo's internal link router, falling back to the Room screen. */
 function openSeatConversation(hostId: string, agentId: string, fallback: () => void): void {
   const link = agentLink(hostId, agentId);
   if (!link) {
@@ -91,12 +92,13 @@ function openSeatConversation(hostId: string, agentId: string, fallback: () => v
 function RoomPopover(props: {
   theme: PluginHostProps["theme"];
   host: PluginHostProps["host"];
+  navigation: PluginSurfaceProps["navigation"];
   close(): void;
   openRoom(): void;
   shortcutAction: string;
   store: WaitingStore;
 }) {
-  const { theme, host, close, openRoom, shortcutAction, store } = props;
+  const { theme, host, navigation, close, openRoom, shortcutAction, store } = props;
   const c = theme.colors;
   const { answer } = useWaiting(store);
   const muted = { color: c.foregroundMuted, fontSize: 12, lineHeight: 17 };
@@ -106,7 +108,8 @@ function RoomPopover(props: {
   };
   const openItem = (agentId: string) => {
     close();
-    openSeatConversation(host.id, agentId, openRoom);
+    if (navigation?.openAgent) navigation.openAgent({ agentId, serverId: host.id });
+    else openSeatConversation(host.id, agentId, openRoom);
   };
   const waiting: Waiting["waiting"] = answer?.waiting ?? [];
   return (
@@ -164,6 +167,7 @@ export function roomPills(client: PluginClientContext, shortcutAction: string) {
     <RoomPopover
       theme={props.theme}
       host={props.host}
+      navigation={props.navigation}
       close={props.close}
       openRoom={() => props.openScreen({ screenId: "room" })}
       shortcutAction={shortcutAction}

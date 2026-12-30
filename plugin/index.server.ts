@@ -9,6 +9,7 @@ import {
   roomDecisionMessages,
   roomDecisions,
   roomDecisionStrike,
+  roomFollowup,
   roomFollowupClose,
   roomFollowups,
   roomStatus,
@@ -54,6 +55,11 @@ export default function contribute(server: PluginServerContext) {
     return room
       ? room.followups(folder, closed)
       : { project: null, open: [], openTotal: 0, closedTotal: 0, closed: [] };
+  });
+  server.handle(roomFollowup, async ({ id, folder }, { paseo }) => {
+    const room = await life.current(paseo);
+    if (!room) throw new Error("the room is not running: a follow-up is looked up while it runs");
+    return room.followup(id, folder ?? null);
   });
   server.handle(roomFollowupClose, async ({ folder, id, reason }, { paseo }) => {
     const room = await life.current(paseo);

@@ -1,6 +1,6 @@
 import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
 import { decisionsPanel } from "./client/decisions";
-import { followupsPanel } from "./client/followups";
+import { followupIds, followupsPanel, FollowupScreen } from "./client/followups";
 import { roomPills } from "./client/pill";
 import { RoomScreen } from "./client/room";
 import { SetupItem, SetupScreen, type Open } from "./client/setup";
@@ -11,7 +11,7 @@ const ROOM_ACTION = "room.open";
 const ROOM_SHORTCUT = "Mod+Alt+R";
 const ROOM_KEYWORDS = ["seatwork", "waiting", "seats"];
 
-/** Seatwork in the app: its two screens, the room's pill on each seat's composer, its Room action and shortcut, and the decisions and follow-ups tabs of the right panel. */
+/** Seatwork in the app: its Room and setup screens, the room's pill on each seat's composer, its Room action and shortcut, the decisions and follow-ups tabs of the right panel, and a follow-up's id in a chat, which opens it on its own screen. */
 export default function contribute(client: PluginClientContext) {
   const roomAction = client.addAction({
     id: ROOM_ACTION,
@@ -43,6 +43,12 @@ export default function contribute(client: PluginClientContext) {
     locations: ["explorer"],
     Component: followupsPanel(client),
   });
+  const followup = client.addScreen({
+    id: "followup",
+    title: ({ id }) => (id ? `Follow-up ${id}` : "Follow-up"),
+    Component: FollowupScreen,
+  });
+  const ids = followupIds(client);
   // a project's own models and a part of the room screen open as the same screen, by its params
   const open: Open = (to) =>
     client.openScreen({
@@ -72,6 +78,8 @@ export default function contribute(client: PluginClientContext) {
     void roomAction();
     void panel();
     void followups();
+    void ids();
+    void followup();
     void command();
     void setupItem();
     void setup();

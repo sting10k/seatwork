@@ -64,7 +64,15 @@ import { Operations, OperationsRefused, writePolicyKey } from "../operations/ind
 import { addSkill, listSkills, removeSkill, SkillRefused, type SkillSource } from "../orchestration/local-skills";
 import { timed, Vitals } from "../operations/vitals";
 import { OwedList, roomStatus } from "./status";
-import { decisionMessages, folderDecisions, folderFollowups, personClose, personStrike, seatShown } from "./owner";
+import {
+  decisionMessages,
+  folderDecisions,
+  folderFollowups,
+  namedFollowup,
+  personClose,
+  personStrike,
+  seatShown,
+} from "./owner";
 import type { Changed } from "../screens";
 import { Knowledge } from "../knowledge/index";
 import { notesOf, type DecisionsBlock } from "../knowledge/decisions";
@@ -184,6 +192,7 @@ export interface Room {
   decisionMessages(folder: string, id: number): ReturnType<typeof decisionMessages>;
   strikeDecision(folder: string, id: number, reason: string): ReturnType<typeof personStrike>;
   followups(folder: string, closed: boolean): ReturnType<typeof folderFollowups>;
+  followup(id: string, folder: string | null): ReturnType<typeof namedFollowup>;
   closeFollowup(folder: string, id: string, reason: string): ReturnType<typeof personClose>;
   status(): ReturnType<typeof roomStatus>;
   clean(): Promise<string[] | null>;
@@ -1634,6 +1643,7 @@ export function startRoom(input: {
     decisionMessages: (folder, id) => decisionMessages(room, folder, id),
     strikeDecision: (folder, id, reason) => personStrike(room, folder, id, reason),
     followups: (folder, closed) => folderFollowups(room, folder, closed),
+    followup: (id, folder) => namedFollowup(room, id, folder),
     closeFollowup: (folder, id, reason) => personClose(room, folder, id, reason),
     status: async () => roomStatus(await host.live(), engine, room.owed),
     clean: () => gc.run(),

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import settings from "../shared/settings.json";
 import vocabulary from "../shared/work.json";
@@ -39,6 +40,12 @@ type Tab = { project: string | null; open: Shown[]; openTotal: number; closedTot
 
 const tab = async (folder: string, closed = false) =>
   (await call("rpc room.followups", { folder, closed }, context)) as Tab;
+
+const named = async (id: string, folder?: string) =>
+  (await call("rpc room.followup", { id, ...(folder ? { folder } : {}) }, context)) as {
+    project: string | null;
+    found: { project: string; folder: string; followup: Shown }[];
+  };
 
 const file = async (who: TestSeat, title: string, kind = "finding", from?: string) =>
   JSON.parse(
@@ -160,6 +167,73 @@ test("the Follow-ups tab shows a project's open follow-ups oldest first, each wh
 
   const nowhere = await tab(join(dir, "..", "no-project-here"));
   assert.deepEqual([nowhere.project, nowhere.open, nowhere.openTotal], [null, [], 0]);
+});
+
+test("a follow-up is looked up by its whole id in its folder's project alone, open or closed and past what the tab lists; an id the project does not hold, a start of one among them, finds none", async () => {
+  const dir = projectFolder("followups-named");
+  const other = projectFolder("followups-named-other");
+  const sup = await seat("sup-named", "claude-supervisor", null, "[Supervisor] named", dir);
+  const elsewhere = await seat("sup-named-other", "claude-supervisor", null, "[Supervisor] other", other);
+  const closed = await file(sup, "Pause the simulation", "owner");
+  await sup.call("seatwork_followups", { do: "close", id: closed.id, reason: "the pause landed in 9c1e2f0" });
+  const made: string[] = [];
+  for (let i = 0; i <= vocabulary.listMost; i += 1) made.push((await file(sup, `Step ${i}`)).id);
+  const theirs = await file(elsewhere, "Export to CSV");
+
+  const last = made.at(-1)!;
+  assert.ok(!(await tab(dir)).open.some((one) => one.id === last), "the tab lists the follow-up looked up");
+  const open = await named(last, dir);
+  assert.equal(open.project, "followups-named");
+  assert.deepEqual(
+    open.found.map((one) => [one.project, one.folder, one.followup.id, one.followup.text, one.followup.closedAt]),
+    [["followups-named", dir, last, `Step ${vocabulary.listMost}: what is left, whole.`, null]],
+  );
+  const [ended] = (await named(closed.id, dir)).found;
+  assert.deepEqual([ended.followup.id, ended.followup.reason], [closed.id, "the pause landed in 9c1e2f0"]);
+  assert.ok(ended.followup.closedAt);
+
+  for (const id of [theirs.id, closed.id.slice(0, -1), `${vocabulary.idPrefix}-dev-none`])
+    assert.deepEqual(await named(id, dir), { project: "followups-named", found: [] }, id);
+});
+
+test("with no folder, or one in no project, a follow-up is looked up in every project of the room, and one id two projects hold finds both, each with the folder it is closed by", async () => {
+  const dirs = [projectFolder("followups-any-one"), projectFolder("followups-any-two")];
+  const homes = dirs.map((dir) => registerProject(dir, basename(dir)));
+  const [one, two] = [await seat("sup-any-1", "claude-supervisor", null, "[Supervisor] any 1", dirs[0]), dirs[1]];
+  const made = await file(one, "Rename the currency");
+  assert.deepEqual(
+    (await named(made.id)).found.map((found) => [found.project, found.folder, found.followup.title]),
+    [["followups-any-one", dirs[0], "Rename the currency"]],
+  );
+  assert.deepEqual((await named(made.id, join(dirs[0], "..", "no-project-here"))).found.length, 1);
+
+  // another project draws the same id by chance
+  const store = new WorkStore(join(homes[1], "work"), { busyTimeoutMs: 5000 });
+  const drawn = store.create({
+    title: "Pin the settings",
+    text: "the other project's",
+    kind: "next",
+    fromTask: null,
+    fromName: null,
+    fromLabel: null,
+    card: null,
+    by: "sup-any-2",
+  });
+  store.close();
+  const db = new DatabaseSync(join(homes[1], "work", "work.db"));
+  db.prepare("UPDATE followups SET id = ? WHERE id = ?").run(made.id, drawn.id);
+  db.close();
+  const both = await named(made.id);
+  assert.equal(both.project, null);
+  assert.deepEqual(both.found.map((found) => found.folder).sort(), [...dirs].sort());
+  await call("rpc room.followup-close", { folder: two, id: made.id, reason: "" }, context);
+  assert.deepEqual(
+    (await named(made.id)).found.map((found) => [found.folder, found.followup.closedAt !== null]).sort(),
+    [
+      [dirs[0], false],
+      [two, true],
+    ].sort(),
+  );
 });
 
 test("a person's close from the tab closes the follow-up with their reason, as the person's, and mails and wakes no seat", async () => {

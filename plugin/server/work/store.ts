@@ -125,7 +125,8 @@ export class WorkStore extends Sqlite {
     return found && { ...found };
   }
 
-  private find(id: string): Followup | null {
+  /** The follow-up of exactly this id, open or closed; null where the project holds none. */
+  find(id: string): Followup | null {
     return this.row<Followup>("SELECT * FROM followups WHERE id = ?", id) ?? null;
   }
 
@@ -134,7 +135,7 @@ export class WorkStore extends Sqlite {
     const digest = BigInt(
       `0x${createHash("sha256").update(title).update(randomBytes(8)).digest("hex").slice(0, 16)}`,
     ).toString(36);
-    for (let length = 3; length <= 8; length += 1) {
+    for (let length = config.idLeast; length <= config.idMost; length += 1) {
       const id = `${config.idPrefix}-${digest.slice(0, length)}`;
       if (!this.find(id)) return id;
     }
